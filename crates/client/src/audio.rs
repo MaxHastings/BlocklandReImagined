@@ -607,14 +607,21 @@ impl ClientAudio {
             }
         }
         let mut warnings = BTreeSet::new();
+        // Expanded voice budget (bionic/audio-budget): the top voices mix at
+        // full authored gain and stereo pan; quieter voices up to the hard cap
+        // are demoted — attenuated per rank and centred — instead of being cut
+        // off. See VoicePolicy in crates/audio/src/engine.rs.
+        let mut config = RuntimeConfig::default();
+        config.engine.voices.max_real_voices = 32;
+        config.engine.voices.max_mixed_voices = 64;
         let runtime = if output == OutputKind::Device {
-            let (runtime, error) = AudioRuntime::open_or_null(bank, RuntimeConfig::default());
+            let (runtime, error) = AudioRuntime::open_or_null(bank, config.clone());
             if let Some(error) = error {
                 warnings.insert(format!("Audio device unavailable: {error}"));
             }
             runtime
         } else {
-            AudioRuntime::new(bank, RuntimeConfig::default(), output)?
+            AudioRuntime::new(bank, config, output)?
         };
         let mut audio = Self {
             runtime,
