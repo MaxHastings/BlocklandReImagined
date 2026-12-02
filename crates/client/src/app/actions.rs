@@ -119,8 +119,12 @@ impl App {
         // In an Add-On's orbit whose body acts the click is the
         // player's empty-hand trigger, for the Add-On
         // (`Observer::onTrigger` in its mode); a frozen one's keys went
-        // to the rules above.
-        if let Some(observer) = self.controls.observer()
+        // to the rules above. A locked view keeps its body free, so its
+        // click fires as an on-foot one.
+        if let Some(observer) = self
+            .controls
+            .observer()
+            .filter(|o| !matches!(o.mode, crate::controls::ObserverMode::Locked(..)))
             && let UiAction::Game(GameAction::Held {
                 control: HeldControl::Fire,
                 down,
@@ -155,14 +159,15 @@ impl App {
             }
             return true;
         }
-        if self.local_weapon_seat()
+        if (self.local_weapon_seat() || self.local_driver_seat())
             && let UiAction::Game(GameAction::Held {
                 control: HeldControl::Fire,
                 down,
             }) = action
         {
-            // A gunner's fire drives the vehicle weapon (tank, cannon);
-            // every other rider uses their tools as on foot.
+            // A gunner's fire drives the vehicle weapon (tank, cannon); a
+            // driver's is the vehicle trigger even with an empty hand (v21's
+            // SpeedKart honk), so it never reaches the building input.
             if let Err(error) =
                 self.command(id, Command::WeaponTrigger { down: *down }, action.clone())
             {

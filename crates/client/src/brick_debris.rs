@@ -2242,6 +2242,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale,
             lights: false,
+        powered_off: false,
+        stereo: None,
         };
         let infos = BTreeMap::from([(1, info.clone())]);
         let (building, _) = building(&[]);

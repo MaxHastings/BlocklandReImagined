@@ -522,6 +522,9 @@ pub struct DriveSpawn {
     pub seat: usize,
     /// The driver's steering prefs: strafe steering off, auto-return off.
     pub prefs: (bool, bool),
+    /// Its engine is switched off: the predicted moves take no throttle or
+    /// strafe from it, as the host's do not.
+    pub powered_off: bool,
 }
 /// The driven vehicle's copy in the collision mirror. Torque predicts the
 /// object a client controls by running its moves on the client
@@ -540,6 +543,8 @@ struct Drive {
     id: bri_vehicles::VehicleId,
     occupant: bri_vehicles::Occupant,
     prefs: (bool, bool),
+    /// Its engine is switched off (`setVehiclePowered`).
+    powered_off: bool,
     /// A player-type mount the rider controls (`Some(horse)`): its move maps
     /// to the mount's controls, not a driver's.
     actor: Option<bool>,
@@ -570,7 +575,13 @@ impl Drive {
         let last = last.map_or((input.yaw, input.pitch), |l| (l.yaw, l.pitch));
         let controls = match self.actor {
             Some(horse) => crate::session::actor_controls(input, false, horse),
-            None => crate::session::driver_controls(input, last, false, self.prefs),
+            None => crate::session::driver_controls(
+                input,
+                last,
+                false,
+                self.prefs,
+                self.powered_off,
+            ),
         };
         self.world
             .set_controls(self.occupant.owner, self.occupant.id, controls)?;
@@ -1015,6 +1026,7 @@ impl Predictor {
             id,
             occupant,
             prefs: setup.prefs,
+            powered_off: setup.powered_off,
             actor,
             pending: VecDeque::new(),
             base: None,
@@ -1051,6 +1063,12 @@ impl Predictor {
     pub fn set_drive_prefs(&mut self, prefs: (bool, bool)) {
         if let Some(drive) = &mut self.drive {
             drive.prefs = prefs;
+        }
+    }
+    /// The driven vehicle's engine was switched off or on.
+    pub fn set_drive_power(&mut self, powered_off: bool) {
+        if let Some(drive) = &mut self.drive {
+            drive.powered_off = powered_off;
         }
     }
     /// Correct the driven vehicle from the host's pose at `tick`, which

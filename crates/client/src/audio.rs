@@ -262,7 +262,8 @@ pub struct EngineLoop {
 }
 /// The engine loop vehicle `info` plays this frame, if its definition has
 /// one and it is running: someone is in the seat that drives it (any
-/// seat, when none does) and it is not destroyed. Its pitch and volume
+/// seat, when none does), it is not destroyed, and its power is on - a
+/// powered-off engine (`setVehiclePowered`) plays no sound at all. Its pitch and volume
 /// follow the vehicle's presented speed, so every client hears every
 /// vehicle the same way, the driver included.
 pub fn engine_loop(
@@ -287,7 +288,10 @@ pub fn engine_loops(
         Some(seat) => info.occupants.get(seat).is_some_and(Option::is_some),
         None => info.occupants.iter().any(Option::is_some),
     };
-    if !running || info.destroyed || !frame.position.is_finite() {
+    // A powered-off engine is silent even with a driver in it: no loop
+    // plays until its power comes back on (sync_engines fades the last one
+    // out, so the cutoff follows the power switch instead of cutting).
+    if !running || info.destroyed || info.powered_off || !frame.position.is_finite() {
         return Vec::new();
     }
     let speed = frame.velocity.length();
@@ -2086,6 +2090,8 @@ mod tests {
             turret_broken: false,
             scale: 1.0,
             lights: false,
+        powered_off: false,
+        stereo: None,
         };
         let frame = |speed: f32| crate::vehicles::VehicleFrame {
             position: glam::Vec3::new(1.0, 2.0, 3.0),
@@ -2114,6 +2120,14 @@ mod tests {
         assert_eq!((flat_out.volume, flat_out.pitch), (1.0, 1.6));
         info.destroyed = true;
         assert_eq!(engine_loop(&d, &info, &frame(15.0)), None);
+        // Power off: the driver can sit in it, but the engine is silent -
+        // and back on with its power.
+        info.destroyed = false;
+        info.powered_off = true;
+        assert_eq!(engine_loop(&d, &info, &frame(15.0)), None);
+        info.powered_off = false;
+        let back_on = engine_loop(&d, &info, &frame(15.0)).unwrap();
+        assert!((back_on.volume - 0.8).abs() < 1e-5 && (back_on.pitch - 1.2).abs() < 1e-5);
         // A vehicle without an engine sound plays none.
         info.destroyed = false;
         d.engine_sound = None;
@@ -2151,6 +2165,8 @@ mod tests {
             turret_broken: false,
             scale: 1.0,
             lights: false,
+        powered_off: false,
+        stereo: None,
         };
         let frame = |speed: f32| crate::vehicles::VehicleFrame {
             position: glam::Vec3::ZERO,
@@ -2206,6 +2222,8 @@ mod tests {
             lights: false,
             turret_broken: false,
             scale: 1.0,
+        powered_off: false,
+        stereo: None,
         };
         let wheels = d.wheels.len();
         let frame = |velocity: glam::Vec3, grounded: bool| crate::vehicles::VehicleFrame {

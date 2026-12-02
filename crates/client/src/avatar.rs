@@ -5041,6 +5041,7 @@ mod tests {
             control: Default::default(),
             camera_path: None,
             camera_point: None,
+            camera_lock: None,
             talking: false,
             sitting: false,
             nametag_hidden: false,

@@ -80,6 +80,9 @@ const WHEELED_SPEED_CAP: f32 = 200.;
 /// 120 Hz ticks in one of v20's 32 ms moves, rounded up: a driver's move
 /// steers without auto-return until this long has passed without a turn.
 const AUTO_RETURN_QUIET: u8 = 4;
+/// A driver's horn beeps at most this often: v21's `$Support::VehicleHonkTime`
+/// of 200 ms in 120 Hz ticks.
+const HORN_COOLDOWN_TICKS: u64 = 24;
 /// A vehicle nobody drives that has moved slower than these for
 /// `SETTLE_TICKS` in a row is put to sleep, whatever Rapier's own check
 /// says. On a stud-covered build a parked jeep can rock between two
@@ -417,6 +420,9 @@ struct Instance {
     reversing: bool,
     braking: bool,
     fire_held: bool,
+    /// The tick of the driver's last horn beep, while `horn_sound` is set.
+    last_horn: Option<u64>,
+    horn_held: bool,
     mounted_once: bool,
     water_coverage: f32,
     energy: f32,
@@ -1013,6 +1019,8 @@ impl VehiclesWorld {
                 reversing: false,
                 braking: false,
                 fire_held: false,
+                last_horn: None,
+                horn_held: false,
                 mounted_once: false,
                 water_coverage: 0.,
                 energy: 0.,
@@ -1960,18 +1968,40 @@ impl VehiclesWorld {
             }
             let (steer, pitch, roll) = if driver {
                 let limit = d.max_steering.max(0.01);
-                (
-                    v.mouse_steering[0] / limit,
-                    v.mouse_steering[1] / limit,
-                    if strafe_mode || d.steering.toward_look {
-                        0.
-                    } else {
-                        c.strafe
-                    },
-                )
+                // With strafe steering a held key also rolls the body by its
+                // steer angle (v21's SpeedKart `rollForce`), so the kart
+                // leans into a turn; without it, the mouse only yaws and
+                // pitches while the A/D keys roll the body; v20's other
+                // vehicles yaw only.
+                let roll = if d.steering.toward_look {
+                    0.
+                } else if strafe_mode && d.steering.strafe_roll {
+                    v.mouse_steering[0] / limit
+                } else if strafe_mode {
+                    0.
+                } else {
+                    c.strafe
+                };
+                (v.mouse_steering[0] / limit, v.mouse_steering[1] / limit, roll)
             } else {
                 (c.steer, c.pitch, c.roll)
             };
+            // V21's SpeedKart horn: the driver's trigger beeps while riding,
+            // one beep per pull at most every 200 ms.
+            if let Some(horn) = &d.horn_sound {
+                let pulled = c.fire && !v.horn_held;
+                v.horn_held = c.fire;
+                if driver
+                    && pulled
+                    && v.last_horn.is_none_or(|last| self.tick - last >= HORN_COOLDOWN_TICKS)
+                {
+                    v.last_horn = Some(self.tick);
+                    self.intents.push(Intent::Audio {
+                        vehicle: *id,
+                        id: horn.clone(),
+                    });
+                }
+            }
             let aabb = world.colliders[v.collider].compute_aabb();
             let liquid = bri_content::water::submersion(
                 waters,

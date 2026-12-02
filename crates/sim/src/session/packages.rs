@@ -1045,6 +1045,13 @@ impl Session {
                 note(host, diagnostic);
             }
         }
+        // The game mode's mini-game started above, before any Add-On rules
+        // could see it; give them the same `created` event a player-started
+        // game gets, so a mode's rules can set up at once.
+        if let Some(game) = self.minigames.server_game() {
+            self.restore_per_minigame(game, Default::default());
+            self.queue_game_event("created", game.0);
+        }
         self.load_host_data();
         // Their wrench event inputs join the host's catalog.
         if let Err(error) = self.refresh_event_bindings() {
@@ -1430,6 +1437,7 @@ impl Session {
             jet_held: p.input.jet,
             grounded: state.grounded,
             prone: state.posture.prone,
+            liquid: p.liquid,
             mounted: self.seated(owner),
             mount: self.riding_seat(owner).map(|(mount, _)| mount),
             model: self.archetypes.resolve(state.archetype).look.model.clone(),
@@ -1560,6 +1568,13 @@ impl Session {
                 .map(|h| h.catalog.packages.keys().cloned().collect())
                 .unwrap_or_default(),
             peer_state: self.peer_state_view(host.map(|v| &**v)),
+            build_load: self.build_load_view().map(
+                |(label, created, total)| script::BuildLoadView {
+                    label,
+                    created,
+                    total,
+                },
+            ),
         }
     }
     /// Initialize declared per-player state for an actual participant without

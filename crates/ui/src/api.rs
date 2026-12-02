@@ -1679,7 +1679,8 @@ pub struct PanelDropView {
 pub enum PanelItemView {
     /// Lines of plain text.
     Text { text: String, style: PanelTextView },
-    /// Rows to pick one of; with `drag`, rows drag to other such lists.
+    /// Rows to pick one of; with `drag`, rows drag to other such lists, and
+    /// with `filter` a field's text keeps the matching rows in the client.
     List {
         id: String,
         /// A row's cells are separated by tabs when there are `columns`.
@@ -1687,6 +1688,9 @@ pub enum PanelItemView {
         selected: Option<u16>,
         height: u16,
         drag: bool,
+        /// The id of a field whose text filters this list's rows; none:
+        /// every row always stands. Picking still names the row of `rows`.
+        filter: Option<String>,
         /// Where each cell column starts, in pixels from the list's left.
         columns: Vec<u16>,
         /// A picture at the left of each row, by row (missing: none).

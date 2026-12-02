@@ -823,6 +823,133 @@ fn hole_brick_keeps_its_own_bot(f: &Fixture) -> anyhow::Result<()> {
     Ok(())
 }
 }
+on_both! {
+/// A member still in their vehicle when the game resets comes back with the
+/// rest: the fresh body rides nothing, stands at spawn and is never dragged
+/// back to where its old vehicle was removed (SpeedKart's winner stays in
+/// the kart until the reset).
+fn reset_respawns_a_member_still_in_their_vehicle(f: &Fixture) -> anyhow::Result<()> {
+    use bri_sim::session::MiniGameRequest;
+    const RIDER: bri_admin::Principal = bri_admin::Principal([9; 32]);
+    let car = f.vehicle(Vehicle::Car);
+    let mut world = vehicle_world(f, car);
+    // The spawn brick is A's (the first connection): the reset respawns its
+    // vehicle even while it is occupied.
+    world.bricks.get_mut(&1).unwrap().owner = 1;
+    world.owners.insert(1, bri_world::OwnerRecord::new(RIDER.0, "A".into()));
+    let mut s = Session::new(Simulation::new(world, f.bricks(), vec![ground()])?);
+    s.set_weapon_pack(f.weapons.clone())?;
+    s.set_vehicle_pack(f.vehicles(), Vec::new())?;
+    s.set_spawn_points(vec![Vec3::new(0.0, 0.05, 0.0)])?;
+    let a = s.join_verified("A".into(), Vec3::new(0.0, 0.05, 0.0), true, Some(RIDER))?;
+    assert_eq!(a, 1, "the spawn brick's owner");
+    let b = s.join("B".into(), Vec3::new(1.0, 0.05, 0.0), false)?;
+    for _ in 0..60 {
+        s.step()?;
+    }
+    // A's game is the server's; B joins it.
+    s.command(
+        a,
+        1,
+        Command::MiniGame(MiniGameRequest::Create {
+            color: 0,
+            settings: f.minigame_settings(),
+        }),
+    )?;
+    let game = s.minigame_views()[0].id;
+    s.command(b, 2, Command::MiniGame(MiniGameRequest::Join { game }))?;
+    for _ in 0..60 {
+        s.step()?;
+    }
+    // A boards the car and drives it well away from spawn.
+    let mut feed = Feeder { owner: a, sequence: 0 };
+    feed.feed(&mut s, MoveInput::default(), 120)?;
+    for i in 0..90 {
+        feed.feed(
+            &mut s,
+            MoveInput {
+                forward: 1.0,
+                jump: i % 3 == 0,
+                ..Default::default()
+            },
+            10,
+        )?;
+        if s.mounted(a).is_some() {
+            break;
+        }
+    }
+    assert!(s.mounted(a).is_some(), "walked into the car and mounted");
+    feed.feed(
+        &mut s,
+        MoveInput {
+            forward: 1.0,
+            ..Default::default()
+        },
+        240,
+    )?;
+    let away = Vec3::from(s.vehicle_poses()[0].position);
+    assert!(away.distance(Vec3::new(0.0, 0.05, 0.0)) > 8.0, "{away}");
+    // The game resets with A still in the car.
+    s.command(a, 3, Command::MiniGame(MiniGameRequest::Reset))?;
+    for _ in 0..60 {
+        s.step()?;
+    }
+    assert!(
+        s.is_alive(a),
+        "the mounted member respawns on reset: {:?}",
+        s.take_event_diagnostics()
+    );
+    assert!(s.is_alive(b));
+    assert_eq!(s.mounted(a), None, "a fresh body rides nothing");
+    let feet_a = |s: &Session| -> Vec3 {
+        Vec3::from(
+            s.motion_states()
+                .into_iter()
+                .find(|(p, _)| p.owner == a)
+                .unwrap()
+                .0.feet,
+        )
+    };
+    let at_spawn = feet_a(&s);
+    assert!(at_spawn.distance(Vec3::new(0.0, 0.05, 0.0)) < 4.0, "A is at spawn: {at_spawn}");
+    // A later vehicle operation must not drag A back to the removed car:
+    // B boards the fresh one on its brick and drives it a moment.
+    let mut feed_b = Feeder {
+        owner: b,
+        sequence: 0,
+    };
+    for i in 0..90 {
+        feed_b.feed(
+            &mut s,
+            MoveInput {
+                forward: 1.0,
+                jump: i % 3 == 0,
+                ..Default::default()
+            },
+            10,
+        )?;
+        if s.mounted(b).is_some() {
+            break;
+        }
+    }
+    assert!(s.mounted(b).is_some(), "B boards the fresh car");
+    feed_b.feed(
+        &mut s,
+        MoveInput {
+            forward: 1.0,
+            ..Default::default()
+        },
+        60,
+    )?;
+    for _ in 0..30 {
+        s.step()?;
+    }
+    assert_eq!(s.mounted(a), None, "no late dismount re-seats A");
+    let at_spawn = feet_a(&s);
+    assert!(at_spawn.distance(Vec3::new(0.0, 0.05, 0.0)) < 4.0, "A stays at spawn: {at_spawn}");
+    Ok(())
+}
+}
 
 /// Feeds one player's input for a number of ticks.
 struct Feeder {
@@ -1917,6 +2044,7 @@ fn a_predicted_driver_needs_no_corrections_when_moves_arrive_in_pairs(f: &Fixtur
             seat: 0,
             // As the client does: the host's copy of the driver's prefs.
             prefs: (!pose.driver_steering.0, !pose.driver_steering.1),
+            powered_off: false,
         },
         pose.motion(),
     )))?;
@@ -2194,6 +2322,7 @@ fn corrections_under_timing(
             seat: 0,
             // As the client does: the host's copy of the driver's prefs.
             prefs: (!pose.driver_steering.0, !pose.driver_steering.1),
+            powered_off: false,
         },
         pose.motion(),
     )))?;

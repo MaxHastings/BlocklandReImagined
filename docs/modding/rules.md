@@ -141,7 +141,7 @@ run are left out. A new mini-game always starts with the default for every such 
 | `minigames()`, `minigame(id)`, `setting(game, key)`, `team_setting(game, team, key)`, `server_setting(key)`, `pref(global)`, `bricks(kind)`, `brick(id)`, `palette()`, `drops()` | | `set_teams(game, teams, options)`, `set_team(p, team)`, `set_score(p, n)`, `add_score(p, n)`, `reset_minigame(game)`, `set_setting(game, key, v)`, `set_team_setting(game, team, key, v)`, `hold_respawn(p, held)`, `end_round(game, winners)`, `report_column(game, key, title, cells)`: `minigame`; `show_report(p, report)`, `hide_report(p)`: `chat`; `watch(p, target)`, `follow_path(p, knots)`, `free_camera(p)`, `orbit_point(p, at, distance)`, `orbit_object(p, object, distance)`: `player`; `set_brick_item(brick, item)`, `set_brick_color(brick, c)`, `set_brick_shown(brick, rendering, colliding, raycasting)`: `world.edit`; `fire_brick_input(brick, input, p)`, `fire_game_input(game, input, p, killer)`, `set_brick_field(brick, key, v)`: `brick_events`; `brick_field(brick, key)` reads |
 | `brick_box(brick)`, `voxel(brick)`, `can_place_voxel(x, y, z)` | | `place_voxel(x, y, z, material)`: `world.edit`; `set_avatar_colors(p, colors)`, `temp_look(p, look, seconds)`: `player` |
 | `brick(id)`, `bricks_in(min, max)`, `can_plant(kind, [x, y, z], turns)`, `can_edit(brick)` | | `plant_brick(kind, [x, y, z], turns, color, owner)`: `world.edit` |
-| | | `copy_build(p, brick, limit, way, tool[, options])`, `copy_box(p, min, max, limit, tool[, options])`, `mirror_copy(p, axis)`, `mirror_ghost(p, axis, asymmetric)`, `highlight_copy(p, rgba, seconds)`, `save_copy(p, name[, options])`, `load_copy(p, name, limit, tool[, options])`, `list_copies(p, filter)`, `plant_wait(p, seconds)`, `pivot_copy(p, pivot)`, `plant_as(p, target, admin)`: `build` |
+| | | `copy_build(p, brick, limit, way, tool[, options])`, `copy_box(p, min, max, limit, tool[, options])`, `mirror_copy(p, axis)`, `mirror_ghost(p, axis, asymmetric)`, `highlight_copy(p, rgba, seconds)`, `save_copy(p, name[, options])`, `load_copy(p, name, limit, tool[, options])`, `list_copies(p, filter)`, `plant_wait(p, seconds)`, `pivot_copy(p, pivot)`, `plant_as(p, target, admin)`, `load_world_save(file)`, `build_load()`: `build` |
 | | | `cut_copy(p)`, `paint_copy(p, color)`, `paint_copy(p, paint)`, `wrench_copy(p)`, `super_cut(p, min, max)`, `fill_box(p, min, max, color)`, `paint_fill(p, brick, paint, options)`, `paint_vehicle(p, vehicle, paint, options)`: `world.edit` |
 | | | `push`, `tumble`, `hold`, `reach`, `hold_distance`, `let_go`, `tether`, `tether_length`, `untether`, `spawn_vehicle`, `remove_vehicle`, `mount_object(mount, rider, node, can_dismount[, turn])`, `unmount_object(rider)`: `physics` |
 | | | `heal(p, amount)`, `fire(...)`, `spawn_explosion(p, projectile, scale)`: `damage` |
@@ -1267,6 +1267,27 @@ comes as usual (`on_place` with `canceled: true`; any other cancelled
 job's `on_copy` has `error` `"canceled"`, with what it did). An undo done over several ticks ends with `on_copy`
 `action` `"undone"`. A held copy's player sees at most 10,000 of its
 bricks as the ghost; `on_copy` gives how many as `ghosted`.
+
+A rule can also bring in a whole saved build, as v20's
+`serverDirectSaveFileLoad` did when a gamemode changed its map:
+`load_world_save(file)` starts loading the native save (`world.json`) at
+`file`, read from the host's content — a path from its root, so an Add-On
+loads one of its own assets as `<pack>/<asset>`. Its bricks appear over the
+following ticks while the game keeps running; before they go in, every brick
+no player owns is cleared first, so a rule replays a map over the world
+rather than onto it and players' builds stand. One load at a time: another
+`load_world_save` while one is going, a path that leaves the content, or a
+file that is not a readable save of at most the build limit fails — the host
+logs it (`op.failed`) and nothing else in the call is undone (mark it with
+`require(load_world_save(file))` to give back what the same call wrote when
+it cannot be carried out). While any load runs, its own or a player's Load
+Bricks, `build_load()` gives `#{ label, created, total }`: what started it
+(the rule's file; empty for a player), bricks placed so far and all to place
+(skips count against the line); when none is in flight it is `()`. A rule
+that loads its maps this way waits on that — poll until `build_load()` is
+`()` before going on. The SpeedKart port does exactly that, loading one of
+its seven tracks onto Slate as each round begins and changing track every
+eighth.
 
 **Digging and filling a generated world.** In a `world` Add-On's world
 every cube is a brick, so `remove_brick` digs one out. `voxel(brick)`

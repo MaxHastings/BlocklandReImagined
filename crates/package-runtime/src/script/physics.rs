@@ -333,4 +333,31 @@ pub(super) fn register(engine: &mut Engine) {
         };
         push(Op::RemoveVehicle(ops::RemoveVehicle { vehicle }))
     });
+    engine.register_fn("set_vehicle_power", |vehicle: Dynamic, on: bool| {
+        let vehicle = match object_ref(&vehicle) {
+            Ok(ObjectRef::Vehicle(v)) => v,
+            Ok(other) => return fail(format!("{other} is not a vehicle")),
+            Err(_) => id(&vehicle)?,
+        };
+        push(Op::SetVehiclePower(ops::SetVehiclePower { vehicle, on }))
+    });
+    engine.register_fn("set_vehicle_stereo", |vehicle: Dynamic| {
+        let vehicle = match object_ref(&vehicle) {
+            Ok(ObjectRef::Vehicle(v)) => v,
+            Ok(other) => return fail(format!("{other} is not a vehicle")),
+            Err(_) => id(&vehicle)?,
+        };
+        push(Op::SetVehicleStereo(ops::SetVehicleStereo { vehicle, track: None }))
+    });
+    engine.register_fn("set_vehicle_stereo", |vehicle: Dynamic, track: &str| {
+        let vehicle = match object_ref(&vehicle) {
+            Ok(ObjectRef::Vehicle(v)) => v,
+            Ok(other) => return fail(format!("{other} is not a vehicle")),
+            Err(_) => id(&vehicle)?,
+        };
+        push(Op::SetVehicleStereo(ops::SetVehicleStereo {
+            vehicle,
+            track: Some(track.to_owned()),
+        }))
+    });
 }

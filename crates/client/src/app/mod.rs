@@ -211,6 +211,8 @@ struct Attempt {
     single: bool,
     ready: bool,
     entered: bool,
+    /// The load-complete report a served game's held entry waits for is sent once per connection.
+    load_reported: bool,
     view: Option<network::View>,
     last_chat: u64,
     /// Players typing in the chat box, in the order they started.
@@ -1150,6 +1152,9 @@ fn camera_eye(
     };
     match controls.observer().map(|o| o.mode) {
         Some(ObserverMode::Free(position) | ObserverMode::Path(position)) => Ok((position, None)),
+        // A rule's locked camera sits where it was set; its look is aimed at
+        // its target each frame by `Controls::lock_view`.
+        Some(ObserverMode::Locked(at, _)) => Ok((at, None)),
         // `setOrbitMode(target, ..., 0, 8, 8)` from `Observer::setMode("Corpse")`,
         // or an Add-On's own distance. Its boom goes back through a portal
         // behind the focus, as a chase camera's does.

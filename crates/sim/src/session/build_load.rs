@@ -61,6 +61,9 @@ pub enum LoadPace {
 
 pub(super) struct Loading {
     loader: OwnerId,
+    /// What asked for this load, for rules' `build_load()`: a rule's
+    /// `load_world_save` file; empty when a player loaded it.
+    label: String,
     started: u64,
     /// Colours and owners of the save in this world; each brick is
     /// validated and mapped as its slice is placed.
@@ -133,6 +136,7 @@ impl Session {
     pub(super) fn start_build_load(
         &mut self,
         owner: OwnerId,
+        label: Option<String>,
         build: bri_world::build::SavedBuild,
         ownership: bool,
     ) -> Result<usize> {
@@ -224,6 +228,7 @@ impl Session {
         let tick = self.simulation.state().tick;
         self.loading = Some(Box::new(Loading {
             loader: owner,
+            label: label.unwrap_or_default(),
             started: tick,
             mapping,
             bricks,
@@ -392,6 +397,52 @@ impl Session {
     /// Whether a save is still being loaded.
     pub fn build_loading(&self) -> bool {
         self.loading.is_some()
+    }
+
+    /// The save still loading, for rules' `build_load()`: its label and
+    /// brick counts, or none in flight.
+    pub(crate) fn build_load_view(
+        &self,
+    ) -> Option<(String, u64, u64)> {
+        self.loading.as_deref().map(|l| (l.label.clone(), l.created as u64, l.total as u64))
+    }
+
+    /// A rule's `load_world_save`: start loading a save read from the host's
+    /// content. Its ownership is kept - v20's gamemode loads used the
+    /// server brick group, which these saves carry as no owner at all.
+    /// The world-owned bricks go first, as V21's map change chain-deleted
+    /// its server brick group before loading the next track: a rule replays
+    /// a map over the world, not onto it. Player builds keep their own
+    /// owners and stand; only what the last save left behind is cleared.
+    pub(in crate::session) fn start_world_save_load(
+        &mut self,
+        label: String,
+        build: bri_world::build::SavedBuild,
+    ) -> Result<usize> {
+        let loader = self
+            .peers
+            .keys()
+            .copied()
+            .next()
+            .unwrap_or(1);
+        let world_owned: Vec<BrickId> = self
+            .simulation
+            .state()
+            .bricks
+            .iter()
+            .filter(|(_, brick)| brick.owner == 0)
+            .map(|(id, _)| *id)
+            .collect();
+        if !world_owned.is_empty() {
+            // Public-domain bricks trust every actor; the loader's number is
+            // only what the removal is credited to.
+            let actor = Actor {
+                owner: loader,
+                ..Default::default()
+            };
+            self.simulation.remove_many(&actor, &world_owned)?;
+        }
+        self.start_build_load(loader, Some(label), build, true)
     }
 }
 

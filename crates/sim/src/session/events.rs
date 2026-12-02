@@ -1642,13 +1642,26 @@ impl EventHost<'_> {
             BrickOp::Vehicle(vehicle) => self.edit(brick, |b| {
                 let recolor = b.vehicle.as_ref().is_some_and(|v| v.recolor);
                 let team = b.vehicle.as_ref().and_then(|v| v.team);
-                b.vehicle = vehicle.clone().map(|id| {
-                    Box::new(bri_world::VehicleSpawn {
-                        vehicle: bri_world::ContentRef::Resolved(id),
-                        recolor,
-                        team,
-                    })
-                })
+                match vehicle.clone() {
+                    Some(id) => {
+                        b.vehicle = Some(Box::new(bri_world::VehicleSpawn {
+                            vehicle: bri_world::ContentRef::Resolved(id),
+                            recolor,
+                            team,
+                        }))
+                    }
+                    // A cleared brick keeps its paint and team on an inert
+                    // placeholder (V21's `setVehicle -1`): nothing spawns from
+                    // it, but the next vehicle set inherits the recolour.
+                    None if recolor || team.is_some() => {
+                        b.vehicle = Some(Box::new(bri_world::VehicleSpawn {
+                            vehicle: bri_world::ContentRef::unresolved("v20", "none"),
+                            recolor,
+                            team,
+                        }))
+                    }
+                    None => b.vehicle = None,
+                }
             })?,
             BrickOp::RespawnVehicle => self.session.respawn_vehicle_brick(brick)?,
             BrickOp::RecoverVehicle => self.session.recover_vehicle_brick(brick)?,

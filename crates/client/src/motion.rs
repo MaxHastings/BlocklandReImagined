@@ -313,6 +313,12 @@ impl Motion {
             predictor.set_drive_prefs(prefs);
         }
     }
+    /// The driven vehicle's engine was switched off or on.
+    pub fn set_drive_power(&mut self, powered_off: bool) {
+        if let Some(predictor) = &mut self.predictor {
+            predictor.set_drive_power(powered_off);
+        }
+    }
     /// Correct the driven vehicle from a newer host pose, carrying the jump
     /// in its drawn place as a correction that fades.
     pub fn observe_vehicle(&mut self, pose: &bri_sim::session::VehiclePose) -> Result<()> {
@@ -2011,6 +2017,7 @@ mod tests {
                 },
                 seat: 0,
                 prefs: (false, false),
+                    powered_off: false,
             },
             current.motion(),
         )))?;
@@ -2248,6 +2255,7 @@ mod tests {
                     },
                     seat: usize::from(mounted.1),
                     prefs: (false, false),
+                        powered_off: false,
                 },
                 start.motion(),
             )))?;
@@ -2647,6 +2655,7 @@ mod tests {
                     },
                     seat: usize::from(mounted.1),
                     prefs: (false, false),
+                        powered_off: false,
                 },
                 start.motion(),
             )))?;
@@ -2865,6 +2874,7 @@ mod tests {
                     (last.yaw, last.pitch),
                     false,
                     (!steering.0, !steering.1),
+                    false,
                 ),
             };
             host.set_controls(VehicleOwner(2), OccupantId(2), controls)?;
@@ -2931,6 +2941,7 @@ mod tests {
                 spawn,
                 seat: 0,
                 prefs: (!steering.0, !steering.1),
+                powered_off: false,
             },
             start.motion(),
         )))?;

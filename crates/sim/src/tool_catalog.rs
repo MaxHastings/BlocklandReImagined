@@ -74,6 +74,7 @@ impl ToolCatalog {
             default_print: Some(default.id.clone()),
             items: BTreeSet::new(),
             sounds: BTreeSet::new(),
+            sound_names: std::collections::BTreeMap::new(),
             vehicles: BTreeSet::new(),
             sound_bricks: catalog
                 .bricks

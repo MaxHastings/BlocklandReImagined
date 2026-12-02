@@ -688,6 +688,43 @@ impl App {
                         };
                         rotation *= glam::Quat::from_rotation_y(-turn);
                         yaw += turn;
+                        // A control-seat driver leans into a turn like v21's
+                        // SpeedKart rider: the body rolls about the seat's
+                        // forward by its steer angle. Positive steer turns
+                        // right (the host yaws it nose-right), so a negative
+                        // local-z roll tips the head over to the right with it.
+                        if vitals.alive
+                            && let Some(d) = self.vehicle_assets.definition(&info.definition)
+                            && !d.is_actor()
+                            && let Some(pose) = view.vehicle_poses.get(&vehicle)
+                        {
+                            // The host's copy of this driver's prefs, echoed in
+                            // the pose: with strafe steering the mouse only looks
+                            // around and never pitches the kart.
+                            let (strafe, _) = steering_in_use(Some(pose), &self.ui.core.prefs);
+                            if matches!(
+                                d.seat_role_for(usize::from(seat), strafe),
+                                SeatRole::MouseDriver | SeatRole::StrafeDriver
+                            ) && let Some(frame) = self.vehicles.frame(vehicle)
+                            {
+                                let limit = d.max_steering.max(0.01);
+                                rotation *= glam::Quat::from_rotation_z(
+                                    -RIDER_LEAN_MAX * (frame.steering / limit).clamp(-1., 1.),
+                                );
+                                // Mouse-steered karts also dip their nose by the
+                                // pitch steer (the host's `pitchForce`), so lean
+                                // forward with it: a positive pitch steer dips the
+                                // nose, which is a positive local-x rotation of the
+                                // rider; strafe-steered karts never pitch.
+                                if !strafe {
+                                    let pitch =
+                                        (pose.mouse_steering[1] / limit).clamp(-1., 1.);
+                                    rotation *= glam::Quat::from_rotation_x(
+                                        RIDER_PITCH_LEAN_MAX * pitch,
+                                    );
+                                }
+                            }
+                        }
                         self.mounts.rider_rotations.insert(*owner, rotation);
                         let hands =
                             self.vehicles
@@ -846,6 +883,22 @@ impl App {
                     // The squeal plays beside the engine, keyed apart from it.
                     if let Some(e) = crate::audio::skid_loop(d, info, frame) {
                         engines.insert(*id | 1 << 63, e);
+                    }
+                    // Its stereo (set_vehicle_stereo) loops at its body until
+                    // cleared or wrecked, keyed apart from the engine's.
+                    if let Some(track) = &info.stereo
+                        && !info.destroyed
+                        && frame.position.is_finite()
+                    {
+                        engines.insert(
+                            *id | 1u64 << 62,
+                            crate::audio::EngineLoop {
+                                sound: track.clone(),
+                                position: frame.position.to_array(),
+                                volume: 1.0,
+                                pitch: 1.0,
+                            },
+                        );
                     }
                 }
                 self.audio.sync_engines(&engines);
@@ -2389,6 +2442,13 @@ impl App {
     }
 }
 
+/// How far a control-seat driver's body rolls into a full-steer turn,
+/// radians (v21 leaned the SpeedKart rider this way; its exact amount is
+/// not in the reference scripts, so take a modest tilt).
+const RIDER_LEAN_MAX: f32 = 0.25;
+/// How far the body pitches into a full pitch steer, radians: the kart dips
+/// its nose by `pitchForce` and the rider leans forward with it.
+const RIDER_PITCH_LEAN_MAX: f32 = 0.25;
 /// How near its source a sound's line may be stopped and still count as clear: the surface the source stands in or on.
 const SOUND_LINE_SLACK: f32 = 0.5;
 

@@ -7,7 +7,10 @@ use bri_content::{
     effects::Library,
     scene::{Kind, Scene},
 };
-use bri_package::{environment::Environment, packages::PackageSet};
+use bri_package::{
+    environment::Environment,
+    packages::{package_dir, PackageSet},
+};
 use bri_ui::{
     api::{BrickInfo, Choice, DatablockMenus, IconRef, MapInfo, PaintDivision},
     pack::Pack,
@@ -106,6 +109,10 @@ pub struct WorldEntry {
     pub map_id: String,
     /// Validated package-local native filename, not an original BLS path.
     pub file: String,
+    /// The provider pack's directory; `file` resolves against it (the
+    /// `worlds` role pack, or an add-on carrying its own reference-world
+    /// index).
+    pub root: PathBuf,
     pub brick_count: usize,
     pub loadable: bool,
     /// Whether the conversion brought the save's picture along
@@ -524,9 +531,10 @@ impl ContentPaths {
         validate_scene(root, entry, &bundle)?;
         validate_catalog(self)?;
         Ok(if let Some(id) = world_id {
-            let index = world_index(&self.worlds)?;
-            let entry = index
+            let (saves, bundled) = self.world_entries()?;
+            let entry = saves
                 .iter()
+                .chain(bundled.iter())
                 .find(|w| w.id == id)
                 .context("Unknown native reference-world ID")?;
             ensure!(
@@ -535,7 +543,7 @@ impl ContentPaths {
                 entry.name
             );
             let path = file(
-                &self.worlds,
+                &entry.root,
                 &entry.file,
                 bri_world::persistence::MAX_SAVE_BYTES,
             )?;
@@ -790,8 +798,9 @@ impl ClientContent {
                 })
                 .collect(),
         );
-        let worlds = world_index(&paths.worlds)?;
-        let bundled_saves = bundled_index(&paths.worlds)?;
+        // Every provider pack's index, merged: the `worlds` role pack first,
+        // then add-ons carrying their own reference-world saves.
+        let (worlds, bundled_saves) = paths.world_entries()?;
         if !bundle.unresolved_textures.is_empty() {
             warnings.push(format!(
                 "Map bundle reports {} unresolved textures",
@@ -1515,32 +1524,89 @@ pub fn map_for_save_folder(folder: &str) -> Option<&'static str> {
     })
 }
 
-/// The bundled builds of a worlds pack (`WorldReport::bundled`): native
-/// builds made for this game, each named after its file in a map's save
-/// folder (`Slate/Soccer 2v2.world.json`).
-fn bundled_index(root: &Path) -> Result<Vec<WorldEntry>> {
-    let report: WorldReport = read_json(&file(root, "report.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
-    entries(root, report.bundled, ".world.json", "bri/build")
+/// Every package contributing reference worlds: the `worlds` role pack
+/// first (required), then any other package whose root `report.json` is a
+/// schema-1 reference-world index. An add-on can carry its own saves this
+/// way — SpeedKart's gamemode ships its tracks beside its rules.
+fn world_providers(root: &Path, packages: &PackageSet) -> Result<Vec<PathBuf>> {
+    let mut out = vec![package_dir(root, packages.role("worlds")?)?];
+    for package in &packages.packages {
+        if package.role.as_deref() == Some("worlds") {
+            continue;
+        }
+        let dir = match package_dir(root, package) {
+            Ok(dir) => dir,
+            Err(_) => continue,
+        };
+        // A root report.json counts as a worlds index only when it sniffs
+        // as one: schema 1 with save records. The other packs' reports
+        // (effects, tutorial) lack the fields or use another schema and are
+        // skipped.
+        let path = dir.join("report.json");
+        let meta = fs::metadata(&path).ok();
+        if !meta.is_some_and(|m| m.is_file() && m.len() <= INDEX_LIMIT) {
+            continue;
+        }
+        #[derive(Deserialize)]
+        struct WorldsIndexSniff {
+            schema_version: u32,
+            saves: Vec<WorldRecord>,
+        }
+        let bytes = fs::read(&path)
+            .with_context(|| format!("Reading native content {}", path.display()))?;
+        // An index with no saves at all is not a worlds provider.
+        if !serde_json::from_slice::<WorldsIndexSniff>(&bytes)
+            .is_ok_and(|index| index.schema_version == 1 && !index.saves.is_empty())
+        {
+            continue;
+        }
+        out.push(dir);
+    }
+    Ok(out)
 }
 
-fn world_index(root: &Path) -> Result<Vec<WorldEntry>> {
-    let report: WorldReport = read_json(&file(root, "report.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
-    ensure!(
-        report.schema_version == 1,
-        "Unsupported reference-world index schema"
-    );
-    entries(root, report.saves, ".bls", "v20/world")
+/// The merged reference-world index of every provider pack (the first
+/// provider wins a duplicate id): converted originals, then bundled builds.
+fn all_world_indexes(providers: &[PathBuf]) -> Result<(Vec<WorldEntry>, Vec<WorldEntry>)> {
+    let mut ids = BTreeSet::new();
+    let mut saves = Vec::new();
+    let mut bundled = Vec::new();
+    for provider in providers {
+        let report: WorldReport = read_json(&file(provider, "report.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
+        ensure!(
+            report.schema_version == 1,
+            "Unsupported reference-world index schema"
+        );
+        saves.extend(entries(provider, &report.saves, ".bls", "v20/world", &mut ids)?);
+        bundled.extend(entries(
+            provider,
+            &report.bundled,
+            ".world.json",
+            "bri/build",
+            &mut ids,
+        )?);
+    }
+    Ok((saves, bundled))
 }
 
-/// A worlds pack's records as Load Bricks entries: each source is
+impl ContentPaths {
+    /// The reference-world index of every provider pack this content has:
+    /// converted originals first, then bundled builds, each entry resolving
+    /// its files against its own provider directory.
+    pub(crate) fn world_entries(&self) -> Result<(Vec<WorldEntry>, Vec<WorldEntry>)> {
+        all_world_indexes(&world_providers(&self.root, &self.packages)?)
+    }
+}
+
+/// A pack's records as Load Bricks entries: each source is
 /// `<map save folder>/<name><suffix>`, its id `<prefix>/<folder>/<name>`.
 fn entries(
     root: &Path,
-    records: Vec<WorldRecord>,
+    records: &[WorldRecord],
     suffix: &str,
     prefix: &str,
+    seen_ids: &mut BTreeSet<String>,
 ) -> Result<Vec<WorldEntry>> {
-    let mut ids = BTreeSet::new();
     let mut out = Vec::new();
     for entry in records {
         relative_name(&entry.source)?;
@@ -1562,13 +1628,14 @@ fn entries(
             folder.to_ascii_lowercase(),
             name.to_ascii_lowercase()
         );
-        ensure!(ids.insert(id.clone()), "Duplicate reference-world ID {id}");
+        ensure!(seen_ids.insert(id.clone()), "Duplicate reference-world ID {id}");
         out.push(WorldEntry {
             id,
             name: name.into(),
             loadable: LOADABLE_MAPS.contains(&map_id.as_str()),
             map_id,
-            file: entry.file,
+            file: entry.file.clone(),
+            root: root.to_path_buf(),
             brick_count: entry.bricks,
             picture: entry.picture,
         });
@@ -1582,14 +1649,46 @@ pub fn world_picture(file: &str) -> Option<String> {
     Some(format!("{}.jpg", file.strip_suffix(".world.json")?))
 }
 
+#[cfg(test)]
+/// One pack's converted originals, for the tests below.
+fn world_index(root: &Path) -> Result<Vec<WorldEntry>> {
+    let report: WorldReport = read_json(&file(root, "report.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
+    ensure!(
+        report.schema_version == 1,
+        "Unsupported reference-world index schema"
+    );
+    entries(
+        root,
+        &report.saves,
+        ".bls",
+        "v20/world",
+        &mut BTreeSet::new(),
+    )
+}
+
+#[cfg(test)]
+/// One pack's bundled builds, for the tests below.
+fn bundled_index(root: &Path) -> Result<Vec<WorldEntry>> {
+    let report: WorldReport = read_json(&file(root, "report.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
+    entries(
+        root,
+        &report.bundled,
+        ".world.json",
+        "bri/build",
+        &mut BTreeSet::new(),
+    )
+}
+
 /// How many converted stock builds bring their picture, checked for
 /// `--check` and the release: a pack converted before pictures travelled
 /// with their worlds, one that recorded a picture it does not have, or one
 /// with builds but no pictures at all is stale and fails, so it cannot ship
 /// silently again.
 pub fn check_world_pictures(root: &Path, worlds: &[WorldEntry]) -> Result<usize> {
+    // Only the pack named by `root` is checked; entries of other provider
+    // packs (add-ons carrying their own saves) keep their own records.
     let mut found = 0;
-    for world in worlds {
+    for world in worlds.iter().filter(|w| w.root.as_path() == root) {
         let picture = world.picture.with_context(|| {
             format!(
                 "The worlds pack was converted before save pictures; {}",
@@ -1603,8 +1702,9 @@ pub fn check_world_pictures(root: &Path, worlds: &[WorldEntry]) -> Result<usize>
             found += 1;
         }
     }
+    let in_pack = worlds.iter().filter(|w| w.root.as_path() == root).count();
     ensure!(
-        worlds.is_empty() || found > 0,
+        in_pack == 0 || found > 0,
         "No converted build has its save picture; {REBUILD_WORLDS}"
     );
     Ok(found)
@@ -1790,16 +1890,20 @@ mod tests {
     fn every_converted_stock_build_brings_its_save_picture() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let content = ClientContent::load(&root).unwrap();
+        // The stock pack ships pictures; add-on packs may carry saves
+        // without them.
+        let in_stock_pack = |w: &&WorldEntry| w.root == content.paths.worlds;
         let missing: Vec<_> = content
             .worlds
             .iter()
-            .filter(|w| w.picture != Some(true))
+            .filter(|w| in_stock_pack(w) && w.picture != Some(true))
             .map(|w| &w.name)
             .collect();
         assert!(missing.is_empty(), "no save picture: {missing:?}");
+        let stock_count = content.worlds.iter().filter(in_stock_pack).count();
         assert_eq!(
             check_world_pictures(&content.paths.worlds, &content.worlds).unwrap(),
-            content.worlds.len()
+            stock_count
         );
     }
 

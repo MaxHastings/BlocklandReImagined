@@ -488,6 +488,19 @@ pub(super) fn register(engine: &mut Engine) {
             }
         })
     });
+    // The music loops this server offers to sound bricks: (profile id,
+    // display name) maps in catalog order, for a menu that lists them all.
+    engine.register_fn("music_tracks", || {
+        with_world(|world, _| {
+            Ok(Dynamic::from_array(
+                world
+                    .music_tracks()
+                    .into_iter()
+                    .map(|(profile, name)| map([("profile", profile.into()), ("name", name.into())]))
+                    .collect(),
+            ))
+        })
+    });
     engine.register_fn("set_teams", |game: Dynamic, list: Array| {
         set_teams(game, list, Map::new())
     });

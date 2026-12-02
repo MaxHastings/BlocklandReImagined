@@ -212,6 +212,23 @@ impl World for ScriptWorld<'_> {
     fn sound_seconds(&self, profile: &str) -> Option<f32> {
         self.session.weapons.pack.sound(profile)?.seconds
     }
+    fn music_tracks(&self) -> Vec<(String, String)> {
+        let catalog = &self.session.tool_catalog;
+        catalog
+            .sounds
+            .iter()
+            .map(|id| {
+                (
+                    id.clone(),
+                    catalog
+                        .sound_names
+                        .get(id)
+                        .cloned()
+                        .unwrap_or_else(|| id.clone()),
+                )
+            })
+            .collect()
+    }
     fn map_region_at(&self, at: [f32; 3]) -> Option<bri_package_runtime::script::RegionInfo> {
         let (number, region) = self.session.simulation.map_region_at(at)?;
         Some(bri_package_runtime::script::RegionInfo {

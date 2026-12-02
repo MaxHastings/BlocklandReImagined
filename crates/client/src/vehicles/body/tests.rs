@@ -155,6 +155,8 @@ fn composed_body_parts_and_grips_follow_the_same_pose_and_shared_models_keep_the
         turret_broken: false,
         scale: 1.7,
         lights: false,
+    powered_off: false,
+    stereo: None,
     };
     let rig = &assets.bodies[&car.model];
     let posed = rig.sample(&d, &f, 0.5, None)?;

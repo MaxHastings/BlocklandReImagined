@@ -133,6 +133,11 @@ pub struct PlayerView {
     /// Lying prone (`set_prone`); a prone body is also `crouched`.
     #[serde(default)]
     pub prone: bool,
+    /// How much of the body sits in water or other liquid (0 to 1): the
+    /// deepest coverage over all liquids this tick, map waters and brick
+    /// waters alike; riders report dry.
+    #[serde(default)]
+    pub liquid: f32,
     /// Seated on a vehicle or riding another player.
     #[serde(default)]
     pub mounted: bool,
@@ -276,6 +281,11 @@ pub trait World {
     /// pack says.
     fn sound_seconds(&self, _profile: &str) -> Option<f32> {
         None
+    }
+    /// The music loops this server offers to sound bricks, as (profile id,
+    /// display name), in catalog order.
+    fn music_tracks(&self) -> Vec<(String, String)> {
+        Vec::new()
     }
     /// The map's keyed movers (doors), in map order.
     fn movers(&self) -> Vec<MoverInfo> {
@@ -506,6 +516,10 @@ pub struct ObjectView {
     /// The package that spawned it (`spawn_vehicle`), or empty.
     #[serde(default)]
     pub package: String,
+    /// How much of its body sits in water or other liquid (0 to 1): the
+    /// deepest coverage over all liquids, map waters and brick waters alike.
+    #[serde(default)]
+    pub liquid: f32,
 }
 /// What a player holds (`hold`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -574,6 +588,18 @@ impl Default for BotLimit {
         Self(ops::DEFAULT_BOTS)
     }
 }
+/// A save still loading into the world (`build_load()`): bricks appear
+/// over following ticks while the game keeps running.
+#[derive(Debug, Clone, Default)]
+pub struct BuildLoadView {
+    /// What started it: a rule's `load_world_save` file, or empty for a
+    /// player's Load Bricks.
+    pub label: String,
+    /// Bricks placed so far, and the total to place (skips count against
+    /// the line).
+    pub created: u64,
+    pub total: u64,
+}
 /// Read-only game facts for one tick.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
@@ -610,6 +636,8 @@ pub struct Snapshot {
     /// Explicitly exported per-player state of other Add-Ons, indexed by
     /// package, player and key. Client visibility never grants export access.
     pub peer_state: BTreeMap<String, BTreeMap<u64, BTreeMap<String, serde_json::Value>>>,
+    /// The save still loading into the world, or none in flight.
+    pub build_load: Option<BuildLoadView>,
 }
 impl Snapshot {
     /// A connected player or a bot.
@@ -633,6 +661,7 @@ impl Snapshot {
                     radius: 1.3,
                     owner: Some(id),
                     package: String::new(),
+                    liquid: p.liquid,
                 })
                 // A bot: a player body among the objects.
                 .or_else(|| self.objects.iter().find(|o| o.object == object).cloned()),
@@ -649,6 +678,7 @@ impl Snapshot {
                         radius: 1.3,
                         owner: None,
                         package: String::new(),
+                        liquid: 0.0,
                     })
             }
         }
@@ -950,6 +980,7 @@ fn player_map(p: &PlayerView) -> Dynamic {
         ("jet_held", p.jet_held.into()),
         ("grounded", p.grounded.into()),
         ("prone", p.prone.into()),
+        float_entry("liquid", p.liquid),
         ("mounted", p.mounted.into()),
         (
             "mount",
@@ -1075,6 +1106,7 @@ fn object_map(o: &ObjectView) -> Dynamic {
                 .map_or(Dynamic::UNIT, |owner| Dynamic::from_int(owner as i64)),
         ),
         ("spawner", o.package.clone().into()),
+        float_entry("liquid", o.liquid),
     ])
 }
 /// `[r, g, b]` or `[r, g, b, a]`, each 0 to 1.
@@ -2313,6 +2345,24 @@ fn register_api(engine: &mut Engine) {
         },
     );
     engine.register_fn("load_copy", load_copy);
+    // load_world_save(file): a rule starts loading one of its saved builds
+    // from the host's content; it appears over following ticks, as v20's
+    // serverDirectSaveFileLoad did for a gamemode's map.
+    engine.register_fn("load_world_save", |file: &str| {
+        push(Op::LoadWorldSave(ops::LoadWorldSave { file: file.into() }))
+    });
+    // build_load(): the save still loading, or () when none is in flight.
+    engine.register_fn("build_load", || {
+        with(|i| {
+            Ok(i.snapshot.build_load.as_ref().map_or(Dynamic::UNIT, |l| {
+                map([
+                    ("label", Dynamic::from(l.label.clone())),
+                    ("created", Dynamic::from_int(l.created as i64)),
+                    ("total", Dynamic::from_int(l.total as i64)),
+                ])
+            }))
+        })
+    });
     engine.register_fn(
         "highlight_copy",
         |player: Dynamic, color: Dynamic, seconds: Dynamic| {
@@ -4588,6 +4638,27 @@ fn register_presentation(engine: &mut Engine) {
             }))
         },
     );
+    // `lock_camera(player, [x, y, z], [x, y, z])`: fix the player's camera at
+    // the first point looking at the second (V21 Event_Camera_Control);
+    // `lock_camera(player)` hands it back to their body.
+    engine.register_fn(
+        "lock_camera",
+        |player: Dynamic, at: Array, look_at: Array| {
+            push(Op::LockedCamera(ops::LockedCamera {
+                player: id(&player)?,
+                view: Some(ops::LockedView {
+                    at: vector(&at)?,
+                    look_at: vector(&look_at)?,
+                }),
+            }))
+        },
+    );
+    engine.register_fn("lock_camera", |player: Dynamic| {
+        push(Op::LockedCamera(ops::LockedCamera {
+            player: id(&player)?,
+            view: None,
+        }))
+    });
     engine.register_fn("mount_image", |player: Dynamic, image: Dynamic| {
         push(Op::MountImage(ops::MountImage {
             player: id(&player)?,

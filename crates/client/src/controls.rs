@@ -369,6 +369,11 @@ pub enum ObserverMode {
     /// A rule's orbit around a point (`ControlObject::Point`), this far out;
     /// [`Controls::orbit_point`] keeps it on the replicated point.
     Point(glam::Vec3, f32),
+    /// A rule's locked camera (`ControlObject::Locked`): the eye stays pinned
+    /// at the first point; [`Controls::lock_view`] re-aims it at the second
+    /// (V21's `setCameraBrick`) every frame, so the look keys do not turn it,
+    /// while the body keeps its own control.
+    Locked(glam::Vec3, glam::Vec3),
 }
 /// `setFov` only sets a target; each frame `$cameraFov` moves toward it by
 /// elapsed ms / zoomSpeed * 90 degrees (blocklandv20.exe 0x58ee10).
@@ -490,6 +495,14 @@ impl Controls {
     }
     fn look(&mut self, yaw: f32, pitch: f32) {
         if self.look_locked && self.observer.is_none() {
+            return;
+        }
+        // A rule's locked view holds only the eye (V21's `setCameraBrick`):
+        // the camera stays frozen where it was aimed while the mouse turns
+        // the body, which keeps its own control.
+        if self.observer.is_some_and(|o| matches!(o.mode, ObserverMode::Locked(..))) {
+            self.yaw = wrap(self.yaw + yaw);
+            self.pitch = (self.pitch + pitch).clamped(-FRAC_PI_2, FRAC_PI_2);
             return;
         }
         if let Some(observer) = &mut self.observer {
@@ -1005,6 +1018,11 @@ impl Controls {
                 }) => return,
                 _ => ObserverMode::Point(eye.unwrap_or_default(), 8.0),
             },
+            // The view itself arrives with the vitals (`lock_view`);
+            // until it does the camera sits where the body's eye was.
+            ControlObject::Locked => {
+                ObserverMode::Locked(eye.unwrap_or_default(), eye.unwrap_or_default())
+            }
         };
         let (distance, zoom) = match control {
             ControlObject::Orbit {
@@ -1069,7 +1087,8 @@ impl Controls {
             ObserverMode::Orbit(_)
             | ObserverMode::Drive(_)
             | ObserverMode::Path(_)
-            | ObserverMode::Point(..) => None,
+            | ObserverMode::Point(..)
+            | ObserverMode::Locked(..) => None,
         }
     }
     /// The orbited player's presented eye, or the driven entity's head,
@@ -1089,7 +1108,9 @@ impl Controls {
                 .get(&entity)
                 .map(|e| glam::Vec3::from(e.position) + glam::Vec3::Y * 1.5),
             ObserverMode::Point(at, _) => Some(at),
-            ObserverMode::Free(_) | ObserverMode::Path(_) => None,
+            ObserverMode::Free(_)
+            | ObserverMode::Path(_)
+            | ObserverMode::Locked(..) => None,
         }
     }
     /// How far the orbit camera sits from its focus: a rule's point camera
@@ -1123,6 +1144,24 @@ impl Controls {
             *position = view.eye();
             observer.yaw = view.yaw;
             observer.pitch = view.pitch;
+        }
+    }
+    /// Keep a rule's locked camera at its point (V21's `setCameraBrick`): the
+    /// eye stays pinned where it was set and the aim re-aims at the target
+    /// brick every frame, so the look keys do not turn it; the body keeps its
+    /// own control.
+    pub fn lock_view(&mut self, view: bri_sim::session::LockedView) {
+        if let Some(observer) = &mut self.observer
+            && let ObserverMode::Locked(at, look_at) = &mut observer.mode
+        {
+            *at = glam::Vec3::from(view.at);
+            *look_at = glam::Vec3::from(view.look_at);
+            let forward = *look_at - *at;
+            if forward.length_squared() > 1e-8 {
+                let (yaw, pitch) = angles(forward.normalize(), glam::Vec3::Y);
+                observer.yaw = yaw;
+                observer.pitch = pitch.clamped(-OBSERVER_PITCH, OBSERVER_PITCH);
+            }
         }
     }
     /// Fly the free camera with the movement keys, through any opening of
@@ -1191,14 +1230,20 @@ impl Controls {
     /// The body's move: the held controls, unless a camera has control, when
     /// the body stands still with the aim it was left with.
     pub fn movement(&self) -> MoveInput {
-        let (yaw, pitch) = match self.observer {
+        // A rule's locked view holds only the eye: as V21's `setCameraBrick`
+        // kept control of the player, its body sends on-foot input.
+        let observer = self
+            .observer
+            .as_ref()
+            .filter(|o| !matches!(o.mode, ObserverMode::Locked(..)));
+        let (yaw, pitch) = match observer {
             // A driven entity takes the held controls, steered by the camera.
             Some(Observer {
                 mode: ObserverMode::Drive(_),
                 yaw,
                 pitch,
                 ..
-            }) => (yaw, pitch),
+            }) => (*yaw, *pitch),
             Some(_) => {
                 return MoveInput {
                     yaw: wrap(self.yaw),

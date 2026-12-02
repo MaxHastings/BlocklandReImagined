@@ -347,6 +347,9 @@ pub struct Vitals {
     /// The point their camera circles while `control` is `Point`.
     #[serde(default)]
     pub camera_point: Option<super::OrbitPoint>,
+    /// The view their locked camera sits at while `control` is `Locked`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_lock: Option<super::LockedView>,
     /// Typing in the chat box (`MsgStartTalking`).
     pub talking: bool,
     /// Seated by the sit emote.
@@ -1254,6 +1257,9 @@ impl Session {
                         camera_point: peer
                             .orbit
                             .filter(|_| peer.control == super::ControlObject::Point),
+                        camera_lock: peer
+                            .locked
+                            .filter(|_| peer.control == super::ControlObject::Locked),
                         talking: peer.talking,
                         sitting: peer.sitting,
                         nametag_hidden: peer.nametag_hidden,
@@ -2818,6 +2824,9 @@ impl Session {
         self.dismount_player(owner, true);
         self.weapons.clear_worn(ActorId(owner));
         self.release_riders(owner);
+        // Their vehicle ride, too: a reset respawns them out of their seat
+        // with no Dismounted intent to clear it.
+        self.clear_vehicle_ride(owner);
         let (feet, yaw) = self.pick_spawn(owner);
         self.drop_stale_body(owner);
         let kept = self.kept_body(owner);
@@ -3517,6 +3526,38 @@ mod tests {
         assert!(
             health(&s, loading) < full,
             "its first move makes it vulnerable"
+        );
+        Ok(())
+    }
+
+    /// A served game holds a player's world entry until their client reports its load finished; the report releases it.
+    #[test]
+    fn a_held_player_enters_when_its_client_reports_its_load_finished() -> Result<()> {
+        let mut s = session()?;
+        s.hold_entries();
+        let held = s.join("Held".into(), Vec3::new(0.0, 0.1, 0.0), false)?;
+        assert!(s.peers[&held].pending_entry.is_some(), "a served game holds the entry");
+        s.command(held, 1, Command::LoadComplete)?;
+        assert!(
+            s.peers[&held].pending_entry.is_none(),
+            "the report releases it"
+        );
+        Ok(())
+    }
+
+    /// A held player whose client never reports its load finished still enters on the fallback tick.
+    #[test]
+    fn a_held_player_whose_client_never_reports_still_enters() -> Result<()> {
+        let mut s = session()?;
+        s.hold_entries();
+        let held = s.join("Held".into(), Vec3::new(0.0, 0.1, 0.0), false)?;
+        // The tick the fallback reads is the one before physics advances it.
+        for _ in 0..=LOAD_ENTRY_FALLBACK_TICKS {
+            s.step()?;
+        }
+        assert!(
+            s.peers[&held].pending_entry.is_none(),
+            "the fallback enters them"
         );
         Ok(())
     }

@@ -432,3 +432,15 @@ impl Perform for ops::RemoveVehicle {
         session.remove_vehicle(VehicleId(vehicle))
     }
 }
+impl Perform for ops::SetVehiclePower {
+    fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
+        let ops::SetVehiclePower { vehicle, on } = self;
+        session.set_vehicle_power(VehicleId(vehicle), on)
+    }
+}
+impl Perform for ops::SetVehicleStereo {
+    fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
+        let ops::SetVehicleStereo { vehicle, track } = self;
+        session.set_vehicle_stereo(VehicleId(vehicle), track)
+    }
+}

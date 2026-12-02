@@ -442,6 +442,14 @@ impl App {
             .map(|(id, _)| id.as_str())
             .collect();
         catalog.sounds.retain(|id| !off.contains(id.as_str()));
+        // Their display names ride along for the wrench and scripts.
+        catalog.sound_names = self
+            .content
+            .music
+            .iter()
+            .filter(|(id, _)| catalog.sounds.contains(id))
+            .map(|(id, name)| (id.clone(), name.clone()))
+            .collect();
         let player = self.join_name();
         let local_name = if name.trim().is_empty() {
             "Blockland ReImagined".into()
@@ -556,6 +564,9 @@ impl App {
             let permit = load_limit.acquire_owned().await?;
             let preparation_progress = reporting.clone();
             let animation_avatar = avatar_catalog.clone();
+            // The worker below takes `paths`; keep the content root for
+            // rules' `load_world_save`.
+            let world_saves_root = paths.root.clone();
             let (
                 loaded,
                 visual,
@@ -780,10 +791,14 @@ impl App {
                             .into_session())
                     })
                 }),
+                // Rules' `load_world_save` reads from the installed content.
+                world_saves: Some(world_saves_root),
             });
             let package_save = setup.package_save(&hosted)?;
-            let (session, spawn_points) =
+            let (mut session, spawn_points) =
                 setup.session_with(&hosted, loaded.into_session(), package_save.as_deref())?;
+            // A player's own machine still has to load the world it was sent (shaders, first frame); v20-V21 spawned them only once their game had loaded. Hold each entry until the client reports its load finished (`Command::LoadComplete`).
+            session.hold_entries();
             // A recording that cannot start leaves the game unrecorded.
             let recording = if let Some((start_world, map_palette)) = recipe_start {
                 let dir = state_dir.join(bri_net::replay::RECORDINGS_DIR);
@@ -905,6 +920,7 @@ impl App {
             single,
             ready: false,
             entered: false,
+            load_reported: false,
             view: None,
             last_chat: 0,
             talking: Vec::new(),
@@ -1356,6 +1372,7 @@ impl App {
             single: false,
             ready: false,
             entered: false,
+            load_reported: false,
             view: None,
             last_chat: 0,
             talking: Vec::new(),
