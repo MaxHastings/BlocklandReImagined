@@ -4136,6 +4136,10 @@ impl Session {
                 && !extra.stand
                 && extra.direction.is_none(),
         );
+        // The gaze a rule holds (`set_bot_facing`) turns the bot even while
+        // it walks: an armed bot tracks whoever its script aims it at (V21's
+        // hShootAim), strafing as it goes. A gone target releases the hold.
+        let rules_gaze = self.held_gaze(bot);
         let brain = self.bots.brains.get_mut(&bot).unwrap();
         // Carried there (or as near as it gets: settled, or no way there):
         // swing, after holding it up a moment.
@@ -4370,7 +4374,9 @@ impl Session {
             });
         }
         let look = act::look(&looks);
-        let (aim_yaw, aim_pitch) = (look.yaw, look.pitch);
+        // A held facing outranks every look the walk proposes: the bot turns
+        // to its rule's target and keeps tracking it as it moves.
+        let (aim_yaw, aim_pitch) = rules_gaze.unwrap_or((look.yaw, look.pitch));
         brain.acted.look = look.by;
         // Handling things (a carry's swing, an objective's or interaction's
         // controls) keeps the plain turn its controllers are built on, and
