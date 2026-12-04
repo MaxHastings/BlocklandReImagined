@@ -602,7 +602,11 @@ impl CopyPose {
     }
 }
 /// `ServerCmdShiftBrick`, `ServerCmdSuperShiftBrick` and
-/// `ServerCmdRotateBrick` play these on the builder's thread 3.
+/// `ServerCmdRotateBrick` play these on the builder's thread 3 - each one
+/// before it looks for a temp brick, so v20/v21 animate the hands even with
+/// no ghost out (and with a minigame's building off). `Plant` is what
+/// `ServerCmdPlantBrick` plays when there is no ghost to place: the animation
+/// and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuildGesture {
     ShiftUp,
@@ -613,6 +617,7 @@ pub enum BuildGesture {
     ShiftTowards,
     RotateCw,
     RotateCcw,
+    Plant,
 }
 impl BuildGesture {
     /// The v20 shift test order: z, then y, then x. `x` is away (+) or
@@ -647,6 +652,7 @@ impl BuildGesture {
             Self::ShiftTowards => "shiftTO",
             Self::RotateCw => "rotCW",
             Self::RotateCcw => "rotCCW",
+            Self::Plant => "plant",
         }
     }
 }

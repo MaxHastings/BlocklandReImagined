@@ -1903,11 +1903,17 @@ impl Building {
                     // (v20 Add-Ons packaged `serverCmdShiftBrick`): its
                     // selection moves, not the ghost.
                     out.commands.push(command);
-                } else if let Some(brick) = &mut self.ghost {
-                    let mesh = &self.definitions.get(brick)?.mesh;
-                    ghost::shift(brick, mesh, body, *x, *y, *z, super_shift);
-                    Bounds::new(brick, mesh)?;
-                    self.ghost_generation = self.ghost_generation.wrapping_add(1);
+                } else {
+                    if let Some(brick) = &mut self.ghost {
+                        let mesh = &self.definitions.get(brick)?.mesh;
+                        ghost::shift(brick, mesh, body, *x, *y, *z, super_shift);
+                        Bounds::new(brick, mesh)?;
+                        self.ghost_generation = self.ghost_generation.wrapping_add(1);
+                    }
+                    // v20/v21 parity: `ServerCmdShiftBrick` plays the hand
+                    // thread before it looks for a temp brick, so the gesture
+                    // goes even with no ghost out (a minigame's building off
+                    // included - the host only animates, it places nothing).
                     out.commands
                         .extend(BuildGesture::shift(*x, *y, *z).map(Command::BuildGesture));
                 }
@@ -1928,11 +1934,14 @@ impl Building {
                     vec![PackageArg::Int(i64::from(dir.signum()))],
                 ) {
                     out.commands.push(command);
-                } else if let Some(brick) = &mut self.ghost {
-                    let mesh = &self.definitions.get(brick)?.mesh;
-                    ghost::rotate(brick, mesh, body, *dir);
-                    Bounds::new(brick, mesh)?;
-                    self.ghost_generation = self.ghost_generation.wrapping_add(1);
+                } else {
+                    if let Some(brick) = &mut self.ghost {
+                        let mesh = &self.definitions.get(brick)?.mesh;
+                        ghost::rotate(brick, mesh, body, *dir);
+                        Bounds::new(brick, mesh)?;
+                        self.ghost_generation = self.ghost_generation.wrapping_add(1);
+                    }
+                    // v20/v21 parity: the rotate thread plays with no ghost out too.
                     out.commands
                         .extend(BuildGesture::rotate(*dir).map(Command::BuildGesture));
                 }
@@ -1961,6 +1970,13 @@ impl Building {
             UiAction::Game(GameAction::PlantBrick) if self.image_keys.plant.is_some() => {
                 out.commands
                     .extend(Self::image_key(&self.image_keys.plant, vec![]));
+            }
+            UiAction::Game(GameAction::PlantBrick) if self.ghost.is_none() => {
+                // v20/v21 parity: `ServerCmdPlantBrick` with no temp brick
+                // plays the plant thread and quietly returns - no "deploy a
+                // ghost" nag, minigame building off or not.
+                out.commands
+                    .push(Command::BuildGesture(BuildGesture::Plant));
             }
             UiAction::Game(GameAction::PlantBrick) => {
                 let brick = self
@@ -2649,8 +2665,22 @@ mod tests {
                 .map(|o| o.commands)
                 .unwrap_or_default()
         };
-        // No image takes them: the keys do nothing without a ghost.
-        assert!(key(&mut b, GameAction::ShiftBrick { x: 1, y: 0, z: 0 }).is_empty());
+        // No image takes them and no ghost is out: v20/v21 still animate
+        // the hands (the host places nothing).
+        assert!(matches!(
+            key(&mut b, GameAction::ShiftBrick { x: 1, y: 0, z: 0 }).as_slice(),
+            [Command::BuildGesture(BuildGesture::ShiftAway)]
+        ));
+        assert!(matches!(
+            key(&mut b, GameAction::RotateBrick { dir: -1 }).as_slice(),
+            [Command::BuildGesture(BuildGesture::RotateCcw)]
+        ));
+        // Planting with no ghost out is the plant gesture and nothing else
+        // - never the "deploy a ghost brick" error.
+        assert!(matches!(
+            key(&mut b, GameAction::PlantBrick).as_slice(),
+            [Command::BuildGesture(BuildGesture::Plant)]
+        ));
         b.set_image_keys(ImageKeys {
             shift: Some("dup:shift".into()),
             rotate: Some("dup:turn".into()),
