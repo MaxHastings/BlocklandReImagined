@@ -1322,6 +1322,10 @@ impl App {
                 for update in self.map_setup_updates(scene, &view.world.palette)? {
                     self.ui.apply_session(a.id, update);
                 }
+                // The setup above re-allowed building; let the minigame
+                // rules re-decide it (and painting) from here on.
+                self.combat.building_allowed = None;
+                self.combat.painting_allowed = None;
             }
         }
         Ok(())
@@ -1406,6 +1410,9 @@ impl App {
             for update in self.map_setup_updates(scene, palette)? {
                 self.ui.apply_session(a.id, update);
             }
+            // Let the minigame rules decide building/painting afresh.
+            self.combat.building_allowed = None;
+            self.combat.painting_allowed = None;
             a.entered = true;
             log_entered(a);
             self.net.reconnects = 0;

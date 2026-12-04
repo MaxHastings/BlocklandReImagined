@@ -1423,6 +1423,13 @@ impl Core {
                 self.hud.use_tools(&mut o);
                 self.apply_outbox(o);
             }
+            // With painting off (a minigame's rule), E does what v21 did:
+            // it activates whatever the crosshair is on instead of raising
+            // the can - a tap of the use/activate trigger.
+            "usespraycan" if self.hud.painting_disabled => {
+                self.held_control(HeldControl::Fire, true);
+                self.held_control(HeldControl::Fire, false);
+            }
             "usespraycan" => {
                 let mut o = Outbox::default();
                 self.hud.use_spray_can(&mut o);
@@ -2239,6 +2246,7 @@ impl Ui {
             UiUpdate::Events(e) => c.events = e,
             UiUpdate::Datablocks(d) => c.datablocks = d,
             UiUpdate::BuildingAllowed(b) => c.hud.building_disabled = !b,
+            UiUpdate::PaintingAllowed(b) => c.hud.painting_disabled = !b,
             UiUpdate::BrickInventory(ids) => {
                 let inv = ids
                     .iter()

@@ -1982,6 +1982,10 @@ pub enum UiUpdate {
     Datablocks(DatablockMenus),
     // ---- live game state
     BuildingAllowed(bool),
+    /// Whether the local player may spray-paint right now: a minigame's
+    /// `enable_painting` rule. With it off, E interacts (v21's activateStuff
+    /// fallback) instead of raising the can.
+    PaintingAllowed(bool),
     /// Authoritative brick inventory (brick ids per slot).
     BrickInventory(Vec<Option<String>>),
     /// Authoritative tool slots.
