@@ -908,6 +908,14 @@ pub enum UiAction {
         variant: WrenchVariant,
         data: WrenchData,
     },
+    /// An Add-On's track picker (the wrench Sound dialog opened by
+    /// `music_menu`) chose a track: send that package's command with the
+    /// profile id, NONE with an empty string.
+    MusicPick {
+        track: Option<String>,
+        package: String,
+        command: String,
+    },
     /// The fill wrench's settings, with `fields` the ones ticked to put on
     /// every brick.
     SendFillWrench {
@@ -2139,6 +2147,14 @@ pub enum UiUpdate {
         data: WrenchData,
         admin_override: bool,
         events_allowed: bool,
+    },
+    /// Open the wrench Sound dialog as an Add-On's track picker
+    /// (`music_menu`): its heading reads `title`, and a pick sends that
+    /// package's `command` with the chosen profile id.
+    OpenMusicMenu {
+        title: String,
+        package: String,
+        command: String,
     },
     /// Rows for the events dialog of `brick`.
     OpenEvents {

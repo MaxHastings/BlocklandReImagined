@@ -618,6 +618,14 @@ pub enum Notice {
         package: String,
         command: String,
     },
+    /// An Add-On's track picker (`music_menu`): open this player's wrench
+    /// Sound dialog under `title`; choosing a track sends `package`'s
+    /// `command` with the profile id, NONE with an empty string.
+    MusicMenu {
+        title: String,
+        package: String,
+        command: String,
+    },
     /// `clientCmdTrustInvite`.
     TrustInvite {
         from: OwnerId,

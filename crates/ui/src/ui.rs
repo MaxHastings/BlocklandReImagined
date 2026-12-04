@@ -2508,6 +2508,22 @@ impl Ui {
                 }
                 c.push(ScreenId::Wrench(variant));
             }
+            UiUpdate::OpenMusicMenu {
+                title,
+                package,
+                command,
+            } => {
+                c.pop(ScreenId::WrenchEvents);
+                c.wrench.open_music_menu(title, package, command);
+                for id in [
+                    ScreenId::Wrench(WrenchVariant::Normal),
+                    ScreenId::Wrench(WrenchVariant::Sound),
+                    ScreenId::Wrench(WrenchVariant::VehicleSpawn),
+                ] {
+                    c.pop(id);
+                }
+                c.push(ScreenId::Wrench(WrenchVariant::Sound));
+            }
             UiUpdate::OpenFillWrench { bricks } => {
                 c.pop(ScreenId::WrenchEvents);
                 c.wrench.open_fill(bricks);

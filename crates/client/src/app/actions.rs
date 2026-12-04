@@ -643,6 +643,26 @@ impl App {
                 }
                 result
             }
+            UiAction::MusicPick {
+                ref track,
+                ref package,
+                ref command,
+            } => {
+                // An Add-On's stereo picker: its command takes the chosen
+                // profile id, NONE as an empty string.
+                let request = Command::Package(bri_sim::session::PackageCommand {
+                    package: package.clone(),
+                    command: command.clone(),
+                    args: vec![bri_sim::session::PackageArg::String(
+                        track.clone().unwrap_or_default(),
+                    )],
+                });
+                let result = self.command(id, request, action.clone());
+                if result.is_ok() {
+                    return Ok(());
+                }
+                result
+            }
             UiAction::Game(GameAction::Package {
                 ref package,
                 ref command,

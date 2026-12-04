@@ -334,8 +334,17 @@ impl ContentParts {
             content.weapons.emitter_choices.clone(),
             content.weapons.light_choices.clone(),
         )?;
+        // The game's music-brick loops, then the Add-On loops marked
+        // `music`: the wrench Sound list offers every loop this install has,
+        // as V21's wrench listed every music datablock loaded.
+        let mut music = content.music.clone();
+        for (id, name) in content.weapons.pack.music_loops() {
+            if !music.iter().any(|(have, _)| have == &id) {
+                music.push((id, name));
+            }
+        }
         tool_ui.install_special(
-            content.music.clone(),
+            music,
             content
                 .vehicles
                 .definitions

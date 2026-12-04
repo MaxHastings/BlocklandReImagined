@@ -3103,6 +3103,18 @@ fn register_api(engine: &mut Engine) {
             }))
         },
     );
+    // music_menu(p, title, command): the wrench Sound dialog as this
+    // package's track picker (V21's Script_VehicleStereo).
+    engine.register_fn(
+        "music_menu",
+        |player: Dynamic, title: &str, command: &str| {
+            push(Op::MusicMenu(ops::MusicMenu {
+                player: id(&player)?,
+                title: title.into(),
+                command: command.into(),
+            }))
+        },
+    );
     engine.register_fn("plant_error", |player: Dynamic, error: &str| {
         push(Op::PlantError(ops::PlantError {
             player: id(&player)?,

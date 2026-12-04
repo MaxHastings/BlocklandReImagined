@@ -179,7 +179,14 @@ fn load_packages_in(
         .collect();
     let bot_kinds = content_identity::bot_kinds(content_root, packages)?;
     // What a Vehicle Spawn brick may hold, as the game's own host offers it.
-    let music = audio_music(&audio_dir)?;
+    // Add-On loops marked `music` join the game's own, as V21's wrench
+    // listed every music datablock a loaded Add-On brought.
+    let mut music = audio_music(&audio_dir)?;
+    for (id, name) in weapons.pack.music_loops() {
+        if !music.iter().any(|(have, _)| have == &id) {
+            music.push((id, name));
+        }
+    }
     tools.install_special(
         music.iter().map(|(id, _)| id.clone()),
         vehicle_pack

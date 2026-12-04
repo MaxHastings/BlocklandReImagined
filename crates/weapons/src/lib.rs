@@ -4284,6 +4284,28 @@ pub struct Pack {
 /// not rare. Packages should not copy a sound another provides: they name
 /// it (`other:sound/name`) and it resolves once the packs are merged.
 pub const MAX_SOUNDS: usize = 4096;
+/// A music profile id's display name: the words after any `package:`
+/// prefix, split on `-` and `_`, each capitalized ("vehicle-stereo:
+/// retro-racer" -> "Retro Racer"). An id without words reads as itself.
+pub fn music_display_name(profile: &str) -> String {
+    let tail = profile.rsplit(':').next().unwrap_or(profile);
+    let mut out = String::new();
+    for word in tail.split(['-', '_']).filter(|w| !w.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    if out.is_empty() {
+        profile.to_string()
+    } else {
+        out
+    }
+}
 impl Pack {
     pub fn from_json(bytes: &[u8]) -> Result<Self> {
         ensure!(
@@ -4317,6 +4339,18 @@ impl Pack {
     /// The sound a state or rule names, from this pack's own sounds.
     pub fn sound(&self, profile: &str) -> Option<&SoundDef> {
         self.sounds.get(&profile.to_ascii_lowercase())
+    }
+    /// The music loops an Add-On marks `music`, as (profile id, display
+    /// name): what the wrench's Sound list and a stereo picker offer beside
+    /// the game's own music-brick loops, as V21's wrench listed every music
+    /// datablock a loaded Add-On brought. The display name reads the
+    /// profile id's words capitalized ([`music_display_name`]).
+    pub fn music_loops(&self) -> Vec<(String, String)> {
+        self.sounds
+            .iter()
+            .filter(|(_, def)| def.music)
+            .map(|(id, _)| (id.clone(), music_display_name(id)))
+            .collect()
     }
     /// The type named by a `$DamageType::<name>` reference; unknown names
     /// fall back to `Default` as an unset Torque global indexes type 0.
@@ -5115,6 +5149,62 @@ impl Pack {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod music_loop_tests {
+    #[test]
+    fn a_music_profile_ids_words_read_as_a_display_name() {
+        assert_eq!(super::music_display_name("vehicle-stereo:retro-racer"), "Retro Racer");
+        assert_eq!(super::music_display_name("pack:garage_beat"), "Garage Beat");
+        // No prefix, no separators: capitalized as it reads.
+        assert_eq!(super::music_display_name("creepy"), "Creepy");
+        // An id without words reads as itself.
+        assert_eq!(super::music_display_name(":"), ":");
+    }
+
+    #[test]
+    fn a_pack_offers_its_music_marked_loops_only() {
+        let mut pack = super::Pack::default();
+        pack.sounds.insert(
+            "pack:retro-racer".into(),
+            super::SoundDef {
+                file: "retro-racer.ogg".to_string(),
+                spatial: None,
+                environment: None,
+                variants: Vec::new(),
+                volume: 1.,
+                looping: false,
+                sustain: None,
+                local: false,
+                music: true,
+                package: None,
+                stock: false,
+                seconds: None,
+            },
+        );
+        pack.sounds.insert(
+            "pack:bang".into(),
+            super::SoundDef {
+                file: "bang.wav".to_string(),
+                spatial: None,
+                environment: None,
+                variants: Vec::new(),
+                volume: 1.,
+                looping: true,
+                sustain: None,
+                local: false,
+                music: false,
+                package: None,
+                stock: false,
+                seconds: None,
+            },
+        );
+        assert_eq!(
+            pack.music_loops(),
+            vec![("pack:retro-racer".to_string(), "Retro Racer".to_string())]
+        );
     }
 }
 

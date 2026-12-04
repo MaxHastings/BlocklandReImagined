@@ -139,6 +139,7 @@ macro_rules! for_each_op {
             PlantError = chat,
             MessageBox = chat,
             Ask = chat,
+            MusicMenu = chat,
             ShowReport = chat,
             ShowPanel = chat,
             ClosePanel = chat,

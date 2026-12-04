@@ -1062,6 +1062,15 @@ impl App {
                                 pressed: None,
                             })),
                         },
+                        bri_sim::session::Notice::MusicMenu {
+                            title,
+                            package,
+                            command,
+                        } => UiUpdate::OpenMusicMenu {
+                            title: plain_chat(&title),
+                            package,
+                            command,
+                        },
                         bri_sim::session::Notice::TrustInvite {
                             from,
                             name,

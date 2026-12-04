@@ -442,7 +442,8 @@ impl App {
             .map(|(id, _)| id.as_str())
             .collect();
         catalog.sounds.retain(|id| !off.contains(id.as_str()));
-        // Their display names ride along for the wrench and scripts.
+        // Their display names ride along for the wrench and scripts; the
+        // Add-On loops' names read from their profile ids.
         catalog.sound_names = self
             .content
             .music
@@ -450,6 +451,11 @@ impl App {
             .filter(|(id, _)| catalog.sounds.contains(id))
             .map(|(id, name)| (id.clone(), name.clone()))
             .collect();
+        for (id, name) in self.content.weapons.pack.music_loops() {
+            if catalog.sounds.contains(&id) {
+                catalog.sound_names.entry(id).or_insert(name);
+            }
+        }
         let player = self.join_name();
         let local_name = if name.trim().is_empty() {
             "Blockland ReImagined".into()
