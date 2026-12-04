@@ -230,6 +230,12 @@ const FAILURES_KEPT: usize = 32;
 const RULES_RESPAWN: (f32, f32) = (0.3, 1.5);
 /// Seconds a brick bot waits past its respawn time, as a seeded range.
 const BRICK_RESPAWN: (f32, f32) = (0.75, 1.75);
+/// Ticks a hole bot (`isHoleBot`) waits after death before its brick calls
+/// `spawnHoleBot`: V21's floor of one second inside a minigame...
+const HOLE_RESPAWN_IN_GAME: u64 = bri_weapons::TICK_HZ as u64;
+/// ...and five seconds out of any minigame.
+const HOLE_RESPAWN_OUT_OF_GAME: u64 = 5 * HOLE_RESPAWN_IN_GAME;
+
 /// How far off a weapon at full volume is heard as fighting to go and
 /// look for (`Session::hear_fighting`)...
 const FIGHT_HEARING: f32 = 128.0;
@@ -1826,13 +1832,40 @@ impl Session {
         };
         let delay = cadence::spread(bot, cadence::salt::RESPAWN, respawn_tick, lo, hi);
         let wait = ticks(delay);
-        if self.bots.brains[&bot].auto_respawn && tick >= respawn_tick + wait {
+        // V21's hole bots (`isHoleBot`) ignore the game's player respawn:
+        // their brick calls `spawnHoleBot` a second after death (five out of
+        // any minigame), so they come back on their own clock, held or not.
+        let hole = self.bots.is_brick_bot(bot)
+            && self.bots.spawn_brick(bot).is_some_and(|brick| {
+                self.simulation.state().bricks.contains_key(&brick)
+            });
+        let ready = if hole {
+            let hold = if self.game_of(bot).is_some() {
+                HOLE_RESPAWN_IN_GAME
+            } else {
+                HOLE_RESPAWN_OUT_OF_GAME
+            };
+            tick >= self.peers[&bot].combat.died_tick.saturating_add(hold)
+        } else {
+            tick >= respawn_tick + wait
+        };
+        if self.bots.brains[&bot].auto_respawn && ready {
             // A bot a bite turned comes back as its own kind.
             if let Some(born) = self.bots.brains.get_mut(&bot).and_then(|b| b.born.take()) {
                 self.bots.brains.get_mut(&bot).unwrap().kind = born.clone();
                 self.embody_bot(bot, &born)?;
             }
-            let _ = self.request_respawn(bot);
+            let _ = if hole {
+                // `spawnHoleBot`: straight back to its brick.
+                let player = self.peers[&bot].combat.player;
+                let effects = self
+                    .minigames
+                    .execute(bri_minigames::Command::ForceRespawn { target: player })
+                    .map_err(|e| anyhow::anyhow!("Hole bot respawn rejected: {e}"))?;
+                self.apply_minigame_effects(effects)
+            } else {
+                self.request_respawn(bot)
+            };
         }
         if let Some(brain) = self.bots.brains.get_mut(&bot) {
             brain.set_goal(Some(Goal::Home));

@@ -994,6 +994,14 @@ pub(super) fn register(engine: &mut Engine) {
             None => Ok(Dynamic::UNIT),
         })
     });
+    // The first brick named `name`, as a view; () when none. A whole-world
+    // scan: the maps name their hole bots, and GoTo/LookAt rows point at them.
+    engine.register_fn("brick_by_name", |name: &str| {
+        with_world(|world, i| match world.brick_by_name(name) {
+            Some(b) => view_in(i, Some(Of::Brick(b.id)), || brick_map(&b)),
+            None => Ok(Dynamic::UNIT),
+        })
+    });
     // A value kept on a brick (a v20 brick's dynamic field): this
     // package's own `key`, or another's as `namespace:key`; () when none.
     engine.register_fn("brick_field", |brick: Dynamic, key: &str| {

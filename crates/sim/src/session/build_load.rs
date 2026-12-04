@@ -441,7 +441,23 @@ impl Session {
                 ..Default::default()
             };
             self.simulation.remove_many(&actor, &world_owned)?;
+            // A removed brick marks no dirty set of its own (remove_many is a
+            // simulation change), so the replaced track's event programs would
+            // outlive their bricks: start_build_load's shared-name check still
+            // saw them and warned on every load, and named targets could
+            // resolve to gone bricks. Purge what was installed now - before
+            // that check runs - and let every change reader reconcile the rest.
+            for id in &world_owned {
+                self.events.respawns.remove(id);
+            }
+            let removed: std::collections::BTreeSet<BrickId> =
+                world_owned.iter().copied().collect();
+            self.sync_event_programs(&removed);
+            self.dirty.extend(world_owned.iter().copied());
         }
+        // The old map's rounds die with it, whatever state they were in: an
+        // ended-but-unreset round must not refuse the new track's end_round.
+        self.minigames.invalidate_rounds();
         self.start_build_load(loader, Some(label), build, true)
     }
 }

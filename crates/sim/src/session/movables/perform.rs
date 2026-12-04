@@ -336,8 +336,8 @@ impl Session {
         self.vehicle_room(owner.unwrap_or(0), definition)
     }
     /// Whether `package` (asked by `caller`) may remove `vehicle`: one it
-    /// spawned, or one of its own kind that is the caller's or the caller
-    /// administers.
+    /// spawned, a track brick's build of its own kind (the map's own), or
+    /// one of its own kind that is the caller's or the caller administers.
     fn check_remove_vehicle(
         &self,
         package: &str,
@@ -359,6 +359,13 @@ impl Session {
             self.owns_kind(package, &found.definition),
             "Vehicle {vehicle} is not `{package}`'s to remove"
         );
+        // A track brick's build belongs to the map, not a player: its kind's
+        // Add-On may take it back without a caller (V21's SpeedKart cleared
+        // its bays on every map change). Player-built ones still need their
+        // owner or an administrator.
+        if self.vehicle_spawn_brick(VehicleId(vehicle)).is_some() {
+            return Ok(());
+        }
         let by = caller.context("Only a player's request removes a built vehicle")?;
         ensure!(
             found.owner.0 == by || self.is_administrator(by),

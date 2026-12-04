@@ -2223,6 +2223,7 @@ mod tests {
             shape: SharedShape::cuboid(0.5, 0.1, 0.25),
             collision,
             indestructible: false,
+            terrain: false,
             special: Default::default(),
             reflection: None,
             link: None,

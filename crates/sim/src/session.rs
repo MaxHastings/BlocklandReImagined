@@ -3279,6 +3279,9 @@ impl Session {
                 if self.package_use_object(owner, eye, direction, reach, hit.map(|(_, d)| d)) {
                     return Ok(Reply::Activated(None));
                 }
+                // V21's ActivateStuff also reaches the hole bots a Use click
+                // points at; their `onBotActivated` rows run.
+                self.activate_hole_bots(owner, eye, direction, reach);
                 let hit = hit
                     .filter(|(_, distance)| *distance <= reach)
                     .map(|(brick, _)| brick);

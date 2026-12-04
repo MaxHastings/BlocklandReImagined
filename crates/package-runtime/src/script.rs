@@ -329,6 +329,11 @@ pub trait World {
     fn brick(&self, _brick: u64) -> Option<BrickView> {
         None
     }
+    /// The first brick named `name` (case-insensitive), or none. Rarely
+    /// called; a whole-world scan is fine at that rate.
+    fn brick_by_name(&self, _name: &str) -> Option<BrickView> {
+        None
+    }
     /// The value a package keeps on `brick` as `key` (`set_brick_field`):
     /// the calling package's own key, or `namespace:key` for another's.
     fn brick_field(&self, _brick: u64, _key: &str) -> Option<serde_json::Value> {

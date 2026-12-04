@@ -1640,6 +1640,7 @@ pub(crate) mod tests {
                 }],
             },
             indestructible: false,
+            terrain: false,
             special: Default::default(),
             reflection: None,
             link: None,

@@ -1727,7 +1727,11 @@ impl Session {
             peer.stance = None;
             peer.combat.corpse_cleared = false;
             peer.discard_inputs();
-            peer.control = super::ControlObject::Corpse;
+            // A rule-locked view outlives its body - V21's win camera held
+            // through a crash and only the Add-On that set it releases it.
+            if peer.control != super::ControlObject::Locked {
+                peer.control = super::ControlObject::Corpse;
+            }
         }
         self.observe_death_result(death);
         if let Some(brick) = self.bots.spawn_brick(victim) {
@@ -1948,7 +1952,11 @@ impl Session {
             peer.player.set_solid(&mut self.simulation.physics, false);
             peer.combat.corpse_cleared = true;
             peer.discard_inputs();
-            peer.control = super::ControlObject::Corpse;
+            // A rule-locked view outlives its body - V21's win camera held
+            // through a crash and only the Add-On that set it releases it.
+            if peer.control != super::ControlObject::Locked {
+                peer.control = super::ControlObject::Corpse;
+            }
         }
         self.weapons.trigger(ActorId(owner), false)?;
         self.weapon_triggers.remove(&owner);

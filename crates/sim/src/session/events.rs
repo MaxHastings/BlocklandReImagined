@@ -1403,7 +1403,15 @@ impl EventHost<'_> {
         velocity: Vec3,
         scale: f32,
     ) {
-        let source = ActorId(self.instigator(d));
+        // A chain event a bot fires carries no client and its brick may be
+        // world-owned; then the actor performing it (the bot or player) is
+        // the projectile's source, as in v20 - never nobody.
+        let instigator = self.instigator(d);
+        let source = ActorId(if instigator > 0 {
+            instigator
+        } else {
+            d.target.id.index
+        });
         let scale = scale.clamp(0.1, 10.0);
         let tick = self.session.simulation.state().tick;
         let spawned = &mut self.session.events.spawned_tick;
@@ -1444,7 +1452,14 @@ impl EventHost<'_> {
     }
     /// `spawnExplosion`: explodes where it is made, as v20's `%p.explode()`.
     fn spawn_explosion(&mut self, d: &Dispatch, projectile: &str, at: Vec3, scale: f32) {
-        let source = ActorId(self.instigator(d));
+        // The actor performing the event is the explosion's source when no
+        // client or brick owner stands behind it (see spawn_projectile).
+        let instigator = self.instigator(d);
+        let source = ActorId(if instigator > 0 {
+            instigator
+        } else {
+            d.target.id.index
+        });
         let scale = scale.clamp(0.1, 10.0);
         if let Err(error) = self
             .session

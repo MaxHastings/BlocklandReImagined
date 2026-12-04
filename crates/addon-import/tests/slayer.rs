@@ -260,6 +260,7 @@ fn definitions() -> Definitions {
             collision,
             shape,
             indestructible: true,
+            terrain: false,
             special,
             reflection: None,
             link: None,
