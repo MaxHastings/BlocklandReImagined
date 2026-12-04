@@ -1908,9 +1908,11 @@ impl Session {
         Ok(())
     }
     /// The turn a rule holds a held-still bot to (`set_bot_facing`), as
-    /// yaw and pitch from its feet: the same look math as its aim, with no
-    /// error. `None` when it has no facing hold, or its target sits at its
-    /// own feet (nothing to turn toward; its heading stays). A tracked
+    /// yaw and pitch from its eyes: the same look math as its aim, with no
+    /// error. Shots leave the muzzle at eye height, so aiming from the feet
+    /// would send every shot over a target's head by the bot's own eye
+    /// height. `None` when it has no facing hold, or its target sits right
+    /// at its eyes (nothing to turn toward; its heading stays). A tracked
     /// object that is gone releases the hold.
     fn held_gaze(&mut self, bot: OwnerId) -> Option<(f32, f32)> {
         let target = self.bots.brains.get(&bot)?.rules_facing.clone()?;
@@ -1926,8 +1928,8 @@ impl Session {
                 }
             },
         };
-        let feet = Vec3::from(self.peers.get(&bot)?.player.state().feet);
-        let d = at - feet;
+        let eyes: Vec3 = self.peers.get(&bot)?.player.eye();
+        let d = at - eyes;
         if d.length() < 1e-3 {
             return None;
         }
