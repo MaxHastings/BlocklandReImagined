@@ -1,25 +1,25 @@
-//! v20's crouch pose thread. Crouching does not snap the body down: the
-//! original player keeps a dedicated thread on the `crouch` sequence
+//! The crouch pose thread, based on v20's dedicated `crouch` sequence. The
+//! original player keeps a dedicated thread on the sequence
 //! (blocklandv20.exe Player::updateMove, near 0x5ae8c1/0x5ae80c; ghosts
 //! follow the same rules from the network crouch flag near 0x5b2435).
 //!
-//! - Starting to crouch, or crouching while the thread is not already
-//!   playing forward, restarts the sequence at position 0 (standing) and
-//!   plays it forward.
-//! - Standing up only reverses the time scale, so the pose rises from
-//!   wherever it currently is.
+//! - Starting to crouch plays the sequence forward from the current pose.
+//! - Standing up reverses the time scale, so the pose rises from wherever it
+//!   currently is. Reversing that transition again continues from the same
+//!   pose rather than snapping back to standing.
 //! - Once a reversed thread reaches position 0 it is parked on the empty
 //!   root sequence (Player::advanceTime near 0x5a6b10) and stops overriding
 //!   locomotion.
 //!
-//! The first two rules are the "humping" quirk: re-pressing crouch while the
-//! pose is still rising snaps it to standing and sinks it again, so tapping
-//! crouch pumps the hips (and the first-person view) instead of blending.
+//! The original Blockland v20 implementation restarted the sequence when
+//! crouch was pressed during stand-up. That legacy snap is intentionally not
+//! retained: reversing in place avoids a visible hip/eye pop around a landing
+//! or during a quick tap.
 
 use bri_console::Clamp;
 
 /// Authored `crouch` Eye node heights (m.dts), one per keyframe. The eye
-/// follows the thread, so the view dips and snaps with the body.
+/// follows the thread, so the view dips and reverses with the body.
 const EYE_KEYS: [f32; 4] = [2.156_496_5, 1.759_874_3, 1.023_290_5, 0.626_668_45];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -51,7 +51,6 @@ impl CrouchThread {
             return;
         }
         if crouched && self.scale != 1.0 {
-            self.position = 0.0;
             self.scale = 1.0;
             self.active = true;
         } else if !crouched && self.scale == 1.0 {
@@ -106,19 +105,20 @@ mod tests {
     }
 
     #[test]
-    fn recrouching_while_rising_snaps_to_standing_first() {
+    fn recrouching_while_rising_reverses_without_a_pose_pop() {
         let mut t = CrouchThread::default();
         t.update(false, 0.0, D);
         t.update(true, 1.0, D);
         t.update(false, 0.05, D);
         let rising = t.time().unwrap();
         assert!(rising > 0.1);
-        // The humping snap: back to standing, then sinking again.
+        // Reverse the rise where it is; do not jump back to standing.
         t.update(true, 0.0, D);
-        assert_eq!(t.time(), Some(0.0));
-        assert_eq!(t.eye_fraction(D), 0.0);
+        assert!((t.time().unwrap() - rising).abs() < 1e-6);
+        let eye = t.eye_fraction(D);
         t.update(true, 0.02, D);
-        assert!(t.time().unwrap() < rising);
+        assert!(t.time().unwrap() > rising);
+        assert!(t.eye_fraction(D) >= eye);
     }
 
     #[test]

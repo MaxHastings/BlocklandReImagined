@@ -944,6 +944,8 @@ impl AvatarAssets {
             body_threads: [None, None],
             stood_at: None,
             crouch: CrouchThread::default(),
+            jump_flight: false,
+            jump_started_at: None,
             body: None,
             dead: false,
             drawn_offset: None,
@@ -1072,6 +1074,10 @@ pub struct AvatarMesh {
     /// When the body last left the [`SIT`] pose.
     stood_at: Option<f64>,
     crouch: CrouchThread,
+    /// Whether an accepted, non-jet jump owns the current airborne motion.
+    jump_flight: bool,
+    /// Start time of the authored additive jump layer, in pose time.
+    jump_started_at: Option<f64>,
     /// The spawn this mesh animates (`Vitals::spawn_tick`).
     body: Option<u64>,
     /// Whether the drawn body lies dead (`drawn_life`), for Add-On code.
@@ -1899,6 +1905,8 @@ impl AvatarMesh {
             self.kind = kind;
             self.roles = None;
             self.fits = None;
+            self.jump_flight = false;
+            self.jump_started_at = None;
         }
     }
     pub fn body_kind(&self) -> &BodyKind {
@@ -2313,25 +2321,88 @@ impl AvatarMesh {
         // v20 picks every client frame: it kept `delayTicks` but dropped the
         // test that would hold an action for `sNewAnimationTickTime`.
         let player_prone_authored = movement.posture.prone && roles.has_own(Role::Prone);
+        let swimming = self.model.is_some()
+            && animation_input.water_coverage > 0.0
+            && role(Role::Swim).is_some();
+        let intent = animation_input
+            .intent_clip
+            .as_deref()
+            .filter(|clip| assets.rig.sequence(clip).is_some());
+        let jump_clip = if roles.has_own(Role::Jump) {
+            role(Role::Jump).map(|(clip, _)| clip)
+        } else {
+            None
+        };
+        let jump_in_air = movement.jump.jump_flight
+            && !movement.grounded
+            && !movement.jetting
+            && !movement.jump.jet_flight;
+        if jump_in_air && !self.jump_flight {
+            self.jump_started_at = Some(time);
+        } else if !jump_in_air {
+            self.jump_started_at = None;
+        }
+        self.jump_flight = jump_in_air;
+        // The Blockhead jump is authored additive. Keep the moving gait as
+        // the absolute base and layer the jump on top; only bodies whose jump
+        // is authored as a full-body clip replace locomotion.
+        let compose_additive_jump = jump_in_air
+            && movement.velocity[1] > -1.0
+            && !movement.posture.climbing
+            && !swimming
+            && intent.is_none()
+            && scripted.is_none()
+            && animation_input.water_coverage <= 0.01
+            && jump_clip.is_some_and(|clip| clip.additive);
         let next = Some(scripted.map_or_else(
             || {
-                if self.model.is_some()
-                    && animation_input.water_coverage > 0.0
-                    && role(Role::Swim).is_some()
-                {
+                if swimming {
                     LocomotionAction {
                         sequence: "swim",
                         forward: true,
                     }
-                } else if let Some(clip) = animation_input
-                    .intent_clip
-                    .as_deref()
-                    .filter(|clip| assets.rig.sequence(clip).is_some())
-                {
+                } else if let Some(clip) = intent {
                     LocomotionAction {
                         sequence: interned(&clip.to_ascii_lowercase()),
                         forward: true,
                     }
+                } else if jump_in_air
+                    && movement.velocity[1] > 0.5
+                    && !movement.posture.climbing
+                    && !swimming
+                    && animation_input.water_coverage <= 0.01
+                    && jump_clip.is_some_and(|clip| !clip.additive)
+                {
+                    LocomotionAction {
+                        sequence: Role::Jump.blockhead_clip(),
+                        forward: true,
+                    }
+                } else if jump_in_air && jump_clip.is_some_and(|clip| !clip.additive) {
+                    // A custom body with a full-body jump keeps the legacy
+                    // jump/root/fall sequence selection. The horizontal gait
+                    // remains underneath only when the jump clip itself is
+                    // authored additive.
+                    bri_sim::gait::ground_action(
+                        movement,
+                        animation_input.water_coverage,
+                        self.kind.locomotion_pick,
+                        &roles,
+                        player_prone_authored,
+                    )
+                } else if !movement.grounded
+                    && movement.velocity[1] >= -10.0
+                    && !movement.jump.jet_flight
+                {
+                    // A ramp seam can briefly lose run contact without a
+                    // jump impulse. Keep choosing the directional base gait
+                    // from horizontal motion until a real fall begins.
+                    bri_sim::gait::ground_movement_action(
+                        movement,
+                        animation_input.water_coverage,
+                        self.kind.locomotion_pick,
+                        &roles,
+                        player_prone_authored,
+                    )
                 } else {
                     bri_sim::gait::ground_action(
                         movement,
@@ -2477,6 +2548,12 @@ impl AvatarMesh {
             }
             (_, new) => new,
         };
+        // Ground contact gates footstep events, not the locomotion clock. The
+        // latter continues through short airborne ramp gaps so it rejoins the
+        // same phase when contact returns.
+        if !movement.grounded {
+            self.clip_span = None;
+        }
         if clip.is_some_and(|c| c.looping) && duration > 0.0 {
             self.phase = self.phase.rem_euclid(duration);
         } else {
@@ -2496,7 +2573,7 @@ impl AvatarMesh {
             && let Some((crouch, _)) = role(Role::Crouch)
         {
             self.crouch
-                .update(player.crouched, elapsed, crouch.duration);
+                .update(movement.crouched, elapsed, crouch.duration);
             self.crouch.time().map(|time| Layer {
                 animation: crouch,
                 time,
@@ -2553,10 +2630,36 @@ impl AvatarMesh {
                 seat_overlays: &seat_overlays,
                 look_phase: look_position(player.pitch, animation_input.look_limits),
                 head_yaw: player.head_yaw,
-                crouched: player.crouched,
-                prone: player.posture.prone,
+                crouched: movement.crouched,
+                prone: movement.posture.prone,
             },
         )?;
+        if compose_additive_jump
+            && let Some(clip) = jump_clip
+            && let Some(started_at) = self.jump_started_at
+        {
+            let age = (time - started_at).max(0.0) as f32;
+            let at = if clip.looping && clip.duration > 0.0 {
+                age.rem_euclid(clip.duration)
+            } else {
+                age.clamped(0.0, clip.duration)
+            };
+            let index = layers
+                .iter()
+                .position(|layer| layer.animation.additive)
+                .unwrap_or(layers.len());
+            layers.insert(
+                index,
+                Layer {
+                    animation: clip,
+                    time: at,
+                    // Fade the short jump pose near the apex, rather than
+                    // dropping the additive contribution at once when upward
+                    // speed falls through the action-selection threshold.
+                    weight: ((movement.velocity[1] + 1.0) / 1.5).clamped(0.0, 1.0),
+                },
+            );
+        }
         // Voice activity composes the stock additive talk clip over locomotion
         // and any other thread. Cycling this short one-shot is important: the
         // authored Blockhead clip is non-looping, and should be held only while
@@ -2899,6 +3002,8 @@ impl AvatarMesh {
         self.body_threads.clone_from(&old.body_threads);
         self.stood_at = old.stood_at;
         self.crouch = old.crouch;
+        self.jump_flight = old.jump_flight;
+        self.jump_started_at = old.jump_started_at;
         self.body = old.body;
     }
     /// Follows the replicated body. A respawn is a new v20 `Player` object
@@ -2916,6 +3021,8 @@ impl AvatarMesh {
             self.transition = None;
             self.stood_at = None;
             self.crouch = CrouchThread::default();
+            self.jump_flight = false;
+            self.jump_started_at = None;
             self.drawn_offset = None;
         }
         renewed
@@ -3739,6 +3846,9 @@ mod tests {
         an_aim_lock_wrist_settles_on_the_view,
         an_aim_lock_hand_keeps_up_with_the_walking_body,
         getting_up_eases_out_of_the_sit_over_one_transition,
+        ramp_contact_gaps_keep_the_directional_gait_phase,
+        crouching_does_not_restart_when_a_crouched_player_lands,
+        accepted_jump_is_additive_over_the_directional_gait,
         a_rule_started_thread_blends_in_over_the_bodys_action_blend,
         jet_release_keeps_the_root_pose_until_landing,
         jets_interrupt_a_jump_without_restarting_it_on_release,
@@ -5106,9 +5216,12 @@ mod tests {
         assert_eq!(locomotion(&p, 0.0).sequence, "crouch");
         p.grounded = false;
         p.velocity[1] = 4.0;
-        assert_eq!(locomotion(&p, 0.0).sequence, "jump");
+        assert_eq!(locomotion(&p, 0.0).sequence, "crouch");
+        // Airborne without a real fall keeps the stance clip too: the jump
+        // overlay comes from accepted motor jumps, and a crouched body still
+        // holds its crouch root until it lands or truly falls.
         p.velocity[1] = -4.0;
-        assert_eq!(locomotion(&p, 0.0).sequence, "root");
+        assert_eq!(locomotion(&p, 0.0).sequence, "crouch");
         p.velocity[1] = -12.0;
         assert_eq!(locomotion(&p, 0.0).sequence, "fall");
         p.jetting = true;
@@ -6123,6 +6236,7 @@ mod tests {
             0.032,
         )?;
         assert!(event.jumped && !motor.state().jump.jet_flight);
+        assert!(motor.state().jump.jump_flight);
         let wire = bri_net::protocol::RemotePose::of(100, motor.state())
             .into_pose()
             .player;
@@ -6132,7 +6246,127 @@ mod tests {
             (&mut first_seen, &wire),
         ] {
             mesh.pose(assets, state, 4.0)?;
-            assert_eq!(mesh.mode, "jump", "a hidden landing re-arms ordinary jumps");
+            assert_eq!(mesh.mode, "root", "an additive jump keeps the idle base");
+            assert!(mesh.jump_flight, "the accepted jump layer is active");
+        }
+        Ok(())
+    }
+
+    fn ramp_contact_gaps_keep_the_directional_gait_phase(fx: &Avatar) -> Result<()> {
+        let assets = &fx.assets;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        mesh.defer_mesh = true;
+        let mut p = player();
+        p.velocity = [0.0, 0.0, -4.0];
+        mesh.pose(assets, &p, 0.0)?;
+        assert_eq!(mesh.mode, "run");
+        let before_gap = mesh.phase;
+
+        // The motor can briefly lose run-surface contact on a ramp while
+        // horizontal travel continues. That is not an accepted jump.
+        p.grounded = false;
+        p.velocity[1] = 4.0;
+        mesh.pose(assets, &p, 0.032)?;
+        assert_eq!(mesh.mode, "run");
+        assert!(mesh.phase > before_gap, "the stride clock keeps advancing");
+        assert!(!mesh.jump_flight);
+
+        p.grounded = true;
+        p.velocity[1] = 0.0;
+        mesh.pose(assets, &p, 0.064)?;
+        assert_eq!(mesh.mode, "run");
+        assert!(mesh.phase > before_gap, "landing keeps the same stride");
+        Ok(())
+    }
+
+    fn crouching_does_not_restart_when_a_crouched_player_lands(fx: &Avatar) -> Result<()> {
+        let assets = &fx.assets;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        mesh.defer_mesh = true;
+        let presented = player();
+        mesh.pose(assets, &presented, 0.0)?;
+
+        // The interpolated render pose can still be standing while the latest
+        // simulation tick has accepted crouch. The thread must follow that
+        // discrete controller state, not flicker with interpolation.
+        let mut movement = presented.clone();
+        movement.crouched = true;
+        let input = AvatarAnimationInput {
+            tick_state: Some(movement.clone()),
+            ..Default::default()
+        };
+        mesh.pose_with_animation(assets, &presented, 0.05, &input)?;
+        mesh.pose_with_animation(assets, &presented, 0.25, &input)?;
+        let crouched_at = mesh.crouch.time().context("crouch thread remains active")?;
+        assert!(crouched_at > 0.19, "the crouch pose has visibly sunk");
+
+        movement.grounded = false;
+        movement.velocity[1] = -4.0;
+        mesh.pose_with_animation(
+            assets,
+            &presented,
+            0.282,
+            &AvatarAnimationInput {
+                tick_state: Some(movement.clone()),
+                ..Default::default()
+            },
+        )?;
+        // Falling does not release a held crouch: the thread keeps sinking
+        // through airborne frames instead of restarting or reversing.
+        let falling_at = mesh.crouch.time().context("crouch thread stays active in air")?;
+        assert!(falling_at > crouched_at, "the sink continues while airborne");
+
+        movement.grounded = true;
+        movement.velocity[1] = 0.0;
+        mesh.pose_with_animation(
+            assets,
+            &presented,
+            0.314,
+            &AvatarAnimationInput {
+                tick_state: Some(movement),
+                ..Default::default()
+            },
+        )?;
+        let duration = assets.rig.sequence("crouch").context("crouch clip")?.duration;
+        assert!(
+            mesh.crouch.time().is_some_and(|t| (t - duration).abs() < 1e-6),
+            "landing with crouch held must keep the full crouch pose, never restart it"
+        );
+        Ok(())
+    }
+
+    fn accepted_jump_is_additive_over_the_directional_gait(fx: &Avatar) -> Result<()> {
+        let assets = &fx.assets;
+        let jump = assets
+            .rig
+            .sequence("jump")
+            .context("the Blockhead jump role")?;
+        assert!(jump.additive, "the native jump must be authored additive");
+
+        let mut p = player();
+        p.grounded = false;
+        p.velocity = [0.0, 8.0, -4.0];
+        p.jump.jump_flight = true;
+        let mut jumping = assets.mesh(assets.package.defaults.clone())?;
+        let mut base = assets.mesh(assets.package.defaults.clone())?;
+        jumping.defer_mesh = true;
+        base.defer_mesh = true;
+
+        for time in [0.0, 0.2] {
+            jumping.pose(assets, &p, time)?;
+            let mut no_jump = p.clone();
+            no_jump.jump.jump_flight = false;
+            base.pose(assets, &no_jump, time)?;
+        }
+        assert_eq!(jumping.mode, "run", "movement remains the absolute base");
+        assert_eq!(base.mode, "run");
+        assert!(jumping.jump_flight);
+        for name in ["RightLeg", "LeftLeg"] {
+            let node = assets.node_index[&name.to_ascii_lowercase()];
+            assert!(
+                !jumping.posed_nodes[node].abs_diff_eq(base.posed_nodes[node], 1e-5),
+                "the additive jump contributes to {name}"
+            );
         }
         Ok(())
     }
@@ -6248,6 +6482,7 @@ mod tests {
                 0.032,
             )?;
             assert!(event.jumped, "ordinary jump after landing");
+            assert!(motor.state().jump.jump_flight);
             local.pose_with_animation(
                 assets,
                 motor.state(),
@@ -6257,7 +6492,8 @@ mod tests {
                     ..Default::default()
                 },
             )?;
-            assert_eq!(local.mode, "jump", "landing restores normal jumps");
+            assert_eq!(local.mode, "root", "the additive jump keeps the idle base");
+            assert!(local.jump_flight, "landing re-arms normal jump animation");
         }
         Ok(())
     }
@@ -6270,10 +6506,13 @@ mod tests {
         mesh.pose(assets, &p, 0.0)?;
         p.grounded = false;
         p.velocity[1] = 12.0;
+        p.jump.jump_flight = true;
         mesh.pose(assets, &p, 0.032)?;
-        assert_eq!(mesh.mode, "jump", "ordinary floor jump");
+        assert_eq!(mesh.mode, "root", "the additive jump keeps the idle base");
+        assert!(mesh.jump_flight);
         p.jetting = true;
         p.jump.jet_flight = true;
+        p.jump.jump_flight = false;
         let presented = PlayerState {
             jetting: false,
             ..p.clone()
@@ -6310,7 +6549,8 @@ mod tests {
         assert!(mesh.set_body(2));
         p.jump.jet_flight = false;
         mesh.pose(assets, &p, 1.0)?;
-        assert_eq!(mesh.mode, "jump", "respawn forgets the previous flight");
+        assert_eq!(mesh.mode, "root", "upward speed alone cannot invent a jump");
+        assert!(!mesh.jump_flight);
         Ok(())
     }
 

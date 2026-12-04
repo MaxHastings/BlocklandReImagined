@@ -55,7 +55,7 @@ Status key:
 - **Missing**: not in our engine.
 - **Routed**: owned by another thread and reported to it.
 
-### 1. The humping bug: crouch pose thread re-entry snap. Added.
+### 1. The humping bug: crouch pose thread re-entry snap. Partial; snap intentionally suppressed.
 
 **Mechanism.** Blockland keeps a dedicated shape thread on the `crouch`
 sequence (`Player+0x890`). Its rules:
@@ -70,10 +70,13 @@ sequence (`Player+0x890`). Its rules:
   sequence 0, the empty root (0x5a6b10).
 - Ghosts apply the same rules from the network crouch flag (0x5b2435).
 
-So pressing crouch again while the pose is still rising snaps the body back to
-standing, then sinks it again. Tapping crouch pumps the hips. The clip pitches
-the torso forward about 60 degrees and drops the Hip from 0.69 to 0.24, so the
-pumping reads as a hip thrust.
+So stock v20 pressing crouch again while the pose is still rising snaps the
+body back to standing, then sinks it again. Tapping crouch pumps the hips. The
+clip pitches the torso forward about 60 degrees and drops the Hip from 0.69 to
+0.24, so the pumping reads as a hip thrust. This is now treated as a legacy
+compatibility quirk, not a desirable controller behavior: the reconstructed
+controller reverses the existing thread in place instead of reproducing the
+standing-frame snap.
 
 The Eye node is on the same clip (2.16 to 0.63), so the first-person view
 dips and snaps along with the body.
@@ -99,10 +102,14 @@ when first seen starts fully crouched, as a new v20 thread does.
   (`cargo test -p bri-client --test crouch_capture -- --ignored`). It poses
   the original rig and renders an offscreen sheet to
   `artifacts/torque-quirks/crouch-tap.png`. The sampled hip heights go to
-  `crouch-tap-hip.tsv`.
-- Sample from the hip log: sinking reaches 0.2445. Releasing for 0.1 s rises
-  to 0.5434. Re-pressing jumps to 0.6660, one frame from standing, then sinks
-  again to 0.2445.
+  `crouch-tap-hip.tsv`. Its re-press assertion now checks a small continuous
+  step in the crouch direction, followed by further sinking, rather than the
+  old snap-to-standing.
+- The earlier hip values below document the historical implementation, not
+  the new behavior: sinking reached 0.2445, releasing for 0.1 s rose to 0.5434,
+  and re-pressing jumped to 0.6660 before sinking again. The current regression
+  is also covered by `recrouching_while_rising_reverses_without_a_pose_pop` in
+  `crates/motor/src/crouch.rs`.
 
 ### 2. Animation state flicker. Partial, routed to the diagonal walk thread.
 
