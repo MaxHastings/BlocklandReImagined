@@ -203,6 +203,9 @@ pub(crate) struct Engine {
     music_enabled: bool,
     frames_rendered: u64,
     step_scale: f64,
+    /// The game's time scale (`Command::SetTimeScale`): every voice plays at
+    /// this multiple of its rate, pitch and speed together (V20/V21 parity).
+    time_scale: f64,
     declick_frames: u32,
     /// The room sound effects ring in (`Command::SetReverb`).
     reverb: crate::reverb::Reverb,
@@ -225,6 +228,7 @@ impl Engine {
         let declick_frames = ((cfg.declick_ms.max(0.0) / 1000.0) * sample_rate as f32) as u32;
         Self {
             step_scale: 1.0 / f64::from(sample_rate),
+            time_scale: 1.0,
             declick_frames,
             reverb: crate::reverb::Reverb::new(sample_rate),
             effects: Vec::new(),
@@ -330,9 +334,9 @@ impl Engine {
                 } else {
                     &mut *out
                 };
-                mix_voice(v, bus, frames, ch, self.cfg.sample_rate, self.step_scale);
+                mix_voice(v, bus, frames, ch, self.cfg.sample_rate, self.time_scale);
             } else {
-                advance_virtual(v, frames, self.cfg.sample_rate);
+                advance_virtual(v, frames, self.cfg.sample_rate, self.time_scale);
             }
         }
         if ringing {
@@ -680,6 +684,7 @@ impl Engine {
             }
             Command::SetMusicGain(g) => self.music_gain = sanitize_gain(g),
             Command::SetMusicEnabled(on) => self.set_music_enabled(on),
+            Command::SetTimeScale(s) => self.time_scale = sanitize_time_scale(s),
         }
     }
 
@@ -881,6 +886,16 @@ fn sanitize_pitch(p: f32) -> f32 {
     }
 }
 
+/// A time-scale rate multiplier: the game clamps its own scale to 0.1..=2;
+/// this only guards against degenerate values reaching the mixer.
+fn sanitize_time_scale(s: f32) -> f64 {
+    if s.is_finite() {
+        f64::from(s.clamped(0.05, 8.0))
+    } else {
+        1.0
+    }
+}
+
 fn sanitize_gain(g: f32) -> f32 {
     if g.is_finite() {
         g.clamped(0.0, 4.0)
@@ -936,13 +951,17 @@ fn mix_voice(
     frames: usize,
     out_ch: usize,
     out_rate: u32,
-    _step_scale: f64,
+    time_scale: f64,
 ) {
     let src_rate = v.asset.data.sample_rate();
     let src_ch = usize::from(v.asset.data.channels().max(1));
+    // The cursor step is a resampling rate: scaling it scales playback speed
+    // and pitch together, which is how the game's time scale bent audio in
+    // V20/V21.
     let step = f64::from(src_rate) / f64::from(out_rate.max(1))
         * f64::from(v.asset.playback.pitch.max(0.01))
-        * f64::from(v.pitch_scale);
+        * f64::from(v.pitch_scale)
+        * time_scale;
     let looping = v.looping();
     let loop_start = v.asset.sustain.map_or(0, |s| s.loop_start_frame);
     let mono_src = src_ch == 1;
@@ -1072,7 +1091,7 @@ fn compact_stream(st: &mut StreamState, ch: usize, cursor: &mut f64) {
 }
 
 /// Virtual voices keep time so revived loops continue in phase.
-fn advance_virtual(v: &mut Voice, frames: usize, out_rate: u32) {
+fn advance_virtual(v: &mut Voice, frames: usize, out_rate: u32, time_scale: f64) {
     if let Some(envelope) = &mut v.envelope {
         envelope.advance(frames as u32);
         if envelope.finished() {
@@ -1080,7 +1099,7 @@ fn advance_virtual(v: &mut Voice, frames: usize, out_rate: u32) {
             return;
         }
     }
-    let step = f64::from(v.asset.data.sample_rate()) / f64::from(out_rate.max(1));
+    let step = f64::from(v.asset.data.sample_rate()) / f64::from(out_rate.max(1)) * time_scale;
     match &v.asset.data {
         ClipData::Pcm(pcm) => {
             let total = pcm.frames() as f64;

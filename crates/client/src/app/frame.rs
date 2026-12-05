@@ -30,14 +30,19 @@ impl App {
         }
         let mut listener = bri_audio::Listener::default();
         // `setTimeScale` slows or speeds the whole game, not the interface:
-        // every in-world visual advances by `game_elapsed`; only the UI,
-        // camera easing and audio mixing use wall time.
+        // every in-world visual advances by `game_elapsed`; only the UI and
+        // camera easing use wall time. Audio plays at the world's rate -
+        // pitch and tempo bend with the scale, as V20/V21 did.
         let scale = self
             .net
             .attempt
             .as_ref()
             .and_then(|a| a.view.as_ref())
             .map_or(1.0, |v| v.time_scale);
+        if scale != self.audio_time_scale {
+            self.audio_time_scale = scale;
+            self.audio.set_time_scale(scale);
+        }
         let game_elapsed = elapsed.mul_f32(scale);
         self.avatar.animation_time += game_elapsed.as_secs_f64().min(0.25);
         self.avatar.preview_time += elapsed.as_secs_f64().min(0.25);

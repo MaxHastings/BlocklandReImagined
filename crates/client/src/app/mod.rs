@@ -563,6 +563,9 @@ pub struct App {
     /// Everything uploaded to the graphics card, and the renderers that draw it.
     gpu: GpuState,
     audio: crate::audio::ClientAudio,
+    /// The time scale last sent to the mixer, so `setTimeScale` only pushes
+    /// when it changes (V20/V21 bent audio pitch with the game speed).
+    audio_time_scale: f32,
     /// Proximity voice chat: the microphone out, other players' voices in.
     voice: crate::voice::VoiceClient,
     /// The voice indicator's pictures.

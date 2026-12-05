@@ -1721,6 +1721,12 @@ impl ClientAudio {
         // Flush stop even if another session is started before the next normal frame.
         self.runtime.update(1. / 48000.);
     }
+    /// V20/V21 parity: `setTimeScale` bent the game's audio with the world -
+    /// pitch and tempo together. Sent whenever the server's scale changes.
+    pub fn set_time_scale(&mut self, scale: f32) {
+        let result = self.runtime.set_time_scale(scale);
+        self.record(result);
+    }
     pub fn tick(&mut self, seconds: f32, listener: Listener) {
         let result = self.runtime.set_listener(listener);
         self.record(result);
