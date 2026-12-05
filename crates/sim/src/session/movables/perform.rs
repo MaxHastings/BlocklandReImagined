@@ -11,6 +11,7 @@ impl Perform for ops::Push {
             target,
             velocity,
             by,
+            jump,
         } = self;
         let by = by.filter(|b| session.peers.contains_key(b));
         // Anyone living may shove themselves, as v20's setVelocity
@@ -24,6 +25,15 @@ impl Perform for ops::Push {
         }
         let velocity = Vec3::from(velocity);
         session.push_object(target, velocity)?;
+        if jump && velocity.y > 0.0 {
+            // V21's hJump: the hop is a movement-accepted jump, so its flight
+            // carries the jump animation like a real jump press does.
+            if let ObjectRef::Player(p) = target
+                && let Some(peer) = session.peers.get_mut(&p)
+            {
+                peer.player.mark_hop();
+            }
+        }
         if let Some(by) = by.or(caller) {
             session.credit(target, by);
         }
@@ -443,6 +453,12 @@ impl Perform for ops::SetVehiclePower {
     fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
         let ops::SetVehiclePower { vehicle, on } = self;
         session.set_vehicle_power(VehicleId(vehicle), on)
+    }
+}
+impl Perform for ops::SetAngularVelocity {
+    fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
+        let ops::SetAngularVelocity { vehicle, velocity } = self;
+        session.set_vehicle_angvel(VehicleId(vehicle), velocity)
     }
 }
 impl Perform for ops::SetVehicleStereo {

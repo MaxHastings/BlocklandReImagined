@@ -2085,6 +2085,14 @@ impl Player {
             }
         }
     }
+    /// Mark this body's airborne motion as an accepted hop: a scripted
+    /// `hJump` (V21's `PlayGesture 12`) plays the same additive jump pose a
+    /// real jump press does. The motor clears it on landing, like any jump.
+    pub fn mark_hop(&mut self) {
+        if !self.corpse {
+            self.state.jump.jump_flight = true;
+        }
+    }
     /// A server tick in which this player's motor does not run (waiting for
     /// its next input). The kinematic body still receives its target pose so
     /// the physics step treats it like any other active kinematic body.

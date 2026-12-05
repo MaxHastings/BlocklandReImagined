@@ -4730,10 +4730,26 @@ fn fire_op(
     }))
 }
 fn push_op(target: Dynamic, x: Dynamic, y: Dynamic, z: Dynamic, by: Dynamic) -> Fallible<INT> {
+    push_hop_op(target, x, y, z, by, Dynamic::UNIT)
+}
+fn push_hop_op(
+    target: Dynamic,
+    x: Dynamic,
+    y: Dynamic,
+    z: Dynamic,
+    by: Dynamic,
+    jump: Dynamic,
+) -> Fallible<INT> {
+    let jump = if jump.is_unit() {
+        false
+    } else {
+        jump.as_bool().map_err(|_| "jump is true or false")?
+    };
     push(Op::Push(ops::Push {
         target: object_ref(&target)?,
         velocity: [float(&x)?, float(&y)?, float(&z)?],
         by: credit(&by)?,
+        jump,
     }))
 }
 fn tumble_op(player: Dynamic, x: Dynamic, y: Dynamic, z: Dynamic, by: Dynamic) -> Fallible<INT> {

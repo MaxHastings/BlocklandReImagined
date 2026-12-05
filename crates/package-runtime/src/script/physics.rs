@@ -72,6 +72,14 @@ pub(super) fn register(engine: &mut Engine) {
         },
     );
     engine.register_fn("push", push_op);
+    // `push(target, x, y, z, by, jump)`: an upward hop that plays the body's
+    // jump animation like a real jump press (V21's hJump), not only physics.
+    engine.register_fn(
+        "push",
+        |target: Dynamic, x: Dynamic, y: Dynamic, z: Dynamic, by: Dynamic, jump: Dynamic| {
+            push_hop_op(target, x, y, z, by, jump)
+        },
+    );
     engine.register_fn(
         "tumble",
         |player: Dynamic, x: Dynamic, y: Dynamic, z: Dynamic| {

@@ -8,6 +8,11 @@ pub struct Push {
     pub target: ObjectRef,
     pub velocity: [f32; 3],
     pub by: Option<u64>,
+    /// This push is a movement-accepted hop (V21's `hJump`): an upward
+    /// impulse that plays the body's jump animation like a real jump press,
+    /// not only a physics shove. The motor clears it on landing.
+    #[serde(default)]
+    pub jump: bool,
 }
 impl ScriptOp for Push {
     const CAPABILITY: &str = "physics";
