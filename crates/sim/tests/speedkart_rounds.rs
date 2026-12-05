@@ -23,7 +23,7 @@ use bri_package_runtime::Catalog;
 use bri_sim::{
     definitions::Definitions,
     player::MoveInput,
-    session::Session,
+    session::{Command, Session},
     simulation::Simulation,
 };
 use bri_world::World;
@@ -171,6 +171,15 @@ fn powered_off(s: &Session, vehicle: u64) -> Option<bool> {
         .map(|v| v.powered_off)
 }
 
+/// The yaw of `vehicle`'s accumulated steering (`mSteering`), or none if it
+/// is gone.
+fn steer_yaw(s: &Session, vehicle: u64) -> Option<f32> {
+    s.vehicle_poses()
+        .into_iter()
+        .find(|p| p.id == vehicle)
+        .map(|p| p.mouse_steering[0])
+}
+
 #[test]
 fn round_two_karts_stay_powered_off_until_the_lights_go_green() {
     let mut s = session();
@@ -274,15 +283,32 @@ fn round_two_karts_stay_powered_off_until_the_lights_go_green() {
         idle(&mut s, p);
     }
 
-    // --- The wait: full throttle held. A powered-off kart takes no throttle
-    //     from its driver (only its brake still works), so through this whole
-    //     window the kart must not move - and must stay reported off. This is
-    //     the user's exact complaint: round two karts driving in their bays
-    //     before the lights went green. The window ends well short of the
-    //     countdown's end (about twenty-one seconds after the reset).
+    // --- The wait: full throttle held, and with strafe steering on a turn
+    //     key held too. A powered-off kart takes no throttle from its driver
+    //     (only its brake still works), so through this whole window the kart
+    //     must not move - and must stay reported off. This is the user's exact
+    //     complaint: round two karts driving in their bays before the lights
+    //     went green. But v21's `setVehiclePowered` cut wheel torque only:
+    //     the wheels must still turn under a held key while it sits there,
+    //     exactly as they do with strafe steering off (where the mouse turns
+    //     them). The window ends well short of the countdown's end (about
+    //     twenty-one seconds after the reset).
+    s.command(
+        p,
+        7_000_000 + tick(&s),
+        Command::SteeringPrefs { strafe: true, auto_return: false },
+    )
+    .unwrap_or_else(|e| panic!("steering prefs: {e:#}"));
     let start = pose_of(&s, kart, "at the wait");
+    let mut steered = 0.0_f32;
     for i in 0..960 {
-        feed(&mut s, p, MoveInput { forward: 1.0, yaw: std::f32::consts::PI, ..Default::default() });
+        // Right for the first half, left for the second: net roll and net
+        // steer cancel, so nothing carries the parked kart along.
+        let right = if i < 480 { 1.0 } else { -1.0 };
+        feed(&mut s, p, MoveInput { forward: 1.0, right, yaw: std::f32::consts::PI, ..Default::default() });
+        if i % 60 == 59 {
+            steered = steered.max(steer_yaw(&s, kart).unwrap_or(0.).abs());
+        }
         if i % 120 == 119 {
             let now = tick(&s);
             assert!(
@@ -298,6 +324,12 @@ fn round_two_karts_stay_powered_off_until_the_lights_go_green() {
         start.distance(waited) < 0.5,
         "the kart moved {start:?} -> {waited:?} while waiting in round two: \
          a powered-off kart must not take throttle"
+    );
+    assert!(
+        steered > 0.01,
+        "the wheels never turned under a held key while powered off (max steer \
+         {steered}): v21's setVehiclePowered cut wheel torque only, so strafe \
+         steering must still turn them in the bay"
     );
 
     // --- The lights come back green on their own (the track's relay chain

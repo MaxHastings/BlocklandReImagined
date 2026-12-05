@@ -200,8 +200,8 @@ pub struct VehicleInfo {
     /// Its driver has its lamps on (`Definition::lights`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lights: bool,
-    /// Its engine is off (`setVehiclePowered`): a driver cannot accelerate,
-    /// reverse or strafe it; only its brake still works.
+    /// Its engine is off (`setVehiclePowered`): a driver cannot accelerate
+    /// or reverse it; its brake and all steering (keys or mouse) still work.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub powered_off: bool,
     /// The sound profile its stereo plays (`set_vehicle_stereo`), from its
@@ -289,9 +289,14 @@ pub fn driver_controls(
     (strafe_off, auto_return_off): (bool, bool),
     powered_off: bool,
 ) -> veh::Controls {
-    // An engine off takes no throttle or strafe; the brake still works.
+    // An engine off takes no throttle: v21's `setVehiclePowered` only cuts
+    // wheel torque (`WheeledVehicle::setWheelPowered`), so the brake and all
+    // steering still work with the power off. Strafe passes through for that
+    // reason too - it is the strafe-steering turn input (and roll) here, and
+    // a wheeled vehicle takes no sideways force from it; only a flying
+    // vehicle's thrust uses it, which `setVehiclePowered` never touched.
     let throttle = if powered_off { 0.0 } else { input.forward };
-    let strafe = if powered_off { 0.0 } else { input.right };
+    let strafe = input.right;
     veh::Controls {
         throttle,
         brake: input.jump,
@@ -1521,7 +1526,7 @@ impl Session {
         let Some(mount) = self.vehicles.mounted.get(&owner).cloned() else {
             return Ok(());
         };
-        // A switched-off engine takes no throttle or strafe from its driver.
+        // A switched-off engine takes no throttle from its driver (steering still works).
         let powered_off = self.vehicles.powered_down.contains(&mount.vehicle);
         let Some(world) = &mut self.vehicles.world else {
             return Ok(());
