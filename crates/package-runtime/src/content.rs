@@ -532,6 +532,13 @@ pub struct Behaviour {
     /// them to outputs on their bricks like the engine's own inputs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub brick_inputs: Vec<BrickInputDef>,
+    /// Names of the host event catalog's own inputs these rules may fire with
+    /// `fire_brick_input` - V21 core events maps wire rows to (Bot_Hole's
+    /// `onBotReachBrick`). They are never registered in the catalog, so they
+    /// cannot collide with an input the engine already has; firing one still
+    /// requires it to exist in the running catalog.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub core_brick_inputs: Vec<String>,
     /// Wrench event outputs these rules carry out (`registerOutputEvent`;
     /// Slayer's `setTeamControl`): builders pick them like the engine's
     /// own, and a row that runs one calls
@@ -1397,6 +1404,31 @@ impl Behaviour {
                     .any(|o| o.name.eq_ignore_ascii_case(&input.name)),
                 "brick input `{}` declared twice",
                 input.name
+            );
+        }
+        ensure!(
+            self.core_brick_inputs.len() <= MAX_BRICK_INPUTS,
+            "at most {MAX_BRICK_INPUTS} core_brick_inputs"
+        );
+        for (i, name) in self.core_brick_inputs.iter().enumerate() {
+            ensure!(
+                !name.is_empty()
+                    && name.len() <= 48
+                    && !name.chars().any(char::is_control),
+                "core_brick_inputs holds short event input names"
+            );
+            ensure!(
+                !self.core_brick_inputs[..i]
+                    .iter()
+                    .any(|o| o.eq_ignore_ascii_case(name)),
+                "core brick input `{name}` declared twice"
+            );
+            ensure!(
+                !self
+                    .brick_inputs
+                    .iter()
+                    .any(|o| o.name.eq_ignore_ascii_case(name)),
+                "core brick input `{name}` is already this Add-On's own brick_input"
             );
         }
         ensure!(
