@@ -564,6 +564,21 @@ impl Session {
         }
         Ok(())
     }
+    /// `set_angular_velocity`: spin a vehicle directly, in radians per
+    /// second about each world axis (V20/V21's `%vehicle.setAngularVelocity`,
+    /// how `/flip` rights an overturned kart).
+    pub(super) fn set_vehicle_angvel(&mut self, id: VehicleId, velocity: [f32; 3]) -> Result<()> {
+        let alive = self
+            .vehicles
+            .world
+            .as_ref()
+            .is_some_and(|world| world.is_alive(id));
+        ensure!(alive, "Vehicle {} is not in the world", id.0);
+        let Some(world) = &mut self.vehicles.world else {
+            return Ok(());
+        };
+        world.set_angular_velocity(&mut self.simulation.physics, id, velocity)
+    }
     /// `set_vehicle_stereo`: play a sound profile from the vehicle's body,
     /// or clear its stereo (`track` none). The loop follows the vehicle and
     /// ends when it is destroyed (the client drops it) or removed.

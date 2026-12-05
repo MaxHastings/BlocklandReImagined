@@ -1408,6 +1408,23 @@ impl VehiclesWorld {
         }
         Ok(())
     }
+    /// `setAngularVelocity`: spin the vehicle body directly, in radians per
+    /// second about each world axis. Actor mounts have no angular motion;
+    /// they keep their heading and ignore this.
+    pub fn set_angular_velocity(
+        &mut self,
+        world: &mut PhysicsWorld,
+        id: VehicleId,
+        velocity: [f32; 3],
+    ) -> Result<()> {
+        let velocity = Vec3::from_array(velocity);
+        ensure!(velocity.is_finite(), "invalid angular velocity");
+        let v = self.instances.get_mut(&id).context("unknown vehicle")?;
+        if v.actor.is_none() {
+            world.bodies[v.body].set_angvel(velocity, true);
+        }
+        Ok(())
+    }
     /// Host-authorized `setTransform` followed by `setVelocity("0 0 0")` and
     /// `setAngularVelocity("0 0 0")`, as admin teleports move a ridden
     /// vehicle. Actor mounts keep only the heading, like `Player::setTransform`.

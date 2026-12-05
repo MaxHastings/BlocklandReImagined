@@ -341,6 +341,24 @@ pub(super) fn register(engine: &mut Engine) {
         };
         push(Op::SetVehiclePower(ops::SetVehiclePower { vehicle, on }))
     });
+    engine.register_fn(
+        "set_angular_velocity",
+        |vehicle: Dynamic, velocity: Array| {
+            let vehicle = match object_ref(&vehicle) {
+                Ok(ObjectRef::Vehicle(v)) => v,
+                Ok(other) => return fail(format!("{other} is not a vehicle")),
+                Err(_) => id(&vehicle)?,
+            };
+            let v = velocity.iter().map(float).collect::<Fallible<Vec<f32>>>()?;
+            let [x, y, z] = v[..] else {
+                return fail("velocity is [x, y, z]");
+            };
+            push(Op::SetAngularVelocity(ops::SetAngularVelocity {
+                vehicle,
+                velocity: [x, y, z],
+            }))
+        },
+    );
     engine.register_fn("set_vehicle_stereo", |vehicle: Dynamic| {
         let vehicle = match object_ref(&vehicle) {
             Ok(ObjectRef::Vehicle(v)) => v,

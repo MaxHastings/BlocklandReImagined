@@ -127,6 +127,7 @@ macro_rules! for_each_op {
             SpawnVehicle = physics,
             RemoveVehicle = physics,
             SetVehiclePower = physics,
+            SetAngularVelocity = physics,
             SetVehicleStereo = physics,
             Fire = damage,
             SpawnExplosion = damage,

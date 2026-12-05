@@ -299,6 +299,22 @@ impl ScriptOp for SetVehiclePower {
         true
     }
 }
+/// Spin a vehicle directly (`%vehicle.setAngularVelocity`), in radians per
+/// second about each world axis: how V20/V21's `/flip` rights an overturned
+/// kart. Actor mounts keep their heading and ignore it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetAngularVelocity {
+    pub vehicle: u64,
+    pub velocity: [f32; 3],
+}
+impl ScriptOp for SetAngularVelocity {
+    const CAPABILITY: &str = "physics";
+    const NAME: &str = "set_angular_velocity";
+    fn bounded(&self) -> bool {
+        let SetAngularVelocity { velocity, .. } = self;
+        finite(velocity) && glam_length(velocity) <= 50.0
+    }
+}
 /// Play a sound profile from a vehicle's body, or clear its stereo (V21's
 /// Script_VehicleStereo: the driver picks a track and it plays until stopped
 /// or wrecked). `track` none stops it.
