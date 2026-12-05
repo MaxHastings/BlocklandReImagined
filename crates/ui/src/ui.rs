@@ -2141,14 +2141,20 @@ impl Ui {
                         .on_result(id, kind.as_ref(), &result, &mut self.core)
                     && let Err(reason) = result
                 {
-                    // During play a rejected action is a transient notice, like
-                    // v20's server bottom prints, not a modal that steals input.
-                    if self.core.in_game() && self.top_id() == ScreenId::Play {
-                        let until = self.core.time_ms + 3000;
-                        self.core.bottom_print = Some((reason, Some(until), false));
-                        self.core.bottom_print_ammo = false;
-                    } else {
-                        self.core.message_ok("Request Rejected", &reason);
+                    // An empty reason is the server's silent refusal: v20 and
+                    // v21's rules simply did nothing when they blocked an
+                    // action, so nothing is shown.
+                    if !reason.is_empty() {
+                        // During play a rejected action is a transient notice,
+                        // like v20's server bottom prints, not a modal that
+                        // steals input.
+                        if self.core.in_game() && self.top_id() == ScreenId::Play {
+                            let until = self.core.time_ms + 3000;
+                            self.core.bottom_print = Some((reason, Some(until), false));
+                            self.core.bottom_print_ammo = false;
+                        } else {
+                            self.core.message_ok("Request Rejected", &reason);
+                        }
                     }
                 }
             }

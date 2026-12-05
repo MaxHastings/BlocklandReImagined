@@ -379,12 +379,16 @@ impl AddOns {
             return;
         }
         if row.locked {
-            let why = if row.lock_note.is_empty() {
-                "is part of the base game and stays on.".to_string()
-            } else {
-                format!("is required by the {} game mode and stays on.", row.lock_note)
-            };
-            core.message_ok("Add-Ons", &format!("{} {why}", row.name));
+            // A game-mode lock is silent: the greyed row simply cannot be
+            // turned off, and a pop-up on every click only gets in the way.
+            // Base-game rows keep their explanation.
+            if !row.lock_note.is_empty() {
+                return;
+            }
+            core.message_ok(
+                "Add-Ons",
+                &format!("{} is part of the base game and stays on.", row.name),
+            );
             return;
         }
         let enabled = !row.enabled;

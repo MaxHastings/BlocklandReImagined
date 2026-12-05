@@ -3561,6 +3561,8 @@ impl Session {
                 .clone()
                 .try_cast::<bri_package_runtime::rhai::ImmutableString>()
             {
+                // A reason is what the player is told; an empty one is a
+                // silent refusal - v20 and v21's rules simply did nothing.
                 anyhow::bail!("{reason}");
             } else {
                 let host = self.packages.as_mut().expect("checked");
