@@ -67,6 +67,20 @@ impl CrouchThread {
     pub fn time(&self) -> Option<f32> {
         self.active.then_some(self.position)
     }
+    /// The overlay layer's blend weight: full unless the thread is standing
+    /// up, where it eases to zero across the clip's last `fade` seconds. A
+    /// hard cut at position 0 exposes the base gait mid-swing — the body
+    /// visibly dips again at the end of the rise (the stand-up read as a
+    /// sink replay); fading hands the pose over continuously instead.
+    /// Sinking and held poses stay fully weighted, so pressing crouch still
+    /// takes effect immediately.
+    pub fn layer_weight(&self, fade: f32) -> f32 {
+        if self.active && self.scale < 0.0 && fade > 0.0 {
+            (self.position / fade).clamped(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
     /// How far the eye has dropped from standing (0) to crouched (1).
     pub fn eye_fraction(&self, duration: f32) -> f32 {
         let Some(time) = self.time().filter(|_| duration > 0.0) else {
@@ -128,5 +142,32 @@ mod tests {
         assert_eq!(t.time(), Some(D));
         t.update(true, 0.1, D);
         assert_eq!(t.time(), Some(D));
+    }
+
+    #[test]
+    fn layer_weight_stays_full_while_sinking_and_fades_only_at_the_rise_tail() {
+        const FADE: f32 = D * 0.3;
+        let mut t = CrouchThread::default();
+        // Parked before first use: full weight (layer is unused anyway).
+        assert_eq!(t.layer_weight(FADE), 1.0);
+        // Sinking keeps the layer fully weighted so crouching stays immediate.
+        t.update(true, D * 0.5, D);
+        assert_eq!(t.layer_weight(FADE), 1.0);
+        // Rising above the fade tail: still full weight.
+        t.update(false, D * 0.2, D);
+        let rising = t.time().unwrap();
+        assert!(rising > FADE);
+        assert_eq!(t.layer_weight(FADE), 1.0);
+        // Rising inside the fade tail: eased toward zero with position.
+        t.update(false, D * 0.6, D);
+        let low = t.time().unwrap();
+        assert!(low < FADE);
+        let weight = t.layer_weight(FADE);
+        assert!((weight - low / FADE).abs() < 1e-6);
+        assert!(weight > 0.0 && weight < 1.0);
+        // Parked on root: full weight is harmless (no layer samples it).
+        t.update(false, D, D);
+        assert_eq!(t.time(), None);
+        assert_eq!(t.layer_weight(FADE), 1.0);
     }
 }

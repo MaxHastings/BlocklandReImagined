@@ -1578,6 +1578,65 @@ const JUMP_TRANSITION_TIME: f64 = 0.15;
 pub use bri_sim::gait::{
     LocomotionAction, locomotion, own_prone_action, own_right_strafe, ue2_four_way,
 };
+
+/// The directional gait family of a sequence: its run, back and side clips
+/// for one posture. `None` for every other action; a switch between families
+/// (standing to crouched) is never held.
+fn directional_family(sequence: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match sequence {
+        "run" | "back" | "side" => Some(("run", "back", "side")),
+        "crouchrun" | "crouchback" | "crouchside" => {
+            Some(("crouchrun", "crouchback", "crouchside"))
+        }
+        _ => None,
+    }
+}
+
+/// How large a share of the body's horizontal speed a candidate gait's
+/// dominant object-space component must beat the held one by before the
+/// switch commits. At full run speed this is about four degrees past the
+/// diagonal: real mouse steps swing the object-space margin far wider than
+/// any tie band in the picker could hold, while a genuine direction change
+/// sweeps tens of degrees within a fraction of a second and still commits
+/// promptly.
+const DIRECTIONAL_COMMIT_SHARE: f32 = 0.12;
+
+/// Whether a pick for `action` may replace the directional gait held in
+/// `mode`: within one posture family, the candidate's dominant object-space
+/// velocity component must beat the held gait's by `DIRECTIONAL_COMMIT_SHARE`
+/// of horizontal speed. v20 flickered across these boundaries frame to frame;
+/// holding W+A while easing the view swings the forward and side components
+/// through each other many times a second, alternating two clips (the walk /
+/// strafe spaz). A committed gait keeps playing until another decisively
+/// dominates it. Everything else — a different family, no held directional
+/// gait, or a non-directional pick such as root, swim or a jump — commits at
+/// once.
+fn commits_directional(mode: &str, action: &LocomotionAction, movement: &PlayerState) -> bool {
+    let (Some(held), Some(candidate)) = (
+        directional_family(mode),
+        directional_family(action.sequence),
+    ) else {
+        return true;
+    };
+    if held != candidate || action.sequence == mode {
+        return true;
+    }
+    let velocity = Vec3::new(movement.velocity[0], 0.0, movement.velocity[2]);
+    let speed = velocity.length();
+    if speed < 0.4 {
+        // The picker's own root gate: never hold a gait for a stopped body.
+        return true;
+    }
+    let facing = Vec3::new(movement.yaw.sin(), 0.0, -movement.yaw.cos());
+    let right = Vec3::new(movement.yaw.cos(), 0.0, movement.yaw.sin());
+    let (forward, side) = (velocity.dot(facing), velocity.dot(right).abs());
+    let score = |sequence: &str| match sequence {
+        "back" | "crouchback" => -forward,
+        "side" | "crouchside" => side,
+        _ => forward,
+    };
+    score(action.sequence) >= score(mode) + DIRECTIONAL_COMMIT_SHARE * speed
+}
 impl AvatarMesh {
     /// The same sampled node matrices used by this frame's visible character.
     /// Missing nodes remain missing; attachments must not invent a hand offset.
@@ -2390,12 +2449,17 @@ impl AvatarMesh {
                         player_prone_authored,
                     )
                 } else if !movement.grounded
+                    && !jump_in_air
                     && movement.velocity[1] >= -10.0
                     && !movement.jump.jet_flight
                 {
                     // A ramp seam can briefly lose run contact without a
                     // jump impulse. Keep choosing the directional base gait
-                    // from horizontal motion until a real fall begins.
+                    // from horizontal motion until a real fall begins. An
+                    // accepted jump is not a seam: v20's contact timer roots
+                    // the body in the air (a real fall below -10 still plays
+                    // `fall`), so an additive jump composites over the root
+                    // stance, never a walking gait.
                     bri_sim::gait::ground_movement_action(
                         movement,
                         animation_input.water_coverage,
@@ -2419,8 +2483,12 @@ impl AvatarMesh {
             },
         ));
         // `Player::setActionThread` ignores a request for the running action,
-        // even in the other play direction.
-        let next = next.filter(|action| action.sequence != self.mode);
+        // even in the other play direction. A directional gait already being
+        // played is additionally held unless another decisively dominates it
+        // ([`commits_directional`]).
+        let next = next.filter(|action| {
+            action.sequence != self.mode && commits_directional(self.mode, action, movement)
+        });
         let movement_role =
             |sequence: &str| Role::from_blockhead_clip(sequence).unwrap_or(Role::Idle);
         // The body's clip for the movement; one standing in for walking
@@ -2488,14 +2556,37 @@ impl AvatarMesh {
             } else if self.mode == SIT {
                 self.stood_at = Some(time);
             }
+            // Standing out of a crouch gait needs no frozen-pose transition:
+            // the stand-up overlay owns the body across the switch and its
+            // fade hands the pose to the run clip, while freezing the sunk
+            // channels here drags the hips back down for the blend's length —
+            // the rise reads as a sink replaying right after it completes.
+            let is_crouch_gait = |sequence: &str| {
+                matches!(
+                    Role::from_blockhead_clip(sequence),
+                    Some(
+                        Role::Crouch
+                            | Role::CrouchRun
+                            | Role::CrouchBack
+                            | Role::CrouchSide
+                            | Role::CrouchSideRight
+                    )
+                )
+            };
+            let standing_out_of_crouch = is_crouch_gait(self.mode)
+                && !is_crouch_gait(action.sequence)
+                && (self.kind.stand_in
+                    || self.kind.crouch_composition == CrouchComposition::Overlay)
+                && role(Role::Crouch).is_some();
             // A direction boundary may be crossed every frame. Let an active
             // ground blend finish instead of continually freezing a new source
             // pose and postponing its completion.
-            if continued.is_none()
-                || self
-                    .transition
-                    .as_ref()
-                    .is_none_or(|(_, start)| time - start >= TRANSITION_TIME)
+            if !standing_out_of_crouch
+                && (continued.is_none()
+                    || self
+                        .transition
+                        .as_ref()
+                        .is_none_or(|(_, start)| time - start >= TRANSITION_TIME))
             {
                 self.transition = self
                     .channels
@@ -2505,11 +2596,25 @@ impl AvatarMesh {
             }
             self.mode = action.sequence;
             self.forward = action.forward != reversed;
-            self.phase = continued
-                .as_ref()
-                .map_or(if self.forward { 0.0 } else { duration }, |(phase, _)| {
-                    *phase
-                });
+            // A body the crouch overlay already holds sunk enters the
+            // non-looping crouch stance at the pose its thread holds, never
+            // replaying the sink from standing: a crouch held through an
+            // accepted jump (the old rooted-crouch case), or pressed in a
+            // fall that ends at landing, read as the begin-crouch animation
+            // playing again under a body that is already crouched. A body
+            // whose thread is parked (standing, or a Locomotion-composed
+            // archetype with no overlay) still sinks from its stance entry.
+            let held_crouch = self.crouch.time();
+            self.phase = continued.as_ref().map_or(
+                if action.sequence == "crouch" && held_crouch.is_some() {
+                    held_crouch.unwrap_or(duration)
+                } else if !self.forward {
+                    duration
+                } else {
+                    0.0
+                },
+                |(phase, _)| *phase,
+            );
         }
         let phase_before = self.phase;
         if !restart && continued.is_none() {
@@ -2574,10 +2679,13 @@ impl AvatarMesh {
         {
             self.crouch
                 .update(movement.crouched, elapsed, crouch.duration);
+            // Fade the overlay out across the last ~30% of the clip while
+            // standing up: a hard cut at park exposes the base gait mid-swing,
+            // which read as the sink replaying at the end of the rise.
             self.crouch.time().map(|time| Layer {
                 animation: crouch,
                 time,
-                weight: 1.,
+                weight: self.crouch.layer_weight(crouch.duration * 0.3),
             })
         } else {
             None
@@ -3848,7 +3956,8 @@ mod tests {
         getting_up_eases_out_of_the_sit_over_one_transition,
         ramp_contact_gaps_keep_the_directional_gait_phase,
         crouching_does_not_restart_when_a_crouched_player_lands,
-        accepted_jump_is_additive_over_the_directional_gait,
+        an_accepted_jump_is_additive_over_the_root_stance,
+        an_accepted_jump_roots_the_gait_until_landing,
         a_rule_started_thread_blends_in_over_the_bodys_action_blend,
         jet_release_keeps_the_root_pose_until_landing,
         jets_interrupt_a_jump_without_restarting_it_on_release,
@@ -4700,6 +4809,256 @@ mod tests {
         Ok(())
     }
 
+    /// Holding W+A while easing the view swings the object-space velocity
+    /// through the 45 degree run/side boundary many times a second — far past
+    /// any tie band in the picker. The committed gait must hold instead of
+    /// alternating between the two clips (the walk/strafe spaz).
+    #[test]
+    fn easing_the_view_near_the_diagonal_holds_one_gait() -> Result<()> {
+        let assets = crate::testing::avatar::assets()?;
+        for crouched in [false, true] {
+            let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+            let mut p = player();
+            p.crouched = crouched;
+            // W+A at full run speed: the velocity sits on the diagonal.
+            p.velocity = [-4.95, 0.0, -4.95];
+            mesh.pose(&assets, &p, 0.0)?;
+            let held = if crouched { "crouchrun" } else { "run" };
+            assert_eq!(mesh.mode, held);
+            // Ten seconds of mouse-like easing: small steps and jitters that
+            // keep wobbling the object-space margin across the boundary. Each
+            // swing here would flip a bare picker dozens of times.
+            let mut last = mesh.mode;
+            let mut flips = 0;
+            for frame in 1..=600 {
+                let t = frame as f32 / 60.0;
+                p.yaw = (t * 7.0).sin() * 0.02 + (t * 23.0).sin() * 0.008;
+                mesh.pose(&assets, &p, t.into())?;
+                if mesh.mode != last {
+                    flips += 1;
+                    last = mesh.mode;
+                }
+            }
+            assert_eq!(flips, 0, "crouched={crouched}: the gait alternated");
+        }
+        Ok(())
+    }
+
+    /// A genuine turn past the diagonal still commits — exactly once — and
+    /// the committed side-step holds through jitter for the rest of the turn.
+    #[test]
+    fn turning_past_the_diagonal_commits_to_the_side_gait_once() -> Result<()> {
+        let assets = crate::testing::avatar::assets()?;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        let mut p = player();
+        // W+A at full run speed on the diagonal.
+        p.velocity = [-4.95, 0.0, -4.95];
+        mesh.pose(&assets, &p, 0.0)?;
+        assert_eq!(mesh.mode, "run");
+        let mut last = mesh.mode;
+        let mut switches: Vec<(u32, &'static str)> = Vec::new();
+        for frame in 1..=600 {
+            let t = frame as f32 / 60.0;
+            // A slow steady turn of about 40 degrees over ten seconds across
+            // the diagonal, with mouse-like jitter on top.
+            p.yaw = 0.07 * t + (t * 19.0).sin() * 0.01;
+            mesh.pose(&assets, &p, t.into())?;
+            if mesh.mode != last {
+                switches.push((frame, mesh.mode));
+                last = mesh.mode;
+            }
+        }
+        assert_eq!(switches.len(), 1, "the gait alternated: {switches:?}");
+        let (frame, mode) = switches[0];
+        assert_eq!(mode, "side", "a turn past the diagonal strafes");
+        assert!(
+            (20..=200).contains(&frame),
+            "the commitment lagged or jumped: frame {frame}"
+        );
+        Ok(())
+    }
+
+    /// v20's contact timer roots an airborne body, but a crouched body is
+    /// already fully sunk: the rooted crouch stance must hold its pose for
+    /// the whole flight instead of replaying the begin-crouch sink from
+    /// standing under the jump.
+    #[test]
+    fn a_crouched_jump_holds_the_sunk_pose_instead_of_replaying_the_sink() -> Result<()> {
+        let assets = crate::testing::avatar::assets()?;
+        let duration = assets.rig.sequence("crouch").context("crouch clip")?.duration;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        mesh.defer_mesh = true;
+        let mut p = player();
+        p.crouched = true;
+        // Crouch-running along -Z.
+        p.velocity = [0.0, 0.0, -3.0];
+        for frame in 0..10 {
+            mesh.pose(&assets, &p, frame as f64 / 60.0)?;
+        }
+        assert_eq!(mesh.mode, "crouchrun");
+        // The accepted jump roots the body into the crouch stance, entered
+        // at its held pose: the sink never replays under the jump.
+        p.grounded = false;
+        p.velocity[1] = 8.0;
+        p.jump.jump_flight = true;
+        for step in 0..30 {
+            mesh.pose(&assets, &p, (10 + step) as f64 / 60.0)?;
+            assert_eq!(mesh.mode, "crouch", "the flight roots the crouch stance");
+            assert!(
+                (mesh.phase - duration).abs() < 1e-4,
+                "the rooted stance holds its sunk pose, never the sink: {}",
+                mesh.phase
+            );
+        }
+        // Landing resumes the crouch stride.
+        p.grounded = true;
+        p.velocity[1] = 0.0;
+        p.jump.jump_flight = false;
+        mesh.pose(&assets, &p, 41.0 / 60.0)?;
+        assert_eq!(mesh.mode, "crouchrun", "landing walks the crouch stride again");
+        Ok(())
+    }
+
+    /// A crouch pressed in a fall ends at landing with the body already
+    /// sunk: the overlay thread holds the pose through the flight, so the
+    /// grounded crouch stance enters at that held pose. Re-entering it at
+    /// its first frame replayed the begin-crouch sink under a body that is
+    /// visibly still crouched.
+    #[test]
+    fn a_crouch_pressed_in_a_fall_holds_its_sunk_pose_at_landing() -> Result<()> {
+        let assets = crate::testing::avatar::assets()?;
+        let duration = assets.rig.sequence("crouch").context("crouch")?.duration;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        mesh.defer_mesh = true;
+        let mut p = player();
+        // A standing jump on a real gravity arc.
+        for f in 0..6 {
+            mesh.pose(&assets, &p, f as f64 / 60.0)?;
+        }
+        p.grounded = false;
+        p.velocity[1] = 8.0;
+        p.jump.jump_flight = true;
+        let mut t = 6.0f64;
+        for _ in 0..12 {
+            t += 1.0 / 60.0;
+            mesh.pose(&assets, &p, t)?;
+            p.velocity[1] -= 0.8;
+        }
+        // Shift pressed mid-air: the overlay thread sinks through the
+        // flight and is fully sunk well before touchdown.
+        p.crouched = true;
+        for _ in 0..30 {
+            t += 1.0 / 60.0;
+            mesh.pose(&assets, &p, t)?;
+            p.velocity[1] -= 0.8;
+        }
+        assert_eq!(mesh.crouch.time(), Some(duration), "sunk before touchdown");
+        // Landing standing still keeps the held pose: no sink replay.
+        p.grounded = true;
+        p.velocity[1] = 0.0;
+        p.jump.jump_flight = false;
+        let before = mesh.posed_nodes.clone();
+        for _ in 0..24 {
+            t += 1.0 / 60.0;
+            mesh.pose(&assets, &p, t)?;
+            assert_eq!(mesh.mode, "crouch", "the crouch stance holds through the fall and landing");
+            assert!(
+                (mesh.phase - duration).abs() < 1e-4,
+                "the stance holds its sunk pose at landing: {}",
+                mesh.phase
+            );
+        }
+        for (a, b) in before.iter().zip(&mesh.posed_nodes) {
+            assert!(
+                (b.w_axis.truncate() - a.w_axis.truncate()).length() < 1e-3,
+                "landing moves no node: the sink never replays"
+            );
+        }
+        // Releasing crouch on the ground still rises, and pressing it again
+        // from standing still sinks from the top.
+        p.crouched = false;
+        for _ in 0..24 {
+            t += 1.0 / 60.0;
+            mesh.pose(&assets, &p, t)?;
+        }
+        assert_eq!(mesh.crouch.time(), None, "the thread parks standing");
+        p.crouched = true;
+        t += 1.0 / 60.0;
+        mesh.pose(&assets, &p, t)?;
+        assert!(
+            mesh.phase < duration,
+            "a fresh crouch sinks from its stance entry: {}",
+            mesh.phase
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn trace_crouch_release_while_running() -> Result<()> {
+        for (label, fx) in [
+            ("synthetic", Avatar::synthetic()?),
+            ("content", Avatar::content()?),
+        ] {
+        let assets = &fx.assets;
+        let duration = assets.rig.sequence("crouch").context("crouch")?.duration;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        mesh.defer_mesh = true;
+        let moving = std::env::var("TRACE_MOVING").map_or(true, |v| v != "0");
+        let mut p = player();
+        // Crouch-running along -Z.
+        p.crouched = true;
+        if moving {
+            p.velocity = [0.0, 0.0, -3.0];
+        }
+        let mut t = 0.0f64;
+        for frame in 0..20 {
+            mesh.pose(&assets, &p, t)?;
+            t += 1.0 / 60.0;
+        }
+        eprintln!("== [{label}] before release: mode={} phase={:.3} thread={:?}", mesh.mode, mesh.phase, mesh.crouch.time());
+        // Release crouch while still running forward.
+        p.crouched = false;
+        let mut prev: Option<Vec<glam::Mat4>> = None;
+        for frame in 0..40 {
+            mesh.pose(&assets, &p, t)?;
+            let (move_max, top_idx) = match &prev {
+                Some(old) => {
+                    let mut best = (0.0f32, usize::MAX);
+                    for (i, (a, b)) in old.iter().zip(mesh.posed_nodes.iter()).enumerate() {
+                        let d = (b.w_axis.truncate() - a.w_axis.truncate()).length();
+                        if d > best.0 {
+                            best = (d, i);
+                        }
+                    }
+                    best
+                }
+                None => (0.0, usize::MAX),
+            };
+            let top_y = mesh
+                .posed_nodes
+                .get(top_idx)
+                .map(|m| m.w_axis.w)
+                .unwrap_or(0.0);
+            prev = Some(mesh.posed_nodes.clone());
+            eprintln!(
+                "frame {:2}: mode={} phase={:.3} thread={:?} transition={} eye={:.3} move_max={:.4} top_node={} y={:.3}",
+                frame,
+                mesh.mode,
+                mesh.phase,
+                mesh.crouch.time(),
+                mesh.transition.is_some(),
+                mesh.crouch.eye_fraction(duration),
+                move_max,
+                top_idx,
+                top_y
+            );
+            t += 1.0 / 60.0;
+        }
+        let _ = duration;
+        } // next fx
+        Ok(())
+    }
+
     /// v20 plays the run, back and side clips at the speed the body covers
     /// the ground (`maxTimeScale` 1.5 at most): by the clip's own ground
     /// motion, or by the speed an archetype gives a clip that has none.
@@ -5218,12 +5577,19 @@ mod tests {
         p.velocity[1] = 4.0;
         assert_eq!(locomotion(&p, 0.0).sequence, "crouch");
         // Airborne without a real fall keeps the stance clip too: the jump
-        // overlay comes from accepted motor jumps, and a crouched body still
-        // holds its crouch root until it lands or truly falls.
+        // overlay comes from accepted motor jumps, and a crouched body holds
+        // its crouch root through the whole flight. v20's dedicated crouch
+        // thread carries across the descent, so even a fast fall never takes
+        // a crouched body out of its stance: switching to `fall` mid-air and
+        // back at landing replayed the begin-crouch sink under a body that
+        // never stood up.
         p.velocity[1] = -4.0;
         assert_eq!(locomotion(&p, 0.0).sequence, "crouch");
         p.velocity[1] = -12.0;
-        assert_eq!(locomotion(&p, 0.0).sequence, "fall");
+        assert_eq!(locomotion(&p, 0.0).sequence, "crouch", "a crouch holds through a fast fall");
+        p.crouched = false;
+        assert_eq!(locomotion(&p, 0.0).sequence, "fall", "a standing body still plays the fall");
+        p.crouched = true;
         p.jetting = true;
         assert_eq!(locomotion(&p, 0.0).sequence, "root");
         p.velocity[1] = 4.0;
@@ -6335,7 +6701,7 @@ mod tests {
         Ok(())
     }
 
-    fn accepted_jump_is_additive_over_the_directional_gait(fx: &Avatar) -> Result<()> {
+    fn an_accepted_jump_is_additive_over_the_root_stance(fx: &Avatar) -> Result<()> {
         let assets = &fx.assets;
         let jump = assets
             .rig
@@ -6348,18 +6714,22 @@ mod tests {
         p.velocity = [0.0, 8.0, -4.0];
         p.jump.jump_flight = true;
         let mut jumping = assets.mesh(assets.package.defaults.clone())?;
+        // A grounded body in the same root stance carries no jump layer.
+        let mut standing = p.clone();
+        standing.grounded = true;
+        standing.velocity = [0.0, 0.0, 0.0];
         let mut base = assets.mesh(assets.package.defaults.clone())?;
         jumping.defer_mesh = true;
         base.defer_mesh = true;
 
-        for time in [0.0, 0.2] {
+        for time in [0.0, 0.5] {
             jumping.pose(assets, &p, time)?;
-            let mut no_jump = p.clone();
-            no_jump.jump.jump_flight = false;
-            base.pose(assets, &no_jump, time)?;
+            base.pose(assets, &standing, time)?;
         }
-        assert_eq!(jumping.mode, "run", "movement remains the absolute base");
-        assert_eq!(base.mode, "run");
+        // v20's contact timer roots an airborne body: the walk gait stops with
+        // ground contact and the additive jump composites over the root pose.
+        assert_eq!(jumping.mode, "root", "an accepted jump roots the body");
+        assert_eq!(base.mode, "root");
         assert!(jumping.jump_flight);
         for name in ["RightLeg", "LeftLeg"] {
             let node = assets.node_index[&name.to_ascii_lowercase()];
@@ -6368,6 +6738,40 @@ mod tests {
                 "the additive jump contributes to {name}"
             );
         }
+        Ok(())
+    }
+
+    /// v20's contact timer roots an airborne body: an accepted jump ends the
+    /// walk gait for the whole flight, and landing resumes the stride.
+    fn an_accepted_jump_roots_the_gait_until_landing(fx: &Avatar) -> Result<()> {
+        let assets = &fx.assets;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        mesh.defer_mesh = true;
+        let mut p = player();
+        p.velocity = [0.0, 0.0, -4.0];
+        mesh.pose(assets, &p, 0.0)?;
+        for step in 1..=5 {
+            mesh.pose(assets, &p, (step as f32 * 0.1).into())?;
+        }
+        assert_eq!(mesh.mode, "run");
+        assert!(mesh.phase > 0.0, "the grounded stride advances");
+
+        // The accepted jump ends the gait: the body poses its root stance for
+        // the whole flight instead of walking on under the jump.
+        p.grounded = false;
+        p.velocity[1] = 6.0;
+        p.jump.jump_flight = true;
+        for step in 1..=40 {
+            mesh.pose(assets, &p, (0.5 + step as f32 * 0.1).into())?;
+            assert_eq!(mesh.mode, "root", "the flight never walks");
+        }
+
+        // Landing resumes the stride.
+        p.grounded = true;
+        p.velocity[1] = 0.0;
+        p.jump.jump_flight = false;
+        mesh.pose(assets, &p, 4.6)?;
+        assert_eq!(mesh.mode, "run", "landing walks again");
         Ok(())
     }
 

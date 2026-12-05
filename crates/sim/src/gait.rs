@@ -54,8 +54,11 @@ pub fn ground_phase(
 
 /// Speeds within this of each other tie. v20 rotates velocity into object
 /// space with the transpose of the same z rotation that built it, so a
-/// 45 degree move yields bit-identical forward and side components. Our
-/// dot products differ by a few ulps instead, which alone must not flip it.
+/// 45 degree move yields bit-identical forward and side components and an
+/// exact diagonal never flips. Our dot products differ by a few ulps instead,
+/// which alone must not flip it. (Near-diagonal flicker under real mouse
+/// input is held back by the presentation-layer commit hysteresis in the
+/// client's avatar, not by widening this band.)
 const PICK_TIE: f32 = 1e-4;
 
 /// v20 `Player::pickActionAnimation` (blocklandv20.exe 0x5a2fe0): jetting
@@ -99,7 +102,11 @@ pub fn locomotion(player: &PlayerState, coverage: f32) -> LocomotionAction {
         return forward(root);
     }
     if !player.grounded {
-        return forward(if player.velocity[1] < -10.0 {
+        // A crouched body holds its crouch stance through a fast fall too:
+        // v20 keeps the dedicated crouch thread across the descent, and
+        // switching to `fall` mid-air and back at landing replayed the
+        // begin-crouch sink under a body that never stood up.
+        return forward(if player.velocity[1] < -10.0 && !crouched {
             "fall"
         } else {
             root
@@ -397,6 +404,9 @@ impl Gaits {
         let roles = RoleClips::resolve(&look.animations, |name| clip(name).is_some());
         let prone_authored = player.posture.prone && roles.has_own(Role::Prone);
         let action = if !player.grounded
+            // An accepted jump roots the body like v20's contact timer does;
+            // only a ramp seam without a jump impulse keeps the gait paced.
+            && !player.jump.jump_flight
             && player.velocity[1] >= -10.0
             && !player.jump.jet_flight
         {
@@ -687,6 +697,34 @@ mod tests {
         let span = gaits.advance(2, 0.02, &still, &look, clips).unwrap();
         assert_eq!(span.clip, "root");
         assert!(span.restart);
+    }
+
+    #[test]
+    fn an_accepted_jump_flight_stops_pacing_the_directional_gait() {
+        let look = Archetypes::default()
+            .resolve(Default::default())
+            .look
+            .clone();
+        // Only the run clip exists: while an accepted jump roots the body,
+        // there is no gait left to pace.
+        let clips = |name: &str| (name == "run").then_some((0.8, true));
+        let mut gaits = Gaits::default();
+        let mut p = running(6.0);
+        assert!(gaits.advance(1, 0.02, &p, &look, clips).is_some());
+        // v20's contact timer roots an airborne body: the pacing clock stops
+        // with the gait instead of walking on under the jump.
+        p.grounded = false;
+        p.velocity[1] = 6.0;
+        p.jump.jump_flight = true;
+        assert!(
+            gaits.advance(1, 0.02, &p, &look, clips).is_none(),
+            "an accepted jump flight stops pacing the gait"
+        );
+        // Landing resumes the stride.
+        p.grounded = true;
+        p.velocity[1] = 0.0;
+        p.jump.jump_flight = false;
+        assert!(gaits.advance(1, 0.02, &p, &look, clips).is_some());
     }
 
     #[test]

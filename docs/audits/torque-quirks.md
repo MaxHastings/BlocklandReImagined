@@ -111,6 +111,30 @@ when first seen starts fully crouched, as a new v20 thread does.
   is also covered by `recrouching_while_rising_reverses_without_a_pose_pop` in
   `crates/motor/src/crouch.rs`.
 
+**Stand-up tail.** Releasing crouch while running had a second pop of its own:
+the reversed thread parks on the root at position 0, and the hard cut exposed
+the base gait mid-stride — the hip snapped down about 0.16 in one frame at the
+end of the rise, which read as the sink replaying (the capture test is
+`crates/client/tests/crouch_release_capture.rs`, `--ignored` for the content
+variant; pre-existing on HEAD, not a regression of this branch). The overlay
+layer now fades its weight across the clip's last 30% while the thread rises
+(`CrouchThread::layer_weight`), handing the pose over continuously; sinking and
+held poses stay fully weighted so pressing crouch is still immediate. The eye
+follows `eye_fraction`, which is untouched, so the view rise keeps its speed.
+
+The fade alone only spread the pop into a smooth multi-frame descent: the deeper
+cause was the locomotion mode switch itself. Releasing crouch moves the base
+clip from the crouch gait (`crouchrun`) to the run clip, and the action-change
+path froze the current — deeply sunk — channels and blended back over 0.25 s
+(`TRANSITION_TIME`). That frozen-crouch blend dragged the hip to ~0.47, below
+the run clip's own floor (0.5156), right after the rise completed: the sink
+replaying under the stand-up. Standing out of a crouch gait now skips the
+frozen-pose transition entirely (`standing_out_of_crouch` in `avatar.rs`): the
+stand-up overlay owns the body across the switch and its fade lands the pose on
+the run clip directly. Measured trace after both fixes: rise 0.2445 → 0.6047
+peak, then only the stride's own trough (~0.557) before the plateau — no dip
+below the gait floor; the capture test gates any return of it.
+
 ### 2. Animation state flicker. Partial, routed to the diagonal walk thread.
 
 **Mechanism.** Blockland's `pickActionAnimation` (0x5a2fe0):
@@ -148,6 +172,38 @@ that v20 used phase continuity. Idle, airborne, non-looping and posture changes
 retain their action starts. See
 [the F correction handoff](../progress/2026-10-27-footstep-turning-f.md) for
 validation and remaining playtest acceptance.
+
+**2026-12-04 corrections.** Two playtest regressions after the animation-controller
+patch integration were fixed before release:
+
+- *Walk in the air.* The patch kept choosing the directional gait on every airborne
+  frame, so an accepted jump played (and held) a walk cycle under the additive jump.
+  v20's contact timer roots the body whenever contact is lost; only a ramp seam —
+  brief contact loss with no jump impulse — keeps the gait. An accepted jump flight
+  (`jump_flight` provenance) now poses the root stance for its whole duration, on
+  the client and in the host's footstep pacing, with the additive jump composited
+  over it; a real fall below -10 still plays `fall` — unless the body is
+  crouched, in which case v20's dedicated crouch thread carries across the
+  whole descent and the gait never switches to `fall`. A crouched body whose
+  overlay thread already holds it sunk enters the stance clip at that held pose
+  instead of re-entering at phase 0 — otherwise a fast fall (below -10) landed
+  by replaying the non-looping begin-crouch sink under an already-sunk body,
+  which read as a broken landing animation (`a_crouched_jump_holds_the_sunk_pose_instead_of_replaying_the_sink`,
+  `a_crouch_pressed_in_a_fall_holds_its_sunk_pose_at_landing`).
+- *The walk/strafe struggle.* Holding W+A while easing the view keeps the
+  object-space velocity on the 45 degree run/side boundary, where real mouse
+  steps swing the forward/side margin through zero many times a second — at full
+  speed a single mouse step moves it by ~0.1–0.6 m/s, far past any tie band the
+  picker could hold (a first attempt widening `PICK_TIE` to 0.01 measured against
+  smooth synthetic yaw did not survive playtest; the band stays at v20's ulp-level
+  1e-4). The fix is presentation-layer commit hysteresis in the client avatar:
+  once a directional gait (run/back/side, or their crouch family) is playing, a
+  switch commits only when the candidate's dominant object-space component beats
+  the held one by 12% of horizontal speed — about four degrees past the diagonal
+  at full run. Genuine direction changes sweep tens of degrees in a fraction of a
+  second and still commit promptly; stopping (the picker's 0.4 root gate),
+  posture changes and non-directional picks pass through untouched. The host's
+  `Gaits` pacing is unchanged — it only paces footstep sounds bots hear.
 
 ### 3. Gates on the animation picker. Partial, routed.
 
