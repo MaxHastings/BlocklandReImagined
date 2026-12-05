@@ -379,10 +379,12 @@ impl AddOns {
             return;
         }
         if row.locked {
-            core.message_ok(
-                "Add-Ons",
-                &format!("{} is part of the base game and stays on.", row.name),
-            );
+            let why = if row.lock_note.is_empty() {
+                "is part of the base game and stays on.".to_string()
+            } else {
+                format!("is required by the {} game mode and stays on.", row.lock_note)
+            };
+            core.message_ok("Add-Ons", &format!("{} {why}", row.name));
             return;
         }
         let enabled = !row.enabled;
@@ -436,7 +438,11 @@ pub fn details(r: &AddOnRow) -> String {
         subtitle.push(format!("Version {}", r.version));
     }
     if r.locked {
-        subtitle.push("Part of the base game".to_string());
+        subtitle.push(if r.lock_note.is_empty() {
+            "Part of the base game".to_string()
+        } else {
+            format!("Required by the {} game mode", r.lock_note)
+        });
     }
     if r.importable && r.ported {
         subtitle.push("Ported Add-On, not installed".to_string());

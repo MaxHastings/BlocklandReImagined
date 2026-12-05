@@ -339,7 +339,9 @@ impl NativeScreen {
             Some(tab) => {
                 let c = &self.view.node(tab).ctrl;
                 let ([x, y], [w, h]) = (c.position, c.extent);
-                (Rect::new(x + w + 7, y, 150, h), c.h_sizing, c.v_sizing)
+                // Wide enough for "Game Mode: <name>"; the tab row ends well
+                // before the dialog's right edge, so there is room.
+                (Rect::new(x + w + 7, y, 200, h), c.h_sizing, c.v_sizing)
             }
             None => {
                 let c = &self.view.node(start).ctrl;
@@ -351,7 +353,7 @@ impl NativeScreen {
             "BlockButtonProfile",
             rect,
             "base/client/ui/button1",
-            "Mode: Custom",
+            "Game Mode: Custom",
             GAME_MODE_COMMAND,
         );
         b.name = Some(GAME_MODE_BUTTON.into());
@@ -362,12 +364,13 @@ impl NativeScreen {
     /// Show the chosen game mode: its name on the button. When it plays on
     /// one map, every other row of the list is greyed out - the mode's own
     /// stays pickable (SpeedKart loads its tracks onto it as saves). The
-    /// Add-Ons tab goes grey while any mode is chosen: a mode runs the
-    /// Add-Ons it names.
+    /// Add-Ons tab stays open while a mode is chosen: the mode runs the
+    /// Add-Ons it names (shown on and locked there), and any others can still
+    /// be turned on alongside it.
     fn show_game_mode(&mut self, core: &Core) {
         let mode = super::modes::chosen(core);
         self.shown_mode = Some(mode.map(|m| m.id.clone()));
-        let label = format!("Mode: {}", mode.map_or("Custom", |m| m.name.as_str()));
+        let label = format!("Game Mode: {}", mode.map_or("Custom", |m| m.name.as_str()));
         self.set(GAME_MODE_BUTTON, &label);
         let fixed = mode.and_then(|m| m.map.clone());
         if let Some(n) = self.view.id("SM_missionList") {
@@ -389,20 +392,6 @@ impl NativeScreen {
                 None => self.view.set_disabled_items(n, std::iter::empty()),
             }
         }
-        if let Some(tab) = self.add_ons_tab() {
-            self.view.set_active(tab, mode.is_none());
-        }
-    }
-
-    /// Start Game's Add-Ons tab, beside Music Files and Advanced Config.
-    fn add_ons_tab(&self) -> Option<NodeId> {
-        let Some(start) = self.view.by_command("SM_StartMission();") else {
-            return None;
-        };
-        let parent = self.view.node(start).parent.unwrap_or(self.view.root);
-        self.view
-            .by_command("canvas.pushDialog(AddOnsGui);")
-            .filter(|&n| self.view.node(n).parent == Some(parent))
     }
 
     fn colorset_button(&mut self) {

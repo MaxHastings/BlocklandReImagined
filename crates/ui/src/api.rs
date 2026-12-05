@@ -42,6 +42,10 @@ pub struct GameModeInfo {
     pub description: String,
     /// The map id it always plays on, or None when the host picks.
     pub map: Option<String>,
+    /// Package ids the mode runs (its own plus what it needs): the Add-Ons
+    /// screen shows them on and locked while this mode is chosen.
+    #[serde(default)]
+    pub add_ons: Vec<String>,
 }
 
 pub const HOST_COLORSET_PREF: &str = "$Pref::Server::ColorSet";
@@ -1199,6 +1203,10 @@ pub struct AddOnRow {
     pub enabled: bool,
     /// Base game: shown on and cannot be turned off.
     pub locked: bool,
+    /// When `locked` came from a chosen game mode instead of the base game:
+    /// the mode's name, so the screen can say why it stays on.
+    #[serde(default)]
+    pub lock_note: String,
     /// Current package rules prevent changing this row with a category box.
     #[serde(default)]
     pub category_blocked: bool,
