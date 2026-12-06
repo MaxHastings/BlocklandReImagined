@@ -607,14 +607,13 @@ impl Panel {
         }
         // A list's filter names one of the panel's own fields.
         for item in &self.items {
-            if let (PanelKind::List, Some(field)) = (item.kind, item.filter.as_deref()) {
-                if !self
+            if let (PanelKind::List, Some(field)) = (item.kind, item.filter.as_deref())
+                && !self
                     .items
                     .iter()
                     .any(|i| i.kind == PanelKind::Field && i.id == field)
-                {
-                    return Some("a list's filter names a field of the panel".into());
-                }
+            {
+                return Some("a list's filter names a field of the panel".into());
             }
         }
         None
