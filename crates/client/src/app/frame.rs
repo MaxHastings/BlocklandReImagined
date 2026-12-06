@@ -722,11 +722,9 @@ impl App {
                                 // nose, which is a positive local-x rotation of the
                                 // rider; strafe-steered karts never pitch.
                                 if !strafe {
-                                    let pitch =
-                                        (pose.mouse_steering[1] / limit).clamp(-1., 1.);
-                                    rotation *= glam::Quat::from_rotation_x(
-                                        RIDER_PITCH_LEAN_MAX * pitch,
-                                    );
+                                    let pitch = (pose.mouse_steering[1] / limit).clamp(-1., 1.);
+                                    rotation *=
+                                        glam::Quat::from_rotation_x(RIDER_PITCH_LEAN_MAX * pitch);
                                 }
                             }
                         }

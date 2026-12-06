@@ -18,7 +18,7 @@
 //! second fallback (or a stale map-side relay) would power every bay on at
 //! the start of round two instead of twenty-one seconds into it.
 
-use bri_package::packages::{PackageSet};
+use bri_package::packages::PackageSet;
 use bri_package_runtime::Catalog;
 use bri_sim::{
     definitions::Definitions,
@@ -36,7 +36,9 @@ const MODE: &str = "gamemode_speedkart:mode/speedkart";
 const KART: &str = "speedkart-karts:vehicle/speedkartbuggyvehicle";
 
 fn content_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join("content")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("content")
 }
 
 /// The brick definitions a dedicated host builds for this content root: the
@@ -45,8 +47,7 @@ fn content_root() -> PathBuf {
 /// built from ModTer bricks and bot holes, none of them in the base game.
 fn definitions() -> Definitions {
     let root = content_root();
-    let set = PackageSet::load_root(&root)
-        .unwrap_or_else(|e| panic!("content packages: {e:#}"));
+    let set = PackageSet::load_root(&root).unwrap_or_else(|e| panic!("content packages: {e:#}"));
     let extras: Vec<(String, PathBuf)> = set
         .packages
         .iter()
@@ -77,10 +78,9 @@ fn vehicle_pack() -> bri_vehicles::Pack {
         bri_package::testing::pack_dir(&root, "vehicles").join("vehicles.json"),
     )
     .unwrap_or_else(|e| panic!("v20 vehicles: {e:#}"));
-    let karts = bri_vehicles::Pack::load(
-        root.join("speedkart-pack/speedkart-karts/assets/vehicles.json"),
-    )
-    .unwrap_or_else(|e| panic!("speedkart karts: {e:#}"));
+    let karts =
+        bri_vehicles::Pack::load(root.join("speedkart-pack/speedkart-karts/assets/vehicles.json"))
+            .unwrap_or_else(|e| panic!("speedkart karts: {e:#}"));
     let (pack, problems) = base.merge(vec![("speedkart-karts".into(), karts)]);
     assert!(problems.is_empty(), "{problems:?}");
     pack
@@ -92,8 +92,7 @@ fn vehicle_pack() -> bri_vehicles::Pack {
 /// and the world-save root so the rules can load Descent from `content/`.
 fn session() -> Session {
     let root = content_root();
-    let set = PackageSet::load_root(&root)
-        .unwrap_or_else(|e| panic!("content packages: {e:#}"));
+    let set = PackageSet::load_root(&root).unwrap_or_else(|e| panic!("content packages: {e:#}"));
     let (catalog, problems) = Catalog::load_skipping(&root, &set, true);
     // The mode must have survived the skip pass; without it nothing below
     // would run and the failure would read as a missing seam.
@@ -117,8 +116,10 @@ fn session() -> Session {
     // The base game's events first; installing the packages re-merges this
     // with their own brick inputs and outputs.
     s.set_event_catalog(
-        bri_events::Catalog::load(bri_package::testing::pack_dir(&root, "events").join("catalog.json"))
-            .expect("Run the documented importer first"),
+        bri_events::Catalog::load(
+            bri_package::testing::pack_dir(&root, "events").join("catalog.json"),
+        )
+        .expect("Run the documented importer first"),
         Vec::new(),
     )
     .unwrap();
@@ -127,7 +128,10 @@ fn session() -> Session {
     let spawn_points = s
         .install_packages(std::sync::Arc::new(narrowed), None)
         .unwrap_or_else(|e| panic!("packages: {e:#}"));
-    assert!(spawn_points.is_empty(), "the mode supplies no package world");
+    assert!(
+        spawn_points.is_empty(),
+        "the mode supplies no package world"
+    );
     s
 }
 
@@ -142,7 +146,8 @@ fn tick(s: &Session) -> u64 {
 fn feed(s: &mut Session, owner: u64, input: MoveInput) -> u64 {
     let seq = 1_000_000 + tick(s);
     let _ = s.movement(owner, seq, input);
-    s.step().unwrap_or_else(|e| panic!("step at {}: {e:#}", tick(s)));
+    s.step()
+        .unwrap_or_else(|e| panic!("step at {}: {e:#}", tick(s)));
     tick(s)
 }
 
@@ -207,7 +212,10 @@ fn round_two_karts_stay_powered_off_until_the_lights_go_green() {
         )
     });
     // The mode's game is what holds them: without it nothing below runs.
-    assert!(s.vitals()[&p].minigame.is_some(), "not in the mode's mini-game");
+    assert!(
+        s.vitals()[&p].minigame.is_some(),
+        "not in the mode's mini-game"
+    );
 
     // --- Standing still on the lane: the floor arms at gate open and takes
     //     whoever is still out of a kart (V21's garage kill). The round ends
@@ -233,7 +241,12 @@ fn round_two_karts_stay_powered_off_until_the_lights_go_green() {
             break;
         }
     }
-    let r2 = r2.unwrap_or_else(|| panic!("no round two: the racer never came back after dying at {d} (4000 ticks; now tick {})", tick(&s)));
+    let r2 = r2.unwrap_or_else(|| {
+        panic!(
+            "no round two: the racer never came back after dying at {d} (4000 ticks; now tick {})",
+            tick(&s)
+        )
+    });
 
     // --- Park a kart on their own bay's pad - exactly where pressing the
     //     pad's button would put it - and board it. Descent's bays are five
@@ -252,7 +265,10 @@ fn round_two_karts_stay_powered_off_until_the_lights_go_green() {
         .0;
     let feet = Vec3::from(state.feet);
     let pad_x = 2.5 + 5.0 * ((feet.x - 2.5) / 5.0).round();
-    assert!((pad_x - feet.x).abs() <= 2.5, "not standing in a bay: {feet:?}");
+    assert!(
+        (pad_x - feet.x).abs() <= 2.5,
+        "not standing in a bay: {feet:?}"
+    );
     let pad = Vec3::new(pad_x, 293.1, -97.5);
     let kart = s
         .spawn_vehicle_at(0, KART, pad, std::f32::consts::PI, Vec3::ZERO)
@@ -267,14 +283,26 @@ fn round_two_karts_stay_powered_off_until_the_lights_go_green() {
     // driver seat is the only one).
     let board_yaw = (pad.x - feet.x).atan2(-(pad.z - feet.z));
     for i in 0..600 {
-        feed(&mut s, p, MoveInput { forward: 1.0, jump: i % 3 == 0, yaw: board_yaw, ..Default::default() });
+        feed(
+            &mut s,
+            p,
+            MoveInput {
+                forward: 1.0,
+                jump: i % 3 == 0,
+                yaw: board_yaw,
+                ..Default::default()
+            },
+        );
         if s.mounted(p).is_some() {
             break;
         }
     }
-    let (vehicle, seat) = s
-        .mounted(p)
-        .unwrap_or_else(|| panic!("never boarded the kart at tick {} (feet {feet:?}, pad {pad:?})", tick(&s)));
+    let (vehicle, seat) = s.mounted(p).unwrap_or_else(|| {
+        panic!(
+            "never boarded the kart at tick {} (feet {feet:?}, pad {pad:?})",
+            tick(&s)
+        )
+    });
     assert_eq!(vehicle, kart);
     assert_eq!(seat, 0, "the driver seat");
 
@@ -296,7 +324,10 @@ fn round_two_karts_stay_powered_off_until_the_lights_go_green() {
     s.command(
         p,
         7_000_000 + tick(&s),
-        Command::SteeringPrefs { strafe: true, auto_return: false },
+        Command::SteeringPrefs {
+            strafe: true,
+            auto_return: false,
+        },
     )
     .unwrap_or_else(|e| panic!("steering prefs: {e:#}"));
     let start = pose_of(&s, kart, "at the wait");
@@ -305,7 +336,16 @@ fn round_two_karts_stay_powered_off_until_the_lights_go_green() {
         // Right for the first half, left for the second: net roll and net
         // steer cancel, so nothing carries the parked kart along.
         let right = if i < 480 { 1.0 } else { -1.0 };
-        feed(&mut s, p, MoveInput { forward: 1.0, right, yaw: std::f32::consts::PI, ..Default::default() });
+        feed(
+            &mut s,
+            p,
+            MoveInput {
+                forward: 1.0,
+                right,
+                yaw: std::f32::consts::PI,
+                ..Default::default()
+            },
+        );
         if i % 60 == 59 {
             steered = steered.max(steer_yaw(&s, kart).unwrap_or(0.).abs());
         }
@@ -338,29 +378,51 @@ fn round_two_karts_stay_powered_off_until_the_lights_go_green() {
     //     of round two's race, no later than the thirty-six second fallback.
     let mut powered_on = None;
     while tick(&s) < r2 + 4200 {
-        feed(&mut s, p, MoveInput { forward: 1.0, yaw: std::f32::consts::PI, ..Default::default() });
+        feed(
+            &mut s,
+            p,
+            MoveInput {
+                forward: 1.0,
+                yaw: std::f32::consts::PI,
+                ..Default::default()
+            },
+        );
         match powered_off(&s, kart) {
             Some(false) => {
                 powered_on = Some(tick(&s));
                 break;
             }
-            None => panic!("the kart was destroyed while still waiting at tick {} (now {} ticks after the reset)", tick(&s), tick(&s).saturating_sub(r2)),
+            None => panic!(
+                "the kart was destroyed while still waiting at tick {} (now {} ticks after the reset)",
+                tick(&s),
+                tick(&s).saturating_sub(r2)
+            ),
             Some(true) => {}
         }
     }
-    let g = powered_on.unwrap_or_else(|| panic!(
-        "round two never went green: the kart was still powered off at tick {} ({} ticks after \
+    let g = powered_on.unwrap_or_else(|| {
+        panic!(
+            "round two never went green: the kart was still powered off at tick {} ({} ticks after \
          the reset at {r2}); neither the track's chain nor the fallback started it",
-        tick(&s),
-        tick(&s).saturating_sub(r2)
-    ));
+            tick(&s),
+            tick(&s).saturating_sub(r2)
+        )
+    });
 
     // --- And once on, it actually drives: full throttle through the opening
     //     gate and onto the track beyond (four seconds is past the pad's
     //     kill reach and still short of the floor's end).
     let at_green = pose_of(&s, kart, "at green");
     for _ in 0..240 {
-        feed(&mut s, p, MoveInput { forward: 1.0, yaw: std::f32::consts::PI, ..Default::default() });
+        feed(
+            &mut s,
+            p,
+            MoveInput {
+                forward: 1.0,
+                yaw: std::f32::consts::PI,
+                ..Default::default()
+            },
+        );
     }
     let drove = pose_of(&s, kart, "after driving");
     assert!(

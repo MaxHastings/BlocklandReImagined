@@ -1568,13 +1568,13 @@ impl Session {
                 .map(|h| h.catalog.packages.keys().cloned().collect())
                 .unwrap_or_default(),
             peer_state: self.peer_state_view(host.map(|v| &**v)),
-            build_load: self.build_load_view().map(
-                |(label, created, total)| script::BuildLoadView {
+            build_load: self.build_load_view().map(|(label, created, total)| {
+                script::BuildLoadView {
                     label,
                     created,
                     total,
-                },
-            ),
+                }
+            }),
         }
     }
     /// Initialize declared per-player state for an actual participant without

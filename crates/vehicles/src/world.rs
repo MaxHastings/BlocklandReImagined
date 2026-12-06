@@ -1999,7 +1999,11 @@ impl VehiclesWorld {
                 } else {
                     c.strafe
                 };
-                (v.mouse_steering[0] / limit, v.mouse_steering[1] / limit, roll)
+                (
+                    v.mouse_steering[0] / limit,
+                    v.mouse_steering[1] / limit,
+                    roll,
+                )
             } else {
                 (c.steer, c.pitch, c.roll)
             };
@@ -2010,7 +2014,8 @@ impl VehiclesWorld {
                 v.horn_held = c.fire;
                 if driver
                     && pulled
-                    && v.last_horn.is_none_or(|last| self.tick - last >= HORN_COOLDOWN_TICKS)
+                    && v.last_horn
+                        .is_none_or(|last| self.tick - last >= HORN_COOLDOWN_TICKS)
                 {
                     v.last_horn = Some(self.tick);
                     self.intents.push(Intent::Audio {

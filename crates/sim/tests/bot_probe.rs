@@ -6,7 +6,7 @@
 //! whose bot joined inside the engine's 0.2 s respawn cooldown missed the
 //! one-shot reset chain and stood bodyless until some later reset).
 
-use bri_package::packages::{PackageSet};
+use bri_package::packages::PackageSet;
 use bri_package_runtime::{Catalog, Store};
 use bri_sim::{
     bot_kind::{BotKind, BotPack},
@@ -25,14 +25,15 @@ use std::path::{Path, PathBuf};
 const MODE: &str = "gamemode_speedkart:mode/speedkart";
 
 fn content_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join("content")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("content")
 }
 
 /// The brick definitions a dedicated host builds for this content root.
 fn definitions() -> Definitions {
     let root = content_root();
-    let set = PackageSet::load_root(&root)
-        .unwrap_or_else(|e| panic!("content packages: {e:#}"));
+    let set = PackageSet::load_root(&root).unwrap_or_else(|e| panic!("content packages: {e:#}"));
     let extras: Vec<(String, PathBuf)> = set
         .packages
         .iter()
@@ -63,10 +64,9 @@ fn vehicle_pack() -> bri_vehicles::Pack {
         bri_package::testing::pack_dir(&root, "vehicles").join("vehicles.json"),
     )
     .unwrap_or_else(|e| panic!("v20 vehicles: {e:#}"));
-    let karts = bri_vehicles::Pack::load(
-        root.join("speedkart-pack/speedkart-karts/assets/vehicles.json"),
-    )
-    .unwrap_or_else(|e| panic!("speedkart karts: {e:#}"));
+    let karts =
+        bri_vehicles::Pack::load(root.join("speedkart-pack/speedkart-karts/assets/vehicles.json"))
+            .unwrap_or_else(|e| panic!("speedkart karts: {e:#}"));
     let (pack, problems) = base.merge(vec![("speedkart-karts".into(), karts)]);
     assert!(problems.is_empty(), "{problems:?}");
     pack
@@ -77,8 +77,7 @@ fn vehicle_pack() -> bri_vehicles::Pack {
 /// the game's images (a SetWeapon row) finds it in the session.
 fn weapon_pack() -> bri_weapons::Pack {
     let root = content_root();
-    let set = PackageSet::load_root(&root)
-        .unwrap_or_else(|e| panic!("content packages: {e:#}"));
+    let set = PackageSet::load_root(&root).unwrap_or_else(|e| panic!("content packages: {e:#}"));
     let base_path = bri_package::testing::pack_dir(&root, "weapons").join("weapons.json");
     let base = bri_weapons::Pack::from_json(
         &std::fs::read(&base_path).unwrap_or_else(|e| panic!("v20 weapons: {e}")),
@@ -122,8 +121,7 @@ fn weapon_pack() -> bri_weapons::Pack {
 /// Every enabled Add-On's bot kinds, as the dedicated host collects them:
 /// each package's `assets/bots.json`, a later id replacing an earlier one.
 fn bot_kinds(root: &Path) -> Vec<BotKind> {
-    let set = PackageSet::load_root(root)
-        .unwrap_or_else(|e| panic!("content packages: {e:#}"));
+    let set = PackageSet::load_root(root).unwrap_or_else(|e| panic!("content packages: {e:#}"));
     let mut by_id: BTreeMap<String, BotKind> = BTreeMap::new();
     for p in set.packages.iter().filter(|p| p.role.is_none()) {
         let Ok(dir) = bri_package::packages::package_dir(root, p) else {
@@ -134,8 +132,8 @@ fn bot_kinds(root: &Path) -> Vec<BotKind> {
             continue;
         }
         let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("{file:?}: {e}"));
-        let pack: BotPack = BotPack::from_json(&bytes)
-            .unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
+        let pack: BotPack =
+            BotPack::from_json(&bytes).unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
         for kind in pack.bots {
             by_id.insert(kind.id.clone(), kind);
         }
@@ -147,8 +145,7 @@ fn bot_kinds(root: &Path) -> Vec<BotKind> {
 /// loads the named save instead of the rotation default.
 fn session_with_track(track: &str) -> Session {
     let root = content_root();
-    let set = PackageSet::load_root(&root)
-        .unwrap_or_else(|e| panic!("content packages: {e:#}"));
+    let set = PackageSet::load_root(&root).unwrap_or_else(|e| panic!("content packages: {e:#}"));
     let (catalog, problems) = Catalog::load_skipping(&root, &set, true);
     let narrowed = catalog
         .for_mode(MODE)
@@ -198,23 +195,31 @@ fn session_with_track(track: &str) -> Session {
     // game's Add-Ons provide.
     let mut kinds = bot_kinds(&root);
     kinds.retain(|kind| {
-        kind.body.as_deref().is_none_or(|body| {
-            narrowed.archetypes().any(|(id, _)| id == body)
-        })
+        kind.body
+            .as_deref()
+            .is_none_or(|body| narrowed.archetypes().any(|(id, _)| id == body))
     });
-    eprintln!("bot kinds: {:?}", kinds.iter().map(|k| k.id.as_str()).collect::<Vec<_>>());
+    eprintln!(
+        "bot kinds: {:?}",
+        kinds.iter().map(|k| k.id.as_str()).collect::<Vec<_>>()
+    );
     s.set_vehicle_pack(vehicle_pack(), kinds)
         .unwrap_or_else(|e| panic!("vehicle pack: {e:#}"));
     s.set_event_catalog(
-        bri_events::Catalog::load(bri_package::testing::pack_dir(&root, "events").join("catalog.json"))
-            .expect("Run the documented importer first"),
+        bri_events::Catalog::load(
+            bri_package::testing::pack_dir(&root, "events").join("catalog.json"),
+        )
+        .expect("Run the documented importer first"),
         Vec::new(),
     )
     .unwrap();
     let spawn_points = s
         .install_packages(std::sync::Arc::new(narrowed), Some(save))
         .unwrap_or_else(|e| panic!("packages: {e:#}"));
-    assert!(spawn_points.is_empty(), "the mode supplies no package world");
+    assert!(
+        spawn_points.is_empty(),
+        "the mode supplies no package world"
+    );
     s
 }
 
@@ -225,7 +230,8 @@ fn tick(s: &Session) -> u64 {
 fn idle(s: &mut Session, owner: u64) -> u64 {
     let seq = 1_000_000 + tick(s);
     let _ = s.movement(owner, seq, MoveInput::default());
-    s.step().unwrap_or_else(|e| panic!("step at {}: {e:#}", tick(&s)));
+    s.step()
+        .unwrap_or_else(|e| panic!("step at {}: {e:#}", tick(&s)));
     tick(s)
 }
 
@@ -251,7 +257,8 @@ fn audit(track: &str, min_movers: usize, watch_ticks: u32, sample_ticks: u32) {
             break;
         }
     }
-    let l = released.unwrap_or_else(|| panic!("the racer was never released (now tick {})", tick(&s)));
+    let l =
+        released.unwrap_or_else(|| panic!("the racer was never released (now tick {})", tick(&s)));
 
     // Which save is actually loaded?
     let view = s.package_state();
@@ -269,13 +276,19 @@ fn audit(track: &str, min_movers: usize, watch_ticks: u32, sample_ticks: u32) {
     let holes = state
         .bricks
         .values()
-        .filter(|b| matches!(&b.definition, bri_world::ContentRef::Resolved(k) if k.contains("hole")))
+        .filter(
+            |b| matches!(&b.definition, bri_world::ContentRef::Resolved(k) if k.contains("hole")),
+        )
         .count();
     eprintln!("world bricks: {total}; bot holes: {holes}");
 
     // Watch every peer through the window so a death is pinned to its tick
     // (and place), not just noticed later.
-    let mut was_alive = s.vitals().iter().map(|(o, v)| (*o, v.alive)).collect::<BTreeMap<_, _>>();
+    let mut was_alive = s
+        .vitals()
+        .iter()
+        .map(|(o, v)| (*o, v.alive))
+        .collect::<BTreeMap<_, _>>();
     for i in 1..=watch_ticks {
         idle(&mut s, p);
         let now = s.vitals();
@@ -290,9 +303,7 @@ fn audit(track: &str, min_movers: usize, watch_ticks: u32, sample_ticks: u32) {
         let hit_point = v.death.and_then(|d| d.hit).and_then(|h| h.point);
         eprintln!(
             "  owner {owner}: alive={} held={} died_tick={:?} death_point={hit_point:?}",
-            v.alive,
-            v.respawn_held,
-            v.died_tick
+            v.alive, v.respawn_held, v.died_tick
         );
     }
 
@@ -426,7 +437,10 @@ fn track_places_every_brick(track: &str) {
     // The load reassigns ids, so match by definition and position instead:
     // every brick the file declares must stand where the save put it.
     let value: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(content_root().join(format!("speedkart-pack/gamemode_speedkart/assets/tracks/{track}.world.json"))).unwrap(),
+        &std::fs::read(content_root().join(format!(
+            "speedkart-pack/gamemode_speedkart/assets/tracks/{track}.world.json"
+        )))
+        .unwrap(),
     )
     .unwrap();
     // Exact match by definition and position bits: the session deserializes
@@ -441,7 +455,10 @@ fn track_places_every_brick(track: &str) {
     }
     let mut missing = Vec::new();
     for (id, brick) in value["bricks"].as_object().expect("bricks") {
-        let def = brick["definition"]["value"].as_str().unwrap_or("?").to_string();
+        let def = brick["definition"]["value"]
+            .as_str()
+            .unwrap_or("?")
+            .to_string();
         let pos: [f32; 3] = serde_json::from_value(brick["position"].clone()).unwrap();
         let key = (def.clone(), bits(pos));
         match have.get_mut(&key) {
@@ -500,12 +517,11 @@ fn all_tracks_place_every_brick() {
 #[test]
 fn descent_load_pipeline_probe() {
     use bri_world::build::SavedBuild;
-    let path = content_root()
-        .join("speedkart-pack/gamemode_speedkart/assets/tracks/descent.world.json");
-    let world: World =
-        serde_json::from_slice(&std::fs::read(path).unwrap()).expect("descent save");
-    let build = SavedBuild::capture(&world, false, true)
-        .unwrap_or_else(|e| panic!("capture: {e:#}"));
+    let path =
+        content_root().join("speedkart-pack/gamemode_speedkart/assets/tracks/descent.world.json");
+    let world: World = serde_json::from_slice(&std::fs::read(path).unwrap()).expect("descent save");
+    let build =
+        SavedBuild::capture(&world, false, true).unwrap_or_else(|e| panic!("capture: {e:#}"));
     let target = World::new("probe".into(), "map/probe".into(), vec![[1.0; 4]]);
     let sim = Simulation::new(target, definitions(), Vec::new())
         .unwrap_or_else(|e| panic!("simulation: {e:#}"));
@@ -664,7 +680,9 @@ fn hydro_shark_fountain() {
     // A real hosted game resolves a bot trigger's Client slot through its
     // host; the fixture defaults to none, which swallows every bot input.
     s.set_lan_host(true);
-    let p = s.join("Racer".into(), Vec3::new(0.0, 5.0, 0.0), false).unwrap();
+    let p = s
+        .join("Racer".into(), Vec3::new(0.0, 5.0, 0.0), false)
+        .unwrap();
     for _ in 0..6000 {
         idle(&mut s, p);
         if s.is_alive(p) {
@@ -710,8 +728,14 @@ fn hydro_shark_fountain() {
             max_y[i].max(-1e9)
         );
     }
-    assert!(high_buckets[0] >= 2, "hole 47's shark launched at most once (peak y before the last bucket: see output)");
-    assert!(high_buckets[1] >= 2, "hole 48's shark launched at most once");
+    assert!(
+        high_buckets[0] >= 2,
+        "hole 47's shark launched at most once (peak y before the last bucket: see output)"
+    );
+    assert!(
+        high_buckets[1] >= 2,
+        "hole 48's shark launched at most once"
+    );
 
     for text in s.take_event_diagnostics() {
         if !text.contains("playSound") && !text.contains("beep_checkout_sound") {

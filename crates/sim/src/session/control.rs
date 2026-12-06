@@ -252,9 +252,7 @@ impl Session {
                 .map(|c| c.eye)
                 .or(Some(peer.player.state().feet)),
             ControlObject::Point => peer.orbit.map(|o| o.at).or(Some(peer.player.state().feet)),
-            ControlObject::Locked => {
-                peer.locked.map(|v| v.at).or(Some(peer.player.state().feet))
-            }
+            ControlObject::Locked => peer.locked.map(|v| v.at).or(Some(peer.player.state().feet)),
             ControlObject::Spy(target) | ControlObject::Orbit { target, .. } => {
                 Some(self.peers.get(&target)?.player.state().feet)
             }
@@ -436,11 +434,7 @@ impl Session {
     /// the body, another rules camera or a locked view (which keeps its
     /// source for re-locking and release); an admin camera or a driven
     /// entity always keeps control.
-    pub(super) fn locked_camera(
-        &mut self,
-        owner: OwnerId,
-        view: Option<LockedView>,
-    ) -> Result<()> {
+    pub(super) fn locked_camera(&mut self, owner: OwnerId, view: Option<LockedView>) -> Result<()> {
         let peer = self.peers.get(&owner).context("No such player")?;
         ensure!(
             peer.control.rules_camera()

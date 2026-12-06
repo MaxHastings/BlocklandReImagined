@@ -591,40 +591,19 @@ mod tests {
 
         assert_eq!(locomotion(&p, 0.0).sequence, "root");
         assert_eq!(
-            ground_movement_action(
-                &p,
-                0.0,
-                LocomotionPick::Torque,
-                &roles,
-                false,
-            )
-            .sequence,
+            ground_movement_action(&p, 0.0, LocomotionPick::Torque, &roles, false,).sequence,
             "run"
         );
 
         p.crouched = true;
         assert_eq!(
-            ground_movement_action(
-                &p,
-                0.0,
-                LocomotionPick::Torque,
-                &roles,
-                false,
-            )
-            .sequence,
+            ground_movement_action(&p, 0.0, LocomotionPick::Torque, &roles, false,).sequence,
             "crouchrun"
         );
 
         p.jetting = true;
         assert_eq!(
-            ground_movement_action(
-                &p,
-                0.0,
-                LocomotionPick::Torque,
-                &roles,
-                false,
-            )
-            .sequence,
+            ground_movement_action(&p, 0.0, LocomotionPick::Torque, &roles, false,).sequence,
             "root"
         );
     }

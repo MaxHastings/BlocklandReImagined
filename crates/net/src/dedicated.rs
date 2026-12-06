@@ -21,9 +21,7 @@ fn audio_music(audio: &std::path::Path) -> Result<Vec<(String, String)>> {
         .context("Missing audio triggers")?
         .iter()
         .filter_map(|t| {
-            let name = t["key"]
-                .as_str()?
-                .strip_prefix("music-brick:")?;
+            let name = t["key"].as_str()?.strip_prefix("music-brick:")?;
             Some((
                 t["sound"].as_str()?.to_string(),
                 name.replace('_', " ").trim().to_string(),

@@ -2026,15 +2026,18 @@ impl View {
                 // Join Server's ServerListProfile sets doFontOutline (black
                 // on black), but v20's text lists drew rows without it.
                 if dl.push_clip(cell) {
-                    let color = n.state.disabled_items.contains(item).then_some(
-                        style.font_color_na.unwrap_or([128, 128, 128, 255]),
-                    ).or_else(|| {
-                        n.state
-                            .flagged
-                            .contains(item)
-                            .then_some(WARNING)
-                            .or(n.state.text_color)
-                    });
+                    let color = n
+                        .state
+                        .disabled_items
+                        .contains(item)
+                        .then_some(style.font_color_na.unwrap_or([128, 128, 128, 255]))
+                        .or_else(|| {
+                            n.state
+                                .flagged
+                                .contains(item)
+                                .then_some(WARNING)
+                                .or(n.state.text_color)
+                        });
                     self.draw_text_outlined(
                         pack,
                         dl,

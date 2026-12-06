@@ -1412,9 +1412,7 @@ impl Behaviour {
         );
         for (i, name) in self.core_brick_inputs.iter().enumerate() {
             ensure!(
-                !name.is_empty()
-                    && name.len() <= 48
-                    && !name.chars().any(char::is_control),
+                !name.is_empty() && name.len() <= 48 && !name.chars().any(char::is_control),
                 "core_brick_inputs holds short event input names"
             );
             ensure!(

@@ -2583,11 +2583,13 @@ fn overlaps_world(
     let overlap = index.any(bounds, |id| {
         let existing = &world.bricks[&id];
         match defs.get(existing) {
-            Ok(definition) => counts_as_overlap(brick, terrain, existing, definition.terrain)
-                && grid::overlaps(
-                    (brick, mesh, bounds),
-                    (existing, &definition.mesh, index.bounds(id)),
-                ),
+            Ok(definition) => {
+                counts_as_overlap(brick, terrain, existing, definition.terrain)
+                    && grid::overlaps(
+                        (brick, mesh, bounds),
+                        (existing, &definition.mesh, index.bounds(id)),
+                    )
+            }
             Err(e) => {
                 error = Some(e);
                 true

@@ -46,11 +46,9 @@ fn main() -> Result<()> {
 
     let content = ClientContent::load(&root)
         .with_context(|| format!("loading client content from {root:?}"))?;
-    let mut assets = VehicleAssets::load_with(
-        &content.paths.vehicles,
-        &content.paths.vehicle_extras,
-    )
-    .context("loading vehicle assets")?;
+    let mut assets =
+        VehicleAssets::load_with(&content.paths.vehicles, &content.paths.vehicle_extras)
+            .context("loading vehicle assets")?;
 
     let definition = assets
         .pack()
@@ -168,7 +166,12 @@ fn main() -> Result<()> {
             &depth.create_view(&Default::default()),
             &[],
             &ClientVehicles::draws(&assets),
-            Some(wgpu::Color { r: 0.2, g: 0.3, b: 0.5, a: 1.0 }),
+            Some(wgpu::Color {
+                r: 0.2,
+                g: 0.3,
+                b: 0.5,
+                a: 1.0,
+            }),
         );
         let row = SIZE * 4;
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -203,8 +206,7 @@ fn main() -> Result<()> {
     let on = render_phase(true)?;
 
     // Background is the clear colour, sRGB-encoded.
-    let bg: [i32; 3] = [0, 1, 2]
-        .map(|i| (([0.2f32, 0.3, 0.5][i]).powf(1.0 / 2.2) * 255.0) as i32);
+    let bg: [i32; 3] = [0, 1, 2].map(|i| (([0.2f32, 0.3, 0.5][i]).powf(1.0 / 2.2) * 255.0) as i32);
     let visible = off
         .chunks_exact(4)
         .filter(|p| (0..3).any(|i| (i32::from(p[i]) - bg[i]).abs() > 12))
@@ -217,7 +219,10 @@ fn main() -> Result<()> {
             changed.push(i);
         }
     }
-    println!("pixels that changed between unlit and lit: {}", changed.len());
+    println!(
+        "pixels that changed between unlit and lit: {}",
+        changed.len()
+    );
     if !changed.is_empty() {
         let mut min_x = usize::MAX;
         let mut max_x = 0usize;
@@ -263,6 +268,9 @@ fn main() -> Result<()> {
         }
         std::fs::write(&out, &ppm).with_context(|| format!("writing {}", out.display()))?;
     }
-    println!("frames written to {}/lens_pixel_{{off,on}}.ppm", out_dir.display());
+    println!(
+        "frames written to {}/lens_pixel_{{off,on}}.ppm",
+        out_dir.display()
+    );
     Ok(())
 }

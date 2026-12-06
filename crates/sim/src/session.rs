@@ -2343,7 +2343,10 @@ impl Session {
         };
         if let Err(error) = (|| {
             // Their machine has loaded: they are as vulnerable as anyone.
-            self.peers.get_mut(&owner).context("Unknown connection")?.awaiting_client = false;
+            self.peers
+                .get_mut(&owner)
+                .context("Unknown connection")?
+                .awaiting_client = false;
             self.enter_world(owner, rules_placed)?;
             self.join_server_game(owner)?;
             self.restore_held_minigame(owner);

@@ -373,7 +373,10 @@ pub(super) fn register(engine: &mut Engine) {
             Ok(other) => return fail(format!("{other} is not a vehicle")),
             Err(_) => id(&vehicle)?,
         };
-        push(Op::SetVehicleStereo(ops::SetVehicleStereo { vehicle, track: None }))
+        push(Op::SetVehicleStereo(ops::SetVehicleStereo {
+            vehicle,
+            track: None,
+        }))
     });
     engine.register_fn("set_vehicle_stereo", |vehicle: Dynamic, track: &str| {
         let vehicle = match object_ref(&vehicle) {

@@ -1793,9 +1793,7 @@ impl GpuInstances {
             "One light per scene instance"
         );
         ensure!(
-            lens_glows
-                .is_empty()
-                || lens_glows.len() == transforms.len(),
+            lens_glows.is_empty() || lens_glows.len() == transforms.len(),
             "One lamp glow per scene instance"
         );
         ensure!(
@@ -1818,7 +1816,10 @@ impl GpuInstances {
             "Invalid scene instance clip plane"
         );
         ensure!(
-            lens_glows.iter().flatten().all(|v| v.is_finite() && (0. ..=4.).contains(v)),
+            lens_glows
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite() && (0. ..=4.).contains(v)),
             "Invalid scene instance lamp glow"
         );
         let clips = if clips.iter().all(|c| *c == KEEP_ALL) {
@@ -3773,11 +3774,9 @@ impl SceneRenderer {
             dynamic_uv: Default::default(),
             identity_instance: device.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("identity scene instance"),
-                contents: bytemuck::bytes_of(&SceneTransform::default().record(
-                    KEEP_ALL,
-                    None,
-                    [0.; 2],
-                )),
+                contents: bytemuck::bytes_of(
+                    &SceneTransform::default().record(KEEP_ALL, None, [0.; 2]),
+                ),
                 usage: wgpu::BufferUsages::VERTEX,
             }),
             light_buffer,
@@ -6701,8 +6700,14 @@ mod tests {
             sun_mask: 0,
             scene_sun: true,
         };
-        assert_eq!(at.record(KEEP_ALL, Some(room), [0.; 2]).light, [0.3, 0.2, 0.1, -1.0]);
-        assert_eq!(at.record(KEEP_ALL, Some(room), [0.; 2]).reach, [40.0, 1.0, 2.0, 3.0]);
+        assert_eq!(
+            at.record(KEEP_ALL, Some(room), [0.; 2]).light,
+            [0.3, 0.2, 0.1, -1.0]
+        );
+        assert_eq!(
+            at.record(KEEP_ALL, Some(room), [0.; 2]).reach,
+            [40.0, 1.0, 2.0, 3.0]
+        );
         let zone = ActorLight {
             scene_sun: false,
             sun_first: 2,
@@ -6714,7 +6719,10 @@ mod tests {
             at.record(KEEP_ALL, Some(zone), [0.; 2]).light,
             [0.3, 0.2, 0.1, 2.0 + 256.0 * 3.0 + 65536.0 * 5.0]
         );
-        assert_eq!(at.record(KEEP_ALL, None, [0.; 2]).light, [0.0, 0.0, 0.0, -1.0]);
+        assert_eq!(
+            at.record(KEEP_ALL, None, [0.; 2]).light,
+            [0.0, 0.0, 0.0, -1.0]
+        );
     }
 
     #[test]

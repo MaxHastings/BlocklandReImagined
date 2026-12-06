@@ -70,10 +70,16 @@ async fn main() -> Result<()> {
             anyhow::bail!("load did not settle in 300 s");
         }
     }
-    println!("settled at {last_count} bricks after {:.1} s", start.elapsed().as_secs_f64());
+    println!(
+        "settled at {last_count} bricks after {:.1} s",
+        start.elapsed().as_secs_f64()
+    );
 
     let Reply::Saved(saved) = host
-        .command(Command::SaveBuild { events: true, ownership: true })
+        .command(Command::SaveBuild {
+            events: true,
+            ownership: true,
+        })
         .await?
     else {
         anyhow::bail!("Missing save reply")
@@ -85,7 +91,9 @@ async fn main() -> Result<()> {
     let mut have = std::collections::HashMap::<(String, [i64; 3], u8), usize>::new();
     for b in saved.world.bricks.values() {
         if let bri_world::ContentRef::Resolved(id) = &b.definition {
-            *have.entry((id.clone(), round3(b.position), b.quarter_turns)).or_insert(0) += 1;
+            *have
+                .entry((id.clone(), round3(b.position), b.quarter_turns))
+                .or_insert(0) += 1;
         }
     }
     let mut missing_by_def = std::collections::BTreeMap::<String, usize>::new();

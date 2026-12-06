@@ -68,9 +68,7 @@ fn main() -> Result<()> {
         );
         for (name, head, tail) in assets.model_lens_flags(&model) {
             if head || tail {
-                let flags = format!(
-                    "headlamp={head} taillamp={tail}"
-                );
+                let flags = format!("headlamp={head} taillamp={tail}");
                 println!("    lens material {name}: {flags}");
             }
         }

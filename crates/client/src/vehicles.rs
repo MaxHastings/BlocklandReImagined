@@ -421,12 +421,11 @@ impl VehicleAssets {
                 .flatten();
             // The lamp lens materials of every definition that draws this model:
             // their surfaces glow in step with the vehicle's lamps.
-            let (mut head_lenses, mut tail_lenses) = (std::collections::BTreeSet::new(), std::collections::BTreeSet::new());
-            for d in pack
-                .definitions
-                .iter()
-                .filter(|d| d.model == asset.path)
-            {
+            let (mut head_lenses, mut tail_lenses) = (
+                std::collections::BTreeSet::new(),
+                std::collections::BTreeSet::new(),
+            );
+            for d in pack.definitions.iter().filter(|d| d.model == asset.path) {
                 if let Some(lens) = &d.lens_materials {
                     for name in &lens.headlamp {
                         head_lenses.insert(name.to_ascii_lowercase());
@@ -808,9 +807,10 @@ impl VehicleAssets {
             .iter()
             .filter(|(key, _)| key.as_str() == model || key.starts_with(model))
             .flat_map(|(_, m)| {
-                m.data.materials.iter().map(move |mat| {
-                    (mat.name.clone(), mat.headlamp_lens, mat.taillamp_lens)
-                })
+                m.data
+                    .materials
+                    .iter()
+                    .map(move |mat| (mat.name.clone(), mat.headlamp_lens, mat.taillamp_lens))
             })
             .collect()
     }
@@ -2205,8 +2205,8 @@ pub(crate) mod tests {
                 destroyed: false,
                 turret_broken: false,
                 lights: false,
-            powered_off: false,
-            stereo: None,
+                powered_off: false,
+                stereo: None,
             };
             let mut sample = pose(1, 0.);
             sample.position = snapshot.transform.position;
@@ -2346,8 +2346,8 @@ pub(crate) mod tests {
                     destroyed: false,
                     turret_broken: broken,
                     lights: false,
-                powered_off: false,
-                stereo: None,
+                    powered_off: false,
+                    stereo: None,
                 };
                 let mut sample = pose(1, 0.);
                 sample.position = snapshot.transform.position;
@@ -2473,8 +2473,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale: 2.,
             lights: false,
-        powered_off: false,
-        stereo: None,
+            powered_off: false,
+            stereo: None,
         };
         let mut state = pose(1, 3.);
         state.rotation = Quat::from_rotation_z(0.2).to_array();
@@ -2530,8 +2530,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale: 2.,
             lights: false,
-        powered_off: false,
-        stereo: None,
+            powered_off: false,
+            stereo: None,
         };
         let mut vehicles = ClientVehicles::default();
         let mut sample = pose(1, 3.);
@@ -2669,8 +2669,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale: 1.,
             lights: false,
-        powered_off: false,
-        stereo: None,
+            powered_off: false,
+            stereo: None,
         };
         let mut second = info.clone();
         second.id = 2;
@@ -2752,8 +2752,8 @@ pub(crate) mod tests {
                     turret_broken,
                     scale: 1.0,
                     lights: false,
-                powered_off: false,
-                stereo: None,
+                    powered_off: false,
+                    stereo: None,
                 },
             )]);
             let mut vehicles = ClientVehicles::default();
@@ -2847,8 +2847,8 @@ pub(crate) mod tests {
                     turret_broken: false,
                     scale,
                     lights: false,
-                powered_off: false,
-                stereo: None,
+                    powered_off: false,
+                    stereo: None,
                 },
             )]);
             let mut vehicles = ClientVehicles::default();
@@ -2959,8 +2959,8 @@ pub(crate) mod tests {
                     turret_broken: false,
                     scale: 1.0,
                     lights: false,
-                powered_off: false,
-                stereo: None,
+                    powered_off: false,
+                    stereo: None,
                 },
             )]);
             let mut vehicles = ClientVehicles::default();
@@ -3018,8 +3018,8 @@ pub(crate) mod tests {
                 turret_broken: false,
                 scale: 1.0,
                 lights: false,
-            powered_off: false,
-            stereo: None,
+                powered_off: false,
+                stereo: None,
             },
         )]);
         let mut vehicles = ClientVehicles::default();
@@ -3059,8 +3059,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale: 1.0,
             lights: false,
-        powered_off: false,
-        stereo: None,
+            powered_off: false,
+            stereo: None,
         };
         let (live, dead) = (info(false), info(true));
         use bri_vehicles::Family::*;
@@ -3210,8 +3210,8 @@ pub(crate) mod tests {
                 turret_broken: false,
                 scale: 1.0,
                 lights: false,
-            powered_off: false,
-            stereo: None,
+                powered_off: false,
+                stereo: None,
             },
         )]);
         // The host: pulled toward a point that jumps ahead in bursts.
@@ -3444,8 +3444,8 @@ pub(crate) mod tests {
                 turret_broken: false,
                 scale: 1.0,
                 lights: false,
-            powered_off: false,
-            stereo: None,
+                powered_off: false,
+                stereo: None,
             },
         )]);
         let mut vehicles = ClientVehicles::default();
@@ -3636,8 +3636,8 @@ pub(crate) mod tests {
                 destroyed: false,
                 turret_broken: false,
                 lights,
-            powered_off: false,
-            stereo: None,
+                powered_off: false,
+                stereo: None,
             };
             let mut client = ClientVehicles::default();
             client.update(

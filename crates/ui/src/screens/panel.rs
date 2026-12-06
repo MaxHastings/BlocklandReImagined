@@ -381,7 +381,11 @@ impl AddOnPanel {
             }
         }
         view.relayout();
-        Self { view, shown, filters }
+        Self {
+            view,
+            shown,
+            filters,
+        }
     }
 
     /// Every field's text and list's pick, as the panel stands.
@@ -453,8 +457,11 @@ impl AddOnPanel {
             if let PanelItemView::List { id, rows, .. } = item
                 && self.view.id(&format!("{LIST}{id}")) == Some(list)
             {
-                let all: Vec<(String, i64)> =
-                    rows.iter().enumerate().map(|(i, r)| (r.clone(), i as i64)).collect();
+                let all: Vec<(String, i64)> = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (r.clone(), i as i64))
+                    .collect();
                 let kept: Vec<(String, i64)> = crate::view::filter_popup_items(&all, query)
                     .into_iter()
                     .map(|i| all[i].clone())

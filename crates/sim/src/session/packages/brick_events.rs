@@ -103,8 +103,8 @@ impl Session {
                     .map(|i| i.name.clone());
             }
         }
-        let declared =
-            declared.with_context(|| format!("`{input}` is not one of `{package}`'s brick_inputs"))?;
+        let declared = declared
+            .with_context(|| format!("`{input}` is not one of `{package}`'s brick_inputs"))?;
         ensure!(
             self.simulation.state().bricks.contains_key(&brick),
             "No such brick"

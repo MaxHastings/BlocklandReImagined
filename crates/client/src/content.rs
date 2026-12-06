@@ -9,7 +9,7 @@ use bri_content::{
 };
 use bri_package::{
     environment::Environment,
-    packages::{package_dir, PackageSet},
+    packages::{PackageSet, package_dir},
 };
 use bri_ui::{
     api::{BrickInfo, Choice, DatablockMenus, IconRef, MapInfo, PaintDivision},
@@ -1572,12 +1572,19 @@ fn all_world_indexes(providers: &[PathBuf]) -> Result<(Vec<WorldEntry>, Vec<Worl
     let mut saves = Vec::new();
     let mut bundled = Vec::new();
     for provider in providers {
-        let report: WorldReport = read_json(&file(provider, "report.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
+        let report: WorldReport =
+            read_json(&file(provider, "report.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
         ensure!(
             report.schema_version == 1,
             "Unsupported reference-world index schema"
         );
-        saves.extend(entries(provider, &report.saves, ".bls", "v20/world", &mut ids)?);
+        saves.extend(entries(
+            provider,
+            &report.saves,
+            ".bls",
+            "v20/world",
+            &mut ids,
+        )?);
         bundled.extend(entries(
             provider,
             &report.bundled,
@@ -1628,7 +1635,10 @@ fn entries(
             folder.to_ascii_lowercase(),
             name.to_ascii_lowercase()
         );
-        ensure!(seen_ids.insert(id.clone()), "Duplicate reference-world ID {id}");
+        ensure!(
+            seen_ids.insert(id.clone()),
+            "Duplicate reference-world ID {id}"
+        );
         out.push(WorldEntry {
             id,
             name: name.into(),

@@ -5156,7 +5156,10 @@ impl Pack {
 mod music_loop_tests {
     #[test]
     fn a_music_profile_ids_words_read_as_a_display_name() {
-        assert_eq!(super::music_display_name("vehicle-stereo:retro-racer"), "Retro Racer");
+        assert_eq!(
+            super::music_display_name("vehicle-stereo:retro-racer"),
+            "Retro Racer"
+        );
         assert_eq!(super::music_display_name("pack:garage_beat"), "Garage Beat");
         // No prefix, no separators: capitalized as it reads.
         assert_eq!(super::music_display_name("creepy"), "Creepy");

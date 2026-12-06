@@ -496,7 +496,9 @@ pub(super) fn register(engine: &mut Engine) {
                 world
                     .music_tracks()
                     .into_iter()
-                    .map(|(profile, name)| map([("profile", profile.into()), ("name", name.into())]))
+                    .map(|(profile, name)| {
+                        map([("profile", profile.into()), ("name", name.into())])
+                    })
                     .collect(),
             ))
         })

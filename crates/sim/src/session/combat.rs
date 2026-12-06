@@ -3552,7 +3552,10 @@ mod tests {
         let mut s = session()?;
         s.hold_entries();
         let held = s.join("Held".into(), Vec3::new(0.0, 0.1, 0.0), false)?;
-        assert!(s.peers[&held].pending_entry.is_some(), "a served game holds the entry");
+        assert!(
+            s.peers[&held].pending_entry.is_some(),
+            "a served game holds the entry"
+        );
         s.command(held, 1, Command::LoadComplete)?;
         assert!(
             s.peers[&held].pending_entry.is_none(),

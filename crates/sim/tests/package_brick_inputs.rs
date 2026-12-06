@@ -291,7 +291,8 @@ fn a_declared_core_brick_input_fires_without_being_registered() {
         output: "setColor".into(),
         params: vec![EventValue::Color(1)],
     };
-    s.edit_brick(builder, brick, Edit::Events(vec![row])).unwrap();
+    s.edit_brick(builder, brick, Edit::Events(vec![row]))
+        .unwrap();
 
     // `steal` fires onActivate; without a core declaration it is refused (the
     // test below), with one the catalog's own row runs.

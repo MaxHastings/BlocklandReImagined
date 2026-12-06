@@ -51,7 +51,12 @@ pub fn catalog(base: &Catalog) -> Result<Catalog> {
             _ => Vec::new(),
         }
     };
-    for name in ["onBotSpawn", "onBotDeath", "onBotActivated", "onBotReachBrick"] {
+    for name in [
+        "onBotSpawn",
+        "onBotDeath",
+        "onBotActivated",
+        "onBotReachBrick",
+    ] {
         if out.input(name).is_none() {
             out.inputs.push(InputDef {
                 id: format!("core:bots/{name}"),

@@ -2633,10 +2633,7 @@ impl Session {
                         // keeps its paint) has nothing to respawn.
                         .is_some_and(|b| {
                             b.vehicle.as_ref().is_some_and(|v| {
-                                matches!(
-                                    v.vehicle,
-                                    bri_world::ContentRef::Resolved(_)
-                                )
+                                matches!(v.vehicle, bri_world::ContentRef::Resolved(_))
                             })
                         })
                         && !self.vehicles.by_brick.contains_key(&brick)

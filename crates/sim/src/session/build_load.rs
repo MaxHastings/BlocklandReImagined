@@ -401,10 +401,10 @@ impl Session {
 
     /// The save still loading, for rules' `build_load()`: its label and
     /// brick counts, or none in flight.
-    pub(crate) fn build_load_view(
-        &self,
-    ) -> Option<(String, u64, u64)> {
-        self.loading.as_deref().map(|l| (l.label.clone(), l.created as u64, l.total as u64))
+    pub(crate) fn build_load_view(&self) -> Option<(String, u64, u64)> {
+        self.loading
+            .as_deref()
+            .map(|l| (l.label.clone(), l.created as u64, l.total as u64))
     }
 
     /// A rule's `load_world_save`: start loading a save read from the host's
@@ -419,12 +419,7 @@ impl Session {
         label: String,
         build: bri_world::build::SavedBuild,
     ) -> Result<usize> {
-        let loader = self
-            .peers
-            .keys()
-            .copied()
-            .next()
-            .unwrap_or(1);
+        let loader = self.peers.keys().copied().next().unwrap_or(1);
         let world_owned: Vec<BrickId> = self
             .simulation
             .state()

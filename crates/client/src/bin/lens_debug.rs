@@ -52,7 +52,9 @@ fn readback(device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Buffer) -> R
 }
 
 fn f32_at(bytes: &[u8], offset: usize) -> Option<f32> {
-    Some(f32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+    Some(f32::from_le_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 /// One frame of the current draws, read back as RGBA.
@@ -86,7 +88,12 @@ fn render_frame(
         &depth.create_view(&Default::default()),
         &[],
         draws,
-        Some(wgpu::Color { r: 0.2, g: 0.3, b: 0.5, a: 1.0 }),
+        Some(wgpu::Color {
+            r: 0.2,
+            g: 0.3,
+            b: 0.5,
+            a: 1.0,
+        }),
     );
     let row = SIZE * 4;
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -165,15 +172,20 @@ fn step_phase(
         steering_quiet: 0,
         actor: None,
     };
-    vehicles.update(&infos, &BTreeMap::from([(id, pose)]), None, None, &Default::default());
+    vehicles.update(
+        &infos,
+        &BTreeMap::from([(id, pose)]),
+        None,
+        None,
+        &Default::default(),
+    );
     // Ramp the lamps to steady state (the longest ramp is 0.3 s).
     for _ in 0..12 {
         std::thread::sleep(std::time::Duration::from_millis(50));
         let _ = assets.lamp_lights(vehicles, &infos);
     }
     vehicles.prepare(assets, &infos);
-    ClientVehicles::upload(assets, renderer, &gpu.device, &gpu.queue)
-        .expect("vehicle upload");
+    ClientVehicles::upload(assets, renderer, &gpu.device, &gpu.queue).expect("vehicle upload");
 }
 
 /// Read back what the GPU has for this phase: each drawn model's instance
@@ -207,7 +219,9 @@ fn diagnose(gpu: &bri_ui::gpu::Headless, assets: &VehicleAssets, tag: &str) -> R
             };
             let p = readback(&gpu.device, &gpu.queue, buffer)?;
             let kind = f32_at(&p, 0).unwrap_or(f32::NAN);
-            let flags = f32_at(&p, 12).map(|w| w.to_bits() as u32).unwrap_or(u32::MAX);
+            let flags = f32_at(&p, 12)
+                .map(|w| w.to_bits() as u32)
+                .unwrap_or(u32::MAX);
             println!(
                 "  [{tag}] {label}... material {suf}: kind={kind:.0} flags=0x{flags:04x} (lens bits 0x{:04x})",
                 flags & 6144
@@ -235,8 +249,9 @@ fn main() -> Result<()> {
 
     let content = ClientContent::load(&root)
         .with_context(|| format!("loading client content from {root:?}"))?;
-    let mut assets = VehicleAssets::load_with(&content.paths.vehicles, &content.paths.vehicle_extras)
-        .context("loading vehicle assets")?;
+    let mut assets =
+        VehicleAssets::load_with(&content.paths.vehicles, &content.paths.vehicle_extras)
+            .context("loading vehicle assets")?;
 
     let definition = assets
         .pack()
@@ -274,13 +289,31 @@ fn main() -> Result<()> {
     let mut vehicles = ClientVehicles::default();
 
     // Phase A: as loaded.
-    step_phase(&mut assets, &mut vehicles, &renderer, &gpu, 1, &definition, false, wheels);
+    step_phase(
+        &mut assets,
+        &mut vehicles,
+        &renderer,
+        &gpu,
+        1,
+        &definition,
+        false,
+        wheels,
+    );
     diagnose(&gpu, &assets, "A-off")?;
     let a_off = {
         let draws = ClientVehicles::draws(&assets);
         render_frame(&mut renderer, &camera, &depth, &draws, &gpu)?
     };
-    step_phase(&mut assets, &mut vehicles, &renderer, &gpu, 1, &definition, true, wheels);
+    step_phase(
+        &mut assets,
+        &mut vehicles,
+        &renderer,
+        &gpu,
+        1,
+        &definition,
+        true,
+        wheels,
+    );
     diagnose(&gpu, &assets, "A-on")?;
     let a_on = {
         let draws = ClientVehicles::draws(&assets);
@@ -292,13 +325,31 @@ fn main() -> Result<()> {
     // Phase B: every material carries the headlamp-lens flag.
     ClientVehicles::gpu_stopped(&mut assets);
     assets.force_lens_flags();
-    step_phase(&mut assets, &mut vehicles, &renderer, &gpu, 1, &definition, false, wheels);
+    step_phase(
+        &mut assets,
+        &mut vehicles,
+        &renderer,
+        &gpu,
+        1,
+        &definition,
+        false,
+        wheels,
+    );
     diagnose(&gpu, &assets, "B-off")?;
     let b_off = {
         let draws = ClientVehicles::draws(&assets);
         render_frame(&mut renderer, &camera, &depth, &draws, &gpu)?
     };
-    step_phase(&mut assets, &mut vehicles, &renderer, &gpu, 1, &definition, true, wheels);
+    step_phase(
+        &mut assets,
+        &mut vehicles,
+        &renderer,
+        &gpu,
+        1,
+        &definition,
+        true,
+        wheels,
+    );
     diagnose(&gpu, &assets, "B-on")?;
     let b_on = {
         let draws = ClientVehicles::draws(&assets);

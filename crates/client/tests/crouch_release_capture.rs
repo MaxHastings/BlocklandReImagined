@@ -164,8 +164,7 @@ fn releasing_crouch_while_running_rises_once(f: &AvatarFixture) -> Result<()> {
         worst_snap < 0.08,
         "a single frame snaps the pose (park pop): {hips:?}"
     );
-    let plateau: f32 =
-        hips[55..].iter().map(|h| h.2).sum::<f32>() / (frames - 55) as f32;
+    let plateau: f32 = hips[55..].iter().map(|h| h.2).sum::<f32>() / (frames - 55) as f32;
     let lowest = hips[(RELEASE + 15) as usize..]
         .iter()
         .map(|h| h.2)

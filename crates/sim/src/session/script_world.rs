@@ -161,17 +161,18 @@ impl World for ScriptWorld<'_> {
     fn brick(&self, brick: u64) -> Option<bri_package_runtime::script::BrickView> {
         self.session.brick_view(brick)
     }
-    fn brick_by_name(
-        &self,
-        name: &str,
-    ) -> Option<bri_package_runtime::script::BrickView> {
+    fn brick_by_name(&self, name: &str) -> Option<bri_package_runtime::script::BrickView> {
         let id = self
             .session
             .simulation
             .state()
             .bricks
             .iter()
-            .find(|(_, b)| b.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)))?
+            .find(|(_, b)| {
+                b.name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            })?
             .0;
         self.session.brick_view(*id)
     }

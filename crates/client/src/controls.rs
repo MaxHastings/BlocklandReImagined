@@ -500,7 +500,10 @@ impl Controls {
         // A rule's locked view holds only the eye (V21's `setCameraBrick`):
         // the camera stays frozen where it was aimed while the mouse turns
         // the body, which keeps its own control.
-        if self.observer.is_some_and(|o| matches!(o.mode, ObserverMode::Locked(..))) {
+        if self
+            .observer
+            .is_some_and(|o| matches!(o.mode, ObserverMode::Locked(..)))
+        {
             self.yaw = wrap(self.yaw + yaw);
             self.pitch = (self.pitch + pitch).clamped(-FRAC_PI_2, FRAC_PI_2);
             return;
@@ -1108,9 +1111,7 @@ impl Controls {
                 .get(&entity)
                 .map(|e| glam::Vec3::from(e.position) + glam::Vec3::Y * 1.5),
             ObserverMode::Point(at, _) => Some(at),
-            ObserverMode::Free(_)
-            | ObserverMode::Path(_)
-            | ObserverMode::Locked(..) => None,
+            ObserverMode::Free(_) | ObserverMode::Path(_) | ObserverMode::Locked(..) => None,
         }
     }
     /// How far the orbit camera sits from its focus: a rule's point camera

@@ -4885,7 +4885,11 @@ mod tests {
     #[test]
     fn a_crouched_jump_holds_the_sunk_pose_instead_of_replaying_the_sink() -> Result<()> {
         let assets = crate::testing::avatar::assets()?;
-        let duration = assets.rig.sequence("crouch").context("crouch clip")?.duration;
+        let duration = assets
+            .rig
+            .sequence("crouch")
+            .context("crouch clip")?
+            .duration;
         let mut mesh = assets.mesh(assets.package.defaults.clone())?;
         mesh.defer_mesh = true;
         let mut p = player();
@@ -4915,7 +4919,10 @@ mod tests {
         p.velocity[1] = 0.0;
         p.jump.jump_flight = false;
         mesh.pose(&assets, &p, 41.0 / 60.0)?;
-        assert_eq!(mesh.mode, "crouchrun", "landing walks the crouch stride again");
+        assert_eq!(
+            mesh.mode, "crouchrun",
+            "landing walks the crouch stride again"
+        );
         Ok(())
     }
 
@@ -4961,7 +4968,10 @@ mod tests {
         for _ in 0..24 {
             t += 1.0 / 60.0;
             mesh.pose(&assets, &p, t)?;
-            assert_eq!(mesh.mode, "crouch", "the crouch stance holds through the fall and landing");
+            assert_eq!(
+                mesh.mode, "crouch",
+                "the crouch stance holds through the fall and landing"
+            );
             assert!(
                 (mesh.phase - duration).abs() < 1e-4,
                 "the stance holds its sunk pose at landing: {}",
@@ -4999,62 +5009,67 @@ mod tests {
             ("synthetic", Avatar::synthetic()?),
             ("content", Avatar::content()?),
         ] {
-        let assets = &fx.assets;
-        let duration = assets.rig.sequence("crouch").context("crouch")?.duration;
-        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
-        mesh.defer_mesh = true;
-        let moving = std::env::var("TRACE_MOVING").map_or(true, |v| v != "0");
-        let mut p = player();
-        // Crouch-running along -Z.
-        p.crouched = true;
-        if moving {
-            p.velocity = [0.0, 0.0, -3.0];
-        }
-        let mut t = 0.0f64;
-        for frame in 0..20 {
-            mesh.pose(&assets, &p, t)?;
-            t += 1.0 / 60.0;
-        }
-        eprintln!("== [{label}] before release: mode={} phase={:.3} thread={:?}", mesh.mode, mesh.phase, mesh.crouch.time());
-        // Release crouch while still running forward.
-        p.crouched = false;
-        let mut prev: Option<Vec<glam::Mat4>> = None;
-        for frame in 0..40 {
-            mesh.pose(&assets, &p, t)?;
-            let (move_max, top_idx) = match &prev {
-                Some(old) => {
-                    let mut best = (0.0f32, usize::MAX);
-                    for (i, (a, b)) in old.iter().zip(mesh.posed_nodes.iter()).enumerate() {
-                        let d = (b.w_axis.truncate() - a.w_axis.truncate()).length();
-                        if d > best.0 {
-                            best = (d, i);
-                        }
-                    }
-                    best
-                }
-                None => (0.0, usize::MAX),
-            };
-            let top_y = mesh
-                .posed_nodes
-                .get(top_idx)
-                .map(|m| m.w_axis.w)
-                .unwrap_or(0.0);
-            prev = Some(mesh.posed_nodes.clone());
+            let assets = &fx.assets;
+            let duration = assets.rig.sequence("crouch").context("crouch")?.duration;
+            let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+            mesh.defer_mesh = true;
+            let moving = std::env::var("TRACE_MOVING").map_or(true, |v| v != "0");
+            let mut p = player();
+            // Crouch-running along -Z.
+            p.crouched = true;
+            if moving {
+                p.velocity = [0.0, 0.0, -3.0];
+            }
+            let mut t = 0.0f64;
+            for frame in 0..20 {
+                mesh.pose(&assets, &p, t)?;
+                t += 1.0 / 60.0;
+            }
             eprintln!(
-                "frame {:2}: mode={} phase={:.3} thread={:?} transition={} eye={:.3} move_max={:.4} top_node={} y={:.3}",
-                frame,
+                "== [{label}] before release: mode={} phase={:.3} thread={:?}",
                 mesh.mode,
                 mesh.phase,
-                mesh.crouch.time(),
-                mesh.transition.is_some(),
-                mesh.crouch.eye_fraction(duration),
-                move_max,
-                top_idx,
-                top_y
+                mesh.crouch.time()
             );
-            t += 1.0 / 60.0;
-        }
-        let _ = duration;
+            // Release crouch while still running forward.
+            p.crouched = false;
+            let mut prev: Option<Vec<glam::Mat4>> = None;
+            for frame in 0..40 {
+                mesh.pose(&assets, &p, t)?;
+                let (move_max, top_idx) = match &prev {
+                    Some(old) => {
+                        let mut best = (0.0f32, usize::MAX);
+                        for (i, (a, b)) in old.iter().zip(mesh.posed_nodes.iter()).enumerate() {
+                            let d = (b.w_axis.truncate() - a.w_axis.truncate()).length();
+                            if d > best.0 {
+                                best = (d, i);
+                            }
+                        }
+                        best
+                    }
+                    None => (0.0, usize::MAX),
+                };
+                let top_y = mesh
+                    .posed_nodes
+                    .get(top_idx)
+                    .map(|m| m.w_axis.w)
+                    .unwrap_or(0.0);
+                prev = Some(mesh.posed_nodes.clone());
+                eprintln!(
+                    "frame {:2}: mode={} phase={:.3} thread={:?} transition={} eye={:.3} move_max={:.4} top_node={} y={:.3}",
+                    frame,
+                    mesh.mode,
+                    mesh.phase,
+                    mesh.crouch.time(),
+                    mesh.transition.is_some(),
+                    mesh.crouch.eye_fraction(duration),
+                    move_max,
+                    top_idx,
+                    top_y
+                );
+                t += 1.0 / 60.0;
+            }
+            let _ = duration;
         } // next fx
         Ok(())
     }
@@ -5586,9 +5601,17 @@ mod tests {
         p.velocity[1] = -4.0;
         assert_eq!(locomotion(&p, 0.0).sequence, "crouch");
         p.velocity[1] = -12.0;
-        assert_eq!(locomotion(&p, 0.0).sequence, "crouch", "a crouch holds through a fast fall");
+        assert_eq!(
+            locomotion(&p, 0.0).sequence,
+            "crouch",
+            "a crouch holds through a fast fall"
+        );
         p.crouched = false;
-        assert_eq!(locomotion(&p, 0.0).sequence, "fall", "a standing body still plays the fall");
+        assert_eq!(
+            locomotion(&p, 0.0).sequence,
+            "fall",
+            "a standing body still plays the fall"
+        );
         p.crouched = true;
         p.jetting = true;
         assert_eq!(locomotion(&p, 0.0).sequence, "root");
@@ -6679,8 +6702,14 @@ mod tests {
         )?;
         // Falling does not release a held crouch: the thread keeps sinking
         // through airborne frames instead of restarting or reversing.
-        let falling_at = mesh.crouch.time().context("crouch thread stays active in air")?;
-        assert!(falling_at > crouched_at, "the sink continues while airborne");
+        let falling_at = mesh
+            .crouch
+            .time()
+            .context("crouch thread stays active in air")?;
+        assert!(
+            falling_at > crouched_at,
+            "the sink continues while airborne"
+        );
 
         movement.grounded = true;
         movement.velocity[1] = 0.0;
@@ -6693,9 +6722,15 @@ mod tests {
                 ..Default::default()
             },
         )?;
-        let duration = assets.rig.sequence("crouch").context("crouch clip")?.duration;
+        let duration = assets
+            .rig
+            .sequence("crouch")
+            .context("crouch clip")?
+            .duration;
         assert!(
-            mesh.crouch.time().is_some_and(|t| (t - duration).abs() < 1e-6),
+            mesh.crouch
+                .time()
+                .is_some_and(|t| (t - duration).abs() < 1e-6),
             "landing with crouch held must keep the full crouch pose, never restart it"
         );
         Ok(())

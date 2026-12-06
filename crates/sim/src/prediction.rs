@@ -575,13 +575,9 @@ impl Drive {
         let last = last.map_or((input.yaw, input.pitch), |l| (l.yaw, l.pitch));
         let controls = match self.actor {
             Some(horse) => crate::session::actor_controls(input, false, horse),
-            None => crate::session::driver_controls(
-                input,
-                last,
-                false,
-                self.prefs,
-                self.powered_off,
-            ),
+            None => {
+                crate::session::driver_controls(input, last, false, self.prefs, self.powered_off)
+            }
         };
         self.world
             .set_controls(self.occupant.owner, self.occupant.id, controls)?;

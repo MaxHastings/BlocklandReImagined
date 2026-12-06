@@ -1105,7 +1105,8 @@ impl Screen for Play {
         // A mini-game that disables building hides the icon too - super shift
         // only moves bricks, so there is nothing to indicate out of a build.
         if let Some(n) = self.view.id("HUD_SuperShift") {
-            self.view.set_visible(n, core.super_shift && !core.hud.building_disabled);
+            self.view
+                .set_visible(n, core.super_shift && !core.hud.building_disabled);
             let h = self.view.node(n).ctrl.extent[1];
             let (_, height) = core.logical;
             let y = if core.logical.0 >= 1024 {

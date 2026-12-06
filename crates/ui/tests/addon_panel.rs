@@ -625,12 +625,13 @@ fn a_field_filters_its_bound_list_and_a_pick_names_the_whole_row() {
     assert!(actions(&mut ui).is_empty());
     let v = view(&ui);
     let list = v.id("Panel_List_stock").unwrap();
-    assert_eq!(
-        v.node(list).state.items,
-        vec![("Rifle $20".to_string(), 1)]
-    );
+    assert_eq!(v.node(list).state.items, vec![("Rifle $20".to_string(), 1)]);
     // Picking the one visible row still names its place in the whole set.
-    ui.dialogs.last_mut().unwrap().view_mut().select(list, Some(1));
+    ui.dialogs
+        .last_mut()
+        .unwrap()
+        .view_mut()
+        .select(list, Some(1));
     event(&mut ui, "Panel_List_stock", EventKind::Changed);
     assert_eq!(actions(&mut ui), [sent("stock", Some(1), "rif")]);
 }

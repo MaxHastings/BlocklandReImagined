@@ -2096,8 +2096,8 @@ mod tests {
             turret_broken: false,
             scale: 1.0,
             lights: false,
-        powered_off: false,
-        stereo: None,
+            powered_off: false,
+            stereo: None,
         };
         let frame = |speed: f32| crate::vehicles::VehicleFrame {
             position: glam::Vec3::new(1.0, 2.0, 3.0),
@@ -2171,8 +2171,8 @@ mod tests {
             turret_broken: false,
             scale: 1.0,
             lights: false,
-        powered_off: false,
-        stereo: None,
+            powered_off: false,
+            stereo: None,
         };
         let frame = |speed: f32| crate::vehicles::VehicleFrame {
             position: glam::Vec3::ZERO,
@@ -2228,8 +2228,8 @@ mod tests {
             lights: false,
             turret_broken: false,
             scale: 1.0,
-        powered_off: false,
-        stereo: None,
+            powered_off: false,
+            stereo: None,
         };
         let wheels = d.wheels.len();
         let frame = |velocity: glam::Vec3, grounded: bool| crate::vehicles::VehicleFrame {

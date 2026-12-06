@@ -1836,9 +1836,10 @@ impl Session {
         // their brick calls `spawnHoleBot` a second after death (five out of
         // any minigame), so they come back on their own clock, held or not.
         let hole = self.bots.is_brick_bot(bot)
-            && self.bots.spawn_brick(bot).is_some_and(|brick| {
-                self.simulation.state().bricks.contains_key(&brick)
-            });
+            && self
+                .bots
+                .spawn_brick(bot)
+                .is_some_and(|brick| self.simulation.state().bricks.contains_key(&brick));
         let ready = if hole {
             let hold = if self.game_of(bot).is_some() {
                 HOLE_RESPAWN_IN_GAME

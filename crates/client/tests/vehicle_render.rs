@@ -114,8 +114,8 @@ fn vehicles_render_with_wheels_and_paint(f: &VehicleFixture) -> Result<()> {
                 turret_broken: false,
                 scale: 1.0,
                 lights: false,
-            powered_off: false,
-            stereo: None,
+                powered_off: false,
+                stereo: None,
             },
         )]
         .into();
@@ -202,8 +202,8 @@ fn riders_tilt_with_a_car_on_a_slope(f: &VehicleFixture) -> Result<()> {
         turret_broken: false,
         scale: 1.0,
         lights: false,
-    powered_off: false,
-    stereo: None,
+        powered_off: false,
+        stereo: None,
     };
     // Nose up a 20 degree incline, heading 0.6 rad.
     let slope = glam::Quat::from_rotation_y(0.6) * glam::Quat::from_rotation_x(20f32.to_radians());
@@ -352,8 +352,8 @@ fn authored_vehicle_presentation_offscreen() -> Result<()> {
             destroyed,
             turret_broken: false,
             lights: switched,
-        powered_off: false,
-        stereo: None,
+            powered_off: false,
+            stereo: None,
         };
         let pose = VehiclePose {
             passage_frame: Default::default(),

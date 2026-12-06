@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn content_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join("content")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("content")
 }
 
 /// The merged brick catalog a dedicated host builds for this content root.
@@ -32,8 +34,11 @@ fn catalog(root: &Path) -> bri_content::brick::Catalog {
             }
         })
         .collect();
-    catalog_with(&bri_package::testing::pack_dir(root, "brick_catalog"), &extras)
-        .expect("Run the documented importer first")
+    catalog_with(
+        &bri_package::testing::pack_dir(root, "brick_catalog"),
+        &extras,
+    )
+    .expect("Run the documented importer first")
 }
 
 // A one-shot migration diagnostic, not a regression test: it needs the
@@ -43,9 +48,11 @@ fn catalog(root: &Path) -> bri_content::brick::Catalog {
 #[ignore = "needs SK_BLS pointed at an original .bls"]
 fn restore_missing_bricks() {
     let root = content_root();
-    let save = std::env::var("SK_BLS").unwrap_or_else(|_| panic!("set SK_BLS to the original .bls"));
-    let world_file = std::env::var("SK_WORLD")
-        .unwrap_or_else(|_| "speedkart-pack/gamemode_speedkart/assets/tracks/descent.world.json".into());
+    let save =
+        std::env::var("SK_BLS").unwrap_or_else(|_| panic!("set SK_BLS to the original .bls"));
+    let world_file = std::env::var("SK_WORLD").unwrap_or_else(|_| {
+        "speedkart-pack/gamemode_speedkart/assets/tracks/descent.world.json".into()
+    });
 
     let catalog = catalog(&root);
     let bytes = std::fs::read(&save).unwrap_or_else(|e| panic!("{save}: {e}"));
@@ -54,10 +61,9 @@ fn restore_missing_bricks() {
     assert_eq!(skipped.lines(), 0, "the reader lost lines: {skipped}");
 
     let path = root.join(&world_file);
-    let mut committed: bri_world::World = serde_json::from_slice(
-        &std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}")),
-    )
-    .unwrap();
+    let mut committed: bri_world::World =
+        serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}")))
+            .unwrap();
     let before = committed.bricks.len();
 
     // Committed bricks by their own source line.
@@ -70,7 +76,10 @@ fn restore_missing_bricks() {
 
     let mut added = 0;
     for brick in fresh.bricks.values() {
-        let own = brick.source_records.first().expect("a brick keeps its own line");
+        let own = brick
+            .source_records
+            .first()
+            .expect("a brick keeps its own line");
         if !have.contains_key(&own.text) {
             let id = committed.next_brick_id;
             eprintln!("  +{id} {}", own.text);

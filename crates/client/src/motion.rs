@@ -2017,7 +2017,7 @@ mod tests {
                 },
                 seat: 0,
                 prefs: (false, false),
-                    powered_off: false,
+                powered_off: false,
             },
             current.motion(),
         )))?;
@@ -2255,7 +2255,7 @@ mod tests {
                     },
                     seat: usize::from(mounted.1),
                     prefs: (false, false),
-                        powered_off: false,
+                    powered_off: false,
                 },
                 start.motion(),
             )))?;
@@ -2655,7 +2655,7 @@ mod tests {
                     },
                     seat: usize::from(mounted.1),
                     prefs: (false, false),
-                        powered_off: false,
+                    powered_off: false,
                 },
                 start.motion(),
             )))?;

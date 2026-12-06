@@ -10,7 +10,10 @@ use anyhow::{Context, Result};
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    anyhow::ensure!(!args.is_empty(), "Usage: pkg_resolve <content-root> [state-dir] [package-id ...]");
+    anyhow::ensure!(
+        !args.is_empty(),
+        "Usage: pkg_resolve <content-root> [state-dir] [package-id ...]"
+    );
     let root = std::path::PathBuf::from(&args[0]);
     let state = args.get(1).map(std::path::PathBuf::from);
     let wanted: Vec<String> = args.iter().skip(2).cloned().collect();
@@ -51,7 +54,10 @@ fn main() -> Result<()> {
     }
 
     for p in &set.packages {
-        if wanted.iter().any(|w| p.id == *w || p.id.starts_with(&format!("{w}-"))) {
+        if wanted
+            .iter()
+            .any(|w| p.id == *w || p.id.starts_with(&format!("{w}-")))
+        {
             println!("loaded {:?} side={:?} dir={}", p.id, p.side, p.dir);
         }
     }

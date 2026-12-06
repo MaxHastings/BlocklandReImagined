@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn content_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join("content")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("content")
 }
 
 /// The merged brick catalog a dedicated host builds for this content root.
@@ -30,8 +32,11 @@ fn catalog(root: &Path) -> bri_content::brick::Catalog {
             }
         })
         .collect();
-    catalog_with(&bri_package::testing::pack_dir(root, "brick_catalog"), &extras)
-        .expect("Run the documented importer first")
+    catalog_with(
+        &bri_package::testing::pack_dir(root, "brick_catalog"),
+        &extras,
+    )
+    .expect("Run the documented importer first")
 }
 
 // A diagnostic, not a regression test: it needs the original V21 save on
@@ -41,9 +46,11 @@ fn catalog(root: &Path) -> bri_content::brick::Catalog {
 #[ignore = "needs SK_BLS pointed at an original .bls"]
 fn bls_vs_world_json() {
     let root = content_root();
-    let save = std::env::var("SK_BLS").unwrap_or_else(|_| panic!("set SK_BLS to the original .bls"));
-    let world_file = std::env::var("SK_WORLD")
-        .unwrap_or_else(|_| "speedkart-pack/gamemode_speedkart/assets/tracks/descent.world.json".into());
+    let save =
+        std::env::var("SK_BLS").unwrap_or_else(|_| panic!("set SK_BLS to the original .bls"));
+    let world_file = std::env::var("SK_WORLD").unwrap_or_else(|_| {
+        "speedkart-pack/gamemode_speedkart/assets/tracks/descent.world.json".into()
+    });
 
     let catalog = catalog(&root);
     let bytes = std::fs::read(&save).unwrap_or_else(|e| panic!("{save}: {e}"));

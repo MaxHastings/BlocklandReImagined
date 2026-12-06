@@ -1020,7 +1020,8 @@ mod tests {
         assert!(jump.controller.is_some_and(|c| c.jump_flight));
         let jump_bytes = crate::codec::encode_datagram_item(&Datagram::Remote(jump)).unwrap();
         assert!(jump_bytes.len() > ordinary_bytes.len());
-        let Datagram::Remote(jump) = crate::codec::decode_datagram::<Datagram>(&jump_bytes).unwrap()
+        let Datagram::Remote(jump) =
+            crate::codec::decode_datagram::<Datagram>(&jump_bytes).unwrap()
         else {
             panic!("expected remote jump pose");
         };
