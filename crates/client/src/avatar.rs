@@ -5003,7 +5003,11 @@ mod tests {
         Ok(())
     }
 
+    // A diagnostic trace tool, not a check: it prints frame-by-frame pose
+    // data while crouch is released mid-run. It needs the generated v20
+    // content tree, which CI runners do not have.
     #[test]
+    #[ignore = "requires generated v20 content"]
     fn trace_crouch_release_while_running() -> Result<()> {
         for (label, fx) in [
             ("synthetic", Avatar::synthetic()?),
