@@ -31,7 +31,7 @@ use glam::Vec3;
 use std::path::PathBuf;
 
 /// The game mode this test runs (the pack's own).
-const MODE: &str = "gamemode_speedkart:mode/speedkart";
+const MODE: &str = "gamemode_speedkart-rules:mode/speedkart";
 /// One of the mode's karts, by its content id.
 const KART: &str = "speedkart-karts:vehicle/speedkartbuggyvehicle";
 

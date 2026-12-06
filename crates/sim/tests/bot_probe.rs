@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The game mode this test runs (the pack's own).
-const MODE: &str = "gamemode_speedkart:mode/speedkart";
+const MODE: &str = "gamemode_speedkart-rules:mode/speedkart";
 
 fn content_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -169,7 +169,7 @@ fn session_with_track(track: &str) -> Session {
     };
     let mut store = Store::default();
     store
-        .namespace_mut("gamemode_speedkart")
+        .namespace_mut("gamemode_speedkart-rules")
         .global
         .insert("track_index".into(), json!(index));
     let save = PackageSave {
@@ -438,7 +438,7 @@ fn track_places_every_brick(track: &str) {
     // every brick the file declares must stand where the save put it.
     let value: serde_json::Value = serde_json::from_slice(
         &std::fs::read(content_root().join(format!(
-            "speedkart-pack/gamemode_speedkart/assets/tracks/{track}.world.json"
+            "speedkart-pack/gamemode_speedkart/server/assets/tracks/{track}.world.json"
         )))
         .unwrap(),
     )
@@ -517,8 +517,8 @@ fn all_tracks_place_every_brick() {
 #[test]
 fn descent_load_pipeline_probe() {
     use bri_world::build::SavedBuild;
-    let path =
-        content_root().join("speedkart-pack/gamemode_speedkart/assets/tracks/descent.world.json");
+    let path = content_root()
+        .join("speedkart-pack/gamemode_speedkart/server/assets/tracks/descent.world.json");
     let world: World = serde_json::from_slice(&std::fs::read(path).unwrap()).expect("descent save");
     let build =
         SavedBuild::capture(&world, false, true).unwrap_or_else(|e| panic!("capture: {e:#}"));
