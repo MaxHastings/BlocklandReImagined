@@ -47,7 +47,7 @@ fn readback(device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Buffer) -> R
         let _ = tx.send(r);
     });
     wait(device)?;
-    rx.recv_timeout(std::time::Duration::from_secs(30))?;
+    rx.recv_timeout(std::time::Duration::from_secs(30))??;
     Ok(staging.slice(..).get_mapped_range()?.to_vec())
 }
 
@@ -120,11 +120,12 @@ fn render_frame(
         let _ = tx.send(r);
     });
     wait(&gpu.device)?;
-    rx.recv_timeout(std::time::Duration::from_secs(30))?;
+    rx.recv_timeout(std::time::Duration::from_secs(30))??;
     Ok(buffer.slice(..).get_mapped_range()?.to_vec())
 }
 
 /// Update + ramp the lamps to steady state + prepare + upload, as one frame.
+#[allow(clippy::too_many_arguments)] // a debug probe: every phase input is genuinely needed
 fn step_phase(
     assets: &mut VehicleAssets,
     vehicles: &mut ClientVehicles,
@@ -219,9 +220,7 @@ fn diagnose(gpu: &bri_ui::gpu::Headless, assets: &VehicleAssets, tag: &str) -> R
             };
             let p = readback(&gpu.device, &gpu.queue, buffer)?;
             let kind = f32_at(&p, 0).unwrap_or(f32::NAN);
-            let flags = f32_at(&p, 12)
-                .map(|w| w.to_bits() as u32)
-                .unwrap_or(u32::MAX);
+            let flags = f32_at(&p, 12).map(f32::to_bits).unwrap_or(u32::MAX);
             println!(
                 "  [{tag}] {label}... material {suf}: kind={kind:.0} flags=0x{flags:04x} (lens bits 0x{:04x})",
                 flags & 6144

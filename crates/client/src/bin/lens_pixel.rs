@@ -198,7 +198,7 @@ fn main() -> Result<()> {
             let _ = tx.send(r);
         });
         wait(&gpu.device)?;
-        rx.recv_timeout(std::time::Duration::from_secs(30))?;
+        rx.recv_timeout(std::time::Duration::from_secs(30))??;
         Ok(buffer.slice(..).get_mapped_range()?.to_vec())
     };
 

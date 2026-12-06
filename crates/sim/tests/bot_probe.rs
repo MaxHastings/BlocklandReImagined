@@ -231,7 +231,7 @@ fn idle(s: &mut Session, owner: u64) -> u64 {
     let seq = 1_000_000 + tick(s);
     let _ = s.movement(owner, seq, MoveInput::default());
     s.step()
-        .unwrap_or_else(|e| panic!("step at {}: {e:#}", tick(&s)));
+        .unwrap_or_else(|e| panic!("step at {}: {e:#}", tick(s)));
     tick(s)
 }
 
@@ -525,7 +525,7 @@ fn descent_load_pipeline_probe() {
     let target = World::new("probe".into(), "map/probe".into(), vec![[1.0; 4]]);
     let sim = Simulation::new(target, definitions(), Vec::new())
         .unwrap_or_else(|e| panic!("simulation: {e:#}"));
-    let mapping = bri_world::build::LoadMapping::new(&sim.state(), &build, 1, true, 2)
+    let mapping = bri_world::build::LoadMapping::new(sim.state(), &build, 1, true, 2)
         .unwrap_or_else(|e| panic!("mapping: {e:#}"));
     for (id, brick) in world.bricks.iter() {
         if let Err(e) = mapping.brick(brick.clone()) {
@@ -578,7 +578,7 @@ fn hydro_shark_detail() {
         if let bri_world::ContentRef::Resolved(kind) = &brick.definition
             && kind.contains("hole")
         {
-            holes.push((*id as u64, kind.clone(), brick.position));
+            holes.push((*id, kind.clone(), brick.position));
         }
     }
     eprintln!("holes:");
@@ -627,7 +627,7 @@ fn hydro_shark_detail() {
         Vector::from([247.0, 1.0, -286.0]),
     );
     for (_, c) in s.simulation().physics.colliders.iter() {
-        let aabb = c.shape().compute_aabb(&c.position());
+        let aabb = c.shape().compute_aabb(c.position());
         if probe.intersects(&aabb) {
             eprintln!(
                 "collider tag={} sensor={} covers hole 47 pad: aabb ({:.2}, {:.2}, {:.2})..({:.2}, {:.2}, {:.2})",

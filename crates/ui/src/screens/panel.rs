@@ -646,7 +646,9 @@ mod tests {
         }
     }
 
-    fn panel_event(ui: &mut Ui) -> Option<(String, Vec<(String, Option<u16>)>)> {
+    type PanelEvent = (String, Vec<(String, Option<u16>)>);
+
+    fn panel_event(ui: &mut Ui) -> Option<PanelEvent> {
         ui.drain_actions().into_iter().find_map(|(_, a)| match a {
             UiAction::PanelEvent { control, lists, .. } => Some((control, lists)),
             _ => None,

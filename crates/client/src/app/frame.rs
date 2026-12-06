@@ -714,7 +714,7 @@ impl App {
                             {
                                 let limit = d.max_steering.max(0.01);
                                 rotation *= glam::Quat::from_rotation_z(
-                                    -RIDER_LEAN_MAX * (frame.steering / limit).clamp(-1., 1.),
+                                    -RIDER_LEAN_MAX * (frame.steering / limit).clamped(-1., 1.),
                                 );
                                 // Mouse-steered karts also dip their nose by the
                                 // pitch steer (the host's `pitchForce`), so lean
@@ -722,7 +722,7 @@ impl App {
                                 // nose, which is a positive local-x rotation of the
                                 // rider; strafe-steered karts never pitch.
                                 if !strafe {
-                                    let pitch = (pose.mouse_steering[1] / limit).clamp(-1., 1.);
+                                    let pitch = (pose.mouse_steering[1] / limit).clamped(-1., 1.);
                                     rotation *=
                                         glam::Quat::from_rotation_x(RIDER_PITCH_LEAN_MAX * pitch);
                                 }

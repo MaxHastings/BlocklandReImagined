@@ -157,7 +157,7 @@ fn releasing_crouch_while_running_rises_once(f: &AvatarFixture) -> Result<()> {
     //   its plateau, so anything within 0.25 of the plateau is just gait.
     let at = |frame: u32| hips[frame as usize].2;
     let mut worst_snap = 0.0f32;
-    for w in RELEASE..frames as u32 {
+    for w in RELEASE..frames {
         worst_snap = worst_snap.max((at(w) - at(w - 1)).abs());
     }
     assert!(

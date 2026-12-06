@@ -1,11 +1,10 @@
 //! TEMPORARY debug probe (delete after use): stream-load a world.json save
 //! through the live server's load pipeline on an empty slate and report which
 //! bricks are missing from the result.
-use anyhow::{Context, Result};
+use anyhow::Result;
 use bri_net::client::Client;
 use bri_net::server::{self, ServerOptions};
-use bri_sim::session::{Command, Reply, Session};
-use glam::Vec3;
+use bri_sim::session::{Command, Reply};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -108,7 +107,7 @@ async fn main() -> Result<()> {
                     *missing_by_def.entry(def.clone()).or_insert(0) += 1;
                     all_missing.push(serde_json::json!({"id": *id, "def": def, "pos": b.position, "turns": b.quarter_turns, "name": b.name}));
                     if let Some(name) = &b.name {
-                        named_missing.push((*id as u64, name.clone(), def.clone()));
+                        named_missing.push((*id, name.clone(), def.clone()));
                     }
                 }
             }

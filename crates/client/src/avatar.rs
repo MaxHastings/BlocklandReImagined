@@ -5021,8 +5021,8 @@ mod tests {
                 p.velocity = [0.0, 0.0, -3.0];
             }
             let mut t = 0.0f64;
-            for frame in 0..20 {
-                mesh.pose(&assets, &p, t)?;
+            for _frame in 0..20 {
+                mesh.pose(assets, &p, t)?;
                 t += 1.0 / 60.0;
             }
             eprintln!(
@@ -5035,7 +5035,7 @@ mod tests {
             p.crouched = false;
             let mut prev: Option<Vec<glam::Mat4>> = None;
             for frame in 0..40 {
-                mesh.pose(&assets, &p, t)?;
+                mesh.pose(assets, &p, t)?;
                 let (move_max, top_idx) = match &prev {
                     Some(old) => {
                         let mut best = (0.0f32, usize::MAX);
