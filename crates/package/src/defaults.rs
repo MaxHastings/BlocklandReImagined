@@ -891,7 +891,7 @@ mod tests {
     /// decides between GIANT, BlackDragonIV and its Filler.
     #[test]
     fn the_bundled_brick_packs_are_the_chosen_ones_in_v20_order() {
-        const CHOSEN: [&str; 48] = [
+        const CHOSEN: [&str; 49] = [
             "Brick_DemiansCBFix",
             "Brick_DemiansBP_2x_Tall",
             "Brick_VerticalPlatePack",
@@ -916,6 +916,7 @@ mod tests {
             "Brick_Fence",
             "Brick_Wedge",
             "Brick_InvertedCorners",
+            "Brick_Large_Cubes",
             "Brick_Pole",
             "Brick_Round_Corners",
             "Brick_Halloween",
