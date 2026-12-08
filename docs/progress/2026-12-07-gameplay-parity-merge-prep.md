@@ -25,7 +25,10 @@ debug probes whose own headers said to delete them after use (a36c7b99e).
   the target from the start (the content tree GitHub runners never have),
   and it went red when the pack layout drifted under it. Deleted together
   with its `ci_skip_target` entry, per that file's owner-removal rule; the
-  gate flags skip entries matching no target.
+  gate flags skip entries matching no target. The powered-off steering
+  regression guard it carried did not die with it: the headless test in
+  the follow-up below pins that behaviour on synthetic content, which
+  the CI runners can run.
 - The `bot_hole` port and the `default-addons.json` entries follow patterns
   main already establishes (the `ports/` directory, hash-referenced import
   manifests). The proprietary Add-On content itself stays outside Git —
@@ -69,6 +72,30 @@ debug probes whose own headers said to delete them after use (a36c7b99e).
   `registerInputEvent`/`registerOutputEvent` calls: the engine registers
   the brick events natively and the ported rules declare the wrench
   outputs (recorded in `ports/bot_hole/port.json`).
+
+## Follow-up (2026-12-08)
+
+- `crates/sim/tests/vehicle_power.rs` (fd75820b0): a headless guard for
+  the powered-off steering parity fix, replacing the one the retired
+  `speedkart_rounds` test carried. A synthetic session boards the
+  made-up test car; a script Add-On the test writes to a temp dir
+  toggles its engine through the real `set_vehicle_power` operation;
+  the driver's strafe-steering prefs go in as their client sends them;
+  and the session steps their mounted moves. Powered off, full
+  throttle moves the car nowhere while a held turn key still turns the
+  wheels; powered back on, the same throttle drives it. Needs no
+  gitignored content, so the CI runners execute it.
+- The `SetVehiclePower` doc comment and the `rules.md` operations table
+  still described the pre-fix behaviour (drivers could not accelerate,
+  reverse *or strafe*); both now say what the engine does, in the same
+  commit.
+- Evidence: `cargo test -p bri-sim --test vehicle_power` passes, and
+  mutation-checked — restoring the pre-fix strafe gate in
+  `driver_controls` fails it with the wheels frozen (max steer 0), so
+  it pins the behaviour rather than merely passing. Clippy clean on
+  `bri-sim --test vehicle_power` and `bri-package-runtime`;
+  `check_format.py` (after `cargo fmt`) and `check_docs.py` clean. The
+  full bri-sim suite re-runs on the branch's next CI push.
 
 ## Next
 
