@@ -15,9 +15,6 @@
 target = "bri-sim/bot_probe"
 
 [[ci_skip_target]]
-target = "bri-sim/speedkart_rounds"
-
-[[ci_skip_target]]
 target = "bri-vehicles/speedkart_pack"
 
 # Baseline on main, 2026-09-27.
