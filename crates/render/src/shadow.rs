@@ -80,7 +80,10 @@
 //! vehicles and items draw every frame into their own, coarser faces; a
 //! receiver is lit by the lamp only where neither shades it.
 //! Inside a million-brick build this keeps lamp shadows to a few percent.
-use crate::far_tiles::{FAR_PAGE_TEXELS, FarCell, FarTiles, FarWant, MAX_FAR_PAGES};
+use crate::far_tiles::{
+    FAR_INDEX_SLOTS, FAR_PAGE_TEXELS, FarCell, FarIndexEntry, FarTiles, FarWant, MAX_FAR_PAGES,
+    far_index_build,
+};
 use crate::map_lighting::MAX_LIGHTS;
 use crate::scene::{FAR_DEPTH, NEAR_DEPTH};
 use anyhow::{Result, ensure};
@@ -876,9 +879,16 @@ pub(crate) struct ShadowMaps {
     /// redraw (see `crate::far_tiles`).
     pub(crate) far_tiles: std::cell::RefCell<FarTiles>,
     /// The receiver's far page table: one [`FarPageEntry`] per slot of the
-    /// tier's far layer, rewritten wholesale every planning frame and
-    /// scanned by receivers for their cell's page.
+    /// tier's far layer, rewritten wholesale every planning frame;
+    /// receivers find their cell's page through the index beside it.
     pub far_pages: wgpu::Buffer,
+    /// The receiver's page-lookup index ([`crate::far_tiles`]): an
+    /// open-addressing hash over the frame's drawn pages, rewritten
+    /// wholesale beside the table every planning frame. Receivers probe
+    /// it instead of scanning the table - the lookup v0.4.7's whole-map
+    /// fit answered with one uniform read, which paging must not turn
+    /// into a per-fragment scan of every resident page.
+    pub far_index: wgpu::Buffer,
 }
 impl ShadowMaps {
     pub fn new(
@@ -962,6 +972,14 @@ impl ShadowMaps {
             usage: wgpu::BufferUsages::UNIFORM
                 | wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // The receiver's page index, rebuilt beside the table every
+        // planning frame (see `crate::far_tiles::far_index_build`).
+        let far_index = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sun shadow far page index"),
+            size: FAR_INDEX_SLOTS as u64 * std::mem::size_of::<FarIndexEntry>() as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let caster_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1225,6 +1243,7 @@ impl ShadowMaps {
                 std::cell::RefCell::new(tiles)
             },
             far_pages,
+            far_index,
             cubes: Default::default(),
         }
     }
@@ -1676,10 +1695,12 @@ impl ShadowMaps {
             });
         }
         // The receiver's page table: every drawn page, the fine tier's first
-        // in slot order, then the coarse tier's - the receiver's scan takes
-        // the first match, so a position holding both a fine and a coarse
-        // page reads the finer one. The scan stops at the count
-        // (`far_params.x`), so entries past it are never read.
+        // in slot order, then the coarse tier's. Receivers reach a page
+        // through the lookup index built beside it, keyed by the cell -
+        // the order no longer decides an answer, the fine tier's head
+        // position is only a stable layout. The count (`far_params.x`)
+        // still guards the receiver's reads: past it nothing is written
+        // nor read.
         let mut table: Vec<FarPageEntry> = Vec::with_capacity(MAX_FAR_PAGES);
         for level in [crate::far_tiles::FAR_FINE, crate::far_tiles::FAR_COARSE] {
             for (slot, cell, matrix, texel) in tiles.drawn() {
@@ -1701,12 +1722,26 @@ impl ShadowMaps {
         }
         drop(tiles);
         queue.write_buffer(&self.far_pages, 0, bytemuck::cast_slice(&table));
+        // The lookup index beside it: the table's position of every drawn
+        // page keyed by the cell it answers, so a receiver probes straight
+        // to its page instead of scanning the table (see `far_tiles`).
+        // Empty on a night or an empty tier - the index empties with it.
+        let keys: Vec<(i32, i32, u32, u32)> = table
+            .iter()
+            .enumerate()
+            .map(|(i, page)| (page.cell[0], page.cell[1], page.level, i as u32))
+            .collect();
+        queue.write_buffer(
+            &self.far_index,
+            0,
+            bytemuck::cast_slice(&far_index_build(&keys)),
+        );
         self.set_far_params(queue, table.len());
         draws
     }
-    /// How many far pages the receivers scan this frame (written after
-    /// planning, before the frame is submitted - only planning knows the
-    /// count), with the layer they are packed in and the filter widths:
+    /// How many far pages the receiver's table holds this frame (written
+    /// after planning, before the frame is submitted - only planning knows
+    /// the count), with the layer they are packed in and the filter widths:
     /// one map texel in map coordinates, and one page texel in page
     /// coordinates (the plain 4-tap filter's half-step).
     pub fn set_far_params(&self, queue: &wgpu::Queue, pages: usize) {

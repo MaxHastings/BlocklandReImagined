@@ -2783,6 +2783,10 @@ fn camera_group(
             resource: shadows.far_pages.as_entire_binding(),
         },
         wgpu::BindGroupEntry {
+            binding: 21,
+            resource: shadows.far_index.as_entire_binding(),
+        },
+        wgpu::BindGroupEntry {
             binding: 17,
             resource: wgpu::BindingResource::Sampler(&probe.sampler),
         },
@@ -3840,6 +3844,16 @@ impl SceneRenderer {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 21,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },

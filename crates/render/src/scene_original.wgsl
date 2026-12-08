@@ -302,6 +302,13 @@ struct FarPage {
     texel:f32, level:u32, pad0:f32, pad1:f32,
 };
 @group(0) @binding(16) var<storage,read> far_page_buffer:array<FarPage>;
+// One entry of the receiver's page index (shadow.rs `FarIndexEntry`, 16
+// bytes): the cell it answers and the table slot holding that page's
+// record. `slot` is 0xFFFFFFFF while the entry is unused.
+struct FarIndex {
+    cell:vec2<i32>, level:u32, slot:u32,
+};
+@group(0) @binding(21) var<storage,read> far_index_buffer:array<FarIndex>;
 // The far grids' cell sizes in world units - the fine grid for static
 // content, the coarse grid for the ground - and a page's texel count.
 const FAR_CELL:f32=128.0;

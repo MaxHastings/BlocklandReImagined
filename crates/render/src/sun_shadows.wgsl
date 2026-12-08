@@ -457,25 +457,45 @@ fn map_cascade_lit(c:CascadeCoord)->f32 {
 // the receiver's cell, as it did before the layer existed.
 // `soft` false takes the plain four-tap comparison even with Soft Sun
 // Shadows on.
+// The start slot of a cell's index entries: unsigned wrapping multiplies
+// by fixed odd constants, xored, then masked to the table. Mirrors
+// `far_index_slot` in far_tiles.rs exactly - same constants, same
+// arithmetic - and the_index_slot_is_pinned_against_the_shader_mirror
+// with the_shader_mirror_keeps_the_index_constants pin both sides.
+fn far_index_slot(x:i32,z:i32,level:u32)->u32 {
+    let h=bitcast<u32>(x)*0x1f123bb5u ^ bitcast<u32>(z)*0x85ebca77u ^ (level^0x9e3779b9u)*0xc2b2ae3du;
+    return h & 127u;
+}
+// The table slot of the drawn page answering cell `(x, z)` on `level`, or
+// 0xFFFFFFFF where nothing answers: linear probing from the cell's start
+// slot, ending at the first unused entry (a key seated by probing can
+// never sit beyond an empty slot along its own walk), bounded at 8
+// entries so a pathological table cannot spin the shader. Mirrors
+// `far_index_lookup` in far_tiles.rs.
+fn far_index_probe(x:i32,z:i32,level:u32)->u32 {
+    var at=far_index_slot(x,z,level);
+    for (var i=0u;i<8u;i+=1u) {
+        let entry=far_index_buffer[at];
+        if (entry.slot==0xFFFFFFFFu) {return 0xFFFFFFFFu;}
+        if (all(entry.cell==vec2<i32>(x,z)) && entry.level==level) {return entry.slot;}
+        at=(at+1u)%128u;
+    }
+    return 0xFFFFFFFFu;
+}
 fn far_map_lit_mode(position:vec3<f32>,n:vec3<f32>,fallback:f32,soft:bool)->f32 {
     if shadows.far_params.x<=0.0 {return fallback;}
     // The receiver's cell on each grid: its world position floored over
-    // them, the same function the planner assigns pages by. The table holds
-    // every fine page before every coarse one, so the first match is the
-    // page that answers - a fine page over the position where statics
-    // stand, else the coarse ground cell - and the scan stops at the page
-    // count. Both cells are compared with the page's level: the same
-    // (x, z) on the two grids is a different place.
+    // them, the same function the planner assigns pages by. The fine cell
+    // probes first - a position holding both a fine and a coarse page
+    // reads the finer one, as the scan's fine-first table order answered -
+    // then the coarse ground cell. Each cell carries its grid's level:
+    // the same (x, z) on the two grids is a different place.
     let fine_cell=vec2<i32>(i32(floor(position.x/FAR_CELL)),i32(floor(position.z/FAR_CELL)));
     let coarse_cell=vec2<i32>(i32(floor(position.x/FAR_CELL_COARSE)),i32(floor(position.z/FAR_CELL_COARSE)));
-    var page=far_page_buffer[0u];
-    var found=false;
-    for (var i=0u;i<u32(shadows.far_params.x);i+=1u) {
-        let candidate=far_page_buffer[i];
-        if (all(candidate.cell==fine_cell) && candidate.level==0u) {page=candidate;found=true;break;}
-        if (all(candidate.cell==coarse_cell) && candidate.level==1u) {page=candidate;found=true;break;}
-    }
-    if !found {return fallback;}
+    var slot=far_index_probe(fine_cell.x,fine_cell.y,0u);
+    if (slot==0xFFFFFFFFu) {slot=far_index_probe(coarse_cell.x,coarse_cell.y,1u);}
+    if (slot==0xFFFFFFFFu) {return fallback;}
+    let page=far_page_buffer[slot];
     let texel=page.texel;
     let clip=page.matrix*vec4<f32>(position+n*texel*1.5,1.0);
     var uv=clip.xy*vec2<f32>(0.5,-0.5)+vec2<f32>(0.5);

@@ -50,8 +50,9 @@ pub const FAR_GROUND_DISTANCE: f32 = 2048.0;
 /// the two grids are different places.
 pub const FAR_FINE: u8 = 0;
 pub const FAR_COARSE: u8 = 1;
-/// Most resident pages at once: buffer entries and the receiver's scan
-/// length. 64 x 256^2 x 4 B matches a single 2048^2 far layer's memory
+/// Most resident pages at once: the receiver's page table length (the
+/// lookup index holds that many keys in 128 slots, at most half full).
+/// 64 x 256^2 x 4 B matches a single 2048^2 far layer's memory
 /// exactly. A tier's layer holds `(resolution / FAR_PAGE_TEXELS)^2` tiles,
 /// and that count is the capacity actually used (16 at 1024): the far layer
 /// never grows, so lower qualities simply page less.
@@ -114,6 +115,107 @@ pub fn latch_far_sun(latched: Vec3, live: Vec3) -> Vec3 {
     } else {
         latched
     }
+}
+
+/// The receiver's page-lookup index: an open-addressing hash over the
+/// frame's drawn pages. The receiver's fragment used to scan the whole
+/// page table linearly - up to 64 reads of 96-byte entries - while
+/// v0.4.7's whole-map fit answered every far fragment with one O(1)
+/// uniform lookup, and paging should not tax every distant fragment
+/// with a scan. The index restores that class of cost:
+/// [`far_index_slot`] maps a `(cell, level)` to a start slot, linear
+/// probing walks at most [`FAR_INDEX_PROBE_CAP`] 16-byte entries, and
+/// the full page record is read only on a match. 128 slots hold the
+/// 64-page maximum at a load factor of at most one half.
+pub const FAR_INDEX_SLOTS: usize = 128;
+/// The `slot` value marking an unused index entry. A probe stops at the
+/// first empty slot: with insertion by probing, a key can never sit
+/// beyond an empty slot along its own walk.
+pub const FAR_INDEX_EMPTY: u32 = u32::MAX;
+/// The probe's bound per lookup. A miss ends at the first empty slot;
+/// at 64 entries or fewer in 128 slots no hit comes near the cap -
+/// it exists so a pathological table cannot spin the fragment shader.
+pub const FAR_INDEX_PROBE_CAP: u32 = 8;
+
+/// One index entry (mirrored by the WGSL `FarIndex` in the scene
+/// variants, 16 bytes): the cell it answers and the table slot holding
+/// that page's [`crate::shadow::FarPageEntry`]. `slot` is
+/// [`FAR_INDEX_EMPTY`] while unused - the hand-written `Default` is the
+/// empty entry a fresh index is built from, so an unused slot can never
+/// read as an occupant (a derived `Default` would zero `slot`, and
+/// table slot 0 is a real slot).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct FarIndexEntry {
+    pub cell: [i32; 2],
+    pub level: u32,
+    pub slot: u32,
+}
+impl Default for FarIndexEntry {
+    fn default() -> Self {
+        Self {
+            cell: [0; 2],
+            level: 0,
+            slot: FAR_INDEX_EMPTY,
+        }
+    }
+}
+const _: () = assert!(std::mem::size_of::<FarIndexEntry>() == 16);
+
+/// The start slot of cell `(x, z)` on `level`: unsigned wrapping
+/// multiplies by fixed odd constants, xored, then masked to the table.
+/// The WGSL side (`far_index_slot` in `sun_shadows.wgsl`) mirrors this
+/// exactly - same constants, same unsigned arithmetic, same mask - and
+/// `the_index_slot_is_pinned_against_the_shader_mirror` pins the
+/// outputs so a one-sided edit fails a test.
+pub fn far_index_slot(x: i32, z: i32, level: u32) -> u32 {
+    let h = (x as u32).wrapping_mul(0x1f12_3bb5)
+        ^ (z as u32).wrapping_mul(0x85eb_ca77)
+        ^ (level ^ 0x9e37_79b9).wrapping_mul(0xc2b2_ae3d);
+    h & (FAR_INDEX_SLOTS as u32 - 1)
+}
+
+/// Builds one frame's index from `(x, z, level, table slot)` keys. The
+/// level is part of the key, so a fine cell and a coarse cell with the
+/// same `(x, z)` hash apart and answer independently; the receiver's
+/// shader probes fine before coarse, which is where the scan's fine-
+/// first table order gave its preference. Insertion order only shapes
+/// where colliding keys land along their probes, so building in table
+/// order keeps the index deterministic: the same keys build the same
+/// table.
+pub fn far_index_build(pages: &[(i32, i32, u32, u32)]) -> Vec<FarIndexEntry> {
+    debug_assert!(pages.len() <= FAR_INDEX_SLOTS);
+    let mut index = vec![FarIndexEntry::default(); FAR_INDEX_SLOTS];
+    for &(x, z, level, slot) in pages {
+        let mut at = far_index_slot(x, z, level);
+        while index[at as usize].slot != FAR_INDEX_EMPTY {
+            at = (at + 1) % FAR_INDEX_SLOTS as u32;
+        }
+        index[at as usize] = FarIndexEntry {
+            cell: [x, z],
+            level,
+            slot,
+        };
+    }
+    index
+}
+
+/// The table slot of the drawn page answering cell `(x, z)` on `level`,
+/// or `None` where nothing answers. Mirrors `far_index_probe` in
+/// `sun_shadows.wgsl`: the same walk, cap and empty-slot end.
+pub fn far_index_lookup(index: &[FarIndexEntry], x: i32, z: i32, level: u32) -> Option<u32> {
+    let mut at = far_index_slot(x, z, level);
+    for _ in 0..FAR_INDEX_PROBE_CAP {
+        let entry = index[at as usize];
+        if entry.slot == FAR_INDEX_EMPTY {
+            return None;
+        }
+        if entry.cell == [x, z] && entry.level == level {
+            return Some(entry.slot);
+        }
+        at = (at + 1) % FAR_INDEX_SLOTS as u32;
+    }
+    None
 }
 
 /// A cell of the world-anchored grid: XZ indices on one of the two levels.
@@ -948,5 +1050,106 @@ mod tests {
         // vanished sun take it rather than latch.
         assert_eq!(latch_far_sun(Vec3::ZERO, latched), latched);
         assert_eq!(latch_far_sun(latched, Vec3::ZERO), Vec3::ZERO);
+    }
+
+    #[test]
+    fn the_index_slot_is_pinned_against_the_shader_mirror() {
+        // Pinned outputs of the current implementation: the WGSL
+        // `far_index_slot` in sun_shadows.wgsl mirrors these constants
+        // and arithmetic exactly, so a one-sided edit either changes
+        // these values (fails here) or leaves the constant guard below
+        // red. Both sides must agree or receivers read the wrong page.
+        assert_eq!(far_index_slot(3, -7, 0), 53);
+        assert_eq!(far_index_slot(-1, 0, 1), 19);
+        assert_eq!(far_index_slot(0, 0, 0), 21);
+        assert_eq!(far_index_slot(12345, -6789, 1), 56);
+        assert_eq!(far_index_slot(-128, 512, 0), 21);
+    }
+
+    #[test]
+    fn the_shader_mirror_keeps_the_index_constants() {
+        // The WGSL side of the mirror, guarded by its literals: every
+        // constant `far_index_slot` hashes with must appear in
+        // sun_shadows.wgsl's probe, unchanged.
+        let shader = include_str!("sun_shadows.wgsl");
+        for constant in [
+            "0x1f123bb5u",
+            "0x85ebca77u",
+            "0x9e3779b9u",
+            "0xc2b2ae3du",
+            "127u",
+        ] {
+            assert!(
+                shader.contains(constant),
+                "sun_shadows.wgsl lost the index constant {constant}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_index_answers_every_page_it_is_built_from() {
+        let keys = [
+            (0, 0, FAR_FINE as u32, 0u32),
+            (1, 2, FAR_FINE as u32, 1u32),
+            (0, 0, FAR_COARSE as u32, 2u32),
+            (-3, 4, FAR_COARSE as u32, 3u32),
+            (5, 5, FAR_FINE as u32, 4u32),
+            (5, 5, FAR_COARSE as u32, 5u32),
+        ];
+        let index = far_index_build(&keys);
+        assert_eq!(index.len(), FAR_INDEX_SLOTS);
+        for &(x, z, level, slot) in &keys {
+            assert_eq!(far_index_lookup(&index, x, z, level), Some(slot));
+        }
+        // Cells no page answers: the fallback stands in, as the scan's
+        // not-found did.
+        assert_eq!(far_index_lookup(&index, 5, 6, FAR_FINE as u32), None);
+        assert_eq!(far_index_lookup(&index, -3, 4, FAR_FINE as u32), None);
+    }
+
+    #[test]
+    fn the_index_probes_past_a_shared_start_slot() {
+        // Two distinct cells whose hashes land on the same start slot:
+        // linear probing must seat the second past the first, and both
+        // lookups must still find their own page.
+        assert_eq!(far_index_slot(0, 0, 0), far_index_slot(-128, 512, 0));
+        let keys = [(0, 0, 0u32, 7u32), (-128, 512, 0, 9u32)];
+        let index = far_index_build(&keys);
+        assert_eq!(far_index_lookup(&index, 0, 0, 0), Some(7));
+        assert_eq!(far_index_lookup(&index, -128, 512, 0), Some(9));
+    }
+
+    #[test]
+    fn the_index_lookup_ends_at_an_empty_slot_and_at_its_cap() {
+        // A probe ends at the first unused entry: a key can never sit
+        // beyond an empty slot along its own walk, so the walk stops
+        // there rather than spinning. Four mismatches, then the empty
+        // slot the build left: the walk ends inside its cap.
+        let mut index = vec![FarIndexEntry::default(); FAR_INDEX_SLOTS];
+        let at = far_index_slot(777, 888, 0);
+        for i in 0..4u32 {
+            index[(at + i) as usize % FAR_INDEX_SLOTS] = FarIndexEntry {
+                cell: [i as i32, -(i as i32)],
+                level: 0,
+                slot: i,
+            };
+        }
+        assert_eq!(far_index_lookup(&index, 777, 888, 0), None);
+        // With no empty slot inside the cap either, the walk ends at the
+        // cap: the answer past it stays unreachable, and a pathological
+        // table cannot spin the fragment shader.
+        for i in 0..8u32 {
+            index[(at + i) as usize % FAR_INDEX_SLOTS] = FarIndexEntry {
+                cell: [i as i32, -(i as i32)],
+                level: 0,
+                slot: i,
+            };
+        }
+        index[(at + 8) as usize % FAR_INDEX_SLOTS] = FarIndexEntry {
+            cell: [777, 888],
+            level: 0,
+            slot: 42,
+        };
+        assert_eq!(far_index_lookup(&index, 777, 888, 0), None);
     }
 }
