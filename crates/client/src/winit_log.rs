@@ -115,7 +115,14 @@ fn report_display_line(is_error: bool, line: String) {
     } else {
         format!("Warning: {line}")
     };
-    if let Some(path) = bri_crash::session_log_path() {
+    // Windows copies every stderr line into the session log through
+    // `bri_crash`'s tee already, so appending here too would record the line
+    // twice. Everywhere else this append is the line's only path into the
+    // file, so the line survives the window closing and the launcher that
+    // discarded stderr.
+    if !bri_crash::session_log_tees_stderr()
+        && let Some(path) = bri_crash::session_log_path()
+    {
         let _ = append_to_file(&path, &prefixed);
     }
 }
