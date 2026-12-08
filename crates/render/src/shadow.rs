@@ -80,7 +80,7 @@
 //! vehicles and items draw every frame into their own, coarser faces; a
 //! receiver is lit by the lamp only where neither shades it.
 //! Inside a million-brick build this keeps lamp shadows to a few percent.
-use crate::far_tiles::{FAR_PAGE_TEXELS, MAX_FAR_PAGES, FarCell, FarTiles, FarWant};
+use crate::far_tiles::{FAR_PAGE_TEXELS, FarCell, FarTiles, FarWant, MAX_FAR_PAGES};
 use crate::map_lighting::MAX_LIGHTS;
 use crate::scene::{FAR_DEPTH, NEAR_DEPTH};
 use anyhow::{Result, ensure};
@@ -805,10 +805,7 @@ fn far_box_fit(bounds: (Vec3, Vec3), sun: Vec3) -> (Mat4, f32) {
         -max.z - margin - CASTER_REACH,
         -min.z + margin,
     );
-    (
-        projection * rotation,
-        2.0 * half / FAR_PAGE_TEXELS as f32,
-    )
+    (projection * rotation, 2.0 * half / FAR_PAGE_TEXELS as f32)
 }
 
 /// Shadow map textures, uniforms and caster pipelines. Disabled shadows keep
@@ -1770,9 +1767,7 @@ mod tests {
     #[test]
     fn caster_slots_are_distinct_and_inside_the_buffer() {
         let size = CASTER_STRIDE * (FAR_SLOT + MAX_FAR_PAGES) as u64;
-        let mut offsets: Vec<u32> = (0..MAX_FAR_PAGES)
-            .map(ShadowMaps::far_offset)
-            .collect();
+        let mut offsets: Vec<u32> = (0..MAX_FAR_PAGES).map(ShadowMaps::far_offset).collect();
         for cascade in 0..MAX_CASCADES {
             offsets.push(ShadowMaps::kept_offset(cascade));
             for view in 0..FITTED_VIEWS {
@@ -1891,7 +1886,10 @@ mod tests {
                         );
                         let clip = matrix.project_point3(corner);
                         assert!(
-                            clip.x.abs() < 1.0 && clip.y.abs() < 1.0 && clip.z > 0.0 && clip.z < 1.0,
+                            clip.x.abs() < 1.0
+                                && clip.y.abs() < 1.0
+                                && clip.z > 0.0
+                                && clip.z < 1.0,
                             "{sun:?} {corner:?} -> {clip:?}"
                         );
                     }

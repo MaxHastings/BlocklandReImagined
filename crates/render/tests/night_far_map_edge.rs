@@ -8,7 +8,7 @@
 //! Runs both scene shaders (Classic `mode=0` and Unified `mode=2`).
 
 use anyhow::Result;
-use bri_render::{scene::*, shadow::ShadowSettings, BufferInit};
+use bri_render::{BufferInit, scene::*, shadow::ShadowSettings};
 use glam::{Mat4, Vec3};
 
 fn cuboid(min: Vec3, max: Vec3) -> SceneData {
@@ -106,11 +106,7 @@ fn gpu() -> Result<(wgpu::Device, wgpu::Queue)> {
     })
 }
 
-fn create_depth(
-    device: &wgpu::Device,
-    width: u32,
-    height: u32,
-) -> wgpu::Texture {
+fn create_depth(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("shadow test depth"),
         size: wgpu::Extent3d {

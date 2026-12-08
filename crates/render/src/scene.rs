@@ -1982,11 +1982,7 @@ impl GpuScene {
             .clone();
         // The view draws one batch, so the shadow extent narrows to that
         // batch's own vertices (a terrain tile, not the whole field).
-        let shadow_extent = self
-            .batch_shadow_extents
-            .get(batch)
-            .copied()
-            .flatten();
+        let shadow_extent = self.batch_shadow_extents.get(batch).copied().flatten();
         Ok(GpuScene {
             dynamic_uv: None,
             sky_revision: self.sky_revision.clone(),
@@ -2090,14 +2086,7 @@ fn batch_shadow_extents(
 ) -> Vec<Option<(Vec3, Vec3)>> {
     batches
         .iter()
-        .map(|batch| {
-            shadow_vertex_extent(
-                vertices,
-                indices,
-                std::slice::from_ref(batch),
-                modes,
-            )
-        })
+        .map(|batch| shadow_vertex_extent(vertices, indices, std::slice::from_ref(batch), modes))
         .collect()
 }
 /// The smallest box holding every extent of a scene's batches.
@@ -2273,7 +2262,9 @@ fn shadow_debug() -> bool {
 /// (about three seconds at 60 fps), so a log stays readable.
 fn shadow_debug_beat() -> bool {
     static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(180)
+    FRAMES
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(180)
 }
 pub fn frustum_planes(view_projection: Mat4) -> [glam::Vec4; 6] {
     let (r0, r1, r2, r3) = (
@@ -4346,7 +4337,8 @@ impl SceneRenderer {
         let sky_revision = fresh_revision();
         let instance_bounds_revision = sky_revision.load(std::sync::atomic::Ordering::Relaxed);
         let modes = self.noted_modes(&data.materials);
-        let batch_shadows = batch_shadow_extents(&data.vertices, &data.indices, &data.batches, &modes);
+        let batch_shadows =
+            batch_shadow_extents(&data.vertices, &data.indices, &data.batches, &modes);
         Ok(GpuScene {
             dynamic_uv,
             sky_revision,
@@ -5709,10 +5701,8 @@ impl SceneRenderer {
                 std::collections::HashMap::new();
             // What stands over each cell, so the page fits its own depth
             // range: a page never changes size with the sun alone.
-            let mut y_ranges: std::collections::HashMap<
-                crate::far_tiles::FarCell,
-                (f32, f32),
-            > = std::collections::HashMap::new();
+            let mut y_ranges: std::collections::HashMap<crate::far_tiles::FarCell, (f32, f32)> =
+                std::collections::HashMap::new();
             // The sun's horizontal reach per unit of height: a caster's top
             // shadows ground this far downwind of it, so its version folds
             // into the cells its shadow lands on as well (capped, so a sun
@@ -5725,7 +5715,8 @@ impl SceneRenderer {
             // redundant but harmless); beyond it, statics join the coarse
             // tier with the ground: lower quality, but never vanish.
             let eye = self.views[0].eye;
-            let fine_distance_sq = crate::far_tiles::FAR_FINE_DISTANCE * crate::far_tiles::FAR_FINE_DISTANCE;
+            let fine_distance_sq =
+                crate::far_tiles::FAR_FINE_DISTANCE * crate::far_tiles::FAR_FINE_DISTANCE;
             // Folds one contributor's world extent into the cells it touches
             // on both grids: its footprint wanted on the grids `wants` names
             // (bit 0 fine at priority 0, bit 1 coarse at priority 1), its Y
@@ -5734,20 +5725,20 @@ impl SceneRenderer {
             // is set, fine cells are only wanted within `fine_distance` of the
             // eye; coarse cells are always wanted so distant statics keep
             // casting on the coarse tier instead of disappearing.
-            let mut contribute = |extent: (Vec3, Vec3), version: u64, wants: u8, is_static: bool| {
-                let (lo, hi) = extent;
-                let reach = (hi.y.max(0.0) * slant).min(1024.0);
-                let swept = downwind * reach;
-                let shadowed = (
-                    Vec3::new(lo.x.min(lo.x + swept.x), lo.y, lo.z.min(lo.z + swept.z)),
-                    Vec3::new(hi.x.max(hi.x + swept.x), hi.y, hi.z.max(hi.z + swept.z)),
-                );
-                let fine_filter = |cell: crate::far_tiles::FarCell| {
-                    cell.distance_sq(eye) < fine_distance_sq
-                };
-                let filter: Option<&dyn Fn(crate::far_tiles::FarCell) -> bool> =
-                    is_static.then_some(&fine_filter as &dyn Fn(crate::far_tiles::FarCell) -> bool);
-                let mut cells =
+            let mut contribute =
+                |extent: (Vec3, Vec3), version: u64, wants: u8, is_static: bool| {
+                    let (lo, hi) = extent;
+                    let reach = (hi.y.max(0.0) * slant).min(1024.0);
+                    let swept = downwind * reach;
+                    let shadowed = (
+                        Vec3::new(lo.x.min(lo.x + swept.x), lo.y, lo.z.min(lo.z + swept.z)),
+                        Vec3::new(hi.x.max(hi.x + swept.x), hi.y, hi.z.max(hi.z + swept.z)),
+                    );
+                    let fine_filter =
+                        |cell: crate::far_tiles::FarCell| cell.distance_sq(eye) < fine_distance_sq;
+                    let filter: Option<&dyn Fn(crate::far_tiles::FarCell) -> bool> = is_static
+                        .then_some(&fine_filter as &dyn Fn(crate::far_tiles::FarCell) -> bool);
+                    let mut cells =
                     |bounds: (Vec3, Vec3), level: u8, is_wanted: bool, priority: u8,
                      filter: Option<&dyn Fn(crate::far_tiles::FarCell) -> bool>| {
                         let Some((first, last)) =
@@ -5776,16 +5767,15 @@ impl SceneRenderer {
                             }
                         }
                     };
-                if wants & 1 != 0 {
-                    cells((lo, hi), crate::far_tiles::FAR_FINE, true, 0,
-                          filter);
-                }
-                if wants & 2 != 0 {
-                    cells((lo, hi), crate::far_tiles::FAR_COARSE, true, 1, None);
-                }
-                cells(shadowed, crate::far_tiles::FAR_FINE, false, 0, None);
-                cells(shadowed, crate::far_tiles::FAR_COARSE, false, 1, None);
-            };
+                    if wants & 1 != 0 {
+                        cells((lo, hi), crate::far_tiles::FAR_FINE, true, 0, filter);
+                    }
+                    if wants & 2 != 0 {
+                        cells((lo, hi), crate::far_tiles::FAR_COARSE, true, 1, None);
+                    }
+                    cells(shadowed, crate::far_tiles::FAR_FINE, false, 0, None);
+                    cells(shadowed, crate::far_tiles::FAR_COARSE, false, 1, None);
+                };
             // One scene's identity: its geometry and images, plus its
             // instances' placement when instanced. A scene in both the
             // casters and the map folds once, by its unique id.
@@ -7104,9 +7094,12 @@ mod tests {
     #[test]
     fn the_scene_shaders_validate() {
         use wgpu::naga;
-        for variant in [include_str!("scene.wgsl"), include_str!("scene_original.wgsl")] {
-            let module = naga::front::wgsl::parse_str(&super::scene_shader_source(variant))
-                .expect("parses");
+        for variant in [
+            include_str!("scene.wgsl"),
+            include_str!("scene_original.wgsl"),
+        ] {
+            let module =
+                naga::front::wgsl::parse_str(&super::scene_shader_source(variant)).expect("parses");
             naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
                 naga::valid::Capabilities::empty(),
@@ -7162,10 +7155,7 @@ mod tests {
             shadow_test_batch(4..6, 1),
         ];
         let modes = shadow_test_modes();
-        let bricks = Some((
-            Vec3::new(-1.2, -0.2, -1.2),
-            Vec3::new(2.2, 3.2, 1.2),
-        ));
+        let bricks = Some((Vec3::new(-1.2, -0.2, -1.2), Vec3::new(2.2, 3.2, 1.2)));
         assert_eq!(
             shadow_vertex_extent(&vertices, &indices, &batches, &modes),
             bricks
@@ -7208,10 +7198,7 @@ mod tests {
     #[test]
     fn union_bounds_keeps_the_side_that_is_there() {
         let a = Some((Vec3::splat(-1.0), Vec3::splat(1.0)));
-        let b = Some((
-            Vec3::new(0.5, 0.5, 0.5),
-            Vec3::new(3.0, 2.0, 4.0),
-        ));
+        let b = Some((Vec3::new(0.5, 0.5, 0.5), Vec3::new(3.0, 2.0, 4.0)));
         assert_eq!(
             union_bounds(a, b),
             Some((Vec3::new(-1.0, -1.0, -1.0), Vec3::new(3.0, 2.0, 4.0)))

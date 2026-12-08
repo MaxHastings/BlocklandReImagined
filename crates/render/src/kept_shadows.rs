@@ -60,8 +60,7 @@ impl Placement {
         // The layer's far side follows the cascade's own: the last cascade's
         // box reaches away from the sun past its fitted slice, and a held
         // layer must cover that band too.
-        let far_reach =
-            (cascade.depth_range[1] - cascade.depth_range[0]) - reach - CASTER_REACH;
+        let far_reach = (cascade.depth_range[1] - cascade.depth_range[0]) - reach - CASTER_REACH;
         Self {
             sun,
             texel: cascade.texel,

@@ -338,11 +338,7 @@ impl FarTiles {
             }
         }
         for rank in &mut ranks {
-            rank.sort_by(|a, b| {
-                a.0.cmp(&b.0)
-                    .then(a.1.total_cmp(&b.1))
-                    .then(a.2.cmp(&b.2))
-            });
+            rank.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
         }
         // Evict residents nothing wants any more.
         for slot in &mut self.slots {
@@ -435,13 +431,10 @@ impl FarTiles {
     /// assigned but not yet redrawn (over the budget, or newly swapped in)
     /// are absent: their texels answer nothing until they draw.
     pub fn drawn(&self) -> impl Iterator<Item = (usize, FarCell, Mat4, f32)> + '_ {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, s)| {
-                let (cell, drawn) = (s.cell?, s.drawn?);
-                Some((slot, cell, drawn.0, drawn.1))
-            })
+        self.slots.iter().enumerate().filter_map(|(slot, s)| {
+            let (cell, drawn) = (s.cell?, s.drawn?);
+            Some((slot, cell, drawn.0, drawn.1))
+        })
     }
     /// The resident slots owing a redraw this frame: every one of them when
     /// the sun moved - all matrices change with it, and pages drawn under
@@ -510,8 +503,14 @@ mod tests {
             far_cell_of(Vec2::new(511.9, 512.0), FAR_COARSE),
             coarse(0, 1)
         );
-        assert_eq!(far_cell_of(Vec2::new(-1.0, -1.0), FAR_COARSE), coarse(-1, -1));
-        assert_eq!(far_cell_of(Vec2::new(2048.0, 300.0), FAR_COARSE), coarse(4, 0));
+        assert_eq!(
+            far_cell_of(Vec2::new(-1.0, -1.0), FAR_COARSE),
+            coarse(-1, -1)
+        );
+        assert_eq!(
+            far_cell_of(Vec2::new(2048.0, 300.0), FAR_COARSE),
+            coarse(4, 0)
+        );
         // The same coordinates on the two grids are different places.
         assert_ne!(fine(3, 4), coarse(3, 4));
     }
@@ -526,9 +525,11 @@ mod tests {
             0,
         );
         assert_eq!(wanted.len(), 4);
-        assert!(wanted
-            .iter()
-            .all(|w| w.priority == 0 && w.cell.level == FAR_FINE));
+        assert!(
+            wanted
+                .iter()
+                .all(|w| w.priority == 0 && w.cell.level == FAR_FINE)
+        );
         want_extents(
             &mut wanted,
             (Vec3::new(300.0, 0.0, 0.0), Vec3::new(100.0, 0.0, 0.0)),
@@ -540,13 +541,21 @@ mod tests {
         // cells, not the hundreds of fine ones the same slab would want.
         want_extents(
             &mut wanted,
-            (Vec3::new(-2048.0, 0.0, -2048.0), Vec3::new(1024.0, 0.0, 1024.0)),
+            (
+                Vec3::new(-2048.0, 0.0, -2048.0),
+                Vec3::new(1024.0, 0.0, 1024.0),
+            ),
             FAR_COARSE,
             1,
         );
         assert_eq!(wanted.len(), 4 + 49);
         // Pathological extents add nothing: the count stands.
-        want_extents(&mut wanted, (Vec3::ZERO, Vec3::new(1e9, 0.0, 1e9)), FAR_FINE, 1);
+        want_extents(
+            &mut wanted,
+            (Vec3::ZERO, Vec3::new(1e9, 0.0, 1e9)),
+            FAR_FINE,
+            1,
+        );
         assert_eq!(wanted.len(), 4 + 49);
     }
 
@@ -578,7 +587,10 @@ mod tests {
         // building cells keep fine pages, plus all 16 ground cells.
         assert_eq!(tiles.resident().count(), 32);
         assert_eq!(
-            tiles.resident().filter(|(_, c)| c.level == FAR_COARSE).count(),
+            tiles
+                .resident()
+                .filter(|(_, c)| c.level == FAR_COARSE)
+                .count(),
             16
         );
     }
@@ -599,11 +611,17 @@ mod tests {
         tiles.assign(Vec3::new(64.0, 0.0, 64.0), &wanted);
         assert_eq!(tiles.resident().count(), MAX_FAR_PAGES);
         assert_eq!(
-            tiles.resident().filter(|(_, c)| c.level == FAR_COARSE).count(),
+            tiles
+                .resident()
+                .filter(|(_, c)| c.level == FAR_COARSE)
+                .count(),
             48
         );
         assert_eq!(
-            tiles.resident().filter(|(_, c)| c.level == FAR_FINE).count(),
+            tiles
+                .resident()
+                .filter(|(_, c)| c.level == FAR_FINE)
+                .count(),
             16
         );
     }
@@ -616,9 +634,7 @@ mod tests {
         // fine cap is a quarter of the pool (16 pages), fine keeps 16 near
         // pages, ground takes 8: ground outranks a distant build.
         let mut tiles = FarTiles::default();
-        let mut wanted: Vec<FarWant> = (0..60)
-            .map(|i| want(fine(i % 10, i / 10), 0))
-            .collect();
+        let mut wanted: Vec<FarWant> = (0..60).map(|i| want(fine(i % 10, i / 10), 0)).collect();
         tiles.assign(Vec3::new(64.0, 0.0, 64.0), &wanted);
         assert_eq!(tiles.resident().count(), 60);
         for i in 0..8 {
@@ -633,7 +649,10 @@ mod tests {
             8
         );
         assert_eq!(
-            tiles.resident().filter(|(_, c)| c.level == FAR_FINE).count(),
+            tiles
+                .resident()
+                .filter(|(_, c)| c.level == FAR_FINE)
+                .count(),
             16
         );
         assert_eq!(tiles.resident().count(), 24);
@@ -658,11 +677,17 @@ mod tests {
         tiles.assign(Vec3::ZERO, &wanted);
         assert_eq!(tiles.resident().count(), MAX_FAR_PAGES);
         assert_eq!(
-            tiles.resident().filter(|(_, c)| c.level == FAR_COARSE).count(),
+            tiles
+                .resident()
+                .filter(|(_, c)| c.level == FAR_COARSE)
+                .count(),
             48
         );
         assert_eq!(
-            tiles.resident().filter(|(_, c)| c.level == FAR_FINE).count(),
+            tiles
+                .resident()
+                .filter(|(_, c)| c.level == FAR_FINE)
+                .count(),
             16
         );
         // The statics ask their slack back: 60 building cells now, fine cap
@@ -673,11 +698,17 @@ mod tests {
         }
         tiles.assign(Vec3::ZERO, &wanted);
         assert_eq!(
-            tiles.resident().filter(|(_, c)| c.level == FAR_COARSE).count(),
+            tiles
+                .resident()
+                .filter(|(_, c)| c.level == FAR_COARSE)
+                .count(),
             48
         );
         assert_eq!(
-            tiles.resident().filter(|(_, c)| c.level == FAR_FINE).count(),
+            tiles
+                .resident()
+                .filter(|(_, c)| c.level == FAR_FINE)
+                .count(),
             16
         );
     }
@@ -687,9 +718,7 @@ mod tests {
         // Statics only: the reservation is empty, so all 64 pages can hold
         // building cells - the fine tier behaves exactly as it did before
         // the ground tier existed.
-        let wanted: Vec<FarWant> = (0..64)
-            .map(|i| want(fine(i % 8, i / 8), 0))
-            .collect();
+        let wanted: Vec<FarWant> = (0..64).map(|i| want(fine(i % 8, i / 8), 0)).collect();
         let mut tiles = FarTiles::default();
         tiles.assign(Vec3::ZERO, &wanted);
         assert_eq!(tiles.resident().count(), MAX_FAR_PAGES);
@@ -701,10 +730,7 @@ mod tests {
         // A fine and a coarse cell with the same indices hold pages at once:
         // the level is part of a cell's identity.
         let mut tiles = FarTiles::default();
-        tiles.assign(
-            Vec3::ZERO,
-            &[want(fine(3, 4), 0), want(coarse(3, 4), 1)],
-        );
+        tiles.assign(Vec3::ZERO, &[want(fine(3, 4), 0), want(coarse(3, 4), 1)]);
         assert!(tiles.is_resident(fine(3, 4)));
         assert!(tiles.is_resident(coarse(3, 4)));
         assert_eq!(tiles.resident().count(), 2);
@@ -712,9 +738,7 @@ mod tests {
 
     #[test]
     fn hysteresis_keeps_pages_while_the_eye_wanders() {
-        let wanted: Vec<FarWant> = (0..100)
-            .map(|i| want(fine(i % 10, i / 10), 0))
-            .collect();
+        let wanted: Vec<FarWant> = (0..100).map(|i| want(fine(i % 10, i / 10), 0)).collect();
         let mut tiles = FarTiles::default();
         tiles.assign(Vec3::new(64.0, 0.0, 64.0), &wanted);
         let before: Vec<FarCell> = tiles.resident().map(|(_, c)| c).collect();
@@ -727,16 +751,17 @@ mod tests {
 
     #[test]
     fn a_far_jump_settles_and_stays_settled() {
-        let wanted: Vec<FarWant> = (0..100)
-            .map(|i| want(fine(i % 10, i / 10), 0))
-            .collect();
+        let wanted: Vec<FarWant> = (0..100).map(|i| want(fine(i % 10, i / 10), 0)).collect();
         let mut tiles = FarTiles::default();
         tiles.assign(Vec3::new(64.0, 0.0, 64.0), &wanted);
         let near_eye = Vec3::new(1200.0, 0.0, 1200.0);
         tiles.assign(near_eye, &wanted);
         let settled: Vec<FarCell> = tiles.resident().map(|(_, c)| c).collect();
         tiles.assign(near_eye, &wanted);
-        assert_eq!(settled, tiles.resident().map(|(_, c)| c).collect::<Vec<_>>());
+        assert_eq!(
+            settled,
+            tiles.resident().map(|(_, c)| c).collect::<Vec<_>>()
+        );
         // The jump pulled the cell nearest the new eye in, and it stays.
         assert!(settled.contains(&fine(9, 9)));
         // Settled means the hysteresis fixed point: no unassigned cell beats
@@ -818,9 +843,7 @@ mod tests {
     #[test]
     fn a_tier_capacity_pages_less_and_forgets_on_change() {
         // Statics only: no ground tier, so the whole (smaller) pool pages.
-        let wanted: Vec<FarWant> = (0..40)
-            .map(|i| want(fine(i % 8, i / 8), 0))
-            .collect();
+        let wanted: Vec<FarWant> = (0..40).map(|i| want(fine(i % 8, i / 8), 0)).collect();
         let mut tiles = FarTiles::default();
         // MEDIUM/LOW's layer: 4x4 tiles of 256 in 1024.
         tiles.set_capacity(16);

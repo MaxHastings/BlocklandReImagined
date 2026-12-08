@@ -510,10 +510,7 @@ mod tests {
         let s = scene(false, vec![]);
         assert_eq!(
             s.field_extent(),
-            Some((
-                Vec3::new(-512.0, 0.0, -512.0),
-                Vec3::new(512.0, 6.0, 512.0)
-            ))
+            Some((Vec3::new(-512.0, 0.0, -512.0), Vec3::new(512.0, 6.0, 512.0)))
         );
         // A repeating field has no finite extent.
         assert_eq!(scene(true, vec![]).field_extent(), None);
