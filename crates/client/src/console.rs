@@ -147,8 +147,8 @@ fn stats(app: &App, out: &mut Output) {
     }
     let audio = app.audio_stats();
     out.echo(format!(
-        "Audio: {} real, {} virtual voice(s)",
-        audio.real_voices, audio.virtual_voices
+        "Audio: {} real ({} demoted), {} virtual voice(s)",
+        audio.real_voices, audio.demoted_voices, audio.virtual_voices
     ));
     let (sources, particles) = {
         let (_, sources, particles, _) = app.effect_counts();
