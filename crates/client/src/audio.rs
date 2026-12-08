@@ -607,13 +607,20 @@ impl ClientAudio {
             }
         }
         let mut warnings = BTreeSet::new();
-        // Expanded voice budget (bionic/audio-budget): the top voices mix at
-        // full authored gain and stereo pan; quieter voices up to the hard cap
-        // are demoted — attenuated per rank and centred — instead of being cut
-        // off. See VoicePolicy in crates/audio/src/engine.rs.
+        // Soft voice budget (bionic/audio-budget): the loudest 16 voices — the
+        // vanilla full-mix budget — keep their authored gain and stereo pan, so
+        // loud, close sounds stay as legible as ever instead of muddying.
+        // Voices ranked past that budget up to the hard cap of 48 are demoted
+        // rather than ignored: attenuated per rank (-3 dB each) and folded to a
+        // centred pan, so distant, quiet sounds drop out of the stereo field
+        // before they are dropped. Past the hard cap the vanilla culling rules
+        // still apply. Tuning per
+        // docs/progress/2026-11-15-audio-soft-voice-budget.md; see VoicePolicy
+        // in crates/audio/src/engine.rs.
         let mut config = RuntimeConfig::default();
-        config.engine.voices.max_real_voices = 32;
-        config.engine.voices.max_mixed_voices = 64;
+        config.engine.voices.max_real_voices = 16;
+        config.engine.voices.max_mixed_voices = 48;
+        config.engine.voices.demotion_gain_per_rank = 0.708;
         let runtime = if output == OutputKind::Device {
             let (runtime, error) = AudioRuntime::open_or_null(bank, config.clone());
             if let Some(error) = error {

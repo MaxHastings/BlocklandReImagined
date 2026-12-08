@@ -228,6 +228,10 @@ pub(crate) struct Engine {
     reverb: crate::reverb::Reverb,
     /// The effects mix of this block while the reverb is on, kept apart from music to feed it.
     effects: Vec<f32>,
+    /// Scratch for `refresh_demotion`: (voice index, score) pairs, ranked per
+    /// block. Retained on the engine so the mixer stays allocation-free in
+    /// steady state (the device callback thread runs `render`).
+    demotion_order: Vec<(usize, f32)>,
 }
 
 impl Engine {
@@ -255,6 +259,7 @@ impl Engine {
             declick_frames,
             reverb: crate::reverb::Reverb::new(sample_rate),
             effects: Vec::new(),
+            demotion_order: Vec::new(),
             voices: Vec::with_capacity(capacity),
             listener: Listener::default(),
             windows: Vec::with_capacity(crate::spatial::MAX_WINDOWS),
@@ -459,17 +464,23 @@ impl Engine {
         for v in &mut self.voices {
             v.demotion = 1.0;
         }
-        let mut order: Vec<(usize, f32)> = self
-            .voices
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| v.real && !v.suspended && v.done.is_none())
-            .map(|(i, v)| (i, v.score))
-            .collect();
-        order.sort_by(|a, b| b.1.total_cmp(&a.1));
+        // Refill the retained scratch buffer: ranking must not allocate on
+        // the render thread (the device callback runs this block).
+        self.demotion_order.clear();
+        self.demotion_order.extend(
+            self.voices
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.real && !v.suspended && v.done.is_none())
+                .map(|(i, v)| (i, v.score)),
+        );
+        // Loudest first; equal scores keep voice order — the ranking a stable
+        // sort gives, without relying on sort stability (or its scratch).
+        self.demotion_order
+            .sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         let budget = self.cfg.voices.max_real_voices;
         let factor = self.cfg.voices.demotion_gain_per_rank;
-        for (rank, (i, _)) in order.iter().enumerate() {
+        for (rank, (i, _)) in self.demotion_order.iter().enumerate() {
             if rank >= budget {
                 self.voices[*i].demotion = factor.powi((rank - budget + 1) as i32);
             }
@@ -767,14 +778,19 @@ impl Engine {
             return;
         }
         self.music_enabled = on;
-        let max_real = self.cfg.voices.max_real_voices;
+        // Re-enabled music competes for a slot exactly like any other voice:
+        // the hard cap decides whether it mixes at all, and the soft budget
+        // only demotes it (as in `start`). Gating on the full-mix budget here
+        // would virtualize music that has room to mix, dropping it instead of
+        // folding it into the demoted bed.
+        let max_mixed = self.cfg.voices.max_mixed_voices;
         for i in 0..self.voices.len() {
             if !self.voices[i].is_music() || self.voices[i].done.is_some() {
                 continue;
             }
             if on {
                 // Vanilla re-applies emitter profiles: music restarts from the top.
-                let real = self.real_count() < max_real;
+                let real = self.real_count() < max_mixed;
                 let v = &mut self.voices[i];
                 v.suspended = false;
                 v.real = real;

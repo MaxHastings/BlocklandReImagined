@@ -111,3 +111,39 @@ fn demoted_voice_pans_centred() {
     );
     assert!(dem_r > 0.0, "demoted voice must still be audible: {dem_r}");
 }
+
+/// Re-enabled music competes for a slot exactly like any other voice: with
+/// room under the hard cap it mixes at once — demoted when it ranks past the
+/// soft budget — instead of going virtual and waiting out the uncull delay.
+#[test]
+fn reenabled_music_mixes_under_the_soft_budget() {
+    let mut rt = offline(|c| {
+        c.engine.voices.max_real_voices = 2;
+        c.engine.voices.max_mixed_voices = 8;
+    });
+    // Start the music track, then disable it: the looper suspends.
+    rt.play("musicData_Test", Placement::Listener).unwrap();
+    rt.render_offline(OUT_RATE as usize / 10);
+    rt.set_music_enabled(false).unwrap();
+    // Four world loops (score 0.8 over the two-voice budget): two at full
+    // mix, two demoted.
+    for _ in 0..4 {
+        rt.play("LoopSound", Placement::World([0.0, 0.0, -10.0]))
+            .unwrap();
+    }
+    rt.render_offline(OUT_RATE as usize / 10);
+    let before = rt.stats();
+    assert_eq!((before.real_voices, before.demoted_voices), (4, 2));
+
+    // Re-enable with four real voices live: the hard cap (8) still has room,
+    // so the music voice (score 1.0, the loudest) takes a slot immediately.
+    rt.set_music_enabled(true).unwrap();
+    rt.render_offline(OUT_RATE as usize / 10);
+    let after = rt.stats();
+    assert_eq!((after.real_voices, after.virtual_voices), (5, 0));
+    assert_eq!(after.suspended_voices, 0);
+    // It never went virtual, so nothing was revived out of the virtual list.
+    assert_eq!(after.revived, 0);
+    // Music ranks first and keeps full mix; the three quietest loops demote.
+    assert_eq!(after.demoted_voices, 3);
+}
