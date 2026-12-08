@@ -319,7 +319,9 @@ the 2048² far layer's 64 pages are what ships; MEDIUM/LOW page 16 total
 - The night gate: wants clear at night and the fallback is fully lit
   (change #5), so the disc's edge cannot show under the moon. It still
   conflicts with "distant shadows never vanish" at night by design —
-  revisited separately.
+  revisited separately. (Revisited 2026-12-08: the gate came out - see
+  the far-bounds doc's postscript. The disc answers the moon like the
+  sun; the lit fallback stands where no page answers.)
 - The frontier's class: it rides the budget, nearest-first. A map whose
   visible ground exceeds ~2000 units of radius still takes the fallback
   past the disc; phase-B importance ordering remains the fix, as above.
@@ -364,6 +366,12 @@ it then:
   far side is 1.0 at night: the cascade fades into light, smoothly,
   with no content to clash. `night_far_map_edge.rs` samples past the
   cascade range, where `far_blend` is not consumed — unaffected.
+  (Updated 2026-12-08: the gate came out - see the far-bounds doc's
+  postscript. At night the pages answer with the moon's shadows
+  instead of resting; the band sits inside the ground disc, so the
+  ramp's far side is page content under the same live light as the
+  cascades. The mismatch change #4 feared was baked shadows under a
+  live light - the relit fallback still stands where no page answers.)
 - **Page presence inside the band is guaranteed by day.** Change #4
   also feared "broad dark patches at page boundaries": with Creek's
   saturation, coverage reached 1-2 coarse cells and the ramp band

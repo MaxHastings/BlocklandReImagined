@@ -67,7 +67,7 @@ shadow edge under one texel for casters up to ~80 units tall; the fine tier
 (~0.7 units per texel) can show a tall caster's edge stepping a few texels
 at each burst. `FAR_SUN_LATCH_DEGREES` is the knob - the burst rate scales
 with it - if playtesting shows the stepping. A paused or static time of day
-never steps at all, and night rests the pages regardless.
+never steps at all.
 
 ## Ground identity no longer follows the selection (perf)
 

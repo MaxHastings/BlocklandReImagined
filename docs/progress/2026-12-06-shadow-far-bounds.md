@@ -510,3 +510,47 @@ viewing spans.
 
 `cargo test -p bri-render --lib` 106/106; release binary rebuilt. Not
 committed until the interiors are confirmed clean in-game.
+
+## Postscript: the gate comes out (2026-12-08)
+
+The laptop play-test (RTX 5060) found what round four's gate had been
+costing from the start: night's distant shadows are gone. The gate was
+never about the moon's shadows - it was round four's answer to #459's
+square, built on the coverage-boundary hypothesis round five disproved
+the same day (the square survived the gate at 0 wanted / 0 resident
+pages), and rounds six and seven then fixed what it actually was: the
+sky-exposure box. What the gate kept doing was erase every distant
+moon shadow, against the branch's standing promise - the virtual-far
+doc recorded the conflict when the gate went in - that distant shadows
+drop to their lowest tier and never vanish.
+
+The revisit that promise asked for: the gate is out. Night pages the
+far layer exactly like day. The atmosphere already resolves the live
+`sun_direction` to the moon below the horizon, so the shadow passes
+and the page fits read the moon's direction with no new machinery, and
+the redraw budget and the two-degree sun latch bound the moon's motion
+the same as the sun's. v0.4.7 had no gate - its whole-map fit answered
+the moon like the sun - so this is parity with the tag's behaviour
+class, not a new cost: night pays what day pays on the far layer.
+
+The square stays fixed by its own fix, not by an absence of coverage.
+The shader-side relit fallback is untouched - where no page answers, a
+receiver takes the fully-lit value instead of the baked daytime
+shadow - and round seven's enlarged sky-exposure region is unchanged.
+The cascade-to-far fade lands on resident page content under the same
+live light on both sides, day or night.
+
+`Live.night` and `the_night_flag_follows_the_moon` come out with the
+gate - the flag existed only to drive it - and the two test `Live`
+literals (`lighting_environment`, `lightmap_sky_share`) lose the
+field.
+
+Verification: `cargo test -p bri-content` pass, `cargo test -p
+bri-render --lib` 112/112, clippy clean (`bri-content`, `bri-render`
+all targets, `bri-client`), and `night_far_map_edge` on the Intel
+iGPU: the classic variant passes - its fallback under the moon is the
+shader-side relit flag, which the gate never drove
+(`render_shadows_with_geometry` always passed `false`) - and the
+unified variant fails at the recorded pre-change number (51 at the
+same far point), the branch's pre-existing sun-filtering collision,
+untouched by this.
