@@ -586,6 +586,11 @@ pub struct SteeringSettings {
     /// instead. Releasing it resumes steering toward the look.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keyboard_override: bool,
+    /// With strafe steering, a held key also rolls the body by its steer
+    /// angle (v21's SpeedKart `rollForce`), so the kart leans into a turn.
+    /// Left out, v20's strafe keys yaw only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strafe_roll: bool,
     /// The share of `max_steering` the driver can still turn to at
     /// `max_speed`, narrowing in a straight line from the full lock
     /// standing: a fast truck that turns sharply in a yard but cannot spin
@@ -617,6 +622,7 @@ impl Default for SteeringSettings {
             auto_return_max_speed: 10.,
             toward_look: false,
             keyboard_override: false,
+            strafe_roll: false,
             speed_lock: 1.,
         }
     }
@@ -852,6 +858,11 @@ pub struct Definition {
     pub invulnerable_ticks: u64,
     pub initial_explosion: Option<String>,
     pub final_explosion: Option<String>,
+    /// A sound the driver's trigger plays at the vehicle while riding
+    /// (v21's SpeedKart horn): one beep per pull, at most every 200 ms.
+    /// Left out, the trigger does nothing on a gunless seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub horn_sound: Option<String>,
     pub initial_explosion_offset: f32,
     pub final_explosion_offset: f32,
     pub mount_distance: f32,
@@ -1002,6 +1013,12 @@ pub struct Definition {
     /// on and off. Who has them on is shared; the light is each client's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lights: Vec<Lamp>,
+    /// The model's lens materials that glow in step with its lamps: headlamp
+    /// lenses as the driver's headlights ramp up, taillamp lenses while its
+    /// brake and reverse lamps are lit. Names match the model's material
+    /// names case-insensitively; a name may paint several parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens_materials: Option<LensMaterials>,
     /// Tyres that skid: dust or smoke at each grounded wheel and a squeal
     /// while it slides across or spins along the ground. Cosmetic: each
     /// client derives the slide from the vehicle's presented motion.
@@ -1022,6 +1039,17 @@ pub struct Definition {
     /// Authored fields retained as metadata only. Runtime reads typed native fields above.
     pub authored: BTreeMap<String, String>,
     pub adaptations: Vec<String>,
+}
+/// The model materials a vehicle's lamps glow through ([`Definition::lens_materials`]):
+/// each client adds emission to these surfaces in step with the lamp light
+/// sources they stand for, dark when their lamp is off.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LensMaterials {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headlamp: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taillamp: Vec<String>,
 }
 /// A lamp on a vehicle ([`Definition::lights`]): a point light at a node
 /// of the vehicle's model, moved `offset` along the node's own axes (ahead
@@ -1873,7 +1901,6 @@ impl Pack {
                 d.reverse_thrust,
                 d.lift,
                 d.yaw_force,
-                d.pitch_force,
                 d.roll_force,
                 d.angular_drag,
                 d.jump_speed,
@@ -1888,6 +1915,15 @@ impl Pack {
             ensure!(
                 scalars.iter().all(|v| v.is_finite() && *v >= 0.),
                 "invalid physics coefficient"
+            );
+            // `pitch_force` alone may be negative: it inverts the pitch
+            // lean, a kart that dives when its driver pushes the mouse away.
+            ensure!(d.pitch_force.is_finite(), "invalid physics coefficient");
+            ensure!(
+                d.horn_sound
+                    .as_deref()
+                    .is_none_or(|s| !s.trim().is_empty() && s.len() <= 128),
+                "horn_sound names no sound"
             );
             ensure!(
                 d.density > 0. && d.burn_ticks < 120 * 3600 && d.invulnerable_ticks < 120 * 3600,

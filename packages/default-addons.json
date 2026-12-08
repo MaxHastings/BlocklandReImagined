@@ -33,6 +33,7 @@
     { "id": "brick_mirror", "path": "brick_mirror" },
     { "id": "brick-destruction-audio", "path": "brick-destruction-audio" },
     { "id": "voice_chat", "path": "voice_chat" },
+    { "id": "brick_treasure_chest", "path": "brick_treasure_chest" },
     { "id": "npc_popculture", "generated": "npc-reactions" },
     { "id": "map_ambience", "generated": "map-ambience" },
     { "id": "rule-workshop-toys", "path": "rule-workshop-toys" },
@@ -100,6 +101,21 @@
         "version": "1.0.0",
         "sha256": [
           "02f9ec67645e6b3736be651fe4298a8796fe8d1f2edd7515028212d96b70ac04"
+        ]
+      }
+    },
+    {
+      "id": "bot_blockhead",
+      "enabled": false,
+      "original": {
+        "addon": "Bot_Blockhead",
+        "title": "Hole Mod",
+        "authors": [
+          "Rotondo"
+        ],
+        "version": "1.0.0",
+        "sha256": [
+          "c5949968b3835dc44b00e8aba4ff40dbc16b9990f0aedd48b194a0fb9948f581"
         ]
       }
     },
@@ -1083,6 +1099,20 @@
         "version": "1.0.0",
         "sha256": [
           "41861e2cde07afd6ea03fb064d0486f2c5895edeb3e72d559db093d5515b48a3"
+        ]
+      }
+    },
+    {
+      "id": "brick_large_cubes",
+      "original": {
+        "addon": "Brick_Large_Cubes",
+        "title": "Large Cube Bricks",
+        "authors": [
+          "Eric Hartman"
+        ],
+        "version": "1.0.0",
+        "sha256": [
+          "667b0850f7433c464b7d5cf781f36985508a531fdbc6521a0947de558572d3a8"
         ]
       }
     },

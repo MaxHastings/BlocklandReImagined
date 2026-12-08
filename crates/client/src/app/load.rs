@@ -188,6 +188,7 @@ impl App {
                 display_size: (1, 1),
             },
             audio,
+            audio_time_scale: 1.0,
             voice,
             voice_icons: Default::default(),
             ui,

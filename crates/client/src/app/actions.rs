@@ -119,8 +119,12 @@ impl App {
         // In an Add-On's orbit whose body acts the click is the
         // player's empty-hand trigger, for the Add-On
         // (`Observer::onTrigger` in its mode); a frozen one's keys went
-        // to the rules above.
-        if let Some(observer) = self.controls.observer()
+        // to the rules above. A locked view keeps its body free, so its
+        // click fires as an on-foot one.
+        if let Some(observer) = self
+            .controls
+            .observer()
+            .filter(|o| !matches!(o.mode, crate::controls::ObserverMode::Locked(..)))
             && let UiAction::Game(GameAction::Held {
                 control: HeldControl::Fire,
                 down,
@@ -155,14 +159,15 @@ impl App {
             }
             return true;
         }
-        if self.local_weapon_seat()
+        if (self.local_weapon_seat() || self.local_driver_seat())
             && let UiAction::Game(GameAction::Held {
                 control: HeldControl::Fire,
                 down,
             }) = action
         {
-            // A gunner's fire drives the vehicle weapon (tank, cannon);
-            // every other rider uses their tools as on foot.
+            // A gunner's fire drives the vehicle weapon (tank, cannon); a
+            // driver's is the vehicle trigger even with an empty hand (v21's
+            // SpeedKart honk), so it never reaches the building input.
             if let Err(error) =
                 self.command(id, Command::WeaponTrigger { down: *down }, action.clone())
             {
@@ -633,6 +638,26 @@ impl App {
             }
             UiAction::Game(GameAction::UseLight) => {
                 let result = self.command(id, Command::ToggleLight, action.clone());
+                if result.is_ok() {
+                    return Ok(());
+                }
+                result
+            }
+            UiAction::MusicPick {
+                ref track,
+                ref package,
+                ref command,
+            } => {
+                // An Add-On's stereo picker: its command takes the chosen
+                // profile id, NONE as an empty string.
+                let request = Command::Package(bri_sim::session::PackageCommand {
+                    package: package.clone(),
+                    command: command.clone(),
+                    args: vec![bri_sim::session::PackageArg::String(
+                        track.clone().unwrap_or_default(),
+                    )],
+                });
+                let result = self.command(id, request, action.clone());
                 if result.is_ok() {
                     return Ok(());
                 }

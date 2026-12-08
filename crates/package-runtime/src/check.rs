@@ -69,6 +69,53 @@ fn manifest_id(dir: &Path) -> Option<String> {
     value.get("id")?.as_str().map(str::to_owned)
 }
 
+/// Packages kept in an Add-On folder's subfolders - a unified Add-On holds
+/// its host rules beside its assets, and the game's lists name them by their
+/// nested dir - up to the library's scan depth.
+fn collect_nested(
+    dir: &Path,
+    parent: &Path,
+    depth: usize,
+    visited: &mut usize,
+    out: &mut BTreeMap<String, String>,
+) {
+    if depth > bri_package::library::MAX_SCAN_DEPTH || *visited >= MAX_SIBLINGS {
+        return;
+    }
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read.flatten() {
+        *visited += 1;
+        if *visited > MAX_SIBLINGS {
+            return;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(child_name) = file_name.to_str() else {
+            continue;
+        };
+        if child_name.starts_with('.') || child_name.eq_ignore_ascii_case("target") {
+            continue;
+        }
+        let path = entry.path();
+        if let Some(id) = manifest_id(&path) {
+            out.entry(id).or_insert_with(|| {
+                path.strip_prefix(parent)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| child_name.to_owned())
+            });
+        } else {
+            collect_nested(&path, parent, depth + 1, visited, out);
+        }
+    }
+}
+
 /// Check the Add-On in `folder`.
 pub fn check(folder: &Path) -> Report {
     check_in(folder, None)
@@ -146,9 +193,11 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
             .hint("an Add-On is a folder with package.json; see docs/modding/README.md"),
         ]);
     };
-    // Every sibling Add-On by id, for dependencies.
+    // Every sibling Add-On by id, for dependencies - including the packages
+    // a unified Add-On keeps in its subfolders.
     let mut siblings = BTreeMap::new();
     siblings.insert(target.clone(), name.to_owned());
+    let mut visited = 0usize;
     if let Ok(dirs) = std::fs::read_dir(&parent) {
         for dir in dirs.flatten().take(MAX_SIBLINGS) {
             let Some(dir_name) = dir.file_name().to_str().map(str::to_owned) else {
@@ -172,6 +221,7 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
                     }
                 }
             }
+            collect_nested(&dir.path(), &parent, 1, &mut visited, &mut siblings);
         }
     }
     // The Add-On and everything it needs, in the order found.

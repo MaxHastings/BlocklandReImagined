@@ -11,20 +11,22 @@ use bri_sim::session::{Session, ToolCatalog};
 use glam::Vec3;
 use std::path::Path;
 
-/// Music-brick loop ids declared by the audio pack.
-fn audio_music(audio: &std::path::Path) -> Result<Vec<String>> {
+/// Music-brick loop ids and display names declared by the audio pack, as
+/// the client's wrench lists them (the key after `music-brick:`).
+fn audio_music(audio: &std::path::Path) -> Result<Vec<(String, String)>> {
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(audio.join("manifest.json"))?)?;
     Ok(manifest["triggers"]
         .as_array()
         .context("Missing audio triggers")?
         .iter()
-        .filter(|t| {
-            t["key"]
-                .as_str()
-                .is_some_and(|k| k.starts_with("music-brick:"))
+        .filter_map(|t| {
+            let name = t["key"].as_str()?.strip_prefix("music-brick:")?;
+            Some((
+                t["sound"].as_str()?.to_string(),
+                name.replace('_', " ").trim().to_string(),
+            ))
         })
-        .filter_map(|t| t["sound"].as_str().map(str::to_string))
         .collect())
 }
 fn audio_event_sounds(audio: &std::path::Path) -> Result<Vec<String>> {
@@ -175,8 +177,16 @@ fn load_packages_in(
         .collect();
     let bot_kinds = content_identity::bot_kinds(content_root, packages)?;
     // What a Vehicle Spawn brick may hold, as the game's own host offers it.
+    // Add-On loops marked `music` join the game's own, as V21's wrench
+    // listed every music datablock a loaded Add-On brought.
+    let mut music = audio_music(&audio_dir)?;
+    for (id, name) in weapons.pack.music_loops() {
+        if !music.iter().any(|(have, _)| have == &id) {
+            music.push((id, name));
+        }
+    }
     tools.install_special(
-        audio_music(&audio_dir)?,
+        music.iter().map(|(id, _)| id.clone()),
         vehicle_pack
             .definitions
             .iter()
@@ -184,6 +194,7 @@ fn load_packages_in(
             .map(|d| d.id.clone())
             .chain(bot_kinds.iter().map(|k| k.id.clone())),
     )?;
+    tools.sound_names = music.into_iter().collect();
     // Add-On scripts run as they do in a game the client hosts; one broken
     // Add-On is left out and reported.
     let (server, problems) =
@@ -260,6 +271,8 @@ fn load_packages_in(
             overrides: None,
         }),
         bot_overrides: None,
+        // A dedicated server's rules can load world saves from its content.
+        world_saves: Some(content_root.to_path_buf()),
     };
     let hosted = setup.hosted(&map.simulation.state().map_id)?;
     let unresolved_items = map.unresolved_items;

@@ -8,6 +8,15 @@
 # are passed to libtest as --skip and never run in the gate. A new failure
 # that passes when retried alone is reported as flaky and does not block.
 
+# Test targets that audit the Speedkart pack against the repository's own
+# `content/` tree. That tree is gitignored, so GitHub runners have none of it
+# and these targets can never pass there; the local gate runs them all.
+[[ci_skip_target]]
+target = "bri-sim/bot_probe"
+
+[[ci_skip_target]]
+target = "bri-vehicles/speedkart_pack"
+
 # Baseline on main, 2026-09-27.
 
 # Tests the gate never runs: they need hardware or setup a gate run lacks.

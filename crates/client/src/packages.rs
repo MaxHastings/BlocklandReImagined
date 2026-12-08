@@ -79,6 +79,9 @@ pub fn modes(server: Option<&Arc<Catalog>>) -> Vec<bri_ui::api::GameModeInfo> {
             name: m.name.clone(),
             description: m.description.clone(),
             map: m.map.clone(),
+            // What hosting the mode would run, so the Add-Ons screen can
+            // show those rows on and locked while the mode is chosen.
+            add_ons: server.mode_add_ons(id),
         })
         .collect();
     out.sort_by_key(|m| m.name.to_ascii_lowercase());

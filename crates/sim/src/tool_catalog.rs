@@ -74,6 +74,7 @@ impl ToolCatalog {
             default_print: Some(default.id.clone()),
             items: BTreeSet::new(),
             sounds: BTreeSet::new(),
+            sound_names: std::collections::BTreeMap::new(),
             vehicles: BTreeSet::new(),
             sound_bricks: catalog
                 .bricks
@@ -178,6 +179,7 @@ mod tests {
             orientation_fix: 0,
             can_cover: false,
             indestructible: false,
+            terrain: false,
             special_kind: None,
             other_properties: Default::default(),
             reflection: None,

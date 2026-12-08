@@ -137,10 +137,13 @@ fn game() -> Result<()> {
             &app.content.paths.worlds,
             &app.content.worlds,
         )?;
-        println!(
-            "Save pictures: {pictures} of {} converted builds.",
-            app.content.worlds.len()
-        );
+        let stock_builds = app
+            .content
+            .worlds
+            .iter()
+            .filter(|w| w.root == app.content.paths.worlds)
+            .count();
+        println!("Save pictures: {pictures} of {stock_builds} converted builds.");
         // Dynamic needs only these prepared source descriptors at runtime.
         // A release cannot silently omit them and fall back to sun/ambient.
         let lighting = bri_render::lighting_parameters::Parameters::read(

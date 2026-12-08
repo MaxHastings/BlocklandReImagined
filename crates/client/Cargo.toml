@@ -122,6 +122,11 @@ path = "src/bin/scene_snapshot.rs"
 test = false
 
 [[bin]]
+name = "pkg_resolve"
+path = "src/bin/pkg_resolve.rs"
+test = false
+
+[[bin]]
 name = "soccer_probe"
 path = "src/bin/soccer_probe.rs"
 test = false

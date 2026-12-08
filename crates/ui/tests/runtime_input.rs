@@ -734,6 +734,12 @@ fn super_shift_toggle_shows_the_hud_icon_on_the_bottom_edge() {
     up(&mut u, Key::LAlt);
     u.update(16);
     assert!(!shown(&u).0);
+    // A mini-game that disables building hides the icon even while toggled on.
+    u.apply(UiUpdate::BuildingAllowed(false));
+    down(&mut u, Key::LAlt);
+    up(&mut u, Key::LAlt);
+    u.update(16);
+    assert!(!shown(&u).0);
 }
 #[test]
 fn crosshair_shows_only_in_first_person_and_hides_with_names() {
@@ -921,6 +927,7 @@ fn start_game_hosts_the_chosen_game_mode_on_its_map() {
         name: "Stress Lab".into(),
         description: "Dig.".into(),
         map: Some(strata.into()),
+        add_ons: Vec::new(),
     }]));
     click(&mut u, ScreenId::MainMenu, "start");
     // The picker opens from Start Game; Select keeps Custom.
@@ -950,6 +957,7 @@ fn start_game_hosts_the_chosen_game_mode_on_its_map() {
         name: "Stress Lab".into(),
         description: String::new(),
         map: Some(strata.into()),
+        add_ons: Vec::new(),
     }]));
     u.core.prefs.set(
         bri_ui::screens::modes::GAME_MODE,
@@ -999,6 +1007,7 @@ fn double_clicking_a_game_mode_chooses_it_like_select() {
         name: "Stress Lab".into(),
         description: String::new(),
         map: None,
+        add_ons: Vec::new(),
     }]));
     click(&mut u, ScreenId::MainMenu, "start");
     click(&mut u, ScreenId::StartMission, "SM_GameMode");

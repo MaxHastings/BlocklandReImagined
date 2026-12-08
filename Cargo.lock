@@ -891,6 +891,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bri-admin",
+ "bri-bls",
  "bri-console",
  "bri-content",
  "bri-controller",

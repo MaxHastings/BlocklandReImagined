@@ -56,6 +56,7 @@ fn session_with_sturdy(sturdy: &[&str]) -> Session {
         collision: collision.clone(),
         shape: shape.clone(),
         indestructible,
+        terrain: false,
         special: Default::default(),
         reflection: None,
         link: None,
