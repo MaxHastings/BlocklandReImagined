@@ -1,12 +1,13 @@
-# 2026-12-08 Far-page perf round: self-cell invalidation, the sun latch, ground identity
+# 2026-12-08 Far-page perf round: self-cell invalidation, the sun latch, ground identity, the lookup index
 
-Three changes to the paged far layer, made after `upstream/main` was merged
+Four changes to the paged far layer, made after `upstream/main` was merged
 into the branch (the sync gives CI a meaningful head and a proper
 "main + shadow work" baseline for the perf review), from review and the
 research behind `2026-12-06-shadow-virtual-far.md` (UE5 VSM; Sakmary et al.,
 *Virtual Shadow Maps*). One is a correctness fix the review surfaced,
 demonstrated by a pre-existing test that had never actually run against the
-paged code.
+paged code; the last is the receiver-side lookup the comparison against
+`v0.4.7` surfaced (the branch's play-test report: slower than the tag).
 
 ## A changed caster's own pages stayed stale (correctness)
 
@@ -81,6 +82,36 @@ and would catch a geometry change. This is the phase-B cleanup the
 virtual-far doc's "Known follow-up" named. It stays safe across maps because
 `ShadowMaps` is per-renderer and `forget_map_faces()` resets the tiles on a
 new map; within one, terrain geometry never changes.
+
+## The receiver's far lookup: an index instead of a scan (perf)
+
+The comparison against `v0.4.7` put the far layer's receiver side under the
+microscope. v0.4.7 fitted the whole map once and answered every distant
+fragment with one uniform matrix read - O(1). The paged layer answers each
+fragment by scanning the page table: up to 64 entries of 96 bytes of
+storage reads per distant fragment, worst case on a full 2048^2 tier
+(BEST/HIGH), and the not-found case - a position no resident page covers -
+always pays the whole scan. Paging bought cache hits on the CPU side and
+paid for them per fragment on the GPU side.
+
+The receiver now probes a lookup index instead: 128 slots of 16-byte
+entries (cell, level, table slot), an open-addressing hash built beside
+the page table every planning frame (`far_tiles::far_index_build`; 64 keys
+at most - half the table, so short probes). A fragment probes its fine
+cell, then its coarse one - the same fine-before-coarse preference the
+scan's fine-first table order gave - and reads the 96-byte page record only
+on a match: at most two probes of at most eight 16-byte entries instead of
+a scan of up to 64 x 96 bytes. The WGSL probe mirrors `far_index_slot` /
+`far_index_lookup` in `far_tiles.rs` exactly; both sides are pinned by
+`the_index_slot_is_pinned_against_the_shader_mirror` (fixed outputs) and
+`the_shader_mirror_keeps_the_index_constants` (the WGSL literals), and
+`the_scene_shaders_validate` naga-validates both assembled variants.
+
+The answers are identical to the scan's: the index keys carry the grid
+level, so a fine and a coarse cell with the same `(x, z)` answer
+independently, and the fallback stands in exactly where the scan found
+nothing. CPU cost per planning frame: one 2 KB index upload beside the
+table it mirrors.
 
 ## Five red test binaries on the branch - inventory and attribution
 
@@ -165,6 +196,20 @@ as the referee.
     regressed.
   - `far_tiles` unit tests pass, including the new
     `the_far_sun_latches_within_its_step_and_follows_beyond_it`.
+- The lookup index (same machine): the full `bri-render` lib suite
+  112/112, including the five index tests -
+  `the_index_slot_is_pinned_against_the_shader_mirror`,
+  `the_shader_mirror_keeps_the_index_constants`,
+  `the_index_answers_every_page_it_is_built_from`,
+  `the_index_probes_past_a_shared_start_slot`,
+  `the_index_lookup_ends_at_an_empty_slot_and_at_its_cap` - and
+  `the_scene_shaders_validate` naga-validates both assembled variants
+  with the index probe in them. The index tests earned their keep
+  immediately: the first build of them hung in `far_index_build`'s
+  probe loop, because the entry's derived `Default` zeroed `slot` while
+  the empty marker is `u32::MAX` - every unused slot read as an
+  occupant. The hand-written `Default` is the fix, and it never left
+  the machine.
 - `upstream/main` comparison worktree, same GPU: `pcss_sun_shadows`,
   `unified_lighting`, `lighting_environment`, `distant_shadow_reach` all
   pass on main (the table above).
@@ -180,10 +225,12 @@ as the referee.
   on the second machine; the debug beat (`BRI_SHADOW_DEBUG=1`) still reports
   wanted/resident/redrawing counts for comparison.
 
-## Phase B stays deferred
+## Phase B: the frontier still waits
 
-The importance-ordered frontier and the hashed/sorted page table (virtual-
-far doc) wait for the second machine's profile: this round's want-collection
-still folds versions into every swept cell (~1.5k HashMap entries in the
-16-page test scene, per the debug beat) - cheap against rasterization, but
-the first place to look if the profile says otherwise.
+The hashed page table arrived with the receiver-side index above - the
+comparison against v0.4.7 made it necessary, not optional. The
+importance-ordered frontier stays deferred until the second machine's
+profile: this round's want-collection still folds versions into every
+swept cell (~1.5k HashMap entries in the 16-page test scene, per the debug
+beat) - cheap against rasterization, but the first place to look if the
+profile says otherwise.
