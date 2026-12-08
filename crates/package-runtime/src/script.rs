@@ -5147,6 +5147,9 @@ impl Runtime {
                     "brick_inputs that follow an input",
                 );
             }
+            if !behaviour.on_brick_activate.is_empty() {
+                need("on_brick_activate".into(), 3, "on_brick_activate");
+            }
             if behaviour.on_copy {
                 need("on_copy".into(), 2, "on_copy");
             }

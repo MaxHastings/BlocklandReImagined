@@ -1034,6 +1034,17 @@ pub(super) fn register(engine: &mut Engine) {
             color: palette_index(&color)?,
         }))
     });
+    // `setDataBlock`: give a brick another definition (the treasure
+    // chest's opening and closing).
+    engine.register_fn(
+        "set_brick_definition",
+        |brick: Dynamic, definition: &str| {
+            push(Op::SetBrickDefinition(ops::SetBrickDefinition {
+                brick: id(&brick)?,
+                definition: definition.to_owned(),
+            }))
+        },
+    );
     engine.register_fn(
         "set_brick_shown",
         |brick: Dynamic, rendering: bool, colliding: bool, raycasting: bool| {

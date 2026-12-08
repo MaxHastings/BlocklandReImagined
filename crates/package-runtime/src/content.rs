@@ -609,6 +609,15 @@ pub struct Behaviour {
     /// Heard at the next tick (Slayer's `slayerPrepareBrick`, `onRemove`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_brick: Vec<String>,
+    /// Brick kinds (`namespace:brick/name`, `v20/brick/<datablock>`, or
+    /// `*` for every brick) whose activation these rules hear with
+    /// `on_brick_activate(player, brick, info)`: a click within reach
+    /// stopped on the brick. `info.brick` is the brick as it is. Return
+    /// `true` to take the activation: the brick's native special handling
+    /// and its `onActivate` event rows are then skipped, as a game's
+    /// `OnActivate` override took them (the treasure chest's).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub on_brick_activate: Vec<String>,
     /// `on_ride(player, info)` as a player is about to board a vehicle the
     /// mini-game rules let them use: `info` is `#{ vehicle, owner,
     /// spawn_brick }`. Return `()` or `true` to let them, `false` or a
@@ -1299,6 +1308,18 @@ impl Behaviour {
                     || bri_package::id::is_content_ref(kind, Some("brick"))
                     || kind.starts_with("v20/brick/"),
                 "on_brick: `{kind}` is not a brick kind or *"
+            );
+        }
+        ensure!(
+            self.on_brick_activate.len() <= 64,
+            "on_brick_activate lists at most 64 brick kinds"
+        );
+        for kind in &self.on_brick_activate {
+            ensure!(
+                kind == "*"
+                    || bri_package::id::is_content_ref(kind, Some("brick"))
+                    || kind.starts_with("v20/brick/"),
+                "on_brick_activate: `{kind}` is not a brick kind or *"
             );
         }
         ensure!(

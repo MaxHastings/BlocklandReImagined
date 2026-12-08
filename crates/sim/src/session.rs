@@ -3021,8 +3021,22 @@ impl Session {
                 Ok(Reply::Accepted)
             }
             Command::TreasureStatus => {
-                self.treasure_status(owner)?;
-                Ok(Reply::Accepted)
+                // The client sends `/treasureStatus` here by name; an
+                // Add-On that declares its own `/treasureStatus` (the
+                // treasure chest rules) answers instead of the engine's
+                // native count.
+                let typed = PackageCommand {
+                    package: String::new(),
+                    command: "treasurestatus".into(),
+                    args: Vec::new(),
+                };
+                match self.resolve_typed_command(typed) {
+                    Ok(request) => self.run_command(owner, request, direction, false),
+                    Err(_) => {
+                        self.treasure_status(owner)?;
+                        Ok(Reply::Accepted)
+                    }
+                }
             }
             Command::BrickHand(mut hand) => {
                 // Taking bricks in hand is equipping (an Add-On's packaged
@@ -3294,7 +3308,12 @@ impl Session {
                 let hit = hit
                     .filter(|(_, distance)| *distance <= reach)
                     .map(|(brick, _)| brick);
+                // An Add-On's rules may take the brick's activation first
+                // (the treasure chest's): one that does skips the native
+                // special handling and the brick's `onActivate` rows, as
+                // v20's `OnActivate` override took them.
                 if let Some(brick) = hit
+                    && !self.package_brick_activate(owner, brick)
                     && self.special_activate(owner, brick)?
                 {
                     self.fire_input(brick, "onActivate", Some(owner));

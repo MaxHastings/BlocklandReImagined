@@ -2872,7 +2872,10 @@ impl Session {
     /// other slash command: the host finds the package that declares it
     /// and reads each word as that command's argument type, a final string
     /// taking the rest of the line. HUD keys name their package already.
-    fn resolve_typed_command(&self, request: PackageCommand) -> Result<PackageCommand> {
+    pub(in crate::session) fn resolve_typed_command(
+        &self,
+        request: PackageCommand,
+    ) -> Result<PackageCommand> {
         if !request.package.is_empty() {
             return Ok(request);
         }
