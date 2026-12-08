@@ -1,6 +1,8 @@
 //! Soft voice budget: voices past the full-mix budget are demoted (attenuated
 //! per rank, panned centred) instead of culled. See
-//! docs/progress/2026-11-15-audio-soft-voice-budget.md.
+//! docs/progress/2026-11-15-audio-soft-voice-budget.md. Music-bus voices rank
+//! ahead of every world sound in that ranking and are parked last, so a quiet
+//! music brick is never demoted or virtualized to protect a louder gunshot.
 mod common;
 use bri_audio::*;
 use common::*;
@@ -146,4 +148,103 @@ fn reenabled_music_mixes_under_the_soft_budget() {
     assert_eq!(after.revived, 0);
     // Music ranks first and keeps full mix; the three quietest loops demote.
     assert_eq!(after.demoted_voices, 3);
+}
+
+/// A music-bus looper ranks ahead of louder world sounds: `QuietMusicData`
+/// (score 0.3 at [20, 0, 0], hard-right) stays at full mix while two louder
+/// 2D loops take the demotion, and a demoted voice pans centred — so the
+/// right channel dominates only when the music keeps its authored pan. The
+/// 880 Hz clip keeps the music's energy out of phase-sum with the 440 Hz
+/// loops. Playtest inversion this pins: gunshots and music demoted to
+/// protect footsteps (2026-12-08).
+#[test]
+fn quiet_music_keeps_full_mix_over_louder_loops() {
+    let scene = |budget: usize, expect_demoted: u32| {
+        let mut rt = offline(|c| {
+            c.engine.voices.max_real_voices = budget;
+            c.engine.voices.max_mixed_voices = 8;
+            c.engine.voices.demotion_gain_per_rank = 0.5;
+        });
+        rt.set_volume(VolumeControl::Master, 0.05).unwrap();
+        rt.play("QuietMusicData", Placement::World([20.0, 0.0, 0.0]))
+            .unwrap();
+        rt.play("Loop2dSound", Placement::Listener).unwrap();
+        rt.play("Loop2dSound", Placement::Listener).unwrap();
+        let out = rt.render_offline(OUT_RATE as usize * 8 / 10); // 0.8 s
+        let tail = &out[out.len() - OUT_RATE as usize / 2 * 2..];
+        let s = rt.stats();
+        assert_eq!(
+            (s.real_voices, s.demoted_voices),
+            (3, expect_demoted),
+            "admission changed under budget {budget}"
+        );
+        rms_lr(tail)
+    };
+
+    // Over budget (1): the music ranks first and keeps its hard-right pan;
+    // the two centred loops absorb the demotion.
+    let (l, r) = scene(1, 2);
+    assert!(
+        r > l * 1.1,
+        "music must keep full-mix pan over louder loops: L {l} R {r}"
+    );
+    // Control (budget 3): nobody demotes; the same scene is still right-
+    // dominant, which anchors the ratio above to the music's authored pan.
+    let (cl, cr) = scene(3, 0);
+    assert!(cr > cl, "full-mix control must pan right: L {cl} R {cr}");
+}
+
+/// At the hard cap a louder one-shot evicts the quietest *world* voice, not
+/// the quiet music track: the parked looper is the far one, and the music
+/// keeps its real slot (and its handle never appears as virtualized). The
+/// old ranking parked the music here — the "music stopped mid-battle"
+/// report from the same playtest.
+#[test]
+fn loud_one_shot_parks_a_world_looper_not_music() {
+    let mut rt = offline(|c| {
+        c.engine.voices.max_real_voices = 3;
+        c.engine.voices.max_mixed_voices = 3;
+    });
+    rt.set_volume(VolumeControl::Master, 0.02).unwrap();
+    // Scores: music 0.3 at [20, 0, 0], far loop 0.4 at 20 units, near loop
+    // 1.0 at the reference distance; the incoming boom scores 1.0.
+    let music = rt
+        .play("QuietMusicData", Placement::World([20.0, 0.0, 0.0]))
+        .unwrap();
+    let near = rt
+        .play("LoopSound", Placement::World([0.0, 0.0, -5.0]))
+        .unwrap();
+    let far = rt
+        .play("LoopSound", Placement::World([0.0, 0.0, -20.0]))
+        .unwrap();
+    rt.render_offline(256);
+    let before = rt.stats();
+    assert_eq!(before.real_voices, 3, "pool not full before the boom");
+
+    rt.play("BoomSound", Placement::World([0.0, 0.0, -1.0]))
+        .unwrap();
+    rt.render_offline(256);
+    let after = rt.stats();
+    assert_eq!(
+        (after.real_voices, after.virtual_voices),
+        (3, 1),
+        "the boom should displace exactly one looper: {after:?}"
+    );
+    assert_eq!((after.culled, after.rejected), (0, 0));
+
+    let parked: Vec<SoundHandle> = rt
+        .drain_events()
+        .iter()
+        .filter_map(|e| match e {
+            AudioEvent::Virtualized { handle } => Some(*handle),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(parked.len(), 1, "exactly one voice parked: {parked:?}");
+    assert_eq!(
+        parked[0], far,
+        "the far world looper must be the one parked"
+    );
+    assert_ne!(parked[0], music, "music must not be parked");
+    assert_ne!(parked[0], near, "the near loop must not be parked");
 }

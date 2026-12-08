@@ -297,8 +297,9 @@ fn overflow_past_hard_cap_is_bounded_and_recovers() {
 }
 
 /// Re-enabling music under shipped-budget pressure takes a real slot right
-/// away (it ranks first on its authored score) instead of going virtual —
-/// the same contract `demotion.rs` pins at small numbers, at 16/48.
+/// away (Music-bus priority ranks it first, ahead of the tied loops) instead
+/// of going virtual — the same contract `demotion.rs` pins at small numbers,
+/// at 16/48.
 #[test]
 fn music_resumes_under_ship_budget_pressure() {
     let mut rt = offline(ship);
@@ -339,8 +340,8 @@ fn music_resumes_under_ship_budget_pressure() {
         (21, 0, 0, 0),
         "re-enabled music did not take a real slot: {after:?}"
     );
-    // Music outranks the tied loops on voice order, so it keeps full mix and
-    // the five quietest loops demote.
+    // Music-bus priority puts it ahead of the tied loops, so it keeps full
+    // mix and the five quietest loops demote.
     assert_eq!(after.demoted_voices, 5);
 }
 

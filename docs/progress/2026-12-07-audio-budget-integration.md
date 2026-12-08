@@ -113,6 +113,55 @@ first version rendered past the 0.25 s boom's lifetime and asserted on a
 snapshot where the finished voice had already been reclaimed; and it treated
 `stats.peak` as post-clamp when it is intentionally pre-clamp.
 
+## Playtest feedback: music priority (2026-12-08, second commit)
+
+A playtest of a bot battle reported: *"Seems like the music and gunshots were
+being demoted to protect the footsteps, when it should be the other way
+around. I'd say bias towards louder sounds, but then the audio engine might
+demote the sound of a decloak or similar. I think it'd be safe to put looping
+sounds like music bricks above everything else."*
+
+The code confirmed the inversion: **both** budget mechanisms ranked by pure
+loudness at the ear (`score` = authored gain × bus gain × distance
+attenuation) with no voice category.
+
+- `refresh_demotion` ducked everything past rank 16: distant gunshots
+  (attenuation craters their score) and modest-gain music bricks sank below
+  close footsteps, so demotion concentrated on exactly the two sounds the
+  report noticed.
+- `quietest_real_below` (hard-cap eviction) parked the quietest real voice
+  when something louder arrived — usually music. That is the earlier
+  playtest's "music stopped a few times and resumed where it left off": a
+  parked looper revives from the same cursor after the uncull delay.
+
+The fix ranks Music-bus voices first in `refresh_demotion` regardless of
+loudness (score order still decides within the group) and makes them
+last-resort eviction victims: world sounds displace each other before music
+is ever parked. Scope is the Music bus (music bricks, title music, rule
+tracks), not all loopers — shielding ambient beds and engine loops could let
+many loopers eat the budget. The decloak concern is real but needs per-sound
+importance metadata in the content schema; that stays a follow-up. Gunshot-
+vs-footstep ordering remains loudness-based: a distant gunshot is physically
+quieter at the ear, and only the music-stopping quirk is gone.
+
+Evidence:
+
+- New `tests/demotion.rs` tests: `quiet_music_keeps_full_mix_over_louder_loops`
+  (quiet music keeps its authored hard-right pan while louder centred loops
+  absorb the demotion, anchored by a no-demotion control) and
+  `loud_one_shot_parks_a_world_looper_not_music` (at the cap a loud one-shot
+  parks the far world looper; the music handle never appears virtualized).
+  Both were verified to fail against the pre-fix engine: the parked handle
+  was the music (`SoundHandle(1)` instead of the far loop `SoundHandle(3)`),
+  and the quiet-music scene rendered exactly symmetric (`L == R ==
+  0.01876669`) — music demoted and centred.
+- Test bank additions: a `tone_hi` 880 Hz clip (music energy sums in
+  quadrature with the 440 Hz loops instead of interfering) and the
+  `QuietMusicData` sound (gain 0.6, Music bus).
+- No existing assertion changed: demotion/eviction counts are order-
+  independent, and the tie scenarios already ranked music first.
+  `cargo test -p bri-audio`: 95 green.
+
 ## Next
 
 Audible tuning — the per-rank curve, whether 48 is the right hard cap, and
@@ -121,3 +170,9 @@ Maxwell's/Robbin's playtest decision, as in the earlier entry. The console
 `stats` line is the in-game probe; `cargo test -p bri-audio --test stress --
 --nocapture` prints the clipping measurement. No playtest acceptance is
 claimed.
+
+Open follow-up from the 2026-12-08 feedback: per-sound importance metadata
+(a priority field the importers fill per category) so quiet-but-important
+cues like a decloak stop ranking below loud world sounds — the report's own
+objection to pure loudness bias. Music priority is shipped; the rest of the
+category work is not started.

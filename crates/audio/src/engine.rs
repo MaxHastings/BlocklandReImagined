@@ -18,7 +18,10 @@ const SQRT_HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
 /// Voice budget and prioritisation. Defaults reproduce the TGE-family limits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoicePolicy {
-    /// Audible voices mixed at once (TGE `MAX_AUDIOSOURCES` = 16).
+    /// Audible voices mixed at once (TGE `MAX_AUDIOSOURCES` = 16). Under the
+    /// soft budget this is the full-mix rank: Music-bus voices take the top
+    /// ranks ahead of every world sound, so quiet music is never demoted to
+    /// protect a louder gunshot (playtest 2026-12-08).
     pub max_real_voices: usize,
     /// Inaudible looping voices kept for later revival.
     pub max_virtual_voices: usize,
@@ -228,10 +231,11 @@ pub(crate) struct Engine {
     reverb: crate::reverb::Reverb,
     /// The effects mix of this block while the reverb is on, kept apart from music to feed it.
     effects: Vec<f32>,
-    /// Scratch for `refresh_demotion`: (voice index, score) pairs, ranked per
-    /// block. Retained on the engine so the mixer stays allocation-free in
-    /// steady state (the device callback thread runs `render`).
-    demotion_order: Vec<(usize, f32)>,
+    /// Scratch for `refresh_demotion`: (voice index, score, on the music bus)
+    /// triples, ranked per block. Retained on the engine so the mixer stays
+    /// allocation-free in steady state (the device callback thread runs
+    /// `render`).
+    demotion_order: Vec<(usize, f32, bool)>,
 }
 
 impl Engine {
@@ -454,12 +458,15 @@ impl Engine {
         self.stats.suspended_voices.store(susp, Ordering::Relaxed);
     }
 
-    /// Soft voice budget: rank the real voices by last block's score. The
-    /// loudest `max_real_voices` keep their authored gain; each quieter voice
-    /// over the budget mixes at `demotion_gain_per_rank^ranks-over` with a
-    /// centred pan (see `gains`), so a dense scene fades up to
-    /// `max_mixed_voices` instead of hard-culling past the vanilla 16.
-    /// Scores stay undemoted: eviction ranking and hysteresis are unaffected.
+    /// Soft voice budget: rank the real voices for demotion. Music-bus voices
+    /// take the top ranks ahead of every world sound regardless of loudness —
+    /// a music brick ducked or parked to protect a gunshot is the inversion
+    /// playtests kept reporting (2026-12-08) — then the loudest
+    /// `max_real_voices` keep their authored gain; each quieter voice over the
+    /// budget mixes at `demotion_gain_per_rank^ranks-over` with a centred pan
+    /// (see `gains`), so a dense scene fades up to `max_mixed_voices` instead
+    /// of hard-culling past the vanilla 16. Scores stay undemoted: eviction
+    /// ranking and hysteresis are unaffected.
     fn refresh_demotion(&mut self) {
         for v in &mut self.voices {
             v.demotion = 1.0;
@@ -472,15 +479,16 @@ impl Engine {
                 .iter()
                 .enumerate()
                 .filter(|(_, v)| v.real && !v.suspended && v.done.is_none())
-                .map(|(i, v)| (i, v.score)),
+                .map(|(i, v)| (i, v.score, v.asset.playback.bus == Bus::Music)),
         );
-        // Loudest first; equal scores keep voice order — the ranking a stable
-        // sort gives, without relying on sort stability (or its scratch).
+        // Music first, then loudest; equal scores keep voice order — the
+        // ranking a stable sort gives, without relying on sort stability (or
+        // its scratch).
         self.demotion_order
-            .sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            .sort_unstable_by(|a, b| b.2.cmp(&a.2).then(b.1.total_cmp(&a.1)).then(a.0.cmp(&b.0)));
         let budget = self.cfg.voices.max_real_voices;
         let factor = self.cfg.voices.demotion_gain_per_rank;
-        for (rank, (i, _)) in self.demotion_order.iter().enumerate() {
+        for (rank, (i, _, _)) in self.demotion_order.iter().enumerate() {
             if rank >= budget {
                 self.voices[*i].demotion = factor.powi((rank - budget + 1) as i32);
             }
@@ -562,21 +570,26 @@ impl Engine {
             .count()
     }
 
-    /// Index of the quietest real voice with score below `score`.
+    /// Index of the quietest real voice with score below `score`. Music-bus
+    /// voices are last-resort victims only: world sounds displace each other
+    /// before the music is ever parked, so a loud one-shot can never stop a
+    /// quiet music track mid-battle (playtest 2026-12-08).
     fn quietest_real_below(&self, score: f32) -> Option<usize> {
         let mut best: Option<(usize, f32)> = None;
+        let mut best_music: Option<(usize, f32)> = None;
         for (i, v) in self.voices.iter().enumerate() {
-            if v.real
-                && !v.suspended
-                && v.done.is_none()
-                && v.stop.is_none()
-                && v.score < score
-                && best.is_none_or(|(_, s)| v.score < s)
-            {
-                best = Some((i, v.score));
+            if v.real && !v.suspended && v.done.is_none() && v.stop.is_none() && v.score < score {
+                let slot = if v.asset.playback.bus == Bus::Music {
+                    &mut best_music
+                } else {
+                    &mut best
+                };
+                if slot.is_none_or(|(_, s)| v.score < s) {
+                    *slot = Some((i, v.score));
+                }
             }
         }
-        best.map(|(i, _)| i)
+        best.or(best_music).map(|(i, _)| i)
     }
 
     /// Take the real voice at `i` away: loopers become virtual, one-shots end.
