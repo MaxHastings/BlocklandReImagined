@@ -169,7 +169,13 @@ as the referee.
   `unified_lighting`, `lighting_environment`, `distant_shadow_reach` all
   pass on main (the table above).
 - `cargo clippy -p bri-render --all-targets` and `cargo fmt --check`: clean.
-- CI on the pushed head: PENDING-CI
+- CI on the pushed head: green. Full run `48046278213` on code head
+  `3da032d31` finished with all seven jobs successful — `check`,
+  `binaries`, `linux-wheel`, and all four `test-linux` shards. Shard 0
+  completed cleanly here; the same job on the merge-only baseline tree
+  took an external runner kill (exit 143) mid-`bri-client/lib` after every
+  test it logged had passed, which this run confirms was infrastructure,
+  not code. This record commit changes no code.
 - In-game: the perf review and the latch's visual trade are the playtester's
   on the second machine; the debug beat (`BRI_SHADOW_DEBUG=1`) still reports
   wanted/resident/redrawing counts for comparison.
