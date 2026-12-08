@@ -290,8 +290,9 @@ impl ScriptOp for RemoveVehicle {
     }
 }
 /// Switch a vehicle's engine off or on (`setVehiclePowered`): while it is
-/// off its drivers cannot accelerate, reverse or strafe it; only the brake
-/// still works. V21's SpeedKart bays powered their karts at the gate open.
+/// off its drivers cannot accelerate or reverse it; the brake and all
+/// steering (keys or mouse) still work. V21's SpeedKart bays powered their
+/// karts at the gate open.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SetVehiclePower {
     pub vehicle: u64,
