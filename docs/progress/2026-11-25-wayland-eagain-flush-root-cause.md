@@ -59,3 +59,17 @@ before. Expected: no more self-closing at all. If a death still happens, it now
 names itself in `target/release/logs/session-*.log` — a permanent flush error,
 a dispatch failure, or a protocol error (interface + opcode) — and that line is
 the next evidence.
+
+## Result
+
+The playtest ran as planned: the post-fix build went through multiple sessions
+on the test laptop — menu idling, tutorial, combat — with no self-close. The
+pre-fix builds died there at 32 s / 140 s / 702 s; none of those intervals
+recurred, and no header-only session log appeared.
+
+Review follow-up on the same branch (commit `1b1fa36`): the tracing half's
+direct session-log append also ran on Windows, where `bri_crash`'s stderr tee
+already copies every console line into the same file, so each winit WARN/ERROR
+would have been recorded twice. The append is now skipped while the tee is
+live (`bri_crash::session_log_tees_stderr`); Linux and macOS keep the direct
+append, their only path into the file.
