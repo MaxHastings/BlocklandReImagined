@@ -136,6 +136,7 @@ fn a_driven_vehicle_answers_its_own_mouse_at_once_and_agrees_with_the_host() {
                 spawn: spawn(),
                 seat: 0,
                 prefs: (false, false),
+                powered_off: false,
             },
             motion(&v, &w),
         )))
@@ -150,7 +151,13 @@ fn a_driven_vehicle_answers_its_own_mouse_at_once_and_agrees_with_the_host() {
         let sequence = client.record(input(tick)).unwrap();
         assert_eq!(sequence, tick);
         // The host runs the same move this tick.
-        let controls = driver_controls(&input(tick), (last.yaw, last.pitch), false, (false, false));
+        let controls = driver_controls(
+            &input(tick),
+            (last.yaw, last.pitch),
+            false,
+            (false, false),
+            false,
+        );
         last = input(tick);
         v.set_controls(OwnerId(10), OccupantId(20), controls)
             .unwrap();
@@ -231,6 +238,7 @@ fn predict(definition: &str, motion: Motion) -> anyhow::Result<Predictor> {
             },
             seat: 0,
             prefs: (false, false),
+            powered_off: false,
         },
         motion,
     )))?;
@@ -389,6 +397,7 @@ fn an_unknown_vehicle_is_refused_cleanly() {
             },
             seat: 0,
             prefs: (false, false),
+            powered_off: false,
         },
         at([0., 1., 0.], Quat::IDENTITY),
     )));
@@ -446,6 +455,7 @@ fn a_nose_heavy_buggy_weaving_on_the_ground_agrees_with_the_host() {
                 },
                 seat: 0,
                 prefs: (true, true),
+                powered_off: false,
             },
             start,
         )))
@@ -464,7 +474,13 @@ fn a_nose_heavy_buggy_weaving_on_the_ground_agrees_with_the_host() {
     let mut worst = 0.0_f32;
     for tick in 1..=1200_u64 {
         assert_eq!(client.record(weave(tick)).unwrap(), tick);
-        let controls = driver_controls(&weave(tick), (last.yaw, last.pitch), false, (true, true));
+        let controls = driver_controls(
+            &weave(tick),
+            (last.yaw, last.pitch),
+            false,
+            (true, true),
+            false,
+        );
         last = weave(tick);
         v.set_controls(OwnerId(10), OccupantId(20), controls)
             .unwrap();

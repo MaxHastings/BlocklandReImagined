@@ -18,7 +18,10 @@ const SQRT_HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
 /// Voice budget and prioritisation. Defaults reproduce the TGE-family limits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoicePolicy {
-    /// Audible voices mixed at once (TGE `MAX_AUDIOSOURCES` = 16).
+    /// Audible voices mixed at once (TGE `MAX_AUDIOSOURCES` = 16). Under the
+    /// soft budget this is the full-mix rank: Music-bus voices take the top
+    /// ranks ahead of every world sound, so quiet music is never demoted to
+    /// protect a louder gunshot (playtest 2026-12-08).
     pub max_real_voices: usize,
     /// Inaudible looping voices kept for later revival.
     pub max_virtual_voices: usize,
@@ -31,6 +34,16 @@ pub struct VoicePolicy {
     pub uncull_delay_ms: u32,
     /// Optional cap on simultaneous instances of the same sound (not vanilla).
     pub max_instances_per_sound: Option<usize>,
+    /// Hard cap on voices mixed at once (not vanilla). Voices ranked past the
+    /// full-mix budget (`max_real_voices`) but within this cap are demoted —
+    /// attenuated per rank over the budget and panned centred — instead of
+    /// being culled; past this cap the vanilla eviction rules still apply.
+    /// Equal to `max_real_voices` (the default) reproduces vanilla's hard 16.
+    pub max_mixed_voices: usize,
+    /// Per-rank gain multiplier for voices over the full-mix budget: the
+    /// `r`-th voice past the budget mixes at `factor^r` (0.708 ≈ −3 dB;
+    /// 1.0 disables demotion).
+    pub demotion_gain_per_rank: f32,
 }
 
 impl Default for VoicePolicy {
@@ -42,6 +55,11 @@ impl Default for VoicePolicy {
             uncull_gain: 0.1,
             uncull_delay_ms: 500,
             max_instances_per_sound: None,
+            // Vanilla behaviour: the full-mix budget is also the hard cap, so
+            // nothing is ever demoted. Dense-scene mixes opt in, e.g.
+            // `max_mixed_voices = 48` with `demotion_gain_per_rank = 0.708`.
+            max_mixed_voices: 16,
+            demotion_gain_per_rank: 0.708,
         }
     }
 }
@@ -75,6 +93,8 @@ impl Default for EngineConfig {
 #[derive(Debug, Default)]
 pub struct SharedStats {
     pub real_voices: AtomicU32,
+    /// Real voices currently demoted by the soft budget (attenuated, centred).
+    pub demoted_voices: AtomicU32,
     pub virtual_voices: AtomicU32,
     pub suspended_voices: AtomicU32,
     pub started: AtomicU64,
@@ -126,6 +146,9 @@ struct Voice {
     last: [f32; 2],
     target: [f32; 2],
     score: f32,
+    /// Soft-budget mix factor (1.0 = full mix; recomputed per block by
+    /// `refresh_demotion`). Below 1.0 the voice also pans centred.
+    demotion: f32,
     culled_at: u64,
     /// Remaining/total frames of a stop fade.
     stop: Option<(u32, u32)>,
@@ -203,11 +226,19 @@ pub(crate) struct Engine {
     music_enabled: bool,
     frames_rendered: u64,
     step_scale: f64,
+    /// The game's time scale (`Command::SetTimeScale`): every voice plays at
+    /// this multiple of its rate, pitch and speed together (V20/V21 parity).
+    time_scale: f64,
     declick_frames: u32,
     /// The room sound effects ring in (`Command::SetReverb`).
     reverb: crate::reverb::Reverb,
     /// The effects mix of this block while the reverb is on, kept apart from music to feed it.
     effects: Vec<f32>,
+    /// Scratch for `refresh_demotion`: (voice index, score, on the music bus)
+    /// triples, ranked per block. Retained on the engine so the mixer stays
+    /// allocation-free in steady state (the device callback thread runs
+    /// `render`).
+    demotion_order: Vec<(usize, f32, bool)>,
 }
 
 impl Engine {
@@ -220,14 +251,23 @@ impl Engine {
         channel_gain: [f32; 9],
         music_enabled: bool,
     ) -> Self {
+        let mut cfg = cfg;
+        cfg.voices.max_mixed_voices = cfg.voices.max_mixed_voices.max(cfg.voices.max_real_voices);
+        cfg.voices.demotion_gain_per_rank = if cfg.voices.demotion_gain_per_rank.is_finite() {
+            cfg.voices.demotion_gain_per_rank.clamped(0.0, 1.0)
+        } else {
+            1.0
+        };
         let sample_rate = cfg.sample_rate.max(1);
-        let capacity = cfg.voices.max_real_voices + cfg.voices.max_virtual_voices;
+        let capacity = cfg.voices.max_mixed_voices + cfg.voices.max_virtual_voices;
         let declick_frames = ((cfg.declick_ms.max(0.0) / 1000.0) * sample_rate as f32) as u32;
         Self {
             step_scale: 1.0 / f64::from(sample_rate),
+            time_scale: 1.0,
             declick_frames,
             reverb: crate::reverb::Reverb::new(sample_rate),
             effects: Vec::new(),
+            demotion_order: Vec::new(),
             voices: Vec::with_capacity(capacity),
             listener: Listener::default(),
             windows: Vec::with_capacity(crate::spatial::MAX_WINDOWS),
@@ -308,6 +348,7 @@ impl Engine {
             self.stats.commands.fetch_add(applied, Ordering::Relaxed);
         }
 
+        self.refresh_demotion();
         for i in 0..self.voices.len() {
             self.update_targets(i);
         }
@@ -330,9 +371,9 @@ impl Engine {
                 } else {
                     &mut *out
                 };
-                mix_voice(v, bus, frames, ch, self.cfg.sample_rate, self.step_scale);
+                mix_voice(v, bus, frames, ch, self.cfg.sample_rate, self.time_scale);
             } else {
-                advance_virtual(v, frames, self.cfg.sample_rate);
+                advance_virtual(v, frames, self.cfg.sample_rate, self.time_scale);
             }
         }
         if ringing {
@@ -402,19 +443,60 @@ impl Engine {
     }
 
     fn publish_counts(&self) {
-        let (mut real, mut virt, mut susp) = (0u32, 0u32, 0u32);
+        let (mut real, mut virt, mut susp, mut demoted) = (0u32, 0u32, 0u32, 0u32);
         for v in &self.voices {
             if v.suspended {
                 susp += 1;
             } else if v.real {
                 real += 1;
+                if v.demotion < 1.0 {
+                    demoted += 1;
+                }
             } else {
                 virt += 1;
             }
         }
         self.stats.real_voices.store(real, Ordering::Relaxed);
+        self.stats.demoted_voices.store(demoted, Ordering::Relaxed);
         self.stats.virtual_voices.store(virt, Ordering::Relaxed);
         self.stats.suspended_voices.store(susp, Ordering::Relaxed);
+    }
+
+    /// Soft voice budget: rank the real voices for demotion. Music-bus voices
+    /// take the top ranks ahead of every world sound regardless of loudness —
+    /// a music brick ducked or parked to protect a gunshot is the inversion
+    /// playtests kept reporting (2026-12-08) — then the loudest
+    /// `max_real_voices` keep their authored gain; each quieter voice over the
+    /// budget mixes at `demotion_gain_per_rank^ranks-over` with a centred pan
+    /// (see `gains`), so a dense scene fades up to `max_mixed_voices` instead
+    /// of hard-culling past the vanilla 16. Scores stay undemoted: eviction
+    /// ranking and hysteresis are unaffected.
+    fn refresh_demotion(&mut self) {
+        for v in &mut self.voices {
+            v.demotion = 1.0;
+        }
+        // Refill the retained scratch buffer: ranking must not allocate on
+        // the render thread (the device callback runs this block).
+        self.demotion_order.clear();
+        self.demotion_order.extend(
+            self.voices
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.real && !v.suspended && v.done.is_none())
+                .map(|(i, v)| (i, v.score, v.asset.playback.bus == Bus::Music)),
+        );
+        // Music first, then loudest; equal scores keep voice order — the
+        // ranking a stable sort gives, without relying on sort stability (or
+        // its scratch).
+        self.demotion_order
+            .sort_unstable_by(|a, b| b.2.cmp(&a.2).then(b.1.total_cmp(&a.1)).then(a.0.cmp(&b.0)));
+        let budget = self.cfg.voices.max_real_voices;
+        let factor = self.cfg.voices.demotion_gain_per_rank;
+        for (rank, (i, _, _)) in self.demotion_order.iter().enumerate() {
+            if rank >= budget {
+                self.voices[*i].demotion = factor.powi((rank - budget + 1) as i32);
+            }
+        }
     }
 
     /// (score, [left, right]) for a voice at its current placement.
@@ -424,6 +506,7 @@ impl Engine {
         position: Option<Vec3>,
         gain_scale: f32,
         hearing: crate::spatial::Hearing,
+        demotion: f32,
     ) -> (f32, [f32; 2]) {
         let pb = &asset.playback;
         let channel = self
@@ -445,12 +528,21 @@ impl Engine {
         let (att, pan) = match (pb.spatial, position) {
             (Some(sp), Some(pos)) => {
                 let (ear, d) = crate::spatial::heard(&self.listener, &self.windows, pos);
-                (attenuation(&hearing.apply(sp), d), pan_gains(ear, pos))
+                // Demoted voices keep their distance attenuation but drop
+                // their direction: the excess over the soft budget folds into
+                // a centred bed instead of cluttering the stereo field, where
+                // a player could not localize it anyway.
+                let pan = if demotion >= 1.0 {
+                    pan_gains(ear, pos)
+                } else {
+                    (SQRT_HALF, SQRT_HALF)
+                };
+                (attenuation(&hearing.apply(sp), d), pan)
             }
             _ => (1.0, (SQRT_HALF, SQRT_HALF)),
         };
         let score = base * att;
-        let amp = self.cfg.gain_curve.apply(score * self.master);
+        let amp = self.cfg.gain_curve.apply(score * self.master) * demotion;
         let g = if mono {
             [amp * pan.0, amp * pan.1]
         } else {
@@ -462,7 +554,7 @@ impl Engine {
     fn update_targets(&mut self, i: usize) {
         let (score, g) = {
             let v = &self.voices[i];
-            self.gains(&v.asset, v.position, v.gain_scale, v.hearing)
+            self.gains(&v.asset, v.position, v.gain_scale, v.hearing, v.demotion)
         };
         let v = &mut self.voices[i];
         v.score = score;
@@ -482,21 +574,26 @@ impl Engine {
             .count()
     }
 
-    /// Index of the quietest real voice with score below `score`.
+    /// Index of the quietest real voice with score below `score`. Music-bus
+    /// voices are last-resort victims only: world sounds displace each other
+    /// before the music is ever parked, so a loud one-shot can never stop a
+    /// quiet music track mid-battle (playtest 2026-12-08).
     fn quietest_real_below(&self, score: f32) -> Option<usize> {
         let mut best: Option<(usize, f32)> = None;
+        let mut best_music: Option<(usize, f32)> = None;
         for (i, v) in self.voices.iter().enumerate() {
-            if v.real
-                && !v.suspended
-                && v.done.is_none()
-                && v.stop.is_none()
-                && v.score < score
-                && best.is_none_or(|(_, s)| v.score < s)
-            {
-                best = Some((i, v.score));
+            if v.real && !v.suspended && v.done.is_none() && v.stop.is_none() && v.score < score {
+                let slot = if v.asset.playback.bus == Bus::Music {
+                    &mut best_music
+                } else {
+                    &mut best
+                };
+                if slot.is_none_or(|(_, s)| v.score < s) {
+                    *slot = Some((i, v.score));
+                }
             }
         }
-        best.map(|(i, _)| i)
+        best.or(best_music).map(|(i, _)| i)
     }
 
     /// Take the real voice at `i` away: loopers become virtual, one-shots end.
@@ -549,7 +646,7 @@ impl Engine {
                 continue;
             }
             let score = v.score;
-            if self.real_count() >= policy.max_real_voices {
+            if self.real_count() >= policy.max_mixed_voices {
                 match self.quietest_real_below(score) {
                     Some(j) => self.cull_real(j),
                     None => continue,
@@ -680,6 +777,7 @@ impl Engine {
             }
             Command::SetMusicGain(g) => self.music_gain = sanitize_gain(g),
             Command::SetMusicEnabled(on) => self.set_music_enabled(on),
+            Command::SetTimeScale(s) => self.time_scale = sanitize_time_scale(s),
         }
     }
 
@@ -698,14 +796,19 @@ impl Engine {
             return;
         }
         self.music_enabled = on;
-        let max_real = self.cfg.voices.max_real_voices;
+        // Re-enabled music competes for a slot exactly like any other voice:
+        // the hard cap decides whether it mixes at all, and the soft budget
+        // only demotes it (as in `start`). Gating on the full-mix budget here
+        // would virtualize music that has room to mix, dropping it instead of
+        // folding it into the demoted bed.
+        let max_mixed = self.cfg.voices.max_mixed_voices;
         for i in 0..self.voices.len() {
             if !self.voices[i].is_music() || self.voices[i].done.is_some() {
                 continue;
             }
             if on {
                 // Vanilla re-applies emitter profiles: music restarts from the top.
-                let real = self.real_count() < max_real;
+                let real = self.real_count() < max_mixed;
                 let v = &mut self.voices[i];
                 v.suspended = false;
                 v.real = real;
@@ -784,8 +887,13 @@ impl Engine {
             }
         }
 
-        let (score, target) =
-            self.gains(&asset, position, gain_scale, crate::spatial::Hearing::CLEAR);
+        let (score, target) = self.gains(
+            &asset,
+            position,
+            gain_scale,
+            crate::spatial::Hearing::CLEAR,
+            1.0,
+        );
         let suspended = is_music && !self.music_enabled;
         if suspended && !looping {
             return self.reject(handle, CullReason::MusicDisabled);
@@ -798,7 +906,7 @@ impl Engine {
 
         let mut real = false;
         if !suspended {
-            if self.real_count() < policy.max_real_voices {
+            if self.real_count() < policy.max_mixed_voices {
                 real = true;
             } else if let Some(j) = self.quietest_real_below(score) {
                 self.cull_real(j);
@@ -854,6 +962,7 @@ impl Engine {
             last: target,
             target,
             score,
+            demotion: 1.0,
             culled_at: now,
             stop: None,
             envelope,
@@ -876,6 +985,16 @@ impl Engine {
 fn sanitize_pitch(p: f32) -> f32 {
     if p.is_finite() {
         p.clamped(0.25, 4.0)
+    } else {
+        1.0
+    }
+}
+
+/// A time-scale rate multiplier: the game clamps its own scale to 0.1..=2;
+/// this only guards against degenerate values reaching the mixer.
+fn sanitize_time_scale(s: f32) -> f64 {
+    if s.is_finite() {
+        f64::from(s.clamped(0.05, 8.0))
     } else {
         1.0
     }
@@ -936,13 +1055,17 @@ fn mix_voice(
     frames: usize,
     out_ch: usize,
     out_rate: u32,
-    _step_scale: f64,
+    time_scale: f64,
 ) {
     let src_rate = v.asset.data.sample_rate();
     let src_ch = usize::from(v.asset.data.channels().max(1));
+    // The cursor step is a resampling rate: scaling it scales playback speed
+    // and pitch together, which is how the game's time scale bent audio in
+    // V20/V21.
     let step = f64::from(src_rate) / f64::from(out_rate.max(1))
         * f64::from(v.asset.playback.pitch.max(0.01))
-        * f64::from(v.pitch_scale);
+        * f64::from(v.pitch_scale)
+        * time_scale;
     let looping = v.looping();
     let loop_start = v.asset.sustain.map_or(0, |s| s.loop_start_frame);
     let mono_src = src_ch == 1;
@@ -1072,7 +1195,7 @@ fn compact_stream(st: &mut StreamState, ch: usize, cursor: &mut f64) {
 }
 
 /// Virtual voices keep time so revived loops continue in phase.
-fn advance_virtual(v: &mut Voice, frames: usize, out_rate: u32) {
+fn advance_virtual(v: &mut Voice, frames: usize, out_rate: u32, time_scale: f64) {
     if let Some(envelope) = &mut v.envelope {
         envelope.advance(frames as u32);
         if envelope.finished() {
@@ -1080,7 +1203,7 @@ fn advance_virtual(v: &mut Voice, frames: usize, out_rate: u32) {
             return;
         }
     }
-    let step = f64::from(v.asset.data.sample_rate()) / f64::from(out_rate.max(1));
+    let step = f64::from(v.asset.data.sample_rate()) / f64::from(out_rate.max(1)) * time_scale;
     match &v.asset.data {
         ClipData::Pcm(pcm) => {
             let total = pcm.frames() as f64;

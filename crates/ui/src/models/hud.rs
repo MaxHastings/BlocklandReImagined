@@ -815,9 +815,14 @@ impl HudModel {
             ScrollMode::Tools => self.scroll_tools(dir, out),
             ScrollMode::None => {
                 if self.building_disabled {
-                    self.set_scroll_mode(ScrollMode::Tools, out);
-                    self.scroll_tools(1, out);
-                    self.scroll_tools(-1, out);
+                    // V21's `haveTools()` guard: with no items at all the
+                    // wheel does nothing, rather than sliding down an empty
+                    // tool bar.
+                    if (0..self.tools.len()).any(|i| self.has_tool(i)) {
+                        self.set_scroll_mode(ScrollMode::Tools, out);
+                        self.scroll_tools(1, out);
+                        self.scroll_tools(-1, out);
+                    }
                 } else {
                     let c = self.cur_brick.unwrap_or(0);
                     if self.direct_select_inv(c, open_bsd_key, out) {
@@ -1128,6 +1133,24 @@ mod tests {
         s.start(-64, 10);
         s.finish();
         assert_eq!(s.offset, 0);
+    }
+
+    /// V21's `haveTools()` guard: with building disabled and no items at
+    /// all, the wheel does nothing instead of sliding down an empty tool bar.
+    #[test]
+    fn wheel_with_no_items_never_shows_the_tool_bar() {
+        let mut h = model();
+        h.building_disabled = true;
+        h.set_tools(vec![]);
+        let mut o = Outbox::default();
+        h.scroll_inventory(1, "B", &mut o);
+        assert_eq!(h.mode, ScrollMode::None);
+        assert!(!h.tool_active);
+        // With an item in hand the wheel still enters the tool bar.
+        h.set_tools(model().tools);
+        h.scroll_inventory(1, "B", &mut o);
+        assert_eq!(h.mode, ScrollMode::Tools);
+        assert!(h.tool_active);
     }
 
     #[test]

@@ -1104,6 +1104,23 @@ impl Catalog {
         catalog.mode = Some(mode.to_string());
         Ok(catalog)
     }
+    /// The enabled Add-Ons [`Self::for_mode`] runs for a mode: the ones it
+    /// names plus their dependencies, so a screen can show which rows a mode
+    /// turns on and keeps on.
+    pub fn mode_add_ons(&self, mode: &str) -> Vec<String> {
+        let owner = mode.split(':').next().unwrap_or_default();
+        let Some(m) = self.packages.get(owner).and_then(|p| p.modes.get(mode)) else {
+            return Vec::new();
+        };
+        let roots = m.add_ons.iter().map(String::as_str).chain([owner]);
+        let mut out: Vec<String> = self
+            .closure(roots)
+            .into_iter()
+            .map(|id| (*id).to_string())
+            .collect();
+        out.sort();
+        out
+    }
     /// The game mode this catalog runs for, when a host picked one.
     pub fn running_mode(&self) -> Option<(&String, &content::GameMode)> {
         let mode = self.mode.as_ref()?;

@@ -708,6 +708,7 @@ impl App {
             log_entered(&mut a);
         }
         self.show_entry_wait(&mut a);
+        self.report_load_complete(&mut a);
         self.enter_when_ready(&mut a)?;
         self.present_session(&mut a)?;
         if let Some(view) = &a.view
@@ -1061,6 +1062,15 @@ impl App {
                                 pressed: None,
                             })),
                         },
+                        bri_sim::session::Notice::MusicMenu {
+                            title,
+                            package,
+                            command,
+                        } => UiUpdate::OpenMusicMenu {
+                            title: plain_chat(&title),
+                            package,
+                            command,
+                        },
                         bri_sim::session::Notice::TrustInvite {
                             from,
                             name,
@@ -1321,6 +1331,10 @@ impl App {
                 for update in self.map_setup_updates(scene, &view.world.palette)? {
                     self.ui.apply_session(a.id, update);
                 }
+                // The setup above re-allowed building; let the minigame
+                // rules re-decide it (and painting) from here on.
+                self.combat.building_allowed = None;
+                self.combat.painting_allowed = None;
             }
         }
         Ok(())
@@ -1358,6 +1372,19 @@ impl App {
         }
     }
 
+    /// A served game holds this player's entry until their machine finishes loading (v20-V21 spawned them only once their game had loaded): report that load is done, once per connection, when the rendered world is up. The server answers with a no-op when there was nothing to release (a map change re-enters players at once).
+    fn report_load_complete(&mut self, a: &mut Attempt) {
+        if !a.ready
+            || a.load_reported
+            || !self.scene_pipelines_ready()
+            || self.scene.world_source.is_none()
+            || a.view.is_none()
+        {
+            return;
+        }
+        a.load_reported = true;
+        let _ = a.worker.request(REPORT_REQUEST, Command::LoadComplete);
+    }
     /// Enters the game once the connection is ready and the world is built.
     fn enter_when_ready(&mut self, a: &mut Attempt) -> Result<()> {
         if a.ready
@@ -1392,6 +1419,9 @@ impl App {
             for update in self.map_setup_updates(scene, palette)? {
                 self.ui.apply_session(a.id, update);
             }
+            // Let the minigame rules decide building/painting afresh.
+            self.combat.building_allowed = None;
+            self.combat.painting_allowed = None;
             a.entered = true;
             log_entered(a);
             self.net.reconnects = 0;
@@ -1680,6 +1710,7 @@ fn panel_view(
                     selected: item.selected,
                     height: item.height.unwrap_or(120),
                     drag: item.drag,
+                    filter: item.filter,
                     columns: item.columns,
                     icons: item.icons.iter().map(|i| picture(i)).collect(),
                     place: place(item.x, item.y, item.w),

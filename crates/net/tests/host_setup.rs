@@ -143,6 +143,7 @@ async fn change_map_runs_the_add_ons_the_host_started_with_and_keeps_their_state
         game_version: None,
         bot_tuning: None,
         bot_overrides: None,
+        world_saves: None,
     });
     // Start Game's path: the first map's session from the same setup.
     let (game, spawn_points) = setup.session(&setup.hosted("fixture")?, map("fixture"))?;
@@ -214,6 +215,7 @@ fn a_session_from_the_setup_has_everything_the_host_installs() -> Result<()> {
         game_version: None,
         bot_tuning: None,
         bot_overrides: None,
+        world_saves: None,
     };
     let (session, spawn_points) = setup.session(&setup.hosted("fixture")?, map("fixture"))?;
     assert_eq!(spawn_points, options().spawn_points);
@@ -353,6 +355,7 @@ fn cmd_look(p) { set("seen", host_data("vault")); }
         game_version: None,
         bot_tuning: None,
         bot_overrides: None,
+        world_saves: None,
     };
     let send = |session: &mut bri_sim::session::Session, owner, seq, command: &str, args| {
         session
@@ -436,6 +439,7 @@ fn bot_reload_keeps_only_the_bots_the_game_can_run() -> Result<()> {
             overrides: None,
         }),
         bot_overrides: None,
+        world_saves: None,
     };
     let (mut session, spawn_points) = setup.session(&setup.hosted("fixture")?, map("fixture"))?;
     let admin = session.join("Admin".into(), spawn_points[0], true)?;

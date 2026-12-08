@@ -262,7 +262,8 @@ pub struct EngineLoop {
 }
 /// The engine loop vehicle `info` plays this frame, if its definition has
 /// one and it is running: someone is in the seat that drives it (any
-/// seat, when none does) and it is not destroyed. Its pitch and volume
+/// seat, when none does), it is not destroyed, and its power is on - a
+/// powered-off engine (`setVehiclePowered`) plays no sound at all. Its pitch and volume
 /// follow the vehicle's presented speed, so every client hears every
 /// vehicle the same way, the driver included.
 pub fn engine_loop(
@@ -287,7 +288,10 @@ pub fn engine_loops(
         Some(seat) => info.occupants.get(seat).is_some_and(Option::is_some),
         None => info.occupants.iter().any(Option::is_some),
     };
-    if !running || info.destroyed || !frame.position.is_finite() {
+    // A powered-off engine is silent even with a driver in it: no loop
+    // plays until its power comes back on (sync_engines fades the last one
+    // out, so the cutoff follows the power switch instead of cutting).
+    if !running || info.destroyed || info.powered_off || !frame.position.is_finite() {
         return Vec::new();
     }
     let speed = frame.velocity.length();
@@ -607,14 +611,28 @@ impl ClientAudio {
             }
         }
         let mut warnings = BTreeSet::new();
+        // Soft voice budget (bionic/audio-budget): the loudest 16 voices — the
+        // vanilla full-mix budget — keep their authored gain and stereo pan, so
+        // loud, close sounds stay as legible as ever instead of muddying.
+        // Voices ranked past that budget up to the hard cap of 48 are demoted
+        // rather than ignored: attenuated per rank (-3 dB each) and folded to a
+        // centred pan, so distant, quiet sounds drop out of the stereo field
+        // before they are dropped. Past the hard cap the vanilla culling rules
+        // still apply. Tuning per
+        // docs/progress/2026-11-15-audio-soft-voice-budget.md; see VoicePolicy
+        // in crates/audio/src/engine.rs.
+        let mut config = RuntimeConfig::default();
+        config.engine.voices.max_real_voices = 16;
+        config.engine.voices.max_mixed_voices = 48;
+        config.engine.voices.demotion_gain_per_rank = 0.708;
         let runtime = if output == OutputKind::Device {
-            let (runtime, error) = AudioRuntime::open_or_null(bank, RuntimeConfig::default());
+            let (runtime, error) = AudioRuntime::open_or_null(bank, config.clone());
             if let Some(error) = error {
                 warnings.insert(format!("Audio device unavailable: {error}"));
             }
             runtime
         } else {
-            AudioRuntime::new(bank, RuntimeConfig::default(), output)?
+            AudioRuntime::new(bank, config, output)?
         };
         let mut audio = Self {
             runtime,
@@ -1717,6 +1735,12 @@ impl ClientAudio {
         // Flush stop even if another session is started before the next normal frame.
         self.runtime.update(1. / 48000.);
     }
+    /// V20/V21 parity: `setTimeScale` bent the game's audio with the world -
+    /// pitch and tempo together. Sent whenever the server's scale changes.
+    pub fn set_time_scale(&mut self, scale: f32) {
+        let result = self.runtime.set_time_scale(scale);
+        self.record(result);
+    }
     pub fn tick(&mut self, seconds: f32, listener: Listener) {
         let result = self.runtime.set_listener(listener);
         self.record(result);
@@ -2086,6 +2110,8 @@ mod tests {
             turret_broken: false,
             scale: 1.0,
             lights: false,
+            powered_off: false,
+            stereo: None,
         };
         let frame = |speed: f32| crate::vehicles::VehicleFrame {
             position: glam::Vec3::new(1.0, 2.0, 3.0),
@@ -2114,6 +2140,14 @@ mod tests {
         assert_eq!((flat_out.volume, flat_out.pitch), (1.0, 1.6));
         info.destroyed = true;
         assert_eq!(engine_loop(&d, &info, &frame(15.0)), None);
+        // Power off: the driver can sit in it, but the engine is silent -
+        // and back on with its power.
+        info.destroyed = false;
+        info.powered_off = true;
+        assert_eq!(engine_loop(&d, &info, &frame(15.0)), None);
+        info.powered_off = false;
+        let back_on = engine_loop(&d, &info, &frame(15.0)).unwrap();
+        assert!((back_on.volume - 0.8).abs() < 1e-5 && (back_on.pitch - 1.2).abs() < 1e-5);
         // A vehicle without an engine sound plays none.
         info.destroyed = false;
         d.engine_sound = None;
@@ -2151,6 +2185,8 @@ mod tests {
             turret_broken: false,
             scale: 1.0,
             lights: false,
+            powered_off: false,
+            stereo: None,
         };
         let frame = |speed: f32| crate::vehicles::VehicleFrame {
             position: glam::Vec3::ZERO,
@@ -2206,6 +2242,8 @@ mod tests {
             lights: false,
             turret_broken: false,
             scale: 1.0,
+            powered_off: false,
+            stereo: None,
         };
         let wheels = d.wheels.len();
         let frame = |velocity: glam::Vec3, grounded: bool| crate::vehicles::VehicleFrame {

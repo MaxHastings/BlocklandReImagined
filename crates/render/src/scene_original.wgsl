@@ -980,10 +980,13 @@ struct VertexOut {
     @location(6) point_light:vec3<f32>,
     // Signed distance past the instance's clip plane; cut below zero.
     @location(7) clip:f32,
+    // A vehicle's lamp lens glow, 0 to 1 per headlamp and taillamp.
+    @location(8) lens_glow:vec2<f32>,
 };
 @vertex fn vs_main(@location(0) local_position:vec3<f32>,@location(1) local_normal:vec3<f32>,@location(2) uv:vec2<f32>,@location(3) lightmap_uv:vec2<f32>,@location(4) local_color:vec4<f32>,
     @location(5) m0:vec4<f32>,@location(6) m1:vec4<f32>,@location(7) m2:vec4<f32>,@location(8) m3:vec4<f32>,@location(9) tint:vec4<f32>,
-    @location(10) fx_data:vec4<f32>,@location(11) clip:vec4<f32>,@location(12) own_light:vec4<f32>,@location(13) own_reach:vec4<f32>)->VertexOut {
+    @location(10) fx_data:vec4<f32>,@location(11) clip:vec4<f32>,@location(12) own_light:vec4<f32>,@location(13) own_reach:vec4<f32>,
+    @location(14) lens_glow:vec2<f32>)->VertexOut {
     let model=mat4x4<f32>(m0,m1,m2,m3);
     let position=(model*vec4<f32>(local_position,1.0)).xyz;
     // Cofactor matrix is det(M)*inverse-transpose(M). Positive affine
@@ -1009,6 +1012,7 @@ struct VertexOut {
     }
     out.lightmap_uv=lightmap_uv;out.color=color;out.normal=normal;out.world_position=position;
     out.clip=dot(clip.xyz,position)+clip.w;
+    out.lens_glow=lens_glow;
     let fx=brick_fx(fx_data);out.fx=vec2<u32>(fx.color,fx.shape);
     // The FX centre moves with the model, like the vertices (debris is built
     // at the origin and placed by its instance transform).
@@ -1444,7 +1448,10 @@ override SURFACE_GROUP:u32=0u;
         let lit=min(display_color(textureSample(layer0,tiled,v.uv).rgb)*v.color.rgb*2.0,vec3<f32>(1.0));
         return vec4<f32>(fogged(lit,v.world_position),alpha);
     }
-    if (material[0].x==7.0 || material[0].x==8.0) && !emissive_overlay {
+    // Unlit surfaces leave here, except lamp lens materials: they take the
+    // ordinary light so their off state is plain lit plastic, and the lamp
+    // block below ramps them to emission with their lamp's power.
+    if (material[0].x==7.0 || material[0].x==8.0) && !emissive_overlay && (flags&6144u)==0u {
         return vec4<f32>(fogged(pigment,v.world_position),alpha);
     }
     if (u32(material[0].w)&256u)!=0u {
@@ -1556,6 +1563,20 @@ override SURFACE_GROUP:u32=0u;
     var display=pigment*illumination;
     display+=specular;
     if emissive_overlay {display=mix(base_color*illumination+specular,display_color(albedo.rgb),albedo.a);}
+    // Lamp lens (flag 2048 headlamp, 4096 taillamp): the lamp's ramped power
+    // drives the glass itself. Unpowered it is the material lit by the scene -
+    // plain plastic with no emission; as the lamp powers up it ramps to full
+    // emission in step with its light source. The emission is the lens' own
+    // colour (the v21 add-on swapped these for fixed unlit white/red glass),
+    // never the body paint, so a red kart's headlamps still shine white.
+    if ((flags&2048u)!=0u||(flags&4096u)!=0u) {
+        let level=clamp(select(v.lens_glow.x,v.lens_glow.y,(flags&4096u)!=0u),0.0,1.0);
+        let lit=pigment*illumination+specular;
+        var on=lit;
+        if emissive_overlay {on=mix(base_color*illumination+specular,display_color(albedo.rgb),albedo.a);}
+        on+=display_color(albedo.rgb);
+        display=mix(lit,on,level);
+    }
     return vec4<f32>(fogged(display,v.world_position),alpha);
 }
 

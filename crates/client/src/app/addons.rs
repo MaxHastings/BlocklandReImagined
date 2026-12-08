@@ -572,6 +572,29 @@ impl App {
     pub(super) fn show_add_ons(&mut self, mut view: AddOnsView) {
         crate::add_ons::with_health(&mut view, &self.addons.add_on_health);
         crate::add_ons::with_plays_only(&mut view, self.addons.server_packages.as_deref());
+        // A chosen game mode runs the Add-Ons it names whatever the list
+        // says: show them on and locked, so they cannot be turned off under
+        // the mode while every other Add-On stays selectable.
+        for row in &mut view.rows {
+            if !row.lock_note.is_empty() {
+                row.locked = false;
+                row.lock_note = String::new();
+            }
+        }
+        let mode_id = self
+            .ui
+            .core
+            .prefs
+            .str_or(bri_ui::screens::modes::GAME_MODE, "");
+        if let Some(mode) = self.ui.core.game_modes.iter().find(|m| m.id == mode_id) {
+            for row in &mut view.rows {
+                if mode.add_ons.iter().any(|id| id == &row.id) {
+                    row.enabled = true;
+                    row.locked = true;
+                    row.lock_note = mode.name.clone();
+                }
+            }
+        }
         let edited = self.addons.edits.changed_set();
         for row in &mut view.rows {
             row.changed_in_game = edited.contains(row.id.as_str());

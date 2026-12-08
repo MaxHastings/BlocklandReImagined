@@ -599,6 +599,7 @@ pub fn lower(
             (family == Family::Cannon).then(|| id("projectile", "cannonbaseexplosionprojectile"))
         }),
         final_explosion: projectile("finalExplosionProjectile"),
+        horn_sound: None,
         initial_explosion_offset: number(b, "initialExplosionOffset", 0.),
         final_explosion_offset: number(b, "finalExplosionOffset", 0.),
         mount_distance: number(b, "minMountDist", 3.),
@@ -646,6 +647,7 @@ pub fn lower(
             auto_return_max_speed: number(b, "steeringAutoReturnMaxSpeed", 10.),
             toward_look: false,
             keyboard_override: false,
+            strafe_roll: false,
             speed_lock: 1.,
         },
         wheeled_flight: match family {
@@ -706,6 +708,7 @@ pub fn lower(
         engine_sound: None,
         engine_layers: vec![],
         lights: vec![],
+        lens_materials: None,
         skid: None,
         wheel_contacts: None,
         body_contacts: None,

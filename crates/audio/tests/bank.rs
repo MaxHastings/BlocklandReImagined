@@ -142,7 +142,8 @@ fn load_from_directory_and_undecodable_clip() {
     )
     .unwrap();
     let bank = SoundBank::load(&dir, &BankOptions::default()).unwrap();
-    assert_eq!(bank.ready_count(), 6);
+    // Eight synthetic sounds, all ready but `MissingSound`.
+    assert_eq!(bank.ready_count(), 7);
 
     // Replace a clip with garbage and fix up its hash: decoding must fail cleanly.
     let mut m2 = m;

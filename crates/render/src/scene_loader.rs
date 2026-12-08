@@ -1740,6 +1740,8 @@ fn load_terrain(
         ignore_texture_alpha: false,
         untinted: false,
         emissive_overlay: false,
+        headlamp_lens: false,
+        taillamp_lens: false,
         baked_lightmap: None,
         baked_exact: false,
         tint_mask: false,

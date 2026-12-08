@@ -543,13 +543,18 @@ impl Wrench {
         }
         if let Some(n) = self.view.id(&format!("{}_Window", self.prefix)) {
             let open = core.wrench.open.as_ref();
-            let title = match open.and_then(|o| o.fill) {
-                Some(1) => "Fill Wrench - 1 Brick".to_string(),
-                Some(count) => format!("Fill Wrench - {count} Bricks"),
-                None => format!(
-                    "Wrench - {}",
-                    open.map(|o| o.owner.as_str()).unwrap_or_default()
-                ),
+            let title = match open.and_then(|o| o.stereo.as_ref()) {
+                // An Add-On's track picker: its own heading ("Vehicle
+                // Stereo"), as V21's openWrenchSoundDlg titled it.
+                Some(route) => route.title.clone(),
+                None => match open.and_then(|o| o.fill) {
+                    Some(1) => "Fill Wrench - 1 Brick".to_string(),
+                    Some(count) => format!("Fill Wrench - {count} Bricks"),
+                    None => format!(
+                        "Wrench - {}",
+                        open.map(|o| o.owner.as_str()).unwrap_or_default()
+                    ),
+                },
             };
             self.view.set_text(n, title);
         }
@@ -778,6 +783,36 @@ impl Screen for Wrench {
         }
         if command.contains("popdialog(") {
             self.cancel(core);
+            return;
+        }
+        // An Add-On's track picker: no brick behind it, so the pick routes
+        // to that package's command with the chosen profile (NONE as "")
+        // instead of a wrench send.
+        if let Some(route) = core.wrench.open.as_ref().and_then(|o| o.stereo.clone()) {
+            if command.ends_with(".send();") {
+                self.store(core);
+                let data = core.wrench.values(self.variant);
+                if let Some(sound) = &data.sound
+                    && core.datablocks.contains_key("Music")
+                    && !choices(core, "Music", false)
+                        .iter()
+                        .any(|choice| &choice.id == sound)
+                {
+                    core.message_ok(
+                        "Music unavailable",
+                        "This server does not offer the selected track. Choose another track or NONE.",
+                    );
+                    return;
+                }
+                let action = UiAction::MusicPick {
+                    track: data.sound.clone(),
+                    package: route.package,
+                    command: route.command,
+                };
+                let id = core.request_pending(action, Pending::Wrench);
+                self.request = Some((id, Operation::Send));
+                self.refresh(core);
+            }
             return;
         }
         let Some(brick) = self.brick else { return };

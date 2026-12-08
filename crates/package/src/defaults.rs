@@ -609,6 +609,7 @@ mod tests {
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
+                "brick_treasure_chest",
                 "rule-workshop-toys"
             ]
         );
@@ -636,6 +637,7 @@ mod tests {
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
+                "brick_treasure_chest",
                 "rule-workshop-toys"
             ]
         );
@@ -651,13 +653,19 @@ mod tests {
         );
         assert!(ours().contains(&"brick_mirror"));
         // On by default: the Duplicator, the Stunt Plane and the Mirror,
-        // recorded brick audio and the Workshop vocabulary proof (no tools), the brick packs
+        // recorded brick audio, the Treasure Chest port and the Workshop
+        // vocabulary proof (no tools), the brick packs
         // (the_bundled_brick_packs_are_the_chosen_ones_in_v20_order),
         // the Modular Terrain prints their ModTer bricks wear and the
         // community maps the game comes with.
         let on: Vec<&str> = listed()
             .iter()
-            .filter(|a| a.enabled && (!a.id.starts_with("brick_") || a.id == "brick_mirror"))
+            .filter(|a| {
+                a.enabled
+                    && (!a.id.starts_with("brick_")
+                        || a.id == "brick_mirror"
+                        || a.id == "brick_treasure_chest")
+            })
             .map(|a| a.id.as_str())
             .collect();
         assert_eq!(
@@ -668,6 +676,7 @@ mod tests {
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
+                "brick_treasure_chest",
                 "npc_popculture",
                 "map_ambience",
                 "rule-workshop-toys",
@@ -891,7 +900,7 @@ mod tests {
     /// decides between GIANT, BlackDragonIV and its Filler.
     #[test]
     fn the_bundled_brick_packs_are_the_chosen_ones_in_v20_order() {
-        const CHOSEN: [&str; 48] = [
+        const CHOSEN: [&str; 49] = [
             "Brick_DemiansCBFix",
             "Brick_DemiansBP_2x_Tall",
             "Brick_VerticalPlatePack",
@@ -916,6 +925,7 @@ mod tests {
             "Brick_Fence",
             "Brick_Wedge",
             "Brick_InvertedCorners",
+            "Brick_Large_Cubes",
             "Brick_Pole",
             "Brick_Round_Corners",
             "Brick_Halloween",
@@ -986,6 +996,7 @@ mod tests {
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
+                "brick_treasure_chest",
                 "rule-workshop-toys"
             ]
         );
@@ -999,6 +1010,7 @@ mod tests {
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
+                "brick_treasure_chest",
                 "rule-workshop-toys"
             ]
         );
@@ -1103,6 +1115,7 @@ mod tests {
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
+                "brick_treasure_chest",
                 "rule-workshop-toys"
             ]
         );
@@ -1113,6 +1126,7 @@ mod tests {
                 "brick_mirror",
                 "brick-destruction-audio",
                 "voice_chat",
+                "brick_treasure_chest",
                 "rule-workshop-toys"
             ]
         );

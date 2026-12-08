@@ -1423,6 +1423,13 @@ impl Core {
                 self.hud.use_tools(&mut o);
                 self.apply_outbox(o);
             }
+            // With painting off (a minigame's rule), E does what v21 did:
+            // it activates whatever the crosshair is on instead of raising
+            // the can - a tap of the use/activate trigger.
+            "usespraycan" if self.hud.painting_disabled => {
+                self.held_control(HeldControl::Fire, true);
+                self.held_control(HeldControl::Fire, false);
+            }
             "usespraycan" => {
                 let mut o = Outbox::default();
                 self.hud.use_spray_can(&mut o);
@@ -2134,14 +2141,20 @@ impl Ui {
                         .on_result(id, kind.as_ref(), &result, &mut self.core)
                     && let Err(reason) = result
                 {
-                    // During play a rejected action is a transient notice, like
-                    // v20's server bottom prints, not a modal that steals input.
-                    if self.core.in_game() && self.top_id() == ScreenId::Play {
-                        let until = self.core.time_ms + 3000;
-                        self.core.bottom_print = Some((reason, Some(until), false));
-                        self.core.bottom_print_ammo = false;
-                    } else {
-                        self.core.message_ok("Request Rejected", &reason);
+                    // An empty reason is the server's silent refusal: v20 and
+                    // v21's rules simply did nothing when they blocked an
+                    // action, so nothing is shown.
+                    if !reason.is_empty() {
+                        // During play a rejected action is a transient notice,
+                        // like v20's server bottom prints, not a modal that
+                        // steals input.
+                        if self.core.in_game() && self.top_id() == ScreenId::Play {
+                            let until = self.core.time_ms + 3000;
+                            self.core.bottom_print = Some((reason, Some(until), false));
+                            self.core.bottom_print_ammo = false;
+                        } else {
+                            self.core.message_ok("Request Rejected", &reason);
+                        }
                     }
                 }
             }
@@ -2239,6 +2252,7 @@ impl Ui {
             UiUpdate::Events(e) => c.events = e,
             UiUpdate::Datablocks(d) => c.datablocks = d,
             UiUpdate::BuildingAllowed(b) => c.hud.building_disabled = !b,
+            UiUpdate::PaintingAllowed(b) => c.hud.painting_disabled = !b,
             UiUpdate::BrickInventory(ids) => {
                 let inv = ids
                     .iter()
@@ -2499,6 +2513,22 @@ impl Ui {
                     c.pop(id);
                 }
                 c.push(ScreenId::Wrench(variant));
+            }
+            UiUpdate::OpenMusicMenu {
+                title,
+                package,
+                command,
+            } => {
+                c.pop(ScreenId::WrenchEvents);
+                c.wrench.open_music_menu(title, package, command);
+                for id in [
+                    ScreenId::Wrench(WrenchVariant::Normal),
+                    ScreenId::Wrench(WrenchVariant::Sound),
+                    ScreenId::Wrench(WrenchVariant::VehicleSpawn),
+                ] {
+                    c.pop(id);
+                }
+                c.push(ScreenId::Wrench(WrenchVariant::Sound));
             }
             UiUpdate::OpenFillWrench { bricks } => {
                 c.pop(ScreenId::WrenchEvents);

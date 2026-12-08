@@ -72,6 +72,8 @@ fn mixed_scene(avatar: AvatarFixture, car: VehicleFixture) -> Result<()> {
             turret_broken: false,
             scale: 1.,
             lights: false,
+            powered_off: false,
+            stereo: None,
         },
     )]);
     let poses = BTreeMap::from([(

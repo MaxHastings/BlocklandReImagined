@@ -207,6 +207,7 @@ impl Player {
                     },
                     seat: 0,
                     prefs: (!start.driver_steering.0, !start.driver_steering.1),
+                    powered_off: false,
                 },
                 start.motion(),
             )))?;

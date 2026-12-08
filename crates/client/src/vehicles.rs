@@ -45,6 +45,8 @@ struct Model {
     transforms: Vec<SceneTransform>,
     /// Each transform's cut (`crate::portal_view::Straddle`).
     clips: Vec<ClipPlane>,
+    /// Each instance's lamp lens glow `[headlamp, taillamp]`, 0 to 1.
+    lens_glows: Vec<[f32; 2]>,
 }
 
 pub struct VehicleAssets {
@@ -74,6 +76,13 @@ pub struct VehicleAssets {
     /// Each ramped lamp's current light, 0 to 1, by vehicle and lamp, and
     /// when they were last stepped.
     lamp_levels: BTreeMap<(u64, usize), f32>,
+    /// Each vehicle's lamp lens glow `[headlamp, taillamp]`, 0 to 1, from the
+    /// lamps' levels this frame (the next upload ramps its lenses with them).
+    lens_levels: BTreeMap<u64, [f32; 2]>,
+    /// The console log's last line per lamped vehicle: switch, brake,
+    /// reverse and jump held as bits, then the lens glow it produced.
+    /// A new line goes out only when one of them changes.
+    lamp_log: BTreeMap<u64, [f32; 6]>,
     lamp_clock: Option<std::time::Instant>,
 }
 struct BoundLamp {
@@ -130,6 +139,7 @@ struct SkinnedModel {
     instances: Option<GpuInstances>,
     transforms: Vec<SceneTransform>,
     clips: Vec<ClipPlane>,
+    lens_glows: Vec<[f32; 2]>,
     topology_dirty: bool,
     faulted: bool,
 }
@@ -147,6 +157,7 @@ impl SkinnedModel {
             instances: None,
             transforms: vec![],
             clips: vec![],
+            lens_glows: vec![],
             topology_dirty: true,
             faulted: false,
         }
@@ -408,11 +419,27 @@ impl VehicleAssets {
                 .contains(&asset.path)
                 .then(|| bri_vehicles::muzzle::look_clip(&look_clips, &shape))
                 .flatten();
+            // The lamp lens materials of every definition that draws this model:
+            // their surfaces glow in step with the vehicle's lamps.
+            let (mut head_lenses, mut tail_lenses) = (
+                std::collections::BTreeSet::new(),
+                std::collections::BTreeSet::new(),
+            );
+            for d in pack.definitions.iter().filter(|d| d.model == asset.path) {
+                if let Some(lens) = &d.lens_materials {
+                    for name in &lens.headlamp {
+                        head_lenses.insert(name.to_ascii_lowercase());
+                    }
+                    for name in &lens.taillamp {
+                        tail_lenses.insert(name.to_ascii_lowercase());
+                    }
+                }
+            }
             let mut insert = |key: String,
                               pose: &bri_content::animation::Pose,
                               textures: &[&SceneImage]|
              -> Result<()> {
-                let data = native_shape_scene(
+                let mut data = native_shape_scene(
                     &key,
                     &shape,
                     textures,
@@ -421,6 +448,22 @@ impl VehicleAssets {
                     Mat4::IDENTITY,
                     pose,
                 )?;
+                if !head_lenses.is_empty() || !tail_lenses.is_empty() {
+                    for m in &mut data.materials {
+                        // The scene names its materials `item/{model}/{material}`.
+                        let name = m
+                            .name
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or(&m.name)
+                            .to_ascii_lowercase();
+                        if head_lenses.contains(&name) {
+                            m.headlamp_lens = true;
+                        } else if tail_lenses.contains(&name) {
+                            m.taillamp_lens = true;
+                        }
+                    }
+                }
                 let metal = metal_centre(&data);
                 models.insert(
                     key,
@@ -431,6 +474,7 @@ impl VehicleAssets {
                         instances: None,
                         transforms: Vec::new(),
                         clips: Vec::new(),
+                        lens_glows: Vec::new(),
                     },
                 );
                 Ok(())
@@ -601,6 +645,8 @@ impl VehicleAssets {
             sources,
             lamps,
             lamp_levels: BTreeMap::new(),
+            lens_levels: BTreeMap::new(),
+            lamp_log: BTreeMap::new(),
             lamp_clock: None,
         })
     }
@@ -618,6 +664,7 @@ impl VehicleAssets {
             .map_or(0., |before| (now - before).as_secs_f32().min(0.25));
         let mut out = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
+        self.lens_levels.clear();
         for (id, info) in infos {
             if info.destroyed {
                 continue;
@@ -666,6 +713,19 @@ impl VehicleAssets {
                         *level
                     }
                 };
+                // The vehicle's lens glow follows its lamps: the driver's
+                // switch ramps the headlamp lenses; every other lamp (brake,
+                // reverse, always-on) ramps the taillamp lenses.
+                let glow = self.lens_levels.entry(*id).or_insert([0.; 2]);
+                match &lamp.activation {
+                    bri_vehicles::schema::LampActivation::Switch
+                    | bri_vehicles::schema::LampActivation::Driver => {
+                        glow[0] = glow[0].max(level);
+                    }
+                    _ => {
+                        glow[1] = glow[1].max(level);
+                    }
+                }
                 if level <= 0. {
                     continue;
                 }
@@ -693,8 +753,40 @@ impl VehicleAssets {
                     cone,
                 });
             }
+            // Console diagnostics (one line per change): the switch and the
+            // driver inputs that drive each lamp of this vehicle, then the
+            // lens glow they produced. Quiet while steady; it is how a
+            // vehicle's lamps are traced when they misbehave in play.
+            let glow = self.lens_levels.get(id).copied().unwrap_or([0.; 2]);
+            let state = [
+                f32::from(info.lights),
+                f32::from(frame.driver_braking),
+                f32::from(frame.driver_reversing),
+                f32::from(frame.driver_jump_held),
+                glow[0],
+                glow[1],
+            ];
+            let changed = self.lamp_log.get(id).is_none_or(|prev| {
+                (0..4).any(|i| prev[i] != state[i])
+                    || (prev[4] - state[4]).abs() > 0.02
+                    || (prev[5] - state[5]).abs() > 0.02
+            });
+            if changed {
+                self.lamp_log.insert(*id, state);
+                bri_console::echo(format!(
+                    "lamps {}: switch={} brake={} reverse={} jump={} lens [head {:.2} tail {:.2}]",
+                    info.definition,
+                    info.lights,
+                    frame.driver_braking,
+                    frame.driver_reversing,
+                    frame.driver_jump_held,
+                    glow[0],
+                    glow[1]
+                ));
+            }
         }
         self.lamp_levels.retain(|key, _| seen.contains(key));
+        self.lamp_log.retain(|id, _| infos.contains_key(id));
         out
     }
     pub fn driver_present(&self, info: &VehicleInfo) -> bool {
@@ -706,6 +798,35 @@ impl VehicleAssets {
     /// The loaded vehicle definitions, as the host's vehicle code takes them.
     pub fn pack(&self) -> &Pack {
         &self.pack
+    }
+    /// Diagnostics: each material of one model scene entry (by key), with its
+    /// lamp lens flags as bound at load time. Keys are the asset path and any
+    /// part keys derived from it.
+    pub fn model_lens_flags(&self, model: &str) -> Vec<(String, bool, bool)> {
+        self.models
+            .iter()
+            .filter(|(key, _)| key.as_str() == model || key.starts_with(model))
+            .flat_map(|(_, m)| {
+                m.data
+                    .materials
+                    .iter()
+                    .map(move |mat| (mat.name.clone(), mat.headlamp_lens, mat.taillamp_lens))
+            })
+            .collect()
+    }
+    /// Diagnostics only: mark every model material as a headlamp lens, so an
+    /// offscreen probe can tell whether the flag reaches the GPU parameters.
+    pub fn force_lens_flags(&mut self) {
+        for model in self.models.values_mut() {
+            for m in &mut model.data.materials {
+                m.headlamp_lens = true;
+            }
+        }
+    }
+    /// Diagnostics: the vehicle's lamp lens glow `[headlamp, taillamp]` from
+    /// its last `lamp_lights` step (zero when it has not stepped yet).
+    pub fn lens_level(&self, id: u64) -> [f32; 2] {
+        self.lens_levels.get(&id).copied().unwrap_or([0.; 2])
     }
     pub fn definition(&self, id: &str) -> Option<&Definition> {
         Some(&self.pack.definitions[*self.index.get(id)?])
@@ -751,6 +872,7 @@ impl VehicleAssets {
             Some(model) if transform.is_finite() => {
                 model.transforms.push(SceneTransform { transform, tint });
                 model.clips.push(KEEP_ALL);
+                model.lens_glows.push([0.; 2]);
                 true
             }
             _ => false,
@@ -1497,6 +1619,7 @@ impl ClientVehicles {
             looks,
             bodies,
             skinned,
+            lens_levels,
             ..
         } = assets;
         skinned.retain(|(model, id), _| {
@@ -1519,10 +1642,12 @@ impl ClientVehicles {
         for model in skinned.values_mut() {
             model.transforms.clear();
             model.clips.clear();
+            model.lens_glows.clear();
         }
         for model in models.values_mut() {
             model.transforms.clear();
             model.clips.clear();
+            model.lens_glows.clear();
         }
         self.straddles.clear();
         self.sways.retain(|id, _| infos.contains_key(id));
@@ -1532,6 +1657,9 @@ impl ClientVehicles {
             let Some(d) = index.get(&info.definition).map(|i| &pack.definitions[*i]) else {
                 continue;
             };
+            // The lamps' levels last stepped by `lamp_lights`: this frame's
+            // lens glow for the vehicle's instances (a frame behind the light).
+            let lens = lens_levels.get(id).copied().unwrap_or([0.; 2]);
             // Halo's seat acceleration, felt by the turret model and by
             // each seat that authors overlays: the vehicle's origin's
             // change of velocity along its own axes.
@@ -1658,6 +1786,7 @@ impl ClientVehicles {
                                 instances: None,
                                 transforms: vec![],
                                 clips: vec![],
+                                lens_glows: vec![],
                                 topology_dirty: true,
                                 faulted: false,
                             });
@@ -1675,8 +1804,10 @@ impl ClientVehicles {
                             tint,
                         });
                         slot.clips.extend([s.near, s.far]);
+                        slot.lens_glows.extend([lens, lens]);
                     } else {
                         slot.clips.push(KEEP_ALL);
+                        slot.lens_glows.push(lens);
                     }
                     return;
                 }
@@ -1690,8 +1821,12 @@ impl ClientVehicles {
                                 let transform = s.carried(transform);
                                 m.transforms.push(SceneTransform { transform, tint });
                                 m.clips.extend([s.near, s.far]);
+                                m.lens_glows.extend([lens, lens]);
                             }
-                            None => m.clips.push(KEEP_ALL),
+                            None => {
+                                m.clips.push(KEEP_ALL);
+                                m.lens_glows.push(lens);
+                            }
                         }
                     }
                 }
@@ -1782,10 +1917,12 @@ impl ClientVehicles {
                     slot.transforms.len().next_power_of_two().max(2),
                 )?);
             }
-            slot.instances.as_mut().unwrap().update_clipped(
+            slot.instances.as_mut().unwrap().update_lensed(
                 queue,
                 &slot.transforms,
                 &slot.clips,
+                &[],
+                &slot.lens_glows,
             )?;
         }
         for model in assets.models.values_mut() {
@@ -1808,10 +1945,12 @@ impl ClientVehicles {
                     model.transforms.len().next_power_of_two().max(4),
                 )?);
             }
-            model.instances.as_mut().unwrap().update_clipped(
+            model.instances.as_mut().unwrap().update_lensed(
                 queue,
                 &model.transforms,
                 &model.clips,
+                &[],
+                &model.lens_glows,
             )?;
         }
         Ok(())
@@ -2066,6 +2205,8 @@ pub(crate) mod tests {
                 destroyed: false,
                 turret_broken: false,
                 lights: false,
+                powered_off: false,
+                stereo: None,
             };
             let mut sample = pose(1, 0.);
             sample.position = snapshot.transform.position;
@@ -2205,6 +2346,8 @@ pub(crate) mod tests {
                     destroyed: false,
                     turret_broken: broken,
                     lights: false,
+                    powered_off: false,
+                    stereo: None,
                 };
                 let mut sample = pose(1, 0.);
                 sample.position = snapshot.transform.position;
@@ -2330,6 +2473,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale: 2.,
             lights: false,
+            powered_off: false,
+            stereo: None,
         };
         let mut state = pose(1, 3.);
         state.rotation = Quat::from_rotation_z(0.2).to_array();
@@ -2385,6 +2530,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale: 2.,
             lights: false,
+            powered_off: false,
+            stereo: None,
         };
         let mut vehicles = ClientVehicles::default();
         let mut sample = pose(1, 3.);
@@ -2522,6 +2669,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale: 1.,
             lights: false,
+            powered_off: false,
+            stereo: None,
         };
         let mut second = info.clone();
         second.id = 2;
@@ -2603,6 +2752,8 @@ pub(crate) mod tests {
                     turret_broken,
                     scale: 1.0,
                     lights: false,
+                    powered_off: false,
+                    stereo: None,
                 },
             )]);
             let mut vehicles = ClientVehicles::default();
@@ -2696,6 +2847,8 @@ pub(crate) mod tests {
                     turret_broken: false,
                     scale,
                     lights: false,
+                    powered_off: false,
+                    stereo: None,
                 },
             )]);
             let mut vehicles = ClientVehicles::default();
@@ -2806,6 +2959,8 @@ pub(crate) mod tests {
                     turret_broken: false,
                     scale: 1.0,
                     lights: false,
+                    powered_off: false,
+                    stereo: None,
                 },
             )]);
             let mut vehicles = ClientVehicles::default();
@@ -2863,6 +3018,8 @@ pub(crate) mod tests {
                 turret_broken: false,
                 scale: 1.0,
                 lights: false,
+                powered_off: false,
+                stereo: None,
             },
         )]);
         let mut vehicles = ClientVehicles::default();
@@ -2902,6 +3059,8 @@ pub(crate) mod tests {
             turret_broken: false,
             scale: 1.0,
             lights: false,
+            powered_off: false,
+            stereo: None,
         };
         let (live, dead) = (info(false), info(true));
         use bri_vehicles::Family::*;
@@ -3051,6 +3210,8 @@ pub(crate) mod tests {
                 turret_broken: false,
                 scale: 1.0,
                 lights: false,
+                powered_off: false,
+                stereo: None,
             },
         )]);
         // The host: pulled toward a point that jumps ahead in bursts.
@@ -3283,6 +3444,8 @@ pub(crate) mod tests {
                 turret_broken: false,
                 scale: 1.0,
                 lights: false,
+                powered_off: false,
+                stereo: None,
             },
         )]);
         let mut vehicles = ClientVehicles::default();
@@ -3473,6 +3636,8 @@ pub(crate) mod tests {
                 destroyed: false,
                 turret_broken: false,
                 lights,
+                powered_off: false,
+                stereo: None,
             };
             let mut client = ClientVehicles::default();
             client.update(

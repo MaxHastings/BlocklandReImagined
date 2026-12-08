@@ -67,6 +67,7 @@ fn definition(id: &str, footprint: [u32; 2], plates: u32, link: Link) -> (String
             collision,
             shape,
             indestructible: false,
+            terrain: false,
             special: Default::default(),
             reflection: None,
             link: Some(link),

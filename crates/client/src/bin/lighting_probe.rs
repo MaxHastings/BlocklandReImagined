@@ -572,6 +572,9 @@ fn main() -> Result<()> {
                     name: world.name.clone(),
                     map_id: world.map_id.clone(),
                     file: String::new(),
+                    // No file: this entry loads the already-saved world by
+                    // map only, so its provider directory is unused.
+                    root: std::path::PathBuf::new(),
                     brick_count: world.bricks.len(),
                     loadable: true,
                     picture: None,

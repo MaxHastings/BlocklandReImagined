@@ -785,6 +785,7 @@ fn row(library: &Library, e: &LibraryEntry) -> AddOnRow {
         category: category.into(),
         enabled: e.enabled,
         locked: false,
+        lock_note: String::new(),
         category_blocked: !toggle.allowed(),
         runs: match e.package.side {
             Side::Server => "Only on the server you host. Players never download it.",

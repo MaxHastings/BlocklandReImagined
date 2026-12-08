@@ -399,6 +399,12 @@ pub struct Material {
     pub untinted: bool,
     /// Texture alpha selects self-lit artwork over the ordinarily lit vertex paint.
     pub emissive_overlay: bool,
+    /// A vehicle's headlamp lens: additive glow in step with its instance's
+    /// lamp level ([`InstanceRecord::lens_glow`] x), dark when the lamps are off.
+    pub headlamp_lens: bool,
+    /// A vehicle's taillamp lens (the y of [`InstanceRecord::lens_glow`]): it
+    /// glows while the brake and reverse lamps are lit.
+    pub taillamp_lens: bool,
     /// A baked lightmap ([`Material::images`] slot 8, read with the vertices'
     /// `lightmap_uv`) on a [`MaterialKind::Physical`] material, and how much
     /// it is multiplied by. It stands for the sun and ambient light, shadows
@@ -547,6 +553,8 @@ impl Material {
             ignore_texture_alpha: false,
             untinted: false,
             emissive_overlay: false,
+            headlamp_lens: false,
+            taillamp_lens: false,
             baked_lightmap: None,
             baked_exact: false,
             tint_mask: false,
@@ -1448,6 +1456,9 @@ pub struct GpuScene {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     materials: Vec<wgpu::BindGroup>,
+    /// The material parameter buffers, by material index: diagnostics read
+    /// back what the GPU actually has (the bind groups alone hide them).
+    param_buffers: Vec<wgpu::Buffer>,
     /// Material buffers whose texture map is rewritten every frame (UV chains).
     #[allow(dead_code)] // held so the renderer registry keeps seeing it
     dynamic_uv: Option<Arc<DynamicUv>>,
@@ -1653,7 +1664,12 @@ impl SceneTransform {
         );
         Ok(())
     }
-    fn record(&self, clip: ClipPlane, light: Option<ActorLight>) -> InstanceRecord {
+    fn record(
+        &self,
+        clip: ClipPlane,
+        light: Option<ActorLight>,
+        lens_glow: [f32; 2],
+    ) -> InstanceRecord {
         InstanceRecord {
             transform: self.transform.to_cols_array_2d(),
             tint: self.tint,
@@ -1676,6 +1692,7 @@ impl SceneTransform {
             reach: light.map_or([0.0; 4], |l| {
                 [l.radius, l.centre[0], l.centre[1], l.centre[2]]
             }),
+            lens_glow,
         }
     }
 }
@@ -1695,6 +1712,9 @@ struct InstanceRecord {
     light: [f32; 4],
     /// The lit body's bounding sphere: radius (added to a lamp's radius), then its centre.
     reach: [f32; 4],
+    /// A vehicle's lamp lens glow, 0 to 1 per headlamp and taillamp:
+    /// the lens materials' emission ramps with these levels.
+    lens_glow: [f32; 2],
 }
 
 /// One bounded persistent instance buffer per shared model group. Update at most
@@ -1706,6 +1726,8 @@ pub struct GpuInstances {
     clips: Vec<ClipPlane>,
     /// Per instance, or empty when every instance takes the scene's light.
     lights: Vec<ActorLight>,
+    /// Per instance, or empty when no lens glows: `[headlamp, taillamp]` 0 to 1.
+    lens_glows: Vec<[f32; 2]>,
     capacity: usize,
     /// Unique to these contents: a new value at creation and at every
     /// change, so a shadow layer can tell them apart without rereading them.
@@ -1726,12 +1748,16 @@ impl GpuInstances {
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shared model instances"),
                 size,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                // COPY_SRC serves the offscreen lens diagnostics' readback.
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),
             transforms: Vec::new(),
             clips: Vec::new(),
             lights: Vec::new(),
+            lens_glows: Vec::new(),
             capacity,
             revision: next_unique(),
         })
@@ -1741,6 +1767,10 @@ impl GpuInstances {
     }
     pub fn is_empty(&self) -> bool {
         self.transforms.is_empty()
+    }
+    /// Diagnostics: the instance buffer itself, for a readback copy.
+    pub fn buffer(&self) -> &wgpu::Buffer {
+        &self.buffer
     }
     pub fn capacity(&self) -> usize {
         self.capacity
@@ -1769,9 +1799,25 @@ impl GpuInstances {
         clips: &[ClipPlane],
         lights: &[ActorLight],
     ) -> Result<bool> {
+        self.update_lensed(queue, transforms, clips, lights, &[])
+    }
+    /// [`Self::update_lit`], with each instance's lamp lens glow levels from
+    /// `lens_glows` (one `[headlamp, taillamp]` per transform, or none for all off).
+    pub fn update_lensed(
+        &mut self,
+        queue: &wgpu::Queue,
+        transforms: &[SceneTransform],
+        clips: &[ClipPlane],
+        lights: &[ActorLight],
+        lens_glows: &[[f32; 2]],
+    ) -> Result<bool> {
         ensure!(
             lights.is_empty() || lights.len() == transforms.len(),
             "One light per scene instance"
+        );
+        ensure!(
+            lens_glows.is_empty() || lens_glows.len() == transforms.len(),
+            "One lamp glow per scene instance"
         );
         ensure!(
             lights.iter().all(ActorLight::valid),
@@ -1792,12 +1838,28 @@ impl GpuInstances {
             clips.iter().flatten().all(|v| v.is_finite()),
             "Invalid scene instance clip plane"
         );
+        ensure!(
+            lens_glows
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite() && (0. ..=4.).contains(v)),
+            "Invalid scene instance lamp glow"
+        );
         let clips = if clips.iter().all(|c| *c == KEEP_ALL) {
             &[]
         } else {
             clips
         };
-        if self.transforms == transforms && self.clips == clips && self.lights == lights {
+        let lens_glows = if lens_glows.iter().all(|g| *g == [0.; 2]) {
+            &[]
+        } else {
+            lens_glows
+        };
+        if self.transforms == transforms
+            && self.clips == clips
+            && self.lights == lights
+            && self.lens_glows == lens_glows
+        {
             return Ok(false);
         }
         if !transforms.is_empty() {
@@ -1808,6 +1870,7 @@ impl GpuInstances {
                     t.record(
                         clips.get(i).copied().unwrap_or(KEEP_ALL),
                         lights.get(i).copied(),
+                        lens_glows.get(i).copied().unwrap_or([0.; 2]),
                     )
                 })
                 .collect();
@@ -1816,6 +1879,7 @@ impl GpuInstances {
         self.transforms = transforms.to_vec();
         self.clips = clips.to_vec();
         self.lights = lights.to_vec();
+        self.lens_glows = lens_glows.to_vec();
         self.revision = next_unique();
         Ok(true)
     }
@@ -1993,6 +2057,7 @@ impl GpuScene {
             vertices: self.vertices.clone(),
             indices: self.indices.clone(),
             materials: self.materials.clone(),
+            param_buffers: self.param_buffers.clone(),
             batches: vec![selected],
             material_modes: self.material_modes.clone(),
             emissive: self.emissive,
@@ -2011,6 +2076,15 @@ impl GpuScene {
             index_count: self.index_count,
             image_count: self.image_count,
         })
+    }
+    /// Diagnostics: the GPU parameter buffer of material index `i`, so a
+    /// probe can read back what the shader actually sees.
+    pub fn param_buffer(&self, i: usize) -> Option<&wgpu::Buffer> {
+        self.param_buffers.get(i)
+    }
+    /// Diagnostics: the CPU-side material descriptors (names and kinds), by index.
+    pub fn materials(&self) -> &[Material] {
+        &self.material_descriptors
     }
 }
 
@@ -2588,8 +2662,8 @@ impl TextureFiltering {
     }
 }
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Float32x2,3=>Float32x2,4=>Float32x4,10=>Float32x4];
-const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
-    5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,11=>Float32x4,12=>Float32x4,13=>Float32x4
+const INSTANCE_ATTRIBUTES: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
+    5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,11=>Float32x4,12=>Float32x4,13=>Float32x4,14=>Float32x2
 ];
 /// Scene vertices plus per-instance model matrix, tint and clip plane.
 fn vertex_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
@@ -3843,7 +3917,9 @@ impl SceneRenderer {
             dynamic_uv: Default::default(),
             identity_instance: device.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("identity scene instance"),
-                contents: bytemuck::bytes_of(&SceneTransform::default().record(KEEP_ALL, None)),
+                contents: bytemuck::bytes_of(
+                    &SceneTransform::default().record(KEEP_ALL, None, [0.; 2]),
+                ),
                 usage: wgpu::BufferUsages::VERTEX,
             }),
             light_buffer,
@@ -4150,6 +4226,7 @@ impl SceneRenderer {
             c.textures += made;
         });
         let mut materials = vec![];
+        let mut param_buffers = Vec::new();
         let mut chains = Vec::new();
         for material in &data.materials {
             let mut parameters: [f32; 80] = [0.0; 80];
@@ -4180,7 +4257,8 @@ impl SceneRenderer {
                 // Flags: 1 temp-brick flash, 2 ignore texture alpha, 4 untinted,
                 // 8 unlit frame blend (multiply and `Frame`), 16 baked lightmap,
                 // 32 masked tint, 64 neutral output 0.5 (Modulate), 128 colour times
-                // alpha output (Darken, Screen, Premultiplied; Invisible draws none), 256 lit by the baked lightmap alone, 512 and an alpha picture (FB_Brighten for dynamic lights).
+                // alpha output (Darken, Screen, Premultiplied; Invisible draws none), 256 lit by the baked lightmap alone, 512 and an alpha picture (FB_Brighten for dynamic lights),
+                // 1024 emissive overlay, 2048 headlamp lens, 4096 taillamp lens.
                 f32::from(
                     u16::from(material.temp_brick_flash)
                         | u16::from(material.ignore_texture_alpha) << 1
@@ -4205,7 +4283,9 @@ impl SceneRenderer {
                         | u16::from(material.baked_exact) << 8
                         | u16::from(material.baked_exact && material.alpha == AlphaMode::Blend)
                             << 9
-                        | u16::from(material.emissive_overlay) << 10,
+                        | u16::from(material.emissive_overlay) << 10
+                        | u16::from(material.headlamp_lens) << 11
+                        | u16::from(material.taillamp_lens) << 12,
                 ),
             ]);
             if let Some(groups) = material.parameters {
@@ -4294,7 +4374,10 @@ impl SceneRenderer {
             let buffer = device.buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(&material.name),
                 contents: bytemuck::cast_slice(&parameters),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                // COPY_SRC serves the offscreen lens diagnostics' readback.
+                usage: wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
             });
             let mut entries: Vec<_> = material
                 .images
@@ -4328,6 +4411,7 @@ impl SceneRenderer {
                 layout: &self.material_layout,
                 entries: &entries,
             }));
+            param_buffers.push(buffer.clone());
         }
         let dynamic_uv = (!chains.is_empty()).then(|| {
             let set = Arc::new(DynamicUv { entries: chains });
@@ -4349,6 +4433,7 @@ impl SceneRenderer {
             vertices,
             indices,
             materials,
+            param_buffers,
             batches: data.batches.clone(),
             material_modes: modes,
             emissive: emissive_geometry(&data.materials, &data.vertices),
@@ -4486,6 +4571,7 @@ impl SceneRenderer {
             translucent: None,
             vertex_runs: Vec::new(),
             materials: palette.materials.clone(),
+            param_buffers: palette.param_buffers.clone(),
             material_modes: palette.material_modes.clone(),
             material_descriptors: palette.material_descriptors.clone(),
             image_signatures: palette.image_signatures.clone(),
@@ -4549,6 +4635,7 @@ impl SceneRenderer {
             vertices,
             indices,
             materials: base.materials.clone(),
+            param_buffers: base.param_buffers.clone(),
             material_modes: base.material_modes.clone(),
             material_descriptors: base.material_descriptors.clone(),
             image_signatures: base.image_signatures.clone(),
@@ -7220,8 +7307,14 @@ mod tests {
             sun_mask: 0,
             scene_sun: true,
         };
-        assert_eq!(at.record(KEEP_ALL, Some(room)).light, [0.3, 0.2, 0.1, -1.0]);
-        assert_eq!(at.record(KEEP_ALL, Some(room)).reach, [40.0, 1.0, 2.0, 3.0]);
+        assert_eq!(
+            at.record(KEEP_ALL, Some(room), [0.; 2]).light,
+            [0.3, 0.2, 0.1, -1.0]
+        );
+        assert_eq!(
+            at.record(KEEP_ALL, Some(room), [0.; 2]).reach,
+            [40.0, 1.0, 2.0, 3.0]
+        );
         let zone = ActorLight {
             scene_sun: false,
             sun_first: 2,
@@ -7230,10 +7323,13 @@ mod tests {
             ..room
         };
         assert_eq!(
-            at.record(KEEP_ALL, Some(zone)).light,
+            at.record(KEEP_ALL, Some(zone), [0.; 2]).light,
             [0.3, 0.2, 0.1, 2.0 + 256.0 * 3.0 + 65536.0 * 5.0]
         );
-        assert_eq!(at.record(KEEP_ALL, None).light, [0.0, 0.0, 0.0, -1.0]);
+        assert_eq!(
+            at.record(KEEP_ALL, None, [0.; 2]).light,
+            [0.0, 0.0, 0.0, -1.0]
+        );
     }
 
     #[test]

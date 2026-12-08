@@ -1101,25 +1101,38 @@ impl Simulation {
     }
     /// v20 `ServerLoadSaveFile_Tick`: each loaded brick is planted, and one
     /// that overlaps a brick already there (plant error 1) is deleted and
-    /// counted as a failure. Returns the bricks to place, in order; a brick
-    /// is also checked against the bricks kept before it, as v20 plants them
-    /// one at a time.
+    /// counted as a failure. Bricks that may coexist ([`counts_as_overlap`])
+    /// are kept, as v21 placed them. Returns the bricks to place, in order;
+    /// a brick is also checked against the bricks kept before it, as v20
+    /// plants them one at a time.
     pub fn drop_overlapping(&self, bricks: Vec<Brick>) -> Result<Vec<Brick>> {
         let world = self.state();
         let mut kept: Vec<(Brick, Bounds)> = Vec::with_capacity(bricks.len());
         let mut batch = Index::default();
         for brick in bricks {
+            let terrain = self.definitions.get(&brick)?.terrain;
             let mesh = &self.definitions.get(&brick)?.mesh;
             let bounds = Bounds::new(&brick, mesh)?;
-            let mut overlap =
-                overlaps_world(world, &self.definitions, &self.index, &brick, mesh, bounds)?;
+            let mut overlap = overlaps_world(
+                world,
+                &self.definitions,
+                &self.index,
+                &brick,
+                terrain,
+                mesh,
+                bounds,
+            )?;
             if !overlap {
                 let mut error = None;
                 overlap = batch.any(bounds, |i| {
                     let (other, ob) = &kept[i as usize];
                     match self.definitions.get(other) {
                         Ok(definition) => {
-                            grid::overlaps((&brick, mesh, bounds), (other, &definition.mesh, *ob))
+                            counts_as_overlap(&brick, terrain, other, definition.terrain)
+                                && grid::overlaps(
+                                    (&brick, mesh, bounds),
+                                    (other, &definition.mesh, *ob),
+                                )
                         }
                         Err(e) => {
                             error = Some(e);
@@ -2547,13 +2560,22 @@ fn slab(bounds: Bounds, origin: Vec3, direction: Vec3, max_distance: f32) -> Opt
     }
     (enter <= leave).then_some(enter)
 }
+/// Whether two bricks' shared cells count as an overlap at all. v21's ModTer
+/// class (the large cubes and modular terrain, a definition's `terrain`) tiles
+/// over one another and regular bricks were planted into it; non-colliding
+/// bricks pass through everything. Planting and loading a save share this rule.
+fn counts_as_overlap(a: &Brick, a_terrain: bool, b: &Brick, b_terrain: bool) -> bool {
+    a.colliding && b.colliding && !a_terrain && !b_terrain
+}
 /// v20 `plant()` error 1: the brick shares a build-grid cell with a brick
-/// already in the world. Planting and loading a save use this one rule.
+/// already in the world that it may not coexist with (see
+/// [`counts_as_overlap`]). Planting and loading a save use this one rule.
 fn overlaps_world(
     world: &World,
     defs: &Definitions,
     index: &Index,
     brick: &Brick,
+    terrain: bool,
     mesh: &bri_content::brick::Brick,
     bounds: Bounds,
 ) -> Result<bool> {
@@ -2561,10 +2583,13 @@ fn overlaps_world(
     let overlap = index.any(bounds, |id| {
         let existing = &world.bricks[&id];
         match defs.get(existing) {
-            Ok(definition) => grid::overlaps(
-                (brick, mesh, bounds),
-                (existing, &definition.mesh, index.bounds(id)),
-            ),
+            Ok(definition) => {
+                counts_as_overlap(brick, terrain, existing, definition.terrain)
+                    && grid::overlaps(
+                        (brick, mesh, bounds),
+                        (existing, &definition.mesh, index.bounds(id)),
+                    )
+            }
             Err(e) => {
                 error = Some(e);
                 true
@@ -2657,7 +2682,15 @@ fn check_placement_support(
     } = ground;
     let definition = defs.get(brick)?;
     let bounds = Bounds::new(brick, &definition.mesh)?;
-    if overlaps_world(world, defs, index, brick, &definition.mesh, bounds)? {
+    if overlaps_world(
+        world,
+        defs,
+        index,
+        brick,
+        definition.terrain,
+        &definition.mesh,
+        bounds,
+    )? {
         return Err(PlantFailure::Overlap.into());
     }
     // A brick cannot provide support through an authored map surface. Test the
