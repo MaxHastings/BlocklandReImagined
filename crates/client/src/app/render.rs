@@ -1930,9 +1930,6 @@ impl App {
                 },
                 map_casters,
                 field_extents,
-                // The moon's night: the far pages stand down, so the
-                // coverage boundary cannot show on the ground.
-                live.is_some_and(|l| l.night),
             );
         };
         let _recording = crate::frame_trace::span("record passes");

@@ -45,8 +45,8 @@ fn shadow_coord(position:vec3<f32>,normal:vec3<f32>)->ShadowCoord {
     // gradually instead of stepping at the last split. The blend is safe
     // over the paged map now that the pages answer inside the band - the
     // ground tier's disk runs far past the cascades' reach, so a resident
-    // page covers every receiver in it - and where no page answers (night
-    // rests the pages) the fallback is fully lit, so the fade lands on
+    // page covers every receiver in it - and where no page answers, past
+    // every page's reach, the fallback is fully lit, so the fade lands on
     // light, never on a mismatched baked shadow or a coverage frontier.
     out.far_blend=smoothstep(0.75*last,last,view_depth);
     var cascade=-1;

@@ -427,14 +427,6 @@ pub struct Live {
     /// Direction the sunlight (or, at night, the moonlight) travels.
     pub sun_direction: [f32; 3],
     pub direct_light: [f32; 3],
-    /// True while the day cycle holds the sun below the horizon and the
-    /// moon carries the light. It flips exactly where the direct light
-    /// does (at `height` -0.05 the sun's share and the moon's are both
-    /// 0), so nothing pops when it turns. The far sun shadows stand
-    /// down under it: the render crate empties its far pages, every
-    /// receiver takes the lit fallback, and the coverage boundary
-    /// cannot show as a square on the ground.
-    pub night: bool,
     pub ambient_light: [f32; 3],
     /// Light where the sun does not reach; the ambient light when unset.
     pub shadow_color: Option<[f32; 3]>,
@@ -563,8 +555,6 @@ pub fn resolve(authored: &Authored, settings: &Settings, tick: f64) -> Live {
             authored.sun_direction
         },
         direct_light: direct,
-        // A map without a day cycle never reaches night.
-        night: false,
         ambient_light: ambient,
         shadow_color: settings.shadow_color,
         fog_start,
@@ -598,9 +588,6 @@ pub fn resolve(authored: &Authored, settings: &Settings, tick: f64) -> Live {
     let moon = 1.0 - smoothstep(-0.25, -0.05, height);
     let warm = 1.0 - smoothstep(0.0, 0.3, (height - 0.04).abs());
     let tint = mix([1.0; 3], DUSK, warm);
-    // The flag flips exactly where the direct light does: at height
-    // -0.05 the sun's share has faded out and the moon's not faded in.
-    live.night = height < -0.05;
     live.sun_direction = if height >= -0.05 {
         native(toward.map(|v| -v))
     } else {
@@ -723,42 +710,10 @@ mod tests {
         }
         // Midnight: moonlight from above, dark sky.
         let night = resolve(&map(), &s, tick(0.0));
-        assert!(night.night);
         assert!(angles(night.sun_direction).1 > 30.0);
         assert!(close(night.direct_light, MOON));
         assert!(night.sky_tint.iter().all(|c| *c < 0.3));
         assert!(night.ambient_light[0] < map().ambient_light[0] * 0.5);
-    }
-
-    #[test]
-    fn the_night_flag_follows_the_moon() {
-        let s = Settings {
-            day_cycle: Some(DayCycle {
-                length_seconds: 100.0,
-                time: 0.5,
-                anchor_tick: 1000,
-                paused: false,
-            }),
-            ..Default::default()
-        };
-        let tick = |time: f64| 1000.0 + ((time - 0.5).rem_euclid(1.0)) * 100.0 * 120.0;
-        // Day at noon and on the horizon (the sun sits at height 0
-        // there), night at midnight.
-        assert!(!resolve(&map(), &s, tick(0.5)).night);
-        assert!(!resolve(&map(), &s, tick(0.25)).night);
-        assert!(resolve(&map(), &s, tick(0.0)).night);
-        // The flag only ever stands under moonlight, never under a sun
-        // with share left: the far shadows never stand down in daylight.
-        let moonliest = MOON.iter().copied().fold(0.0, f32::max);
-        for i in 0..480 {
-            let live = resolve(&map(), &s, tick(i as f64 / 480.0));
-            if live.night {
-                let brightest = live.direct_light.iter().copied().fold(0.0, f32::max);
-                assert!(brightest <= moonliest, "i {i}: {brightest}");
-            }
-        }
-        // A map without a day cycle is never night.
-        assert!(!resolve(&map(), &Settings::default(), 12345.0).night);
     }
 
     #[test]

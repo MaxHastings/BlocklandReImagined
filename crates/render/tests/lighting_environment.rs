@@ -39,7 +39,6 @@ fn a_changed_environment_relights_the_maps_lightmaps() -> Result<()> {
     let authored = bri_content::atmosphere::Live {
         sun_direction: sun.to_array(),
         direct_light: [0.6; 3],
-        night: false,
         ambient_light: [0.3; 3],
         shadow_color: None,
         fog_start: 0.0,

@@ -293,7 +293,7 @@ impl Gpu {
                         scenes: &casters,
                         instances: &[],
                     };
-                    renderer.render_view_shadows(encoder, view, casters, none, none, None, false);
+                    renderer.render_view_shadows(encoder, view, casters, none, none, None);
                 },
             );
             let surfaces = |pass: &mut wgpu::RenderPass<'_>| reflections.draw_surfaces(pass, 0);

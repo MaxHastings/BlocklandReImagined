@@ -5448,7 +5448,7 @@ impl SceneRenderer {
         occluders: ShadowCasters<'_>,
         map: ShadowCasters<'_>,
     ) {
-        self.render_view_shadows(encoder, 0, casters, occluders, map, None, false);
+        self.render_view_shadows(encoder, 0, casters, occluders, map, None);
     }
     /// The shadows `view` reads, drawn before its pass. View 0 draws the
     /// player's (sun cascades, lamps and map light cubes), which every view
@@ -5465,14 +5465,6 @@ impl SceneRenderer {
     /// at - holds still wherever the eye is. None where the fields repeat
     /// (infinite) or no instanced map draws; the fit then falls back to
     /// snapping the selection's extent to a grid.
-    ///
-    /// `night` is the live light's own (the atmosphere's): while the day
-    /// cycle's sun sits below the horizon the far pages stand down - the
-    /// wants empty, every resident is evicted and the table uploaded
-    /// empty, so every receiver takes the lit fallback and the coverage
-    /// boundary cannot show on the ground under the moon. The cascades
-    /// keep casting the moon's near shadows; only the far layer rests.
-    #[allow(clippy::too_many_arguments)]
     pub fn render_view_shadows(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -5481,7 +5473,6 @@ impl SceneRenderer {
         occluders: ShadowCasters<'_>,
         map: ShadowCasters<'_>,
         field_extents: Option<(Vec3, Vec3)>,
-        night: bool,
     ) {
         let Some(cascades) = self.shadows.view_cascades(view) else {
             return;
@@ -5971,13 +5962,6 @@ impl SceneRenderer {
                     Vec3::new(eye.x + ground_radius, 256.0, eye.z + ground_radius),
                 );
                 contribute(ground_extent, 0, 2, false);
-            }
-            // Night: the far pages rest. Emptying the wants evicts every
-            // resident and uploads an empty table (plan_far_pages writes
-            // it), so every receiver takes the lit fallback - the
-            // coverage boundary cannot show on the ground under the moon.
-            if night {
-                wanted.clear();
             }
             let far_view = &self.shadows.layer_views[settings.far_layer() as usize];
             let page_casters = ShadowCasters {

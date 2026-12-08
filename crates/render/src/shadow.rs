@@ -1725,7 +1725,7 @@ impl ShadowMaps {
         // The lookup index beside it: the table's position of every drawn
         // page keyed by the cell it answers, so a receiver probes straight
         // to its page instead of scanning the table (see `far_tiles`).
-        // Empty on a night or an empty tier - the index empties with it.
+        // Empty when nothing is drawn - the index empties with it.
         let keys: Vec<(i32, i32, u32, u32)> = table
             .iter()
             .enumerate()
