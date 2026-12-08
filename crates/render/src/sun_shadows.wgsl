@@ -30,17 +30,24 @@ fn inside_map(c:CascadeCoord)->bool {
     let margin=3.0/shadows.params.y;
     return all(c.uv>vec2<f32>(margin)) && all(c.uv<vec2<f32>(1.0-margin)) && c.depth>0.0 && c.depth<1.0;
 }
-// Two fitted cascades and the handoff to the fixed distant map.
+// Two fitted cascades and the handoff to the paged distant map.
 struct ShadowCoord { near:CascadeCoord, far:CascadeCoord, blend:f32, strength:f32, far_blend:f32 };
 fn shadow_coord(position:vec3<f32>,normal:vec3<f32>)->ShadowCoord {
     var out:ShadowCoord;
     out.near.cascade=-1;
     out.blend=0.0;
-    out.far_blend=0.0;
     let count=i32(shadows.forward_count.w);
     if count<=0 {return out;}
     let view_depth=dot(position-shadows.origin.xyz,shadows.forward_count.xyz);
     let last=shadows.splits[count-1];
+    // The hand off into the paged far map, faded across the last quarter of
+    // the cascades' reach: the sharp cascades give way to the coarser pages
+    // gradually instead of stepping at the last split. The blend is safe
+    // over the paged map now that the pages answer inside the band - the
+    // ground tier's disk runs far past the cascades' reach, so a resident
+    // page covers every receiver in it - and where no page answers (night
+    // rests the pages) the fallback is fully lit, so the fade lands on
+    // light, never on a mismatched baked shadow or a coverage frontier.
     out.far_blend=smoothstep(0.75*last,last,view_depth);
     var cascade=-1;
     for(var i=0;i<count;i+=1) {
@@ -440,14 +447,81 @@ fn map_cascade_lit(c:CascadeCoord)->f32 {
     lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,c.uv+vec2<f32>(step,step),layer,depth);
     return lit*0.25;
 }
-// Sun reaching a receiver past the map's own surfaces far from the eye,
-// from the far map layer: coarse texels over the whole map, filtered as
-// the cascades' map layer is. 1 (unshadowed) outside it or while it is not
-// drawn. `fallback` stands in then, as it did before the layer existed.
-fn far_map_pcss_lit(uv:vec2<f32>,depth:f32,n:vec3<f32>,layer:i32)->f32 {
-    let size=shadows.params.y;
-    let texel=shadows.far_params.z;
-    let m=shadows.far_matrix;
+// Sun reaching a receiver far from the eye, from the virtualized far
+// coverage: a world-anchored grid of cells (crate::far_tiles), each
+// resident cell one FAR_PAGE_TEXELS^2 page of the far layer fitted to the
+// cell itself. The receiver's page is a pure function of its world
+// position - the grid never rides the eye or the sun - and every page's
+// texels are its own, so the filter's width stays uniform however far the
+// eye looks. `fallback` (1, unshadowed) stands in where no page answers
+// the receiver's cell, as it did before the layer existed.
+// `soft` false takes the plain four-tap comparison even with Soft Sun
+// Shadows on.
+fn far_map_lit_mode(position:vec3<f32>,n:vec3<f32>,fallback:f32,soft:bool)->f32 {
+    if shadows.far_params.x<=0.0 {return fallback;}
+    // The receiver's cell on each grid: its world position floored over
+    // them, the same function the planner assigns pages by. The table holds
+    // every fine page before every coarse one, so the first match is the
+    // page that answers - a fine page over the position where statics
+    // stand, else the coarse ground cell - and the scan stops at the page
+    // count. Both cells are compared with the page's level: the same
+    // (x, z) on the two grids is a different place.
+    let fine_cell=vec2<i32>(i32(floor(position.x/FAR_CELL)),i32(floor(position.z/FAR_CELL)));
+    let coarse_cell=vec2<i32>(i32(floor(position.x/FAR_CELL_COARSE)),i32(floor(position.z/FAR_CELL_COARSE)));
+    var page=far_page_buffer[0u];
+    var found=false;
+    for (var i=0u;i<u32(shadows.far_params.x);i+=1u) {
+        let candidate=far_page_buffer[i];
+        if (all(candidate.cell==fine_cell) && candidate.level==0u) {page=candidate;found=true;break;}
+        if (all(candidate.cell==coarse_cell) && candidate.level==1u) {page=candidate;found=true;break;}
+    }
+    if !found {return fallback;}
+    let texel=page.texel;
+    let clip=page.matrix*vec4<f32>(position+n*texel*1.5,1.0);
+    var uv=clip.xy*vec2<f32>(0.5,-0.5)+vec2<f32>(0.5);
+    // The page's fit keeps the cell's surfaces a few texels off its edges,
+    // so a receiver inside its cell lands inside the page; one above
+    // everything clamps to the far plane and reads lit.
+    uv=clamp(uv,vec2<f32>(0.0),vec2<f32>(1.0));
+    let depth=clamp(clip.z,0.0,1.0);
+    let layer=i32(shadows.far_params.y);
+    // The page's tile in the far layer: its origin in pixels, and one map
+    // texel in map coordinates. A tap's map uv is the tile's origin plus
+    // its page-uv share of the page's span.
+    let tile=vec2<f32>(f32(page.tile.x),f32(page.tile.y));
+    let inv_res=shadows.far_params.z;
+    let span=FAR_PAGE_TEXELS*inv_res;
+    var lit=0.0;
+    if soft && shadows.params.z>0.0 {
+        lit=far_page_pcss_lit(uv,depth,n,page,layer);
+    } else {
+        // The plain filter: four comparisons half a page texel apart. The
+        // taps clamp half a texel inside the page, so the comparison
+        // sampler's linear filtering never reaches a neighbouring page's
+        // texels across the tile's edge.
+        let step=0.5*shadows.far_params.w;
+        let inset=vec2<f32>(step);
+        let hi=vec2<f32>(1.0)-inset;
+        let origin=tile*inv_res;
+        lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,origin+clamp(uv+vec2<f32>(-step,-step),inset,hi)*span,layer,depth);
+        lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,origin+clamp(uv+vec2<f32>(step,-step),inset,hi)*span,layer,depth);
+        lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,origin+clamp(uv+vec2<f32>(-step,step),inset,hi)*span,layer,depth);
+        lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,origin+clamp(uv+vec2<f32>(step,step),inset,hi)*span,layer,depth);
+        lit*=0.25;
+    }
+    return lit;
+}
+fn far_map_lit(position:vec3<f32>,n:vec3<f32>,fallback:f32)->f32 {
+    return far_map_lit_mode(position,n,fallback,true);
+}
+// The page's soft shadow: PCSS as the cascades' map layer runs it, against
+// the page's own fit - its matrix, its texel's world size - reading only
+// inside the page's own tile of the far layer. `uv` and `depth` are the
+// receiver's page coordinates.
+fn far_page_pcss_lit(uv:vec2<f32>,depth:f32,n:vec3<f32>,page:FarPage,layer:i32)->f32 {
+    let size=FAR_PAGE_TEXELS;
+    let texel=page.texel;
+    let m=page.matrix;
     let r0=vec3<f32>(m[0].x,m[1].x,m[2].x);
     let r1=vec3<f32>(m[0].y,m[1].y,m[2].y);
     let r2=vec3<f32>(m[0].z,m[1].z,m[2].z);
@@ -458,8 +532,12 @@ fn far_map_pcss_lit(uv:vec2<f32>,depth:f32,n:vec3<f32>,layer:i32)->f32 {
     let slope=clamp(-g.xy/edge,vec2<f32>(-limit),vec2<f32>(limit))*vec2<f32>(2.0,-2.0);
     let bias=0.5*texel*depth_scale;
     let turn=pcss_turn(6.2831853*pcss_noise());
+    // The page's tile in the layer, in pixels, and one map texel in map
+    // coordinates: every tap lands inside the tile.
+    let tile=vec2<f32>(f32(page.tile.x),f32(page.tile.y));
+    let inv_res=shadows.far_params.z;
     let core_base=clamp(floor(uv*size-vec2<f32>(0.5)),vec2<f32>(0.0),vec2<f32>(size-2.0));
-    let core=textureGather(shadow_map,shadow_point,(core_base+vec2<f32>(1.0))/size,layer);
+    let core=textureGather(shadow_map,shadow_point,(tile+core_base+vec2<f32>(1.0))*inv_res,layer);
     let core_to_texel=(core_base+vec2<f32>(0.5))/size-uv;
     let core_z=vec4<f32>(depth-bias)+vec4<f32>(
         dot(slope,core_to_texel+vec2<f32>(0.0,1.0)/size),
@@ -474,7 +552,7 @@ fn far_map_pcss_lit(uv:vec2<f32>,depth:f32,n:vec3<f32>,layer:i32)->f32 {
     for (var i=0;i<PCSS_MAP_SEARCH_TAPS;i+=1) {
         let offset=pcss_rotate(PCSS_DISC_16[i],turn)*(PCSS_MAX_TEXELS/size);
         let tap_z=depth-bias+dot(slope,offset);
-        let texel_at=clamp(vec2<i32>(floor((uv+offset)*size)),vec2<i32>(0),vec2<i32>(i32(size)-1));
+        let texel_at=vec2<i32>(i32(page.tile.x),i32(page.tile.y))+clamp(vec2<i32>(floor((uv+offset)*size)),vec2<i32>(0),vec2<i32>(i32(size)-1));
         let d=textureLoad(shadow_map,texel_at,layer,0);
         if d<tap_z {
             let weight=1.0-dot(PCSS_DISC_16[i],PCSS_DISC_16[i]);
@@ -484,36 +562,24 @@ fn far_map_pcss_lit(uv:vec2<f32>,depth:f32,n:vec3<f32>,layer:i32)->f32 {
         }
     }
     if blockers==0.0 {return 1.0;}
-    // The far layer has no occluder rule: behind it at the core and on every
+    // The pages have no occluder rule: behind one at the core and on every
     // ring tap is umbra.
     if ring_blocked==PCSS_MAP_SEARCH_TAPS && all(core_blocks) {return 0.0;}
     let blocker_distance=(depth-blocker_sum/blockers)/depth_scale;
     let radius=clamp(blocker_distance*shadows.params.w/texel,PCSS_MIN_TEXELS,PCSS_FAR_MAX_TEXELS);
+    // The filter taps: half a page texel inside the page, so the linear
+    // comparison filter never reaches a neighbouring page's texels.
+    let inset=vec2<f32>(0.5/size);
+    let hi=vec2<f32>(1.0)-inset;
+    let origin=tile*inv_res;
+    let span=size*inv_res;
     var lit=0.0;
     for (var i=0;i<PCSS_FAR_FILTER_TAPS;i+=1) {
         let offset=pcss_rotate(PCSS_DISC_16[i],turn)*(radius/size);
-        lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,uv+offset,layer,depth-bias+dot(slope,offset));
+        let tap=clamp(uv+offset,inset,hi);
+        lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,origin+tap*span,layer,depth-bias+dot(slope,offset));
     }
     return lit/f32(PCSS_FAR_FILTER_TAPS);
-}
-fn far_map_lit(position:vec3<f32>,n:vec3<f32>,fallback:f32)->f32 {
-    return far_map_lit_mode(position,n,fallback,true);
-}
-// `soft` false takes the plain four-tap comparison even with Soft Sun Shadows on.
-fn far_map_lit_mode(position:vec3<f32>,n:vec3<f32>,fallback:f32,soft:bool)->f32 {
-    if shadows.far_params.x<=0.0 {return fallback;}
-    let clip=shadows.far_matrix*vec4<f32>(position+n*shadows.far_params.z*1.5,1.0);
-    let uv=clip.xy*vec2<f32>(0.5,-0.5)+vec2<f32>(0.5);
-    if any(uv<vec2<f32>(0.0)) || any(uv>vec2<f32>(1.0)) || clip.z<=0.0 || clip.z>=1.0 {return fallback;}
-    let layer=i32(shadows.far_params.y);
-    if soft && shadows.params.z>0.0 {return far_map_pcss_lit(uv,clip.z,n,layer);}
-    let step=0.5*shadows.far_params.w;
-    var lit=0.0;
-    lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,uv+vec2<f32>(-step,-step),layer,clip.z);
-    lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,uv+vec2<f32>(step,-step),layer,clip.z);
-    lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,uv+vec2<f32>(-step,step),layer,clip.z);
-    lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,uv+vec2<f32>(step,step),layer,clip.z);
-    return lit*0.25;
 }
 // Resolve map and caster visibility within each cascade before blending.
 fn cascade_sun(c:CascadeCoord)->f32 {

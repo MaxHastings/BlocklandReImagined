@@ -290,11 +290,27 @@ struct Shadows {
     // The map layer (layer cascade + 2 * count): per cascade, caster depth
     // to map-layer depth as depth * scale + offset; x 1 when drawn.
     map_scale:vec4<f32>, map_offset:vec4<f32>, map_params:vec4<f32>,
-    // The far map layer (shadow.rs): the whole map's opaque geometry from
-    // the sun, read past the cascades. x 1 while drawn, y its layer, z the
-    // world size of one texel, w one texel in map coordinates.
-    far_matrix:mat4x4<f32>, far_params:vec4<f32>,
+    // The virtualized far coverage (shadow.rs, crate::far_tiles): pages
+    // packed past the cascades. x the pages this frame, y the layer they
+    // pack in, z one map texel in map coordinates, w one page texel in
+    // page coordinates. Each page's cell, tile, matrix and world texel
+    // ride the far page table below, not the uniform.
+    far_params:vec4<f32>,
 };
+// One resident far page (shadow.rs `FarPageEntry`, 96 bytes): the grid cell
+// it answers - the level picks which grid its coordinates live on - its
+// rectangle in the far layer, the matrix its depth was drawn under, and
+// the world size of one of its texels.
+struct FarPage {
+    cell:vec2<i32>, tile:vec2<u32>, matrix:mat4x4<f32>,
+    texel:f32, level:u32, pad0:f32, pad1:f32,
+};
+@group(0) @binding(16) var<storage,read> far_page_buffer:array<FarPage>;
+// The far grids' cell sizes in world units - the fine grid for static
+// content, the coarse grid for the ground - and a page's texel count.
+const FAR_CELL:f32=128.0;
+const FAR_CELL_COARSE:f32=512.0;
+const FAR_PAGE_TEXELS:f32=256.0;
 @group(0) @binding(6) var shadow_map:texture_depth_2d_array;
 @group(0) @binding(7) var shadow_sampler:sampler_comparison;
 @group(0) @binding(8) var<uniform> shadows:Shadows;
@@ -332,7 +348,12 @@ fn room_light(position:vec3<f32>,normal:vec3<f32>)->vec4<f32> {
 // slope: how fast the receiver's plane deepens per unit of uv (PCSS only).
 fn object_sun(position:vec3<f32>,normal:vec3<f32>,vis:MapVisibility)->f32 {
     if lighting_mode()==3 {return dynamic_sun(position,normal);}
-    return scene_sun(position,normal,vis.low.x);
+    // At night (baked sun direction differs from live), baked shadows are
+    // wrong - they were authored for the baked sun direction. Use fully lit
+    // (1.0) as fallback instead, so past the cascade range the ground isn't
+    // dark under moonlight where no far_map page covers it.
+    let night_fallback = select(vis.low.x, 1.0, camera.baked_sun_direction.w > 0.5);
+    return scene_sun(position,normal,night_fallback);
 }
 // Lamp slot `slot`'s light reaching a surface past the same casters: the
 // cube face the surface lies in, a 2x2 bilinear comparison per tap (so
@@ -543,8 +564,15 @@ struct SkyExposure {
 // direction. Preserve authored ambient beyond this view's measured region.
 fn sky_exposure_at(position:vec3<f32>,normal:vec3<f32>)->vec2<f32> {
     if sky_exposure.params.z<0.5 {return vec2<f32>(0.0);}
-    let distance=max(max(abs(position.x-sky_exposure.centre.x),abs(position.y-sky_exposure.centre.y)),abs(position.z-sky_exposure.centre.z));
-    let fade=1.0-smoothstep(sky_exposure.centre.w*0.65,sky_exposure.centre.w*0.85,distance);
+    // The nine projectors each reach RADIUS*sqrt(3) laterally, so every
+    // direction sees the point while its distance from the centre stays
+    // inside that span; fade across the last stretch, where taps would
+    // clamp at the map edges. A Chebyshev box at 0.65/0.85 of RADIUS cut
+    // the measured region two thirds inside the coverage the maps hold
+    // (issue #459's square rode its edge), leaving rooms beyond it
+    // unmeasured to fade the wrong way.
+    let distance=length(position-sky_exposure.centre.xyz);
+    let fade=1.0-smoothstep(sky_exposure.centre.w*1.4722,sky_exposure.centre.w*1.7321,distance);
     if fade<=0.0 {return vec2<f32>(0.0);}
     let size=i32(sky_exposure.params.x);
     // A small world-space normal offset avoids self occlusion without moving
@@ -573,9 +601,22 @@ fn sky_exposure_at(position:vec3<f32>,normal:vec3<f32>)->vec2<f32> {
     }
     return vec2<f32>(open/max(weight,0.0001),fade);
 }
+// How much of the sky tint a surface keeps. Where the exposure field
+// measured the point, its cosine-weighted visibility stands; beyond the
+// measured region the tint stands as authored, unoccluded - the same
+// open-sky assumption a mirror's covered_sky_along makes. Fading the tint
+// to nothing outside the box instead drew a tonal square riding the
+// camera (issue #459): its edge fell on open ground, whose measured full
+// tint met plain ambient.
 fn sky_visibility(position:vec3<f32>,normal:vec3<f32>)->f32 {
+    if sky_exposure.params.z<0.5 {return 0.0;}
     let e=sky_exposure_at(position,normal);
-    return e.x*e.y;
+    // The tint belongs to surfaces under open sky: a few open directions
+    // from a window wall or a doorway are not overhead, so cube the
+    // openness - a room's openings fade out while full sky (open ground
+    // measures ~1 in every direction) keeps its full tint.
+    let open=e.x*e.x*e.x;
+    return mix(1.0,open,e.y);
 }
 // The ambient light `outside` where the sky is seen, the map's enclosed
 // ambient (SceneData::enclosed_ambient) where it is not. Only where the
@@ -594,16 +635,23 @@ fn hemisphere(position:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
 }
 // The live sun reaching a lightmapped texel whose bake let `baked` of the
 // map's own sun through. From the map's baked direction: that share, past
-// live casters. From a new direction: the map's own surfaces in the shadow
-// cascades near the eye; over the hand off ramp the stable whole-map layer
-// takes over (coarse but steady), and where it is not drawn the baked share
-// stands in, as the texel's openness to the sky.
+// live casters. From a new direction: the live sun itself - the cascades
+// near the eye, the paged far coverage past them (coarse but steady), and
+// fully lit where no page answers, because the bake's shadows belong to
+// the old direction.
 fn relit_sun(baked:f32,position:vec3<f32>,n:vec3<f32>)->f32 {
     if baked_sun_direction_kept() {
         if baked<=0.0 {return 0.0;}
         return min(baked,sun_visibility(position,n));
     }
-    return scene_sun(position,n,baked);
+    // The map's baked shadows were authored for the baked sun direction. At
+    // night (or whenever the environment changed the sun direction) they no
+    // longer match the live sun/moon. Falling back to baked here would draw
+    // daytime lightmap shadows under moonlight - a visible edge at the
+    // cascade boundary that travels with the eye. Use 1.0 (no static shadow)
+    // instead: live cascades/far_map cover receivers where pages exist, and
+    // fully-lit is less wrong than wrong-direction baked shadows.
+    return scene_sun(position,n,1.0);
 }
 // An interior lightmap with its decomposition (map_lighting::decompose_sheet
 // in material slot 9): RGB the static light, A the share of the sun the bake

@@ -286,11 +286,27 @@ struct Shadows {
     // The map layer (layer cascade + 2 * count): per cascade, caster depth
     // to map-layer depth as depth * scale + offset; x 1 when drawn.
     map_scale:vec4<f32>, map_offset:vec4<f32>, map_params:vec4<f32>,
-    // The far map layer (shadow.rs): the whole map's opaque geometry from
-    // the sun, read past the cascades. x 1 while drawn, y its layer, z the
-    // world size of one texel, w one texel in map coordinates.
-    far_matrix:mat4x4<f32>, far_params:vec4<f32>,
+    // The virtualized far coverage (shadow.rs, crate::far_tiles): pages
+    // packed past the cascades. x the pages this frame, y the layer they
+    // pack in, z one map texel in map coordinates, w one page texel in
+    // page coordinates. Each page's cell, tile, matrix and world texel
+    // ride the far page table below, not the uniform.
+    far_params:vec4<f32>,
 };
+// One resident far page (shadow.rs `FarPageEntry`, 96 bytes): the grid cell
+// it answers - the level picks which grid its coordinates live on - its
+// rectangle in the far layer, the matrix its depth was drawn under, and
+// the world size of one of its texels.
+struct FarPage {
+    cell:vec2<i32>, tile:vec2<u32>, matrix:mat4x4<f32>,
+    texel:f32, level:u32, pad0:f32, pad1:f32,
+};
+@group(0) @binding(16) var<storage,read> far_page_buffer:array<FarPage>;
+// The far grids' cell sizes in world units - the fine grid for static
+// content, the coarse grid for the ground - and a page's texel count.
+const FAR_CELL:f32=128.0;
+const FAR_CELL_COARSE:f32=512.0;
+const FAR_PAGE_TEXELS:f32=256.0;
 @group(0) @binding(6) var shadow_map:texture_depth_2d_array;
 @group(0) @binding(7) var shadow_sampler:sampler_comparison;
 @group(0) @binding(8) var<uniform> shadows:Shadows;
@@ -328,7 +344,12 @@ fn room_light(position:vec3<f32>,normal:vec3<f32>)->vec4<f32> {
 // slope: how fast the receiver's plane deepens per unit of uv (PCSS only).
 fn object_sun(position:vec3<f32>,normal:vec3<f32>,vis:MapVisibility)->f32 {
     if lighting_mode()==3 {return dynamic_sun(position,normal);}
-    return scene_sun(position,normal,vis.low.x);
+    // At night (baked sun direction differs from live), baked shadows are
+    // wrong - they were authored for the baked sun direction. Use fully lit
+    // (1.0) as fallback instead, so past the cascade range the ground isn't
+    // dark under moonlight where no far_map page covers it.
+    let night_fallback = select(vis.low.x, 1.0, camera.baked_sun_direction.w > 0.5);
+    return scene_sun(position,normal,night_fallback);
 }
 // Lamp slot `slot`'s light reaching a surface past the same casters: the
 // cube face the surface lies in, a 2x2 bilinear comparison per tap (so
@@ -524,16 +545,21 @@ fn ambient_at(reach:f32)->vec3<f32> {
 }
 // The live sun reaching a lightmapped texel whose bake let `baked` of the
 // map's own sun through. From the map's baked direction: that share, past
-// live casters. From a new direction: the map's own surfaces in the shadow
-// cascades near the eye; over the hand off ramp the stable whole-map layer
-// takes over (coarse but steady), and where it is not drawn the baked share
-// stands in, as the texel's openness to the sky.
+// live casters. From a new direction: the live sun itself - the cascades
+// near the eye, the paged far coverage past them (coarse but steady), and
+// fully lit where no page answers, because the bake's shadows belong to
+// the old direction.
 fn relit_sun(baked:f32,position:vec3<f32>,n:vec3<f32>)->f32 {
     if baked_sun_direction_kept() {
         if baked<=0.0 {return 0.0;}
         return min(baked,sun_visibility(position,n));
     }
-    return scene_sun(position,n,baked);
+    // The map's baked shadows were authored for the baked sun direction. At
+    // night they no longer match the live sun/moon. Falling back to baked
+    // here would draw daytime lightmap shadows under moonlight - a visible
+    // edge at the cascade boundary that travels with the eye. Use 1.0
+    // (no static shadow) instead.
+    return scene_sun(position,n,1.0);
 }
 // An interior lightmap with its decomposition (map_lighting::decompose_sheet
 // in material slot 9): RGB the static light, A the share of the sun the bake

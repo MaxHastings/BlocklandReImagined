@@ -7,6 +7,7 @@ fn live(direct: f32) -> Live {
     Live {
         sun_direction: [0.0, -1.0, 0.0],
         direct_light: [direct; 3],
+        night: false,
         ambient_light: [0.1; 3],
         shadow_color: None,
         fog_start: 0.0,
