@@ -11,6 +11,7 @@
 //! budget can page. See the progress document
 //! `2026-12-06-shadow-virtual-far.md` for the research basis and limits.
 
+use bri_console::Clamp;
 use glam::{Mat4, Vec2, Vec3};
 
 /// World units per fine grid cell edge (XZ plane): the static content's
@@ -57,9 +58,23 @@ pub const FAR_COARSE: u8 = 1;
 pub const MAX_FAR_PAGES: usize = 64;
 /// Texels across one page slice.
 pub const FAR_PAGE_TEXELS: u32 = 256;
-/// Pages redrawn per frame while content changes (a sun change redraws all:
-/// mixing page matrices across neighbours would seam).
+/// Pages redrawn per frame while content changes (a step of the latched
+/// sun redraws all: mixing page matrices across neighbours would seam).
 pub const FAR_REDRAW_BUDGET: usize = 8;
+/// How far the live sun must move, in degrees, before the far grid's
+/// latched sun steps to it ([`latch_far_sun`]). A day cycle turns the sun
+/// every frame - [`crate::kept_shadows`] degrades to drawing directly for
+/// the same reason - and a bit-exact version bump would redraw every
+/// resident page every frame, emptying the cache exactly when it should
+/// pay off. Latching bounds the far shadows' direction error to the step:
+/// at the coarse tier's ~2.9 world units per texel it moves a shadow edge
+/// under one texel for casters up to ~80 units tall, and a redraw-all
+/// burst lands once per step instead of every frame (the default 300-second
+/// day turns the sun ~1.2°/s, so a burst every ~1.7 s). The fine tier
+/// (~0.7 units per texel) can show a tall caster's shadow edge stepping a
+/// few texels at each burst; if that shows in play, lower the step - the
+/// burst rate scales with it.
+pub const FAR_SUN_LATCH_DEGREES: f32 = 2.0;
 /// The fine tier's cap as a share of the pool: statics get at most a quarter
 /// of the pages, so the ground tier keeps at least three quarters - the
 /// ground's want set at 512-unit cells (a 9x9 square of 81 cells out to
@@ -80,6 +95,26 @@ const FAR_EVICT_HYSTERESIS: f32 = 1.25;
 /// Cells one extent may contribute before it is skipped: only pathological
 /// (whole-virtual-world) extents could reach this.
 pub(crate) const FAR_WANTED_CAP: usize = 16 * 1024;
+
+/// The far grid's sun: `live` once it has moved further than
+/// [`FAR_SUN_LATCH_DEGREES`] from `latched`, `latched` while it stays
+/// within the step. Either end degenerate (zero length) takes `live`, so
+/// the first frame and a vanished sun follow rather than latch. The step
+/// is what [`crate::shadow`]'s far-page redraw keys on: a step redraws
+/// every resident page at once (neighbours must not mix suns), no step
+/// redraws nothing.
+pub fn latch_far_sun(latched: Vec3, live: Vec3) -> Vec3 {
+    if latched.length_squared() < f32::EPSILON || live.length_squared() < f32::EPSILON {
+        return live;
+    }
+    let cos = latched.dot(live) / (latched.length() * live.length());
+    let angle = cos.clamped(-1.0, 1.0).acos();
+    if angle > FAR_SUN_LATCH_DEGREES.to_radians() {
+        live
+    } else {
+        latched
+    }
+}
 
 /// A cell of the world-anchored grid: XZ indices on one of the two levels.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -437,8 +472,8 @@ impl FarTiles {
         })
     }
     /// The resident slots owing a redraw this frame: every one of them when
-    /// the sun moved - all matrices change with it, and pages drawn under
-    /// different suns would seam where they meet - or, for content changes,
+    /// the latched sun stepped - all matrices change with it, and pages drawn
+    /// under different suns would seam where they meet - or, for content changes,
     /// at most `budget` of them whose per-cell version lags `cell_version`,
     /// nearest first. Slots leave marked drawn at the version they returned
     /// with, so a page mid-queue still answers lookups for its old cell
@@ -894,5 +929,24 @@ mod tests {
         // An eviction forgets the drawn page with its cell.
         tiles.assign(Vec3::ZERO, &wanted[..1]);
         assert_eq!(tiles.drawn().count(), 1);
+    }
+
+    #[test]
+    fn the_far_sun_latches_within_its_step_and_follows_beyond_it() {
+        let latched = Vec3::Y;
+        // A drift under the step stays latched...
+        let drift = |degrees: f32| (Vec3::Y + Vec3::X * degrees.to_radians().tan()).normalize();
+        assert_eq!(latch_far_sun(latched, drift(0.5)), latched);
+        assert_eq!(latch_far_sun(latched, drift(1.9)), latched);
+        // ...past it the live sun wins, and the next step measures from
+        // there: 0.9 further still holds, 2.5 in total steps.
+        let stepped = drift(2.5);
+        assert_eq!(latch_far_sun(latched, stepped), stepped);
+        assert_eq!(latch_far_sun(stepped, drift(3.4)), stepped);
+        assert_eq!(latch_far_sun(stepped, drift(5.0)), drift(5.0));
+        // Either end degenerate follows the live sun: the first frame and a
+        // vanished sun take it rather than latch.
+        assert_eq!(latch_far_sun(Vec3::ZERO, latched), latched);
+        assert_eq!(latch_far_sun(latched, Vec3::ZERO), Vec3::ZERO);
     }
 }

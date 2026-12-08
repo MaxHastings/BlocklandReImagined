@@ -836,9 +836,16 @@ pub(crate) struct ShadowMaps {
     /// Per live plane (view 1 and up): its own cascades, while it fits them
     /// this frame (kept from frame to frame as `cascades_after`'s previous).
     views: Vec<(bool, Vec<Cascade>)>,
-    /// The sun direction the cascades were fitted to (normalized).
+    /// The sun direction the cascades were fitted to (normalized): the live
+    /// sun, which the cascades track exactly - they refit and snap every
+    /// frame anyway.
     pub sun: Vec3,
-    /// Bumped every time `update` sees a new sun direction: the far pages'
+    /// The far grid's latched sun ([`crate::far_tiles::latch_far_sun`]):
+    /// what the far pages are fitted to, stepping toward the live sun only
+    /// in [`crate::far_tiles::FAR_SUN_LATCH_DEGREES`] increments so a day
+    /// cycle cannot redraw every far page every frame.
+    pub far_sun: Vec3,
+    /// Bumped every time the latched far sun steps: the far pages'
     /// redraw-all signal (`crate::far_tiles::FarTiles::due`).
     sun_version: u64,
     /// Per slot, the lamp casting there (a lamp keeps its slot while it
@@ -1196,6 +1203,7 @@ impl ShadowMaps {
             player: ShadowUniform::zeroed_disabled(),
             views: vec![(false, Vec::new()); FITTED_VIEWS - 1],
             sun: Vec3::ZERO,
+            far_sun: Vec3::ZERO,
             sun_version: 0,
             lamps: Vec::new(),
             drawn: Vec::new(),
@@ -1238,11 +1246,23 @@ impl ShadowMaps {
         let mut uniform = ShadowUniform::zeroed_disabled();
         self.cascades.clear();
         let sun = sun.normalize_or_zero();
-        // Bit-exact: the far pages redraw all at once when it moves.
+        // Bit-exact, so no sub-ulp drift leaks into a redraw.
         if sun.to_array().map(f32::to_bits) != self.sun.to_array().map(f32::to_bits) {
-            self.sun_version += 1;
+            self.sun = sun;
+            // The far grid's sun latches instead of tracking: a day cycle
+            // turns the sun every frame, and a bit-exact version bump per
+            // frame would redraw every resident far page every frame -
+            // emptying the cache exactly when it should pay off. The latch
+            // steps to the live sun once it has moved a whole
+            // [`crate::far_tiles::FAR_SUN_LATCH_DEGREES`] from it, and each
+            // step redraws every page at once (pages drawn under different
+            // suns would seam where they meet).
+            let latched = crate::far_tiles::latch_far_sun(self.far_sun, sun);
+            if latched.to_array().map(f32::to_bits) != self.far_sun.to_array().map(f32::to_bits) {
+                self.sun_version += 1;
+                self.far_sun = latched;
+            }
         }
-        self.sun = sun;
         if let (Some(settings), Some((cascades, forward))) = (self.settings, fitted) {
             self.write_cascades(queue, 0, &mut uniform, &settings, &cascades, forward, eye);
             self.cascades = cascades;
@@ -1606,8 +1626,9 @@ impl ShadowMaps {
     }
     /// Plans this frame's far pages: assigns the wanted cells (priority,
     /// then distance from the eye), redraws the due ones - every one when
-    /// the sun moved, at most [`crate::far_tiles::FAR_REDRAW_BUDGET`] nearest
-    /// first otherwise - fits each redrawn page to its cell, writes its
+    /// the latched sun stepped, at most
+    /// [`crate::far_tiles::FAR_REDRAW_BUDGET`] nearest first otherwise -
+    /// fits each redrawn page to its cell, writes its
     /// matrix to the page's own caster slot, and rewrites the receiver's
     /// page table wholesale from every drawn page. Returns the pages to
     /// draw this frame; a page mid-queue keeps answering lookups under the
@@ -1633,7 +1654,7 @@ impl ShadowMaps {
         );
         let mut draws = Vec::with_capacity(due.len());
         for &(slot, cell) in &due {
-            let (matrix, texel) = far_page_fit(cell, y_range(cell), self.sun);
+            let (matrix, texel) = far_page_fit(cell, y_range(cell), self.far_sun);
             // The page draws through a caster slot of its own: two pages
             // sharing one slot would leave the last write for every page's
             // draws (the buffer applies writes in submission order).

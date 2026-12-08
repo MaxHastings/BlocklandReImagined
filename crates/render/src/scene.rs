@@ -4792,13 +4792,14 @@ impl SceneRenderer {
         let mut reach = ShadowReach::default();
         if self.shadows.settings.is_some() {
             // The far coverage's reach: the square fit of the paged
-            // content's extent, still wherever the eye is. Bodies inside it
-            // stay built: the pages rasterize only static geometry, but the
-            // far coverage answers the receivers past the last cascade.
+            // content's extent under the latched sun the pages are drawn
+            // with, still wherever the eye is. Bodies inside it stay built:
+            // the pages rasterize only static geometry, but the far coverage
+            // answers the receivers past the last cascade.
             if let Some(bounds) = world_bounds(map) {
                 reach
                     .boxes
-                    .push(crate::shadow::far_reach_fit(bounds, self.shadows.sun));
+                    .push(crate::shadow::far_reach_fit(bounds, self.shadows.far_sun));
             }
             reach.boxes.extend(
                 self.shadows
@@ -5762,7 +5763,7 @@ impl SceneRenderer {
         // hundreds of fine cells - on a coarse grid with a reserved share
         // of the pages, so distant ground keeps casting instead of piling
         // up wants no budget can page. Pages redraw under a budget (nearest
-        // first) as content moves; a sun change redraws every page at once.
+        // first) as content moves; a latched-sun step redraws every page at once.
         // The pages rasterize the map and the static casters (the replicated
         // bricks' chunks, when bricks cast); moving casters stay out, as
         // UE's virtual shadow maps keep them out.
@@ -5790,11 +5791,14 @@ impl SceneRenderer {
             // range: a page never changes size with the sun alone.
             let mut y_ranges: std::collections::HashMap<crate::far_tiles::FarCell, (f32, f32)> =
                 std::collections::HashMap::new();
-            // The sun's horizontal reach per unit of height: a caster's top
-            // shadows ground this far downwind of it, so its version folds
-            // into the cells its shadow lands on as well (capped, so a sun
-            // near the horizon cannot flood the grid).
-            let sun = self.shadows.sun;
+            // The latched sun the pages are fitted to, not the live one:
+            // the sweep below marks the cells a page's casters land on, so
+            // it must match the fit or a step's drift could leave a cell
+            // unfired. The sun's horizontal reach per unit of height: a
+            // caster's top shadows ground this far downwind of it, so its
+            // version folds into the cells its shadow lands on as well
+            // (capped, so a sun near the horizon cannot flood the grid).
+            let sun = self.shadows.far_sun;
             let slant = (sun.x * sun.x + sun.z * sun.z).sqrt() / sun.y.abs().max(1e-4);
             let downwind = Vec3::new(sun.x, 0.0, sun.z).normalize_or_zero();
             // Static content nearer than `fine_distance` takes fine pages
@@ -5807,11 +5811,16 @@ impl SceneRenderer {
             // Folds one contributor's world extent into the cells it touches
             // on both grids: its footprint wanted on the grids `wants` names
             // (bit 0 fine at priority 0, bit 1 coarse at priority 1), its Y
-            // range over every cell it touches, and its version into the
-            // footprint swept downwind by its height on both. When `is_static`
-            // is set, fine cells are only wanted within `fine_distance` of the
-            // eye; coarse cells are always wanted so distant statics keep
-            // casting on the coarse tier instead of disappearing.
+            // range over every cell it touches, and its version folded once
+            // per grid over the footprint swept downwind by its height. The
+            // sweep always contains the footprint, so folding it there alone
+            // marks every cell the contributor's shadow lands on - itself
+            // included - exactly once; folding it over the footprint as well
+            // would XOR the same identity twice and cancel out, leaving a
+            // changed caster's own cells stale. When `is_static` is set, fine
+            // cells are only wanted within `fine_distance` of the eye; coarse
+            // cells are always wanted so distant statics keep casting on the
+            // coarse tier instead of disappearing.
             let mut contribute =
                 |extent: (Vec3, Vec3), version: u64, wants: u8, is_static: bool| {
                     let (lo, hi) = extent;
@@ -5826,7 +5835,7 @@ impl SceneRenderer {
                     let filter: Option<&dyn Fn(crate::far_tiles::FarCell) -> bool> = is_static
                         .then_some(&fine_filter as &dyn Fn(crate::far_tiles::FarCell) -> bool);
                     let mut cells =
-                    |bounds: (Vec3, Vec3), level: u8, is_wanted: bool, priority: u8,
+                    |bounds: (Vec3, Vec3), level: u8, is_wanted: bool, priority: u8, folds: bool,
                      filter: Option<&dyn Fn(crate::far_tiles::FarCell) -> bool>| {
                         let Some((first, last)) =
                             crate::far_tiles::far_cell_range(bounds, level)
@@ -5844,7 +5853,9 @@ impl SceneRenderer {
                                 if filter.is_some_and(|f| !f(cell)) {
                                     continue;
                                 }
-                                *versions.entry(cell).or_insert(0) ^= version;
+                                if folds {
+                                    *versions.entry(cell).or_insert(0) ^= version;
+                                }
                                 if is_wanted {
                                     wanted.push(crate::far_tiles::FarWant { cell, priority });
                                 }
@@ -5855,13 +5866,13 @@ impl SceneRenderer {
                         }
                     };
                     if wants & 1 != 0 {
-                        cells((lo, hi), crate::far_tiles::FAR_FINE, true, 0, filter);
+                        cells((lo, hi), crate::far_tiles::FAR_FINE, true, 0, false, filter);
                     }
                     if wants & 2 != 0 {
-                        cells((lo, hi), crate::far_tiles::FAR_COARSE, true, 1, None);
+                        cells((lo, hi), crate::far_tiles::FAR_COARSE, true, 1, false, None);
                     }
-                    cells(shadowed, crate::far_tiles::FAR_FINE, false, 0, None);
-                    cells(shadowed, crate::far_tiles::FAR_COARSE, false, 1, None);
+                    cells(shadowed, crate::far_tiles::FAR_FINE, false, 0, true, None);
+                    cells(shadowed, crate::far_tiles::FAR_COARSE, false, 1, true, None);
                 };
             // One scene's identity: its geometry and images, plus its
             // instances' placement when instanced. A scene in both the
@@ -5900,7 +5911,13 @@ impl SceneRenderer {
                     selection_skipped += instances.transforms().len();
                     continue;
                 };
-                let version = identity(scene, Some(instances));
+                // The scene's identity alone: the selection only translates
+                // the field's own mesh, so a cell's ground content is that
+                // same mesh wherever the copies stand. Folding the instances'
+                // revision - bumped whenever the eye moves the selection -
+                // would dirty every ground cell and redraw identical pages
+                // as the player walks.
+                let version = identity(scene, None);
                 for transform in &instances.transforms {
                     let (min, max) = extent;
                     let mut lo = Vec3::splat(f32::INFINITY);
