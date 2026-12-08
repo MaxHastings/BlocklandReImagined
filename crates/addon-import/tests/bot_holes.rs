@@ -164,7 +164,14 @@ fn the_hole_port_applies_with_its_rules_beside_the_import() {
     assert_eq!(manifest["license"], "CC0-1.0");
     assert_eq!(
         manifest["capabilities"],
-        serde_json::json!(["bots", "brick_events", "damage", "effects", "physics", "player"])
+        serde_json::json!([
+            "bots",
+            "brick_events",
+            "damage",
+            "effects",
+            "physics",
+            "player"
+        ])
     );
     let version = manifest["version"].as_str().unwrap();
     assert_eq!(manifest["dependencies"]["bot_hole"], format!("={version}"));
