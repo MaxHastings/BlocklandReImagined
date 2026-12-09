@@ -372,6 +372,8 @@ pub enum Intent {
         /// Whoever held the control seat at contact: the runover is theirs.
         driver: Option<OwnerId>,
         target: OccupantId,
+        /// The vehicle's own speed at contact, before `runOverPushScale`.
+        speed: f32,
         damage: f32,
         velocity: [f32; 3],
     },
@@ -1732,6 +1734,7 @@ impl VehiclesWorld {
             owner: driver.map_or(v.spawn.owner, |o| o.owner),
             driver: driver.map(|o| o.owner),
             target,
+            speed,
             // An authored scale of 0 is harmless; only an unset one (out of
             // range) takes Torque's default.
             damage: if speed > minimum {

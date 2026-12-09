@@ -975,6 +975,14 @@ pub struct Definition {
     /// a crowd).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shove: bool,
+    /// The speed a shover must reach to bowl a player over instead of only
+    /// popping them: 0 (the default) ties the bowl-over to the damage
+    /// threshold (`runover_speed`). Below it a gentle shover pops what it
+    /// touches; from it up it shoves, and past `runover_speed` it also
+    /// damages. A kart set to three quarters of its own threshold shoves a
+    /// fast nudge but saves the tumble-and-hurt for a real ram.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shove_speed: f32,
     /// Harms nothing outside minigames: it breaks no bricks, hurts and
     /// bowls over no players and damages no vehicles there, whatever the
     /// host's rules for rockets are. It still pushes what it touches.

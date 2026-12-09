@@ -289,6 +289,7 @@ fn base(id: &str, name: &str, family: Family) -> Definition {
         protect_burn: false,
         smash: None,
         shove: false,
+        shove_speed: 0.0,
         harms_only_in_minigames: false,
         per_player: None,
         blast_scale: None,
