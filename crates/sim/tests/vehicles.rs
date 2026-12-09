@@ -2747,7 +2747,8 @@ mod shovers {
             "over the gate a ram tumbles"
         );
         assert_eq!(
-            s.vitals()[&victim].health, MAX_HEALTH,
+            s.vitals()[&victim].health,
+            MAX_HEALTH,
             "under the damage threshold it hurts nothing"
         );
         Ok(())
