@@ -700,6 +700,7 @@ pub fn lower(
         protect_burn: truth(b, "protectPassengersBurn"),
         smash: None,
         shove: false,
+        shove_speed: 0.,
         harms_only_in_minigames: false,
         per_player: None,
         blast_scale: None,

@@ -2670,6 +2670,7 @@ impl Session {
                     owner,
                     driver,
                     target,
+                    speed,
                     damage,
                     velocity,
                 } => {
@@ -2690,12 +2691,14 @@ impl Session {
                             .filter(|mover| *mover != victim)
                             .unwrap_or(owner.0),
                     };
-                    let (shoves, gentle) = self
+                    let (shoves, gentle, shove_speed) = self
                         .vehicles
                         .world
                         .as_ref()
                         .and_then(|w| w.definition_of(vehicle))
-                        .map_or((false, false), |d| (d.shove, d.harms_only_in_minigames));
+                        .map_or((false, false, 0.), |d| {
+                            (d.shove, d.harms_only_in_minigames, d.shove_speed)
+                        });
                     // One that harms only in minigames never hurts or bowls
                     // over the player it belongs to, nor anyone outside them.
                     let may_harm = !gentle || (owner != victim && self.game_of(owner).is_some());
@@ -2719,7 +2722,17 @@ impl Session {
                             Some(owner),
                         )?;
                     }
-                    if shoves && (!gentle || (hurts && damage > 0.0)) {
+                    // A `shove_speed` gates the bowl-over on the vehicle's
+                    // own speed instead of on the damage: under it a gentle
+                    // shover only pops what it touches, from it up it shoves
+                    // (and past `runover_speed` it also damages). Unset, the
+                    // bowl-over stays tied to the damage, as it always was.
+                    let bowls_over = if shove_speed > 0. {
+                        speed > shove_speed && (!gentle || hurts)
+                    } else {
+                        !gentle || (hurts && damage > 0.0)
+                    };
+                    if shoves && bowls_over {
                         // Bowled over: the victim tumbles away from it, so
                         // the vehicle rolls on through instead of stopping
                         // against a standing player.

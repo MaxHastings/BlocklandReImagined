@@ -1195,6 +1195,42 @@ fn runover_needs_speed_but_always_pushes_and_skips_player_type_mounts(f: &Fixtur
 }
 }
 on_both! {
+/// The run-over intent carries the vehicle's own speed whatever the damage
+/// rule made of it: a `shove_speed` gate bowls players over below the damage
+/// threshold, so the speed must arrive whole.
+fn runover_intents_carry_the_speed_for_the_shove_gate(f: &Fixture) {
+    // Driven past `runover_speed`: the speed and its damage together.
+    let d = f.definition(f.car);
+    assert!(10. > d.runover_speed && d.runover_damage > 0.);
+    let damage_scale = d.runover_damage;
+    let (mut v, mut w) = setup(f);
+    spawn(&mut v, &mut w, f.car, 3.);
+    mount(&mut v, &w, 0);
+    let (_, b) = w.bodies.iter_mut().find(|(_, b)| b.is_dynamic()).unwrap();
+    b.set_linvel(Vec3::new(10., 0., 0.), true);
+    v.player_contact(&w, VehicleId(1), OccupantId(99), [0.; 3])
+        .unwrap();
+    let driven = v.drain_intents().into_iter().find_map(|i| match i {
+        Intent::RunOver { speed, damage, .. } => Some((speed, damage)),
+        _ => None,
+    });
+    assert_eq!(driven, Some((10., 10. * damage_scale)));
+    // Undriven under `runover_speed` plus 2: no damage, but the speed still
+    // arrives — the shove gate reads it against its own threshold.
+    let (mut v, mut w) = setup(f);
+    spawn(&mut v, &mut w, f.car, 3.);
+    let (_, b) = w.bodies.iter_mut().find(|(_, b)| b.is_dynamic()).unwrap();
+    b.set_linvel(Vec3::new(5., 0., 0.), true);
+    v.player_contact(&w, VehicleId(1), OccupantId(99), [0.; 3])
+        .unwrap();
+    let idle = v.drain_intents().into_iter().find_map(|i| match i {
+        Intent::RunOver { speed, damage, .. } => Some((speed, damage)),
+        _ => None,
+    });
+    assert_eq!(idle, Some((5., 0.)));
+}
+}
+on_both! {
 fn vehicle_spawned_before_an_unrelated_collision_pass_still_simulates(f: &Fixture) {
     let (mut v, mut w) = setup(f);
     step(&mut v, &mut w, 2, None);
