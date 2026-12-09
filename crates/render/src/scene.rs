@@ -3358,6 +3358,9 @@ struct View {
     group: wgpu::BindGroup,
     eye: Vec3,
     modern: bool,
+    /// The lighting mode this view draws with (0 classic, 2 unified, 3
+    /// dynamic), used to select the specialized pipeline family.
+    lighting_mode: i32,
     frustum: Option<[glam::Vec4; 6]>,
     /// The map zones this view can see into; a batch in any other zone is
     /// skipped. None draws every zone.
@@ -3421,10 +3424,19 @@ impl WorldPipelines {
         layout: wgpu::PipelineLayout,
         shader: wgpu::ShaderModule,
         modern: bool,
+        lighting_mode: Option<i32>,
     ) -> Self {
         let mut constants = crate::color::output_constants(color_format).to_vec();
         if modern {
             constants.push(("MODERN_SKY_SHADING", 1.0));
+        }
+        // Lighting-mode specialization: each pipeline family is compiled for
+        // one mode (0 classic, 2 unified, 3 dynamic), so branches on
+        // lighting_mode() become compile-time constants and the other modes'
+        // code is dropped by DCE, freeing registers. `None` (the pristine
+        // shader, which declares no override) keeps the runtime uniform.
+        if let Some(mode) = lighting_mode {
+            constants.push(("LIGHTING_MODE", mode as f64));
         }
         Self {
             device: device.clone(),
@@ -3641,8 +3653,20 @@ pub struct SceneRenderer {
     camera_layout: wgpu::BindGroupLayout,
     views: Vec<View>,
     material_layout: wgpu::BindGroupLayout,
+    /// Pipelines compiled for classic lighting (LIGHTING_MODE=0). Used when
+    /// `modern` is false (classic mode never takes the modern path because
+    /// `camera.ambient.w < 0.5`).
     pipelines: Arc<WorldPipelines>,
-    modern_pipelines: Option<Arc<WorldPipelines>>,
+    /// Pipelines compiled for unified (LIGHTING_MODE=2) and dynamic
+    /// (LIGHTING_MODE=3) lighting, indexed [0] = unified, [1] = dynamic.
+    /// Each is `Some` once `build_modern_pipelines` has run for its mode.
+    modern_pipelines: [Option<Arc<WorldPipelines>>; 2],
+    /// Whether lighting-mode specialization is enabled for this GPU.
+    /// Only true for vendors where we've measured a benefit (NVIDIA):
+    /// their pipelines compile from the specialized WGSL variants, one
+    /// family per lighting mode. Other vendors draw the pristine shaders,
+    /// which read lighting_mode from the runtime uniform.
+    use_specialization: bool,
     /// Every (background, blend, sidedness) a scene uploaded here draws with, so a set made later is warmed for them.
     used_modes: std::cell::RefCell<std::collections::BTreeSet<MaterialMode>>,
     /// Compile what a scene needs on workers and skip its draws until it is built (a game), rather than wait for it (tests, tools).
@@ -3688,15 +3712,20 @@ impl SceneRenderer {
         color_format: wgpu::TextureFormat,
         samples: u32,
     ) -> Self {
-        Self::with_settings(device, color_format, samples, None)
+        Self::with_settings(device, color_format, samples, None, false)
     }
     /// As `with_samples`, with cascaded sun shadows (None disables them).
-    /// Call `render_shadows` before the world pass each frame.
+    /// `use_specialization` compiles one pipeline family per lighting mode
+    /// from the specialized WGSL variants (NVIDIA only, where it is measured
+    /// faster); `false` draws the pristine shaders, which read the mode from
+    /// the runtime uniform. Call `render_shadows` before the world pass each
+    /// frame.
     pub fn with_settings(
         device: &wgpu::Device,
         color_format: wgpu::TextureFormat,
         samples: u32,
         shadows: Option<crate::shadow::ShadowSettings>,
+        use_specialization: bool,
     ) -> Self {
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene camera"),
@@ -3896,7 +3925,12 @@ impl SceneRenderer {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("world-space scene"),
             source: wgpu::ShaderSource::Wgsl(
-                scene_shader_source(include_str!("scene_original.wgsl")).into(),
+                scene_shader_source(if use_specialization {
+                    include_str!("scene_original_specialized.wgsl")
+                } else {
+                    include_str!("scene_original.wgsl")
+                })
+                .into(),
             ),
         });
         let pipelines = Arc::new(WorldPipelines::new(
@@ -3906,6 +3940,9 @@ impl SceneRenderer {
             layout,
             shader,
             false,
+            // Classic draws at LIGHTING_MODE=0 where the GPU specializes;
+            // everywhere else the pristine shader reads the uniform.
+            use_specialization.then_some(0),
         ));
         pipelines.warm_basics();
         let light_buffer = device.buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -3948,7 +3985,8 @@ impl SceneRenderer {
             views: Vec::new(),
             material_layout,
             pipelines,
-            modern_pipelines: None,
+            modern_pipelines: [None, None],
+            use_specialization,
             used_modes: Default::default(),
             background_pipelines: std::cell::Cell::new(false),
             color_format,
@@ -4029,6 +4067,7 @@ impl SceneRenderer {
                 group,
                 eye: Vec3::ZERO,
                 modern: false,
+                lighting_mode: 0,
                 frustum: None,
                 zones: None,
             });
@@ -4711,12 +4750,12 @@ impl SceneRenderer {
             .collect();
         if self.background_pipelines.get() {
             self.pipelines.request_modes(&modes);
-            if let Some(modern) = &self.modern_pipelines {
+            for modern in self.modern_pipelines.iter().flatten() {
                 modern.request_modes(&modes);
             }
         } else {
             self.pipelines.warm(&modes);
-            if let Some(modern) = &self.modern_pipelines {
+            for modern in self.modern_pipelines.iter().flatten() {
                 modern.warm(&modes);
             }
         }
@@ -4765,26 +4804,49 @@ impl SceneRenderer {
         self.pipelines.outstanding.load(Ordering::Acquire)
             + self
                 .modern_pipelines
-                .as_ref()
-                .map_or(0, |m| m.outstanding.load(Ordering::Acquire))
+                .iter()
+                .flatten()
+                .map(|m| m.outstanding.load(Ordering::Acquire))
+                .sum::<usize>()
     }
 
-    /// The pipeline slot `index` for a modern or classic view, if built; asks for it otherwise. A modern view falls back to the
-    /// classic one while its own is compiling.
-    fn ready_pipeline(&self, modern: bool, index: usize) -> Option<&wgpu::RenderPipeline> {
+    /// The modern set a lighting mode draws with: specialized GPUs compile
+    /// one family per mode (2 unified, 3 dynamic); without specialization a
+    /// single set reads the mode from the uniform and serves both.
+    fn modern_slot(&self, lighting_mode: i32) -> usize {
+        if !self.use_specialization {
+            return 0;
+        }
+        match lighting_mode {
+            2 => 0,
+            _ => 1,
+        }
+    }
+    /// The pipeline slot `index` for a view with `lighting_mode`, if built; asks for it otherwise. A non-classic view falls back to
+    /// the classic pipelines while its own mode-specific set is compiling.
+    fn ready_pipeline(&self, lighting_mode: i32, index: usize) -> Option<&wgpu::RenderPipeline> {
         // The sky is the first thing in view and nothing else covers it: a frame without it is a blank one, so it is built where
         // it is needed (a short stall, once) rather than skipped until a worker is done.
         if !self.background_pipelines.get() || WorldPipelines::is_background(index) {
-            return Some(match (&self.modern_pipelines, modern) {
-                (Some(set), true) => set.get(index),
-                _ => self.pipelines.get(index),
-            });
+            return match lighting_mode {
+                0 => Some(self.pipelines.get(index)),
+                _ => match &self.modern_pipelines[self.modern_slot(lighting_mode)] {
+                    // Its set is not built yet: draw with the classic
+                    // pipelines until it is, as before — a frame without
+                    // the sky is a blank one.
+                    Some(set) => Some(set.get(index)),
+                    None => Some(self.pipelines.get(index)),
+                },
+            };
         }
-        if modern && let Some(set) = &self.modern_pipelines {
-            if let Some(p) = set.ready(index) {
-                return Some(p);
+        if lighting_mode != 0 {
+            let slot = self.modern_slot(lighting_mode);
+            if let Some(set) = &self.modern_pipelines[slot] {
+                if let Some(p) = set.ready(index) {
+                    return Some(p);
+                }
+                set.request(index);
             }
-            set.request(index);
         }
         let classic = self.pipelines.ready(index);
         if classic.is_none() {
@@ -4947,16 +5009,33 @@ impl SceneRenderer {
     /// absorb it. Building them again is a no-op.
     pub fn prepare_lighting_pipelines(&mut self, soft_shading: bool, occlusion: bool) {
         if soft_shading {
-            self.build_modern_pipelines(true);
+            // Build both modern lighting-mode variants (unified=2, dynamic=3)
+            // so whichever the user picks is ready; without specialization
+            // the second ask finds the single shared set already built.
+            self.build_modern_pipelines(2, !self.background_pipelines.get());
+            self.build_modern_pipelines(3, !self.background_pipelines.get());
         }
         if occlusion {
             self.build_occlusion_mask_pipelines();
         }
     }
-    /// The modern set. `block`: build its basics now (the worker that prepares lighting); otherwise ask for them, and a view that
-    /// is modern draws with the classic pipelines until they are built.
-    fn build_modern_pipelines(&mut self, block: bool) {
-        if self.modern_pipelines.is_some() {
+    /// The modern set for one lighting mode (2 unified, 3 dynamic).
+    /// `block`: build its basics now (the worker that prepares lighting);
+    /// otherwise ask for them, and a view that is modern draws with the
+    /// classic pipelines until they are built. Without specialization one
+    /// set reads the mode from the uniform and serves both, so every mode
+    /// fills the same slot.
+    fn build_modern_pipelines(&mut self, lighting_mode: i32, block: bool) {
+        let slot = if self.use_specialization {
+            match lighting_mode {
+                2 => 0,
+                3 => 1,
+                _ => return,
+            }
+        } else {
+            0
+        };
+        if self.modern_pipelines[slot].is_some() {
             return;
         }
         let layout = self
@@ -4971,7 +5050,12 @@ impl SceneRenderer {
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("modern scene"),
                 source: wgpu::ShaderSource::Wgsl(
-                    scene_shader_source(include_str!("scene.wgsl")).into(),
+                    scene_shader_source(if self.use_specialization {
+                        include_str!("scene_specialized.wgsl")
+                    } else {
+                        include_str!("scene.wgsl")
+                    })
+                    .into(),
                 ),
             });
         let modern = Arc::new(WorldPipelines::new(
@@ -4981,6 +5065,7 @@ impl SceneRenderer {
             layout,
             shader,
             true,
+            self.use_specialization.then_some(lighting_mode),
         ));
         let used: Vec<_> = self.used_modes.borrow().iter().copied().collect();
         if block {
@@ -4994,7 +5079,7 @@ impl SceneRenderer {
             }
             modern.request_modes(&used);
         }
-        self.modern_pipelines = Some(modern);
+        self.modern_pipelines[slot] = Some(modern);
     }
     /// Call once before encoding/submitting a frame. Multiple writes before a
     /// single submission would intentionally use the latest camera everywhere.
@@ -5048,9 +5133,21 @@ impl SceneRenderer {
             return;
         }
         let modern = camera.shading[0] > 0.0 && camera.ambient[3] >= 0.5;
+        // Lighting mode from camera.ambient.w: i32(w+0.5) → 0 classic, 2
+        // unified, 3 dynamic; 1 (Unified without highlights) draws as 2,
+        // as the shader's branches do. Non-classic modes only matter when
+        // modern shading is on; otherwise classic.
+        let lighting_mode = if modern {
+            match (camera.ambient[3] + 0.5) as i32 {
+                1 => 2,
+                mode => mode,
+            }
+        } else {
+            0
+        };
         // Keep main's original shader and uniform prefix when the effects are off.
         if modern {
-            self.build_modern_pipelines(!self.background_pipelines.get());
+            self.build_modern_pipelines(lighting_mode, !self.background_pipelines.get());
         }
         let sky_on = camera.shading[0] > 0.0 && camera.ambient[3] >= 0.5;
         if sky_on && !self.views[view].sky.enabled {
@@ -5065,6 +5162,7 @@ impl SceneRenderer {
         v.sky_on = sky_on;
         v.sky.prepared.set(false);
         v.modern = modern;
+        v.lighting_mode = lighting_mode;
         v.eye = Vec3::new(camera.eye[0], camera.eye[1], camera.eye[2]);
         v.frustum = Some(frustum_planes(Mat4::from_cols_array(
             &camera.view_projection,
@@ -7066,7 +7164,9 @@ impl SceneRenderer {
             let (scene, batch) = (draw.scene, draw.batch);
             let pipeline = if mask_only {
                 &mask_pipelines.as_ref().expect("mask pass")[pipeline_of(draw) % 2]
-            } else if let Some(pipeline) = self.ready_pipeline(view.modern, pipeline_of(draw)) {
+            } else if let Some(pipeline) =
+                self.ready_pipeline(view.lighting_mode, pipeline_of(draw))
+            {
                 pipeline
             } else {
                 // Still compiling on a worker: nothing is drawn with it until it is.
@@ -7199,6 +7299,8 @@ mod tests {
         for variant in [
             include_str!("scene.wgsl"),
             include_str!("scene_original.wgsl"),
+            include_str!("scene_specialized.wgsl"),
+            include_str!("scene_original_specialized.wgsl"),
         ] {
             let module =
                 naga::front::wgsl::parse_str(&super::scene_shader_source(variant)).expect("parses");

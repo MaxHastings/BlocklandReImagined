@@ -470,7 +470,7 @@ impl Pass {
         chunks: &[SceneData],
         palette: &SceneData,
     ) -> Result<Pass> {
-        let mut renderer = SceneRenderer::with_settings(device, format, samples, settings);
+        let mut renderer = SceneRenderer::with_settings(device, format, samples, settings, false);
         if let Some(lights) = lights {
             renderer.set_dynamic_lights(device, queue, lights)?;
         }

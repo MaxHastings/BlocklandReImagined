@@ -222,7 +222,7 @@ fn night_far_map_fallback_is_lit(
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (width, height) = (512u32, 512u32);
     let settings = ShadowSettings::BEST;
-    let mut renderer = SceneRenderer::with_settings(device, format, 1, Some(settings));
+    let mut renderer = SceneRenderer::with_settings(device, format, 1, Some(settings), false);
 
     // Ground plane covering a wide area past cascade range (~320 units).
     let ground = renderer.upload(

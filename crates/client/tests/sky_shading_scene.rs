@@ -150,7 +150,7 @@ fn mixed_scene(avatar: AvatarFixture, car: VehicleFixture) -> Result<()> {
         glass,
     ];
     for samples in [1, 4] {
-        let mut renderer = SceneRenderer::with_settings(&gpu.device, FORMAT, samples, None);
+        let mut renderer = SceneRenderer::with_settings(&gpu.device, FORMAT, samples, None, false);
         ClientVehicles::upload(&mut assets, &renderer, &gpu.device, &gpu.queue)?;
         // Re-upload for this renderer's material/buffer pools.
         let character = renderer.upload(&gpu.device, &gpu.queue, &mesh.data)?;
