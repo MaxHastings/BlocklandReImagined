@@ -78,9 +78,12 @@ The occlusion-mask pipelines use the pristine source for all vendors.
   shade) fail identically at the `dc1029966` baseline - pre-existing, not
   from this change. `cargo check --tests`, `cargo fmt`: clean.
 
-## What is next
+## Outcome and what is next
 
-PR #463 stays unmerged until the reporter confirms on the laptop. The iGPU
-performance thread is closed - the gating costs it nothing in steady state.
-Other cross-vendor performance research (register pressure and friends)
-belongs in a separate PR, not this one.
+PR #463 merged as `487c3cd03` after the reporter confirmed on the laptop -
+the max-settings 3-way above - and the full run on `f3356a5b7` (run
+`48211739967`) ended with all seven jobs successful: `check`, `binaries`,
+`linux-wheel`, and all four `test-linux` shards. The iGPU performance thread
+is closed - the gating costs it nothing in steady state. Other cross-vendor
+performance research (register pressure and friends) stays queued as a
+separate PR. This record commit changes no code.
