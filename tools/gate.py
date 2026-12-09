@@ -691,14 +691,15 @@ def toolchain_id(sha):
     return "\n".join(parts)
 
 
-def content_fingerprint(content):
+def content_fingerprint(content, include_addons=False):
     """Names, sizes and modification times of the content packs and of what
     sits directly in each, plus every regeneration stamp. A regenerated or
     copied-in pack changes it; the installed Add-Ons, which the content check
-    rewrites from each build, do not. Each entry is stat'ed by its path: on
-    Windows a scandir entry's times are the copy in the parent folder's
-    listing, which NTFS updates lazily, so two reads of an unchanged folder
-    could differ."""
+    rewrites from each build, do not (include_addons does count them, for the
+    release's upload decision, where they are what ships). Each entry is
+    stat'ed by its path: on Windows a scandir entry's times are the copy in
+    the parent folder's listing, which NTFS updates lazily, so two reads of
+    an unchanged folder could differ."""
     def line(entry, indent=""):
         stat = os.stat(entry.path)
         size = stat.st_size if entry.is_file() else "-"
@@ -716,6 +717,21 @@ def content_fingerprint(content):
         stamps = Path(content) / "_regeneration" / "stamps"
         for stamp in sorted(stamps.glob("*.json")):
             lines.append(f"{stamp.name} {stamp.read_text(encoding='utf-8', errors='replace')}")
+        if include_addons:
+            addons = Path(content) / "addons"
+            if addons.is_dir():
+                for entry in sorted(os.scandir(addons), key=lambda entry: entry.name):
+                    if not entry.is_dir():
+                        continue
+                    count = total = 0
+                    newest = 0
+                    for folder, _names, files in os.walk(entry.path):
+                        for name in files:
+                            stat = os.stat(os.path.join(folder, name))
+                            count += 1
+                            total += stat.st_size
+                            newest = max(newest, stat.st_mtime_ns)
+                    lines.append(f"addons/{entry.name} {count} {total} {newest}")
     except OSError:
         return None
     return "\n".join(lines)

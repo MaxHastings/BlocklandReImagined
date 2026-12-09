@@ -9,7 +9,6 @@ import unittest
 from unittest.mock import patch
 import zipfile
 import publish_release
-import release
 import sync_release_record
 
 PACKS = {'map-bundle-017', 'weapons-pack-009'}
@@ -135,29 +134,20 @@ class ReleaseRecordTests(unittest.TestCase):
                     self.assertEqual(sync_release_record.check_commit('owner/game', 'staging', 'expected'), expected)
 
 
-class BundleInputTests(unittest.TestCase):
-    def test_release_bundle_validation_has_its_cargo_metadata_dependencies(self):
+class ContentFetchTests(unittest.TestCase):
+    def test_release_workflows_set_up_python_before_fetching_the_content(self):
         workflows = pathlib.Path(__file__).resolve().parents[1] / '.github/workflows'
         for name in ['release.yml', 'mac-release-asset.yml', 'linux-release-asset.yml']:
             with self.subTest(workflow=name):
                 text = (workflows / name).read_text(encoding='utf-8')
-                fetch = text.index('- name: Fetch the Add-On bundle')
+                # The content carries the release's Add-Ons; nothing but
+                # ci_content.py fetches them, and it needs only Python.
+                self.assertNotIn('addon_bundle', text)
+                fetch = text.index('- name: Fetch the generated v20 content')
                 self.assertLess(text.index('- uses: actions/setup-python@'), fetch)
                 version = re.search(r"python-version:\s*['\"]?(\d+)\.(\d+)", text[:fetch])
                 self.assertIsNotNone(version)
                 self.assertGreaterEqual(tuple(map(int, version.groups())), (3, 11))
-                self.assertLess(text.index('- uses: dtolnay/rust-toolchain@'), fetch)
-                self.assertLess(text.index('- uses: mozilla-actions/sccache-action@'), fetch)
-
-    def test_release_refreshes_conversion_dependencies_and_ignores_documentation(self):
-        self.assertTrue(release.bundle_inputs_changed(['crates/addon-import/ports/x/entry.json']))
-        self.assertTrue(release.bundle_inputs_changed(['packages/default-addons.json']))
-        self.assertTrue(release.bundle_inputs_changed(['tools/npc_reactions/reactions.rhai']))
-        self.assertTrue(release.bundle_inputs_changed(['tools/build_npc_reactions.py']))
-        self.assertTrue(release.bundle_inputs_changed(['crates/content/src/bot.rs']))
-        self.assertTrue(release.bundle_inputs_changed(['Cargo.lock']))
-        self.assertTrue(release.bundle_inputs_changed(['tools/imported_addons.py']))
-        self.assertFalse(release.bundle_inputs_changed(['docs/x.md']))
 
 
 if __name__ == '__main__':
