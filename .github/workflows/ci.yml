@@ -162,10 +162,18 @@ jobs:
   # 11 minutes warm (18 cold), against 9 to 22 on Windows runners, whose queue
   # and 140 MB debug links are slower. Pushes to main and the nightly run
   # still test on Windows, the platform the game ships on.
+  # The job cap went 60 to 120, matching the Windows test job, on 2026-12-09:
+  # since #463's far-shadow paging shard 0 sometimes runs past an hour (run
+  # 48271244259's shard 0 was cancelled at the 60-minute cap with shards 1 to
+  # 3 done in 15 to 23 minutes), while the same targets passed in 27 minutes
+  # total that morning in run 48240147315 -- runner variance on top of the
+  # paging cost, so the cap gets headroom. This job's 30-minute per-binary
+  # hang kill is unchanged, so one runaway binary still fails its shard
+  # visibly (bri-client/lib itself takes ~11 minutes here, run 48240147315).
   test-linux:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
