@@ -145,7 +145,7 @@ machine has (`python tools/addon_bundle.py build --missing-ok`, then
 `install`) into `content/addons`; a machine without them runs the game
 without those Add-Ons. Rerun those two commands after pulling a change to
 `packages/default-addons.json` or to a port. See
-[release-builds.md](release-builds.md#bundled-original-add-ons).
+[release-builds.md](release-builds.md#the-add-ons-a-release-carries).
 
 ## Reruns, stale packs and flags
 
