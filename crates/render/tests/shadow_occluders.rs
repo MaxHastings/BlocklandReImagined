@@ -194,7 +194,8 @@ fn shadows_land_only_on_the_first_surface_they_reach() -> Result<()> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (width, height) = (256u32, 256u32);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW));
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW), false);
     let floor = renderer.upload(
         &device,
         &queue,
@@ -354,7 +355,11 @@ fn cascade_splits_do_not_cut_a_shadow() -> Result<()> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (width, height) = (256u32, 512u32);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW));
+    let settings = ShadowSettings {
+        pcss: true,
+        ..ShadowSettings::LOW
+    };
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
     let floor = renderer.upload(
         &device,
         &queue,
@@ -427,7 +432,8 @@ fn occluders_draw_only_the_chunks_under_a_caster() -> Result<()> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (width, height) = (256u32, 256u32);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW));
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW), false);
     let floor_data = cuboid(Vec3::new(-10., -0.5, -10.), Vec3::new(10., 0., 10.));
     let tower_data = cuboid(Vec3::new(-1., 0., -1.), Vec3::new(1., 4., 1.));
     let far_data = cuboid(Vec3::new(30., 0., 30.), Vec3::new(34., 6., 34.));
@@ -500,7 +506,7 @@ fn kept_brick_shadows_match_drawing_every_brick() -> Result<()> {
         ..ShadowSettings::MEDIUM
     };
     let make = |keep: bool| {
-        let renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
+        let renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
         renderer.keep_brick_shadows(keep);
         // These few towers stand in for a large build.
         renderer.keep_brick_shadows_from(1);
@@ -544,7 +550,7 @@ fn kept_brick_shadows_match_drawing_every_brick() -> Result<()> {
     let (a, b) = (upload(&kept)?, upload(&direct)?);
     // At the default line, a build this small is cheaper to draw than to
     // copy from a kept layer.
-    let mut small = SceneRenderer::with_settings(&device, format, 1, Some(settings));
+    let mut small = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
     let c = upload(&small)?;
     let target = color_target(&device, format, width, height);
     let frame = |renderer: &mut SceneRenderer,
@@ -759,7 +765,7 @@ fn still_frames_keep_their_shadow_layers() -> Result<()> {
         anyhow::Ok((pixels, renderer.stats()))
     };
     let fresh = |player_at: Vec3, hide_tower: bool| -> Result<Vec<u8>> {
-        let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
+        let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
         let scenes = upload(&renderer)?;
         if hide_tower {
             scenes.tower.hide_vertices(&queue, 0..24);
@@ -767,7 +773,7 @@ fn still_frames_keep_their_shadow_layers() -> Result<()> {
         let mut instances = GpuInstances::new(&device, 1)?;
         Ok(frame(&mut renderer, &scenes, &mut instances, player_at)?.0)
     };
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
     let scenes = upload(&renderer)?;
     let mut instances = GpuInstances::new(&device, 1)?;
     let near = Vec3::new(1.5, 0.0, 1.5);

@@ -52,6 +52,7 @@ fn modern_dynamic_real_maps_without_legacy_preparation() -> Result<()> {
             wgpu::TextureFormat::Rgba8Unorm,
             1,
             Some(settings),
+            false,
         );
         renderer.set_dynamic_lights(&device, &queue, &lights)?;
         let scene = renderer.upload(&device, &queue, &map.scene)?;
@@ -244,7 +245,7 @@ fn modern_shadows_off_stays_live_and_mode_switches_do_not_leak_residuals() -> Re
     let (device, queue) = gpu()?;
     let target = color_target(&device, wgpu::TextureFormat::Rgba8Unorm, 128, 128);
     let mut renderer =
-        SceneRenderer::with_settings(&device, wgpu::TextureFormat::Rgba8Unorm, 1, None);
+        SceneRenderer::with_settings(&device, wgpu::TextureFormat::Rgba8Unorm, 1, None, false);
     let sun = Vec3::NEG_Y;
     let data = floor(sun, 0.);
     let scene = renderer.upload(&device, &queue, &data)?;

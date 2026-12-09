@@ -50,7 +50,7 @@ fn lit(cone: [f32; 4], soft: bool) -> Result<(i32, i32)> {
         light_cubes: true,
         ..bri_render::shadow::ShadowSettings::BEST
     };
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
     renderer.set_dynamic_lights(&device, &queue, &[])?;
     let scene = renderer.upload(&device, &queue, &floor())?;
     let mut camera = Camera::perspective([0., 22., 0.1], [0.; 3], 1.0, 1.0, 0.05, 400.0);

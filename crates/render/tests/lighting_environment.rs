@@ -19,7 +19,8 @@ fn a_changed_environment_relights_the_maps_lightmaps() -> Result<()> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let (width, height) = (128u32, 128u32);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW));
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW), false);
     let sun = Vec3::new(0.0, -1.0, 1.0);
     let map = renderer.upload(&device, &queue, &floor(sun, 0.6))?;
     let mut camera = Camera::perspective([0., 22., 0.1], [0., 0., 0.], 1.0, 1.4, 0.05, 400.0);
@@ -115,7 +116,7 @@ fn water_follows_the_live_day_night_environment() -> Result<()> {
             false,
             |_, _| None,
         )?;
-        let mut renderer = SceneRenderer::with_settings(&device, format, 1, None);
+        let mut renderer = SceneRenderer::with_settings(&device, format, 1, None, false);
         let mesh = renderer.upload(&device, &queue, &scene)?;
         for mode in [0.0, 3.0] {
             for distance in [12.0, 100.0] {
@@ -242,7 +243,8 @@ impl Shot {
 fn shoot(sun: Vec3, scene: &SceneData, extra: Option<&SceneData>) -> Result<Shot> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW));
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW), false);
     let target = color_target(&device, format, SIZE.0, SIZE.1);
     let sky = renderer.upload(&device, &queue, scene)?;
     let uploaded = extra
@@ -295,7 +297,7 @@ fn occlusion_case(
 ) -> Result<Vec<u8>> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let mut renderer = SceneRenderer::with_settings(&device, format, samples, None);
+    let mut renderer = SceneRenderer::with_settings(&device, format, samples, None, false);
     let target = color_target(&device, format, SIZE.0, SIZE.1);
     let mut floor = cuboid(Vec3::new(-20., -1., -2.), Vec3::new(20., 0., 30.));
     let mut wall = cuboid(Vec3::new(-20., 0., 8.), Vec3::new(20., 6., 9.));

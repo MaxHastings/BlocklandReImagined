@@ -784,7 +784,7 @@ fn quality_variants(
         ("msaa4-shadows-low", 4, Some(ShadowSettings::LOW)),
         ("msaa4-shadows-best", 4, Some(ShadowSettings::BEST)),
     ] {
-        let mut renderer = SceneRenderer::with_settings(device, format, samples, shadows);
+        let mut renderer = SceneRenderer::with_settings(device, format, samples, shadows, false);
         let gpu_map = renderer.upload(device, queue, map)?;
         let gpu_palette = renderer.upload(device, queue, &palette.scene)?;
         let gpu_world = chunks
