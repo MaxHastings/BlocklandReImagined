@@ -1869,13 +1869,24 @@ impl Session {
             };
         }
         if let Some(brain) = self.bots.brains.get_mut(&bot) {
-            brain.set_goal(Some(Goal::Home));
-            assert_eq!(
-                brain.progress.stalls(),
-                0,
-                "returning to a post starts a new attempt"
-            );
+            // A new life starts knowing nothing of the old one, and a
+            // goal change alone cannot promise that: it only resets
+            // the route when the goal actually changes. A bot that
+            // died on its way home is already headed there, so the
+            // change is a no-op and its stalls survive it -- the
+            // check that guarded this point killed the host over
+            // them. Wipe the route's state directly, whatever the
+            // old goal was.
             brain.set_goal(None);
+            brain.drive_departure = None;
+            brain.bridge = None;
+            brain.plan.clear();
+            brain.search = None;
+            brain.replans = 0;
+            brain.progress.reset();
+            brain.settled = false;
+            brain.path_stop = None;
+            brain.partial_route = None;
             brain.target = None;
             brain.memory = None;
             brain.evidence_search.clear();
@@ -5942,5 +5953,42 @@ mod navigation_body_tests {
         brain.navigate_as(&walker);
         assert_eq!(brain.goal, Some(goal));
         assert!(brain.plan.is_empty() && brain.drive_departure.is_none());
+    }
+
+    #[test]
+    fn a_bot_that_died_on_its_way_home_starts_its_new_attempt_clean() {
+        let sim = crate::simulation::Simulation::new(
+            bri_world::World::new("Home death".into(), "fixture".into(), vec![[1.0; 4]]),
+            crate::testing::definitions(),
+            vec![],
+        )
+        .unwrap();
+        let mut s = Session::new(sim);
+        let bot = s.join("Walker".into(), Vec3::ZERO, true).unwrap();
+        let mut brain = Brain::new(None, BotKind::default(), Vec3::ZERO, bot, 0);
+        brain.set_goal(Some(Goal::Home));
+        // Pinned on the walk home: every window closes with no progress.
+        for tick in 0..360 {
+            brain.progress.stalled(Vec3::ZERO, 6.0, 120.0, tick);
+        }
+        assert!(
+            brain.progress.stalls() > 0,
+            "the walk home stalled before the death"
+        );
+        s.bots.brains.insert(bot, brain);
+        // It died on that walk. Its wait is not up yet, so the step
+        // only wipes the old life's state -- no respawn machinery.
+        let peer = s.peers.get_mut(&bot).unwrap();
+        peer.combat.alive = false;
+        peer.combat.respawn_tick = 1000;
+        s.step_dead_bot(bot, 0).unwrap();
+        let brain = s.bots.brains.get(&bot).unwrap();
+        assert_eq!(brain.goal, None);
+        assert_eq!(
+            brain.progress.stalls(),
+            0,
+            "a new life knows nothing of the old one"
+        );
+        assert!(brain.bridge.is_none());
     }
 }
