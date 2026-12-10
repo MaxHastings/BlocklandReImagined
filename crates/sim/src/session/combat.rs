@@ -3556,10 +3556,26 @@ mod tests {
             s.peers[&held].pending_entry.is_some(),
             "a served game holds the entry"
         );
+        // v21 had no player before the client's load was done; the embodied
+        // placeholder waits held out of the world (#472) -- not drawn, not
+        // simulated, not collided with -- instead of hanging at its drop
+        // point until the entry lands.
+        assert!(
+            s.peers[&held].combat.held && !s.peers[&held].combat.alive,
+            "the deferred body waits held out of the world"
+        );
+        assert!(
+            s.vitals()[&held].held,
+            "and vitals say so, so no client draws it"
+        );
         s.command(held, 1, Command::LoadComplete)?;
         assert!(
             s.peers[&held].pending_entry.is_none(),
             "the report releases it"
+        );
+        assert!(
+            s.peers[&held].combat.alive && !s.peers[&held].combat.held,
+            "the entry lands them a living body"
         );
         Ok(())
     }
@@ -3570,6 +3586,10 @@ mod tests {
         let mut s = session()?;
         s.hold_entries();
         let held = s.join("Held".into(), Vec3::new(0.0, 0.1, 0.0), false)?;
+        assert!(
+            s.peers[&held].combat.held,
+            "the placeholder waits held out of the world (#472)"
+        );
         // The tick the fallback reads is the one before physics advances it.
         for _ in 0..=LOAD_ENTRY_FALLBACK_TICKS {
             s.step()?;
@@ -3577,6 +3597,10 @@ mod tests {
         assert!(
             s.peers[&held].pending_entry.is_none(),
             "the fallback enters them"
+        );
+        assert!(
+            s.peers[&held].combat.alive && !s.peers[&held].combat.held,
+            "and the fallback lands them a living body"
         );
         Ok(())
     }

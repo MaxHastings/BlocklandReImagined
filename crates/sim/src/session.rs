@@ -1835,6 +1835,13 @@ impl Session {
             peer.pending_entry = Some((rules_placed, tick));
         }
         self.peers.insert(owner, peer);
+        if held {
+            // V21 created no player before the client's load was done: the
+            // embodied placeholder waits held out of the world instead of
+            // hanging or falling at its drop point until the entry lands
+            // (#472).
+            self.hold_pending_body(owner, tick);
+        }
         // A fresh join replaces the dropped connection it took the number from.
         self.departed.remove(&owner);
         self.abandoned_at.remove(&owner);
@@ -2316,6 +2323,11 @@ impl Session {
         self.peers.insert(owner, peer);
         self.departed.remove(&owner);
         self.abandoned_at.remove(&owner);
+        if held {
+            // As on join: their machine reloads the whole world, and the
+            // placeholder waits held out of it until then (#472).
+            self.hold_pending_body(owner, tick);
+        }
         if !held {
             self.enter_world(owner, false)?;
         }
@@ -2329,6 +2341,60 @@ impl Session {
         }
         self.notify_music_tracks(owner);
         Ok(())
+    }
+    /// The body [`Session::embody`] placed for a peer whose entry is deferred
+    /// ([`Peer::pending_entry`]) waits held out of the world until the entry
+    /// lands: v21 created no player before the client's load was done, and
+    /// this is the nearest state — not drawn (`Vitals::held`), not simulated
+    /// (the step loop's held branch), not collided with (corpse, non-solid).
+    /// [`Session::release_pending_body`] undoes it when a gameless host's
+    /// entry lands; a game takes the player in as it likes -- respawned
+    /// fresh, or held again by its own join rules.
+    fn hold_pending_body(&mut self, owner: OwnerId, tick: u64) {
+        let Some(peer) = self.peers.get_mut(&owner) else {
+            return;
+        };
+        peer.combat.alive = false;
+        peer.combat.health = 0.0;
+        peer.combat.held = true;
+        peer.combat.death = None;
+        peer.combat.died_tick = tick;
+        peer.combat.respawn_tick = tick;
+        // Cleared from the start: the corpse timeout would otherwise put a
+        // death puff where the placeholder waits (#472).
+        peer.combat.corpse_cleared = true;
+        peer.player.set_corpse(&mut self.simulation.physics, true);
+        peer.player.set_solid(&mut self.simulation.physics, false);
+        peer.discard_inputs();
+        // A fresh peer controls no locked view; the placeholder answers to
+        // no one until the entry lands.
+        peer.control = ControlObject::Corpse;
+    }
+    /// The entry has landed and no game has taken the deferred player in:
+    /// the embodied body becomes the living player v21's `spawnPlayer` would
+    /// have made, where the entry teleport already placed it (#472). The
+    /// exact inverse of [`Session::hold_pending_body`], back to the embodied
+    /// defaults `combat_connect` joined with. A game that took the player in
+    /// spawns or holds it itself and never reaches this.
+    fn release_pending_body(&mut self, owner: OwnerId) {
+        let max = self.max_health(owner);
+        let tick = self.simulation.state().tick;
+        let Some(peer) = self.peers.get_mut(&owner) else {
+            return;
+        };
+        peer.combat.alive = true;
+        peer.combat.health = max;
+        peer.combat.held = false;
+        // No death on the pose timeline, and a body whose animation starts
+        // now: `spawn_tick` names the body every client draws.
+        peer.combat.died_tick = 0;
+        peer.combat.respawn_tick = 0;
+        peer.combat.spawn_tick = tick;
+        peer.combat.corpse_cleared = false;
+        peer.player.set_corpse(&mut self.simulation.physics, false);
+        peer.player.set_solid(&mut self.simulation.physics, true);
+        // `spawnPlayer` hands control back to the new body.
+        peer.control = ControlObject::Player;
     }
     /// The deferred world entry a held player ([`Peer::pending_entry`]) gets when their client reports its own load finished: the spawn teleport and poof, then the server's game and any held minigame. Idempotent — a duplicate report (or the fallback racing one) enters them once.
     pub fn enter_loaded_world(&mut self, owner: OwnerId) -> Result<()> {
@@ -2350,6 +2416,19 @@ impl Session {
             self.enter_world(owner, rules_placed)?;
             self.join_server_game(owner)?;
             self.restore_held_minigame(owner);
+            // V21 spawned a client with no mini-game as a living player the
+            // moment its load was done. A game takes the deferred player in
+            // as it likes -- spawned, or held again until its round starts --
+            // and keeps them; a host running no game leaves the placeholder
+            // waiting, so the entry lands it a body instead (#472).
+            let player = self.peers.get(&owner).map(|p| p.combat.player);
+            let in_game = player
+                .and_then(|player| self.minigames.player(player).ok())
+                .is_some_and(|p| p.game.is_some());
+            let waiting = self.peers.get(&owner).is_some_and(|p| p.combat.held);
+            if !in_game && waiting {
+                self.release_pending_body(owner);
+            }
             Ok(())
         })() {
             // Leave them held for another minute (not the next tick), so a
