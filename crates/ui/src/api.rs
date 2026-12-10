@@ -43,7 +43,9 @@ pub struct GameModeInfo {
     /// The map id it always plays on, or None when the host picks.
     pub map: Option<String>,
     /// Package ids the mode runs (its own plus what it needs): the Add-Ons
-    /// screen shows them on and locked while this mode is chosen.
+    /// screen shows them on and locked while this mode is chosen, except
+    /// ones the mode only optionally depends on, which stay toggleable so
+    /// disabling one does not stop the mode.
     #[serde(default)]
     pub add_ons: Vec<String>,
 }
