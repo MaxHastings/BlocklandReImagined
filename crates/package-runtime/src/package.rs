@@ -1001,7 +1001,10 @@ impl Catalog {
             for (mode_id, mode) in &p.modes {
                 let at = location(id, mode_id);
                 for add_on in &mode.add_ons {
-                    if add_on != id && !p.manifest.dependencies.contains_key(add_on) {
+                    if add_on != id
+                        && !p.manifest.dependencies.contains_key(add_on)
+                        && !p.manifest.optional_dependencies.contains_key(add_on)
+                    {
                         out.push(
                             Diagnostic::error(
                                 "set.mode.add_on",
@@ -1009,7 +1012,7 @@ impl Catalog {
                             )
                             .at(at.clone())
                             .hint(format!(
-                                "add `{add_on}` to dependencies, so turning the mode on turns it on"
+                                "add `{add_on}` to dependencies, so turning the mode on turns it on, or to optional_dependencies, to run it while it is on"
                             )),
                         );
                     }

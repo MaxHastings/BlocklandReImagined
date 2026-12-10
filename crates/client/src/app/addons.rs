@@ -586,9 +586,26 @@ impl App {
             .core
             .prefs
             .str_or(bri_ui::screens::modes::GAME_MODE, "");
+        // Add-Ons the mode only optionally depends on (e.g. voice chat for
+        // Speedkart) stay toggleable while the mode is chosen, so disabling
+        // one does not stop the mode.
+        let optional: std::collections::BTreeSet<String> = match (
+            self.addons.server_packages.as_deref(),
+            self.ui.core.game_modes.iter().find(|m| m.id == mode_id),
+        ) {
+            (Some(catalog), Some(mode)) => {
+                let owner = mode.id.split(':').next().unwrap_or_default();
+                catalog
+                    .packages
+                    .get(owner)
+                    .map(|p| p.manifest.optional_dependencies.keys().cloned().collect())
+                    .unwrap_or_default()
+            }
+            _ => Default::default(),
+        };
         if let Some(mode) = self.ui.core.game_modes.iter().find(|m| m.id == mode_id) {
             for row in &mut view.rows {
-                if mode.add_ons.iter().any(|id| id == &row.id) {
+                if mode.add_ons.iter().any(|id| id == &row.id) && !optional.contains(&row.id) {
                     row.enabled = true;
                     row.locked = true;
                     row.lock_note = mode.name.clone();
