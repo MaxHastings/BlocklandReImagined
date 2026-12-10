@@ -1542,7 +1542,8 @@ pub struct GameMode {
     #[serde(default)]
     pub map: Option<String>,
     /// Package ids that run: the mode's own package or its dependencies,
-    /// so turning the mode on turns them on.
+    /// so turning the mode on turns them on. An optional dependency runs
+    /// only while it is enabled.
     pub add_ons: Vec<String>,
     /// The mode's own mini-game, as v21 gamemodes had: the server runs it,
     /// every player is in it from joining, and nobody can start, join or
