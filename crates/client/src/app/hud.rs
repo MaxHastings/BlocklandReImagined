@@ -213,8 +213,12 @@ impl App {
                     updates.push(UiUpdate::DamageFlash(0.75));
                 }
                 // handleYourDeath / respawnCountDownTick. A rule holding the
-                // respawn (out of lives) prints its own message instead.
-                let remaining = if local.respawn_held {
+                // respawn (out of lives) prints its own message instead, and
+                // a body the engine holds out of the world -- a joiner whose
+                // entry is deferred until its client loads, v21's
+                // `$MiniGame::RespawnTime -1` hold -- prints nothing either:
+                // the player cannot respawn yet (#472).
+                let remaining = if local.respawn_held || local.held {
                     u64::MAX
                 } else {
                     local.respawn_tick.saturating_sub(view.tick).div_ceil(120)

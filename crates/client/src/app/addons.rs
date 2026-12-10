@@ -811,7 +811,9 @@ impl App {
         };
         let mut game = game;
         let tick = self.motion.server_tick().unwrap_or(view.tick as f64);
-        if let Some(v) = vitals.filter(|v| !v.alive && !v.respawn_held) {
+        // A held body has no respawn countdown to show the Add-On's HUD
+        // (out of lives, or a joiner the engine holds out of the world).
+        if let Some(v) = vitals.filter(|v| !v.alive && !v.respawn_held && !v.held) {
             game.respawn = Some((((v.respawn_tick as f64) - tick) / 120.0).max(0.0) as f32);
         }
         if self.addons.hud_regions.kill_feed() {
