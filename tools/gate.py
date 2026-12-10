@@ -1601,6 +1601,11 @@ def ci_test(part=(0, 1), tier="full"):
     known = {entry["test"]: entry for entry in data.get("failure", [])}
     skip_args = [arg for entry in data.get("skip", []) + data.get("nightly", [])
                  for arg in ("--skip", entry["test"])]
+    # Both CI platforms draw on software GPUs and both break on the
+    # post-#463 scene shaders (#470): the toml lists the tests, and the
+    # local gate, which runs on real GPUs, keeps executing them.
+    skip_args.extend(arg for entry in data.get("ci_software_skip", [])
+                     for arg in ("--skip", entry["test"]))
     failed = []
     seconds = {}
     for label, executable, cwd, _ in sorted(binaries):
