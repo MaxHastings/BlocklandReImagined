@@ -98,10 +98,12 @@ impl App {
             )
         {
             if matches!(action, UiAction::Game(GameAction::Held { down: true, .. })) {
+                // Nothing to click for a held body: no prompt printed, no
+                // respawn sent -- the rule holding it decides when (#472).
                 let ready = self.network_view().is_some_and(|view| {
                     view.vitals
                         .get(&view.owner)
-                        .is_some_and(|v| !v.respawn_held && view.tick >= v.respawn_tick)
+                        .is_some_and(|v| !v.respawn_held && !v.held && view.tick >= v.respawn_tick)
                 });
                 if ready {
                     if let Err(error) = self.command(id, Command::Respawn, action.clone()) {
