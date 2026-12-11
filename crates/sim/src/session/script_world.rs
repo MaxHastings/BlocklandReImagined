@@ -141,7 +141,10 @@ impl World for ScriptWorld<'_> {
                 probe.up + probe.drop,
                 Some(player),
             )?;
-            (matches!(down.target, RayTarget::Map) && down.normal[1] > 0.5)
+            // A ray that starts inside a solid meets its own origin, and
+            // the origin is no face: its height would hand back a ledge
+            // that tracks the player instead of the wall's top. Refuse it.
+            (matches!(down.target, RayTarget::Map) && down.distance >= 1e-3 && down.normal[1] > 0.5)
                 .then_some(down.position[1])
         };
         let (a, here, b) = (top(-probe.edge_half)?, top(0.0)?, top(probe.edge_half)?);
