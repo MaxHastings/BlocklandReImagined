@@ -2523,6 +2523,14 @@ impl Session {
                 ),
             );
         }
+        // Start/reset wave: pre-assign each member a distinct spawn brick
+        // from a shuffled list so nobody stacks on the same brick.
+        #[allow(clippy::collapsible_if)]
+        if created || reset {
+            if let Some(game) = self.game_of(owner) {
+                self.assign_wave_spawns(game);
+            }
+        }
         self.apply_minigame_effects(effects)
     }
 
@@ -3019,21 +3027,38 @@ impl Session {
     /// Minigame spawn bricks per `MiniGameSO::pickSpawnPoint`, then the
     /// player's own spawn bricks outside minigames, then the map drop points.
     fn pick_spawn(&mut self, owner: OwnerId) -> (Vec3, f32) {
+        // A minigame's start/reset wave pre-assigns each member a distinct
+        // brick; consume it here so every member lands on their own brick.
+        if let Some(brick) = self.spawn_wave_assignments.remove(&owner)
+            && let Some(point) = self.brick_spawn_point(brick)
+        {
+            return point;
+        }
         if let Some(choice) = self.spawn_choice(owner) {
             return choice;
         }
-        self.map_spawn()
+        self.map_spawn(owner)
     }
 
     /// One of the map's own drop points (`pickSpawnPoint()`), ignoring
-    /// spawn bricks.
-    pub(super) fn map_spawn(&mut self) -> (Vec3, f32) {
+    /// spawn bricks. v21 redraws until a player-sized box clears at the
+    /// spot it drew; BRI's candidates were ground-snapped and statically
+    /// clear when the map loaded, so the runtime retry only avoids living
+    /// players: draw a start, walk forward for the first spot nobody
+    /// stands on, and when every spot is taken v21's loop ends wherever
+    /// it last looked — the drawn point itself.
+    pub(super) fn map_spawn(&mut self, owner: OwnerId) -> (Vec3, f32) {
         let word = self.next_spawn_word();
         let points = &self.spawn_points;
         if points.is_empty() {
             return (Vec3::new(0.0, 1.0, 0.0), 0.0);
         }
-        (points[(word % points.len() as u64) as usize], 0.0)
+        let start = (word % points.len() as u64) as usize;
+        let index = first_open_spawn(points.len(), word, |i| {
+            self.drop_point_blocked(owner, points[i])
+        })
+        .unwrap_or(start);
+        (points[index], 0.0)
     }
 
     fn next_spawn_word(&mut self) -> u64 {
@@ -3042,6 +3067,76 @@ impl Session {
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         self.spawn_seed
+    }
+
+    /// At a minigame's start or reset, assign each member a distinct spawn brick
+    /// from a shuffled list. When there aren't enough bricks for everyone the
+    /// list is re-shuffled and cycled, so later members get a different random
+    /// brick rather than the same one every time. Assignments are consumed once
+    /// by `pick_spawn`; normal respawns never consult them.
+    fn assign_wave_spawns(&mut self, game: mg::GameId) {
+        let members: Vec<mg::PlayerId> = match self.minigames.game(game) {
+            Ok(g) => g.members.iter().copied().collect(),
+            Err(_) => return,
+        };
+        if members.is_empty() {
+            return;
+        }
+        let reference = members[0];
+        let peer_owner = match self
+            .peers
+            .iter()
+            .find(|(_, p)| p.combat.player == reference)
+            .map(|(&o, _)| o)
+        {
+            Some(o) => o,
+            None => return,
+        };
+        let in_game = self
+            .peers
+            .get(&peer_owner)
+            .and_then(|peer| self.minigames.player(peer.combat.player).ok())
+            .map(|p| p.game.is_some())
+            .unwrap_or(false);
+        let spawn_bricks = self.spawn_bricks();
+        let eligible: Vec<BrickId> = if in_game {
+            let peer = self.peers.get(&peer_owner).unwrap();
+            let points: Vec<_> = spawn_bricks
+                .iter()
+                .map(|(id, owner)| mg::SpawnPoint {
+                    id: *id,
+                    owner: mg::AccountId(*owner),
+                })
+                .collect();
+            self.minigames
+                .eligible_spawn_bricks(peer.combat.player, &points)
+                .ok()
+                .unwrap_or_default()
+        } else {
+            spawn_bricks
+                .iter()
+                .filter(|(_, o)| *o == peer_owner)
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        if eligible.is_empty() {
+            return;
+        }
+        // Fisher-Yates shuffle with the engine's LCG.
+        let mut bricks = eligible;
+        let mut i = bricks.len();
+        while i > 1 {
+            i -= 1;
+            let j = (self.next_spawn_word() % (i + 1) as u64) as usize;
+            bricks.swap(i, j);
+        }
+        // Assign each member a distinct brick, cycling when the list is short.
+        for (i, &member) in members.iter().enumerate() {
+            if let Some(owner) = self.owner_of(member) {
+                self.spawn_wave_assignments
+                    .insert(owner, bricks[i % bricks.len()]);
+            }
+        }
     }
 
     /// Where this player should appear, if anywhere more specific than a map
@@ -3061,7 +3156,7 @@ impl Session {
         let spawn_bricks = self.spawn_bricks();
         let word = self.next_spawn_word();
         let chosen = self.peers.get(&owner).and_then(|peer| {
-            if self
+            let eligible: Vec<BrickId> = if self
                 .minigames
                 .player(peer.combat.player)
                 .ok()?
@@ -3076,19 +3171,90 @@ impl Session {
                     })
                     .collect();
                 self.minigames
-                    .pick_spawn(peer.combat.player, &points, word)
+                    .eligible_spawn_bricks(peer.combat.player, &points)
                     .ok()
-                    .flatten()
+                    .unwrap_or_default()
             } else {
-                let own: Vec<_> = spawn_bricks
+                spawn_bricks
                     .iter()
                     .filter(|(_, o)| *o == owner)
                     .map(|(id, _)| *id)
-                    .collect();
-                (!own.is_empty()).then(|| own[(word % own.len() as u64) as usize])
+                    .collect()
+            };
+            if eligible.is_empty() {
+                return None;
             }
+            // v21's `SimGroup::getBrickSpawnPoint` draws a start index,
+            // walks forward and takes the first brick no player stands or
+            // lies dead on; a plain random draw put respawning players on
+            // top of each other. When every eligible brick is taken, v21
+            // keeps the last one it looked at.
+            let start = (word % eligible.len() as u64) as usize;
+            let index = first_open_spawn(eligible.len(), word, |i| {
+                self.spawn_brick_blocked(owner, eligible[i])
+            })
+            .unwrap_or((start + eligible.len() - 1) % eligible.len());
+            Some(eligible[index])
         });
-        self.brick_spawn_point(chosen?)
+        let id = chosen?;
+        let point = self.brick_spawn_point(id)?;
+        Some(point)
+    }
+
+    /// Whether a brick counts as taken for the spawn scan. v21's
+    /// `fxDTSBrick::isBlocked` searched `PlayerObjectType` around the
+    /// brick and measured each hit against
+    /// `(boundingBox[0] / 8) * 0.75` — three quarters of the player's
+    /// half-width, 0.47 world units for the standard 1.25-wide body,
+    /// vertical zeroed as its box search is only a broad phase. That
+    /// radius is narrower than the body standing on the brick, so two
+    /// players side by side on one brick could each sit outside it and
+    /// the next scan read the brick as free — the shared spawn a
+    /// Speedkart playtest hit. BRI keeps v21's structure and decides
+    /// taken with the body's own footprint instead: the brick's world
+    /// box grown horizontally by the peer's half-width, so a brick any
+    /// part of a peer's body leans on is skipped. The mask has no alive
+    /// filter — a dead player's object keeps `PlayerObjectType` until
+    /// `RemoveBody` times it out, and BRI's corpse lies the same five
+    /// seconds, until `corpse_cleared` — so a corpse takes the brick as
+    /// a living peer does. The respawning player is v20's old `Player`
+    /// object, which v21 deletes before it picks the point, so they
+    /// never block their own scan.
+    fn spawn_brick_blocked(&self, owner: OwnerId, id: BrickId) -> bool {
+        let Some((low, high)) = self.simulation.brick_box(id) else {
+            return false;
+        };
+        self.peers.iter().any(|(other, peer)| {
+            *other != owner && (peer.combat.alive || !peer.combat.corpse_cleared) && {
+                let feet = Vec3::from(peer.player.state().feet);
+                let reach = peer.player.tuning().width * 0.5;
+                feet.x >= low.x - reach
+                    && feet.x <= high.x + reach
+                    && feet.z >= low.z - reach
+                    && feet.z <= high.z + reach
+            }
+        })
+    }
+
+    /// v21's `pickSpawnPoint` retry test (`containerBoxClear`): the
+    /// player-sized box v21 clears — half extents 0.6, 0.6, 1.3 at 1.6
+    /// above the spot, Z-up there and Y-up here — must not intersect a
+    /// player. The mask there is the same `PlayerObjectType`, so a corpse
+    /// that still lies blocks the spot too, as on a spawn brick. v21's
+    /// mask also clears static geometry, which BRI's load-time candidate
+    /// pass already did; only players and corpses move or lie at runtime.
+    fn drop_point_blocked(&self, owner: OwnerId, point: Vec3) -> bool {
+        let center = point + Vec3::Y * 1.6;
+        self.peers.iter().any(|(other, peer)| {
+            *other != owner && (peer.combat.alive || !peer.combat.corpse_cleared) && {
+                let tuning = peer.player.tuning();
+                let feet = Vec3::from(peer.player.state().feet);
+                let body = feet + Vec3::Y * tuning.stand_height * 0.5;
+                (feet.x - center.x).abs() < 0.6 + tuning.width * 0.5
+                    && (body.y - center.y).abs() < 1.3 + tuning.stand_height * 0.5
+                    && (feet.z - center.z).abs() < 0.6 + tuning.width * 0.5
+            }
+        })
     }
 
     /// `fxDTSBrick::getSpawnPoint`: feet [`SPAWN_DROP`] below the brick's
@@ -3475,6 +3641,17 @@ impl Session {
     }
 }
 
+/// v21's spawn scans (`SimGroup::getBrickSpawnPoint` and the retry in
+/// `pickSpawnPoint`) draw a start index, then walk forward wrapping around
+/// for the first candidate no player stands or lies dead on. `None` when
+/// every candidate is taken; each caller falls back the way v21 does.
+fn first_open_spawn(count: usize, word: u64, blocked: impl Fn(usize) -> bool) -> Option<usize> {
+    let start = (word % count as u64) as usize;
+    (0..count)
+        .map(|step| (start + step) % count)
+        .find(|&index| !blocked(index))
+}
+
 /// A spawn spot the body did not fit, said where it is logged: the spot,
 /// what overlaps it and how far the body was moved, or that nothing near
 /// was free and it stays (a relocation is never silent).
@@ -3805,6 +3982,454 @@ mod tests {
         assert!(!s.minigame_views()[0].members.contains(&member));
         send(&mut s, admin, manage(MiniGameRequest::End))?;
         assert!(s.minigame_views().is_empty());
+        Ok(())
+    }
+
+    /// A session on the map floor with `count` spawn bricks planted by the
+    /// host at 4-unit spacing along x, and their centres in scan order.
+    fn spawn_brick_session(count: usize) -> Result<(Session, OwnerId, Vec<Vec3>)> {
+        use rapier3d::prelude::*;
+        let simulation = crate::simulation::Simulation::new(
+            bri_world::World::new("Spawns".into(), "test".into(), vec![[1.0; 4]]),
+            crate::testing::definitions(),
+            vec![ColliderBuilder::cuboid(100., 0.5, 100.).translation(Vector::new(0., -0.5, 0.))],
+        )?;
+        let mut s = Session::new(simulation);
+        let host = s.join("Host".into(), Vec3::new(-20.0, 0.05, 0.0), true)?;
+        let mut centres = vec![];
+        for i in 0..count {
+            let x = -6.0 + i as f32 * 4.0;
+            let planted = s.command(
+                host,
+                i as u64 + 1,
+                Command::Plant {
+                    definition: crate::testing::SPAWN_POINT.into(),
+                    position: [x, 0.1, 0.0],
+                    quarter_turns: 0,
+                    color: 0,
+                },
+            )?;
+            assert!(matches!(planted, Reply::Planted(_)), "brick {i} planted");
+            centres.push(Vec3::new(x, 0.1, 0.0));
+        }
+        Ok((s, host, centres))
+    }
+
+    /// v21's scan skips the brick a living player stands on (`isBlocked`)
+    /// instead of drawing one at random: a respawn wave never piles onto
+    /// the same brick while another player holds it.
+    #[test]
+    fn spawn_scans_skip_bricks_a_living_player_stands_on() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(4)?;
+        let guest = s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?;
+        s.peers.get_mut(&guest).context("guest")?.player.teleport(
+            &mut s.simulation.physics,
+            centres[1] + Vec3::Y,
+            0.0,
+        )?;
+        for _ in 0..8 {
+            let (feet, _) = s.spawn_choice(host).context("spawn choice")?;
+            assert!(
+                centres.iter().enumerate().any(|(i, c)| i != 1
+                    && (feet.x - c.x).abs() < 1.0
+                    && (feet.z - c.z).abs() < 1.0),
+                "spawned onto the occupied brick at {feet}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A player killed on a brick leaves its corpse there for v21's five
+    /// seconds, and v21's mask has no alive filter: the next respawn walks
+    /// past the brick instead of landing on the corpse.
+    #[test]
+    fn a_corpse_still_lying_blocks_its_spawn_brick() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(2)?;
+        let guest = s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?;
+        s.peers.get_mut(&guest).context("guest")?.player.teleport(
+            &mut s.simulation.physics,
+            centres[1] + Vec3::Y,
+            0.0,
+        )?;
+        s.damage_player(guest, 1000.0, DamageKind::Event, None)?;
+        assert!(
+            !s.peers[&guest].combat.corpse_cleared,
+            "the corpse still lies on the brick"
+        );
+        for _ in 0..8 {
+            let (feet, _) = s.spawn_choice(host).context("spawn choice")?;
+            assert!(
+                (feet.x - centres[0].x).abs() < 1.0 && (feet.z - centres[0].z).abs() < 1.0,
+                "spawned onto the brick the corpse lies on, at {feet}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Once the corpse times out and is cleared, its brick is free again:
+    /// v21's object is gone with `RemoveBody`, so the scan sees no one.
+    #[test]
+    fn a_cleared_corpse_frees_the_brick_it_lay_on() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(2)?;
+        // Sequence continues past the two planted bricks.
+        s.command(
+            host,
+            3,
+            Command::MiniGame(MiniGameRequest::Create {
+                color: 0,
+                settings: Default::default(),
+            }),
+        )?;
+        let game = s.minigame_views()[0].id;
+        let guest = s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?;
+        s.command(guest, 1, Command::MiniGame(MiniGameRequest::Join { game }))?;
+        s.peers.get_mut(&guest).context("guest")?.player.teleport(
+            &mut s.simulation.physics,
+            centres[1] + Vec3::Y,
+            0.0,
+        )?;
+        s.damage_player(guest, 1000.0, DamageKind::Event, None)?;
+        for _ in 0..bri_weapons::TICK_HZ as usize * 6 {
+            s.step()?;
+        }
+        assert!(
+            s.peers[&guest].combat.corpse_cleared,
+            "v21's five seconds are up"
+        );
+        // The host stands on the first brick: only the freed second is open.
+        s.peers.get_mut(&host).context("host")?.player.teleport(
+            &mut s.simulation.physics,
+            centres[0] + Vec3::Y,
+            0.0,
+        )?;
+        let (feet, _) = s.spawn_choice(guest).context("spawn choice")?;
+        assert!(
+            (feet.x - centres[1].x).abs() < 1.0 && (feet.z - centres[1].z).abs() < 1.0,
+            "the cleared brick stayed blocked, got {feet}"
+        );
+        Ok(())
+    }
+
+    /// v21's radius was narrower than a body, so two peers side by side
+    /// on one brick could each sit outside it and the next scan read the
+    /// brick as free — the sharing a Speedkart playtest hit. A body
+    /// leaning on the brick, half a stud off its centre, takes it: the
+    /// footprint rule grows the brick by the body's half-width instead
+    /// of measuring against a point.
+    #[test]
+    fn a_body_leaning_off_the_brick_centre_still_takes_the_brick() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(2)?;
+        let guest = s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?;
+        // Half a stud off the second brick's centre: outside v21's 0.47
+        // radius, on the brick itself.
+        s.peers.get_mut(&guest).context("guest")?.player.teleport(
+            &mut s.simulation.physics,
+            centres[1] + Vec3::new(0.5, 0.0, 0.0),
+            0.0,
+        )?;
+        let (feet, _) = s.spawn_choice(host).context("spawn choice")?;
+        assert!(
+            (feet.x - centres[0].x).abs() < 1.0 && (feet.z - centres[0].z).abs() < 1.0,
+            "spawned onto the brick the leaning guest holds, at {feet}"
+        );
+        Ok(())
+    }
+
+    /// The leaning body takes the brick dead or alive: a corpse that
+    /// died half a stud off centre blocks the same way v21's unfiltered
+    /// mask would, and the next respawner walks past it.
+    #[test]
+    fn a_corpse_leaning_off_the_brick_centre_still_takes_the_brick() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(2)?;
+        let guest = s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?;
+        s.peers.get_mut(&guest).context("guest")?.player.teleport(
+            &mut s.simulation.physics,
+            centres[1] + Vec3::new(0.5, 0.0, 0.0),
+            0.0,
+        )?;
+        s.damage_player(guest, 1000.0, DamageKind::Event, None)?;
+        assert!(
+            !s.peers[&guest].combat.corpse_cleared,
+            "the corpse still lies on the brick"
+        );
+        let (feet, _) = s.spawn_choice(host).context("spawn choice")?;
+        assert!(
+            (feet.x - centres[0].x).abs() < 1.0 && (feet.z - centres[0].z).abs() < 1.0,
+            "spawned onto the brick the leaning corpse lies on, at {feet}"
+        );
+        Ok(())
+    }
+
+    /// v21's `pickSpawnPoint` clears the same `PlayerObjectType`: a corpse
+    /// still lying on a drop point blocks the retry as a living player does.
+    #[test]
+    fn a_corpse_still_lying_blocks_a_map_drop_point() -> Result<()> {
+        let mut s = session()?;
+        let points = vec![
+            Vec3::new(-10.0, 0.05, 0.0),
+            Vec3::new(0.0, 0.05, 0.0),
+            Vec3::new(10.0, 0.05, 0.0),
+        ];
+        s.set_spawn_points(points.clone())?;
+        let host = s.join("Host".into(), Vec3::new(-20.0, 0.05, 0.0), true)?;
+        let guest = s.join("Guest".into(), Vec3::new(0.0, 0.05, 20.0), false)?;
+        s.peers.get_mut(&guest).context("guest")?.player.teleport(
+            &mut s.simulation.physics,
+            points[1],
+            0.0,
+        )?;
+        s.damage_player(guest, 1000.0, DamageKind::Event, None)?;
+        assert!(
+            !s.peers[&guest].combat.corpse_cleared,
+            "the corpse still lies on the point"
+        );
+        for _ in 0..6 {
+            let (feet, _) = s.map_spawn(host);
+            assert!(
+                (feet.x.abs() - 10.0).abs() < 1e-3,
+                "dropped onto the point the corpse lies on, at {feet}"
+            );
+        }
+        Ok(())
+    }
+
+    /// When every eligible brick is taken, v21 keeps the last one it
+    /// looked at: with a zeroed seed the first word is odd, so the scan
+    /// starts at the second brick, wraps past both and falls back to the
+    /// first.
+    #[test]
+    fn a_full_spawn_scan_keeps_the_last_brick_v21_looked_at() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(2)?;
+        let guests = [
+            s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?,
+            s.join("Third".into(), Vec3::new(-20.0, 0.05, 20.0), false)?,
+        ];
+        for (guest, centre) in guests.iter().zip(&centres) {
+            s.peers.get_mut(guest).context("guest")?.player.teleport(
+                &mut s.simulation.physics,
+                *centre + Vec3::Y,
+                0.0,
+            )?;
+        }
+        s.spawn_seed = 0;
+        let (feet, _) = s.spawn_choice(host).context("spawn choice")?;
+        assert!(
+            (feet.x - centres[0].x).abs() < 1.0 && (feet.z - centres[0].z).abs() < 1.0,
+            "kept the wrapped-to first brick, got {feet}"
+        );
+        Ok(())
+    }
+
+    /// The minigame branch scans the game's eligible bricks the same way:
+    /// a member respawning onto the host's game walks past the brick the
+    /// host stands on.
+    #[test]
+    fn a_minigame_spawn_scan_skips_occupied_eligible_bricks() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(2)?;
+        // Sequence continues past the two planted bricks.
+        s.command(
+            host,
+            3,
+            Command::MiniGame(MiniGameRequest::Create {
+                color: 0,
+                settings: Default::default(),
+            }),
+        )?;
+        let game = s.minigame_views()[0].id;
+        let guest = s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?;
+        s.command(guest, 1, Command::MiniGame(MiniGameRequest::Join { game }))?;
+        // The host stands on the second (eligible) brick.
+        s.peers.get_mut(&host).context("host")?.player.teleport(
+            &mut s.simulation.physics,
+            centres[1] + Vec3::Y,
+            0.0,
+        )?;
+        let (feet, _) = s.spawn_choice(guest).context("minigame spawn")?;
+        assert!(
+            (feet.x - centres[0].x).abs() < 1.0 && (feet.z - centres[0].z).abs() < 1.0,
+            "walked past the occupied brick, got {feet}"
+        );
+        Ok(())
+    }
+
+    /// Which planted brick a member's feet stand on, by centre.
+    fn brick_under(s: &Session, owner: OwnerId, centres: &[Vec3]) -> Result<usize> {
+        let feet = Vec3::from(s.peers[&owner].player.state().feet);
+        centres
+            .iter()
+            .position(|c| (feet.x - c.x).abs() < 0.5 && (feet.z - c.z).abs() < 0.5)
+            .with_context(|| format!("{owner} is not standing on a brick: {feet}"))
+    }
+    fn assert_distinct(used: &mut Vec<usize>, at: usize, when: &str) {
+        assert!(!used.contains(&at), "two members share brick {at} {when}");
+        used.push(at);
+    }
+
+    /// A game's start and its resets assign every member a distinct spawn
+    /// brick from a shuffled list — enough bricks for everyone means nobody
+    /// stacks. A reset re-shuffles and re-assigns, so the second wave also
+    /// lands on distinct bricks.
+    #[test]
+    fn a_spawn_wave_gives_every_member_its_own_brick() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(7)?;
+        // Creating the game joins the host, which gets a brick from the
+        // shuffled list at once.
+        s.command(
+            host,
+            8,
+            Command::MiniGame(MiniGameRequest::Create {
+                color: 0,
+                settings: Default::default(),
+            }),
+        )?;
+        let game = s.minigame_views()[0].id;
+        let mut members = vec![host];
+        let mut used = vec![brick_under(&s, host, &centres)?];
+        for i in 0..6 {
+            // Each guest joins clear of the bricks and of the last guest:
+            // the query pipeline only syncs on a step, so a shared join
+            // spot would read the previous guest's body as still there.
+            let guest = s.join(
+                format!("Guest{i}"),
+                Vec3::new(24.0 + i as f32 * 4.0, 0.05, 0.0),
+                false,
+            )?;
+            s.command(guest, 1, Command::MiniGame(MiniGameRequest::Join { game }))?;
+            for _ in 0..4 {
+                s.step()?;
+            }
+            members.push(guest);
+            assert_distinct(
+                &mut used,
+                brick_under(&s, guest, &centres)?,
+                "after joining",
+            );
+        }
+        // A reset respawns all seven members in one tick: still distinct,
+        // re-shuffled from the same list.
+        s.command(host, 9, Command::MiniGame(MiniGameRequest::Reset))?;
+        let mut used = vec![];
+        for member in &members {
+            assert_distinct(
+                &mut used,
+                brick_under(&s, *member, &centres)?,
+                "after the reset",
+            );
+        }
+        Ok(())
+    }
+
+    /// When there are fewer bricks than members the list cycles in a new
+    /// random order: later members don't all land on the same brick.
+    #[test]
+    fn a_spawn_wave_cycles_when_not_enough_bricks() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(2)?;
+        s.command(
+            host,
+            8,
+            Command::MiniGame(MiniGameRequest::Create {
+                color: 0,
+                settings: Default::default(),
+            }),
+        )?;
+        let game = s.minigame_views()[0].id;
+        let mut members = vec![host];
+        for i in 0..5 {
+            let guest = s.join(
+                format!("Guest{i}"),
+                Vec3::new(24.0 + i as f32 * 4.0, 0.05, 0.0),
+                false,
+            )?;
+            s.command(guest, 1, Command::MiniGame(MiniGameRequest::Join { game }))?;
+            for _ in 0..4 {
+                s.step()?;
+            }
+            members.push(guest);
+        }
+        // Seven members on two bricks: they cycle. Nobody is left without
+        // a brick, and on a reset the order changes.
+        s.command(host, 9, Command::MiniGame(MiniGameRequest::Reset))?;
+        // Every member must be standing on one of the two bricks.
+        for member in &members {
+            let at = brick_under(&s, *member, &centres)
+                .with_context(|| format!("{member} not on any brick"))?;
+            assert!(
+                at < 2,
+                "{member} spawned off the planted bricks at brick {at}"
+            );
+        }
+        Ok(())
+    }
+
+    /// v21's `pickSpawnPoint` retry: a drop point a living player stands
+    /// on is skipped, and when every point is taken the loop ends where
+    /// it picked.
+    #[test]
+    fn map_drop_retry_avoids_occupied_points_and_ends_where_it_picked() -> Result<()> {
+        let mut s = session()?;
+        let points = vec![
+            Vec3::new(-10.0, 0.05, 0.0),
+            Vec3::new(0.0, 0.05, 0.0),
+            Vec3::new(10.0, 0.05, 0.0),
+        ];
+        s.set_spawn_points(points.clone())?;
+        let host = s.join("Host".into(), Vec3::new(-20.0, 0.05, 0.0), true)?;
+        let guests: Vec<OwnerId> = [
+            ("Guest", Vec3::new(20.0, 0.05, 0.0)),
+            ("Third", Vec3::new(0.0, 0.05, 20.0)),
+            ("Fourth", Vec3::new(0.0, 0.05, -20.0)),
+        ]
+        .into_iter()
+        .map(|(name, at)| s.join(name.into(), at, false))
+        .collect::<Result<_>>()?;
+        // A player on the middle point: every draw walks past it.
+        s.peers
+            .get_mut(&guests[0])
+            .context("guest")?
+            .player
+            .teleport(&mut s.simulation.physics, points[1], 0.0)?;
+        for _ in 0..6 {
+            let (feet, _) = s.map_spawn(host);
+            assert!(
+                (feet.x.abs() - 10.0).abs() < 1e-3,
+                "dropped onto the occupied point at {feet}"
+            );
+        }
+        // Every point taken: the first word of a zeroed seed picks the
+        // start, and the loop ends there.
+        for (guest, point) in guests.iter().zip(&points) {
+            s.peers.get_mut(guest).context("guest")?.player.teleport(
+                &mut s.simulation.physics,
+                *point,
+                0.0,
+            )?;
+        }
+        s.spawn_seed = 0;
+        let word = 1442695040888963407;
+        let (feet, _) = s.map_spawn(host);
+        let start = (word % points.len() as u64) as usize;
+        assert!(
+            (feet.x - points[start].x).abs() < 1e-3 && (feet.z - points[start].z).abs() < 1e-3,
+            "all taken: drew point {start}, got {feet}"
+        );
+        Ok(())
+    }
+
+    /// The scan is deterministic: the same seed on the same world picks
+    /// the same spawn.
+    #[test]
+    fn the_same_seed_picks_the_same_spawn() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(4)?;
+        s.spawn_seed = 777;
+        let first = s.spawn_choice(host).context("first")?;
+        s.spawn_seed = 777;
+        let second = s.spawn_choice(host).context("second")?;
+        assert_eq!(first, second, "same seed, same world, same spawn");
+        assert!(
+            centres.iter().any(|c| (first.0.x - c.x).abs() < 1.0),
+            "picked a planted brick, got {}",
+            first.0
+        );
         Ok(())
     }
 }

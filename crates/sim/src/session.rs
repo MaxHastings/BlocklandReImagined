@@ -1129,6 +1129,12 @@ pub struct Session {
     package_snapshots: std::sync::atomic::AtomicU64,
     spawn_points: Vec<Vec3>,
     spawn_seed: u64,
+    /// One-time spawn-brick assignments for a minigame's start/reset wave:
+    /// each member is assigned a distinct brick from a shuffled list, which
+    /// is re-shuffled and cycled when there aren't enough bricks for
+    /// everyone. `pick_spawn` consumes an owner's assignment once; normal
+    /// respawns never consult it.
+    spawn_wave_assignments: BTreeMap<OwnerId, BrickId>,
     /// Whether `SaveBuild` answers `Accepted` and leaves the build for
     /// `take_deferred_save` (the host loop finishes it off the tick).
     deferred_saves: bool,
@@ -1342,6 +1348,7 @@ impl Session {
             package_snapshots: std::sync::atomic::AtomicU64::new(0),
             spawn_points: Vec::new(),
             spawn_seed: 0x9E37_79B9_7F4A_7C15,
+            spawn_wave_assignments: BTreeMap::new(),
             private_notices: VecDeque::new(),
             deferred_saves: false,
             hold_entries: false,
