@@ -57,6 +57,11 @@ pub(crate) trait DecoderOps: Send {
 
 type DecoderFactory = Box<dyn Fn(&BytePipe, &str) -> Result<Box<dyn DecoderOps>, String> + Send>;
 
+/// A stream header's outcome once: the format's `(sample rate, channels)`
+/// when the probe succeeded, or the reason it failed. The pump holds it
+/// until the game takes it with [`Pump::ready_take`].
+type HeaderProbe = Result<(u32, u16), String>;
+
 fn live_decoder(pipe: &BytePipe, extension: &str) -> Result<Box<dyn DecoderOps>, String> {
     Ok(Box::new(crate::decode::LiveDecoder::open(pipe, extension)?))
 }
@@ -440,7 +445,7 @@ pub struct Pump {
     sample_rate: Arc<AtomicU32>,
     channels: Arc<AtomicU16>,
     rewind_requests: Arc<AtomicU64>,
-    ready: Arc<Mutex<Option<Result<(u32, u16), String>>>>,
+    ready: Arc<Mutex<Option<HeaderProbe>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -466,7 +471,7 @@ impl Pump {
         let sample_rate = Arc::new(AtomicU32::new(0));
         let channels = Arc::new(AtomicU16::new(0));
         let rewind_requests = Arc::new(AtomicU64::new(0));
-        let ready: Arc<Mutex<Option<Result<(u32, u16), String>>>> = Arc::new(Mutex::new(None));
+        let ready: Arc<Mutex<Option<HeaderProbe>>> = Arc::new(Mutex::new(None));
         let thread = std::thread::Builder::new()
             .name("bri-live-pump".to_string())
             .spawn({
@@ -529,7 +534,7 @@ impl Pump {
     }
 
     /// The header outcome once: `Ok((rate, channels))` or the failure.
-    pub fn ready_take(&self) -> Option<Result<(u32, u16), String>> {
+    pub fn ready_take(&self) -> Option<HeaderProbe> {
         unpoison(self.ready.lock()).take()
     }
 
@@ -591,7 +596,9 @@ impl Drop for Pump {
 
 /// The pump thread: reopen the decoder on requests and end of stream, push
 /// decoded frames into the ring, and turn every failure into a ring the
-/// mixer culls on.
+/// mixer culls on. The arguments are the pump's own shared state, cloned
+/// into the thread; bundling them would only hide which piece each is.
+#[allow(clippy::too_many_arguments)]
 fn drive(
     pipe: &BytePipe,
     extension: &str,
@@ -601,7 +608,7 @@ fn drive(
     sample_rate: &AtomicU32,
     channels: &AtomicU16,
     rewind_requests: &AtomicU64,
-    ready: &Mutex<Option<Result<(u32, u16), String>>>,
+    ready: &Mutex<Option<HeaderProbe>>,
     factory: DecoderFactory,
 ) {
     let mut decoder: Option<Box<dyn DecoderOps>> = None;

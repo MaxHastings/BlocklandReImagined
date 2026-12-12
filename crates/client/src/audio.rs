@@ -196,39 +196,40 @@ impl PreparedSounds {
         // the host streams it when a rule asks, so remember what to fetch
         // instead of failing the sound here. A track whose file is here
         // (a host, or a client that kept it) loads as usual.
-        if def.music && def.stream_only && !def.stock {
-            if let (Some(package), Ok(path)) =
+        if def.music
+            && def.stream_only
+            && !def.stock
+            && let (Some(package), Ok(path)) =
                 (&def.package, bri_package::path::inside(&dir, &def.file))
-                && !path.exists()
-            {
-                // Live streaming decodes bytes as they arrive; only ogg can
-                // be stripped incrementally (a WAV header needs the whole
-                // file), so anything else fails here, loudly.
-                let ogg = Path::new(&def.file)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("ogg"));
-                if !ogg {
-                    let error = format!("a streamed track must be an ogg file, not {}", def.file);
-                    if self.failed.len() < 512 {
-                        self.failed
-                            .insert(profile.to_ascii_lowercase(), error.clone());
-                    }
-                    if self.warnings.len() < 64 {
-                        self.warnings
-                            .insert(format!("Weapon sound {profile}: {error}"));
-                    }
-                    return;
+            && !path.exists()
+        {
+            // Live streaming decodes bytes as they arrive; only ogg can
+            // be stripped incrementally (a WAV header needs the whole
+            // file), so anything else fails here, loudly.
+            let ogg = Path::new(&def.file)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ogg"));
+            if !ogg {
+                let error = format!("a streamed track must be an ogg file, not {}", def.file);
+                if self.failed.len() < 512 {
+                    self.failed
+                        .insert(profile.to_ascii_lowercase(), error.clone());
                 }
-                self.streaming.insert(
-                    profile.to_ascii_lowercase(),
-                    StreamSpec {
-                        package: package.clone(),
-                        file: def.file.clone(),
-                        volume: def.volume,
-                    },
-                );
+                if self.warnings.len() < 64 {
+                    self.warnings
+                        .insert(format!("Weapon sound {profile}: {error}"));
+                }
                 return;
             }
+            self.streaming.insert(
+                profile.to_ascii_lowercase(),
+                StreamSpec {
+                    package: package.clone(),
+                    file: def.file.clone(),
+                    volume: def.volume,
+                },
+            );
+            return;
         }
         let loaded = stock.unwrap_or_else(|| {
             bri_package::path::inside(&dir, &def.file).and_then(|path| {
