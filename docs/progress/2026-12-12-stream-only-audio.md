@@ -99,11 +99,12 @@ to ~11 MB.
 - `cargo test -p bri-weapons --lib`: passed, including the new
   `stream_only` serde test (absent defaults false, set reads, unset stays
   out of what an Add-On writes back, a misspelling is refused).
-- `cargo test -p bri-client --lib`: 831 passed, including the rewritten
+- `cargo test -p bri-client --lib`: 833 passed, including the rewritten
   `stream_only_music_waits_for_the_host_until_it_arrives` — a held file
   loads as any music, a missing one records its stream spec, a non-ogg one
   fails at load, opening the feed holds the track as a pack sound, and
-  ending the session ends every feed while its spec stays for a refetch.
+  ending the session ends every feed while its spec stays for a refetch —
+  and the two aligned-start tests below.
 - `cargo test --workspace`: passed (the `turning_footfalls` GPU capture and
   one slayer bot test fail intermittently on this checkout; both fail the
   same way without these changes and pass on rerun).
@@ -116,12 +117,15 @@ to ~11 MB.
 
 ## What is next
 
-- An end-to-end playtest: host Speedkart, join as a guest, confirm the join
-  download skips the tracks, the first race prepare starts a track as soon
-  as its header arrives (a couple of chunks), a network stutter stalls
-  rather than ends it, and a replay restarts from the top. (The first run
-  found the join-time identity demand and the ring stall below; both fixed —
-  retesting pending.)
+- The streaming playtest passed: the join download skips the tracks, the
+  first race prepare starts a track as soon as its header arrives, a network
+  stutter stalls rather than ends it, and a replay restarts from the top.
+  (The first run found the join-time identity demand and the ring stall
+  below; both fixed.)
+- Retest the aligned start below on two machines: a client-hosted Speedkart
+  game with a guest joined, confirming both hear each round's song begin at
+  the same moment (the host from disk and the guest from its feed alike),
+  and a late joiner fades in at the next round's aligned start.
 
 ## Addendum: the first guest playtest found one more join-time demand
 
@@ -169,3 +173,47 @@ sequence a session puts a stream through: it plays and loops across its end
 without ever being culled or finished, a crossfade replay restarts it without
 killing it, and a rewind still answers when the ring is full and no voice is
 draining it. All three fail on the old code and pass on the fix.
+
+## Addendum: the room now starts the song together
+
+Streaming worked, but the players did not hear it together. `MusicPlay`
+carries no timestamp and each side began when its own copy landed: the host
+from disk the instant the notice arrived, a guest once its feed's first bytes
+had decoded a header (~a second later on LAN), and every round transition
+restarted each of those at a slightly different moment. The fix the player
+asked for is an **aligned start**: the room waits one shared beat, then
+everyone begins the song at the same instant.
+
+There is no clean server clock the audio path can read, so the alignment is
+a client-side heuristic rather than a protocol field: `MusicPlay` is
+unchanged, and each client stamps the request it *received* with
+`Instant::now() + MUSIC_ALIGN_LEAD` (one second). Everyone waits the same
+lead from arrival, so the starts land together within network jitter — far
+tighter than "whenever each feed happens to be ready," and no server change
+or clock sync is needed.
+
+`ClientAudio::schedule_music` holds the request until its moment; `tick`
+starts it when the lead is spent. A streamed feed still opens the moment the
+request arrives (`begin_stream` no longer carries the request), so its header
+can arrive *during* the wait and the track is ready to play the instant the
+lead ends; a request whose moment comes before its header does simply waits
+in the track and starts as soon as the bytes land. The host's on-disk track
+and the guest's feed alike hold for the lead, so the room begins together. A
+stop passes through at once and forgets anything waiting; a later request
+replaces the waiting one; leaving the session clears the schedule with the
+rest of the audio.
+
+A player who joins mid-song is deliberately *not* snapped to the current
+one: replaying it from byte 0 would put them out of step with the room — the
+very complaint this fixes — so they fade in at the next round's aligned
+start, which is what the authored fade-in is for. One-shot rule music and
+fanfares ride the same lead; the sounds that must stay instant (gags, horns,
+music bricks, the pack's songs) never route through `Notice::Music` and are
+untouched.
+
+Two tests cover it. `scheduled_music_waits_its_aligned_moment_then_starts`
+shrinks the lead to watch the request wait, get replaced, fire when it is
+due, and be dropped by a stop.
+`a_streamed_track_holds_its_request_until_the_aligned_header_lands` opens a
+real feed, lets the aligned moment come while the header is still on the
+wire, and starts the track the moment the ogg lands.

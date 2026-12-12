@@ -737,12 +737,16 @@ impl App {
 
     /// A rule's music request: a streamed track this client does not hold
     /// is streamed from the host while it plays; one already streaming
-    /// rewinds and replays; any other track plays as it always has.
+    /// rewinds and replays; any other track plays as it always has. The
+    /// request itself waits its aligned moment
+    /// ([`ClientAudio::schedule_music`]) so every client begins the song
+    /// together, feeds and on-disk tracks alike.
     fn music_play(&mut self, a: &Attempt, play: bri_sim::session::MusicPlay) {
         if let Some(track) = play.track.clone() {
             if self.audio.has_stream(&track) {
-                // The feed is open: play_music rewinds it for a replay.
-                self.audio.play_music(&play);
+                // The feed is open: the request waits for its aligned moment,
+                // then play_music rewinds it for a replay.
+                self.audio.schedule_music(play);
                 return;
             }
             if let Some(spec) = self.audio.stream_spec(&track).cloned()
@@ -764,29 +768,30 @@ impl App {
                     })
                     .map(|entry| entry.id.clone());
                 if let Some(package) = package
-                    && self.open_stream(&track, &spec, &play, address, pin, package)
+                    && self.open_stream(&track, &spec, address, pin, package)
                 {
+                    // The feed opens now, so its header can arrive during the
+                    // wait; the request starts at its aligned moment.
+                    self.audio.schedule_music(play);
                     return;
                 }
             }
         }
-        self.audio.play_music(&play);
+        self.audio.schedule_music(play);
     }
 
     /// Stream one music track from the host while it plays: the feeder task
-    /// writes its bytes into the track's pump as they arrive, and the track
-    /// plays as soon as its header is probed. False when the feed is already
-    /// open (nothing to spawn).
+    /// writes its bytes into the track's pump as they arrive. False when the
+    /// feed is already open (nothing to spawn).
     fn open_stream(
         &mut self,
         track: &str,
         spec: &crate::audio::StreamSpec,
-        play: &bri_sim::session::MusicPlay,
         address: std::net::SocketAddr,
         pin: bri_net::client::HostPin,
         package: String,
     ) -> bool {
-        let Some(pipe) = self.audio.begin_stream(track, spec, play.clone()) else {
+        let Some(pipe) = self.audio.begin_stream(track, spec) else {
             return false;
         };
         let file = format!("assets/{}", spec.file);

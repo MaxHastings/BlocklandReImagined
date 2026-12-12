@@ -10,7 +10,14 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::Path,
     sync::Arc,
+    time::{Duration, Instant},
 };
+
+/// How long a rule's music start waits after the client receives the
+/// request: a streamed feed needs a moment to open and probe its header, so
+/// holding every client to the same wait starts the room on the song at the
+/// same instant instead of as each feed happens to be ready.
+pub(crate) const MUSIC_ALIGN_LEAD: Duration = Duration::from_secs(1);
 
 /// Decoded pack sounds can be prepared without the audio device.
 pub(crate) struct PreparedSounds {
@@ -557,6 +564,13 @@ pub struct ClientAudio {
     windows: Vec<bri_audio::Window>,
     /// The track an Add-On rule plays ([`ClientAudio::play_music`]).
     rule_music: Option<RuleMusic>,
+    /// A rule's music held until its aligned start moment
+    /// ([`ClientAudio::schedule_music`]): the wait that lets the room start
+    /// streamed and disk tracks together.
+    scheduled_music: Option<(bri_sim::session::MusicPlay, Instant)>,
+    /// How long [`ClientAudio::schedule_music`] waits before the start
+    /// ([`MUSIC_ALIGN_LEAD`]); tests shrink it to observe the wait.
+    music_align_lead: Duration,
     /// The ambient beds Add-On rules play, by key
     /// ([`ClientAudio::play_ambient`]).
     rule_ambient: BTreeMap<String, RuleMusic>,
@@ -726,6 +740,8 @@ impl ClientAudio {
             music_dirty: false,
             music_bricks: MusicBricks::default(),
             rule_music: None,
+            scheduled_music: None,
+            music_align_lead: MUSIC_ALIGN_LEAD,
             rule_ambient: BTreeMap::new(),
             rule_sounds: BTreeMap::new(),
             world_volume: None,
@@ -1187,6 +1203,20 @@ impl ClientAudio {
             }
         }
     }
+    /// Hold a rule's music request until its aligned start moment: every
+    /// client waits the same lead ([`MUSIC_ALIGN_LEAD`]) after the request
+    /// arrives, so streamed feeds and on-disk tracks alike begin the song at
+    /// the same instant instead of as each feed happens to be ready. A later
+    /// request replaces the waiting one; a stop passes through at once and
+    /// forgets anything waiting.
+    pub fn schedule_music(&mut self, play: bri_sim::session::MusicPlay) {
+        if play.track.is_none() {
+            self.scheduled_music = None;
+            self.play_music(&play);
+            return;
+        }
+        self.scheduled_music = Some((play, Instant::now() + self.music_align_lead));
+    }
     /// Play an Add-On rule's music track at the ears on the music bus,
     /// replacing the one before, or stop it (`track` none); either fades
     /// over `fade` seconds. The track is a pack sound or the bank's.
@@ -1442,15 +1472,16 @@ impl ClientAudio {
         self.streamed.contains_key(&profile.to_ascii_lowercase())
     }
     /// Open a streamed track's feed: the pump starts decoding the bytes the
-    /// host is about to send, the track becomes a pack sound so playing it
-    /// finds it like any other, and the rule request waits for the header.
-    /// Returns the pipe for the network feeder to fill; None when the feed
-    /// is already open.
+    /// host is about to send, and the track becomes a pack sound so playing
+    /// it finds it like any other. The rule request itself waits in
+    /// [`ClientAudio::schedule_music`] until its aligned moment, then
+    /// [`ClientAudio::play_music`] finds the feed open (or its header on its
+    /// way) like any request. Returns the pipe for the network feeder to
+    /// fill; None when the feed is already open.
     pub fn begin_stream(
         &mut self,
         profile: &str,
         spec: &StreamSpec,
-        play: bri_sim::session::MusicPlay,
     ) -> Option<bri_audio::live::BytePipe> {
         let key = profile.to_ascii_lowercase();
         if self.streamed.contains_key(&key) {
@@ -1466,7 +1497,7 @@ impl ClientAudio {
                 pump,
                 ready: false,
                 played: false,
-                pending: Some(play),
+                pending: None,
             },
         );
         Some(pipe)
@@ -1925,6 +1956,7 @@ impl ClientAudio {
         self.music_dirty = false;
         self.music_bricks = MusicBricks::default();
         self.rule_music = None;
+        self.scheduled_music = None;
         self.rule_ambient.clear();
         self.rule_sounds.clear();
         self.acoustic_voices.clear();
@@ -1963,6 +1995,16 @@ impl ClientAudio {
     pub fn tick(&mut self, seconds: f32, listener: Listener) {
         let result = self.runtime.set_listener(listener);
         self.record(result);
+        // A rule's music whose aligned moment has arrived starts now, so the
+        // room begins the song together (see [`ClientAudio::schedule_music`]).
+        if self
+            .scheduled_music
+            .as_ref()
+            .is_some_and(|(_, due)| Instant::now() >= *due)
+            && let Some((play, _)) = self.scheduled_music.take()
+        {
+            self.play_music(&play);
+        }
         // Listener precedes starts so distance culling cannot use last session's pose.
         for speech in self.speech.values_mut() {
             speech.remaining -= f64::from(seconds);
@@ -2242,30 +2284,137 @@ mod tests {
         assert!(audio.pack_sound_failures.contains_key("pack:nope-tune"));
         // Opening the feed starts the pump and holds the track as a pack
         // sound; the bytes arrive later, from the host's feeder.
-        let play = bri_sim::session::MusicPlay {
-            track: Some("pack:racing-tune".into()),
-            looping: true,
-            fade: 0.0,
-            volume: 1.0,
-        };
         let pipe = audio
-            .begin_stream("pack:racing-tune", &spec, play.clone())
+            .begin_stream("pack:racing-tune", &spec)
             .expect("the feed opens");
         assert_eq!(pipe.cap(), bri_audio::live::MAX_STREAM_BYTES);
         assert!(audio.has_stream("pack:racing-tune"));
         assert!(audio.has_sound("pack:racing-tune"));
         // A second request for the same track finds the feed already open.
-        assert!(
-            audio
-                .begin_stream("pack:racing-tune", &spec, play)
-                .is_none()
-        );
+        assert!(audio.begin_stream("pack:racing-tune", &spec).is_none());
         // The session ending ends every feed; the next request streams the
         // track fresh (its spec stays).
         audio.drop_streams();
         assert!(!audio.has_stream("pack:racing-tune"));
         assert!(!audio.has_sound("pack:racing-tune"));
         assert!(audio.stream_spec("pack:racing-tune").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn scheduled_music_waits_its_aligned_moment_then_starts() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let play = |track: Option<&str>| bri_sim::session::MusicPlay {
+            track: track.map(str::to_string),
+            looping: true,
+            fade: 0.0,
+            volume: 1.0,
+        };
+        // While the lead is still to come, the request waits: nothing starts.
+        audio.schedule_music(play(Some(crate::testing::audio::MUSIC_SOUND)));
+        audio.tick(0.01, Listener::default());
+        assert!(
+            audio.rule_music.is_none(),
+            "the aligned moment has not come"
+        );
+        // A later request replaces the waiting one.
+        audio.schedule_music(play(Some("pack:other")));
+        assert_eq!(
+            audio
+                .scheduled_music
+                .as_ref()
+                .and_then(|(scheduled, _)| scheduled.track.as_deref()),
+            Some("pack:other")
+        );
+        // Once the lead is spent, the next frame starts it.
+        audio.music_align_lead = Duration::ZERO;
+        audio.schedule_music(play(Some(crate::testing::audio::MUSIC_SOUND)));
+        audio.tick(0.01, Listener::default());
+        assert!(audio.rule_music.is_some(), "the aligned moment starts it");
+        assert!(audio.scheduled_music.is_none());
+        // A stop passes through at once and forgets anything waiting.
+        audio.music_align_lead = Duration::from_secs(3600);
+        audio.schedule_music(play(Some(crate::testing::audio::MUSIC_SOUND)));
+        assert!(audio.scheduled_music.is_some());
+        audio.schedule_music(play(None));
+        assert!(audio.scheduled_music.is_none(), "a stop forgets the wait");
+        assert!(audio.rule_music.is_none(), "and stops what plays");
+        Ok(())
+    }
+
+    #[test]
+    fn a_streamed_track_holds_its_request_until_the_aligned_header_lands() -> Result<()> {
+        // The same ogg the engine's streaming tests feed their pump: a real
+        // header the client's pump can probe as the host's bytes land.
+        const TONE: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../audio/tests/fixtures/live_tone.ogg"
+        ));
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let scratch = crate::testing::ScratchDir::new("client-audio-align")?;
+        let root = scratch.path().join("weapons");
+        std::fs::create_dir_all(&root)?;
+        let mut pack = bri_weapons::Pack::default();
+        pack.sounds.insert(
+            "pack:racing-tune".into(),
+            bri_weapons::SoundDef {
+                file: "stream/music/racing.ogg".to_string(),
+                spatial: None,
+                environment: None,
+                variants: Vec::new(),
+                volume: 0.8,
+                looping: true,
+                sustain: None,
+                local: false,
+                music: true,
+                stream_only: true,
+                package: Some("pack/content/assets".to_string()),
+                stock: false,
+                seconds: None,
+            },
+        );
+        audio.set_pack_sounds(&pack, &root);
+        let spec = audio
+            .stream_spec("pack:racing-tune")
+            .expect("the missing track streams")
+            .clone();
+        let pipe = audio
+            .begin_stream("pack:racing-tune", &spec)
+            .expect("the feed opens");
+        // The aligned moment comes while the header is still on the wire: the
+        // request waits in the track instead of starting.
+        audio.music_align_lead = Duration::ZERO;
+        audio.schedule_music(bri_sim::session::MusicPlay {
+            track: Some("pack:racing-tune".into()),
+            looping: true,
+            fade: 0.0,
+            volume: 1.0,
+        });
+        audio.tick(0.01, Listener::default());
+        assert!(audio.rule_music.is_none(), "the header has not landed");
+        assert!(
+            audio
+                .streamed
+                .get("pack:racing-tune")
+                .expect("feed open")
+                .pending
+                .is_some(),
+            "the request waits in the track"
+        );
+        // The host's bytes land; the track starts at once.
+        for chunk in TONE.chunks(4096) {
+            pipe.append(chunk).expect("the pipe takes the chunk");
+        }
+        pipe.finish();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while audio.rule_music.is_none() {
+            audio.drain_streams();
+            assert!(Instant::now() < deadline, "the track never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(audio.scheduled_music.is_none());
         Ok(())
     }
 
