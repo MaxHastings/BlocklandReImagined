@@ -1132,6 +1132,16 @@ const SPAWN_DROP: f32 = 1.3;
 const SPAWN_RAY: f32 = 2.8;
 /// `fxDTSBrick::getSpawnPoint`: feet this far above what the ray meets.
 const SPAWN_LIFT: f32 = 0.1;
+/// Ticks a member keeps the spawn brick it landed on reserved against
+/// other members' spawn scans — 1.5 s at the engine's 120 Hz, the span
+/// the rules' own staggered respawns cover. The footprint rule frees a
+/// brick the moment a member's feet step past it, but a bot strolls off
+/// the instant it lands and still stands at the brick's edge seconds
+/// later: without the reservation the next spawn of a start wave reads
+/// the freed brick as empty and two members end up at one brick while
+/// others stand free. After the window the strict footprint rule
+/// resumes, so a member long gone from a brick frees it as before.
+const SPAWN_CLAIM_TICKS: u64 = 180;
 
 impl Session {
     /// Map spawn points (feet positions) for respawns outside spawn bricks.
@@ -3111,7 +3121,14 @@ impl Session {
             .unwrap_or((start + eligible.len() - 1) % eligible.len());
             Some(eligible[index])
         });
-        self.brick_spawn_point(chosen?)
+        // The landed member keeps the brick reserved while the wave's
+        // later spawns scan it (see [`SPAWN_CLAIM_TICKS`]).
+        let id = chosen?;
+        let point = self.brick_spawn_point(id)?;
+        let tick = self.simulation.state().tick;
+        self.spawn_claims
+            .insert(owner, (id, tick.saturating_add(SPAWN_CLAIM_TICKS)));
+        Some(point)
     }
 
     /// Whether a brick counts as taken for the spawn scan. v21's
@@ -3132,11 +3149,26 @@ impl Session {
     /// seconds, until `corpse_cleared` — so a corpse takes the brick as
     /// a living peer does. The respawning player is v20's old `Player`
     /// object, which v21 deletes before it picks the point, so they
-    /// never block their own scan.
+    /// never block their own scan. One departure from a pure snapshot:
+    /// a member who landed on the brick keeps it reserved through
+    /// [`SPAWN_CLAIM_TICKS`] even once their feet step off, so the
+    /// staggered spawns of a start wave cannot re-take a brick a member
+    /// is still standing at the edge of.
     fn spawn_brick_blocked(&self, owner: OwnerId, id: BrickId) -> bool {
         let Some((low, high)) = self.simulation.brick_box(id) else {
             return false;
         };
+        // A member who landed here keeps the brick through the settle
+        // window even once their feet have stepped off it, so the next
+        // spawn of a wave cannot take a brick one is still standing at
+        // the edge of. A claim whose member has left blocks nothing; it
+        // expires on its own.
+        let tick = self.simulation.state().tick;
+        if self.spawn_claims.iter().any(|(claimer, (brick, until))| {
+            *brick == id && *claimer != owner && tick < *until && self.peers.contains_key(claimer)
+        }) {
+            return true;
+        }
         self.peers.iter().any(|(other, peer)| {
             *other != owner && (peer.combat.alive || !peer.combat.corpse_cleared) && {
                 let feet = Vec3::from(peer.player.state().feet);
@@ -4162,6 +4194,126 @@ mod tests {
             (feet.x - centres[0].x).abs() < 1.0 && (feet.z - centres[0].z).abs() < 1.0,
             "walked past the occupied brick, got {feet}"
         );
+        Ok(())
+    }
+
+    /// Which planted brick a member's feet stand on, by centre.
+    fn brick_under(s: &Session, owner: OwnerId, centres: &[Vec3]) -> Result<usize> {
+        let feet = Vec3::from(s.peers[&owner].player.state().feet);
+        centres
+            .iter()
+            .position(|c| (feet.x - c.x).abs() < 0.5 && (feet.z - c.z).abs() < 0.5)
+            .with_context(|| format!("{owner} is not standing on a brick: {feet}"))
+    }
+    fn assert_distinct(used: &mut Vec<usize>, at: usize, when: &str) {
+        assert!(!used.contains(&at), "two members share brick {at} {when}");
+        used.push(at);
+    }
+
+    /// A game's start and its resets spawn every member through the same
+    /// scan, each member's scan seeing where the previous landed: with
+    /// enough bricks for everyone, everyone gets a distinct one — the
+    /// guarantee a Speedkart garage start needs.
+    #[test]
+    fn a_spawn_wave_gives_every_member_its_own_brick() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(7)?;
+        // The host's sequence continues past its seven planted bricks.
+        // Creating the game joins the host, which lands on a brick at once.
+        s.command(
+            host,
+            8,
+            Command::MiniGame(MiniGameRequest::Create {
+                color: 0,
+                settings: Default::default(),
+            }),
+        )?;
+        let game = s.minigame_views()[0].id;
+        let mut members = vec![host];
+        let mut used = vec![brick_under(&s, host, &centres)?];
+        for i in 0..6 {
+            // Each guest joins clear of the bricks and of the last guest:
+            // the query pipeline only syncs on a step, so a shared join
+            // spot would read the previous guest's body as still there.
+            let guest = s.join(
+                format!("Guest{i}"),
+                Vec3::new(24.0 + i as f32 * 4.0, 0.05, 0.0),
+                false,
+            )?;
+            s.command(guest, 1, Command::MiniGame(MiniGameRequest::Join { game }))?;
+            for _ in 0..4 {
+                s.step()?;
+            }
+            members.push(guest);
+            assert_distinct(
+                &mut used,
+                brick_under(&s, guest, &centres)?,
+                "after joining",
+            );
+        }
+        // A reset respawns all seven members in one tick: still distinct.
+        s.command(host, 9, Command::MiniGame(MiniGameRequest::Reset))?;
+        let mut used = vec![];
+        for member in &members {
+            assert_distinct(
+                &mut used,
+                brick_under(&s, *member, &centres)?,
+                "after the reset",
+            );
+        }
+        Ok(())
+    }
+
+    /// The planted brick whose world box centre sits on a spawn centre.
+    fn brick_at(s: &Session, centre: Vec3) -> Result<BrickId> {
+        s.simulation
+            .state()
+            .bricks
+            .keys()
+            .copied()
+            .find(|id| {
+                s.simulation
+                    .brick_box(*id)
+                    .is_some_and(|(low, high)| ((low + high) / 2.0 - centre).length() < 0.01)
+            })
+            .context("no brick at the centre")
+    }
+
+    /// A member who landed on a spawn brick keeps it reserved against the
+    /// other members' scans while it steps off — a bot strolls off the
+    /// instant it lands — so a staggered start wave cannot hand the same
+    /// brick to two members. The claim expires on its own, and never
+    /// blocks the member holding it.
+    #[test]
+    fn a_landed_member_keeps_its_spawn_brick_while_it_steps_off() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(2)?;
+        s.command(
+            host,
+            3,
+            Command::MiniGame(MiniGameRequest::Create {
+                color: 0,
+                settings: Default::default(),
+            }),
+        )?;
+        let guest = s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?;
+        let at = brick_under(&s, host, &centres)?;
+        let brick = brick_at(&s, centres[at])?;
+        // The host steps off its brick, past the footprint's reach where
+        // the pure snapshot rule would read the brick as free.
+        s.peers.get_mut(&host).context("host")?.player.teleport(
+            &mut s.simulation.physics,
+            Vec3::new(centres[at].x + 3.0, 0.05, 0.0),
+            0.0,
+        )?;
+        // The guest's scan still reads the host's brick as taken...
+        assert!(s.spawn_brick_blocked(guest, brick));
+        // ...but the host's own scan never is, and once the claim window
+        // passes the brick frees for anyone still standing clear of it.
+        assert!(!s.spawn_brick_blocked(host, brick));
+        let until = s.spawn_claims[&host].1;
+        while s.simulation.state().tick < until {
+            s.step()?;
+        }
+        assert!(!s.spawn_brick_blocked(guest, brick));
         Ok(())
     }
 

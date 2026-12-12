@@ -1129,6 +1129,9 @@ pub struct Session {
     package_snapshots: std::sync::atomic::AtomicU64,
     spawn_points: Vec<Vec3>,
     spawn_seed: u64,
+    /// The spawn brick each member landed on and until when it stays
+    /// reserved against other members' spawn scans (the tick it expires).
+    spawn_claims: BTreeMap<OwnerId, (BrickId, u64)>,
     /// Whether `SaveBuild` answers `Accepted` and leaves the build for
     /// `take_deferred_save` (the host loop finishes it off the tick).
     deferred_saves: bool,
@@ -1342,6 +1345,7 @@ impl Session {
             package_snapshots: std::sync::atomic::AtomicU64::new(0),
             spawn_points: Vec::new(),
             spawn_seed: 0x9E37_79B9_7F4A_7C15,
+            spawn_claims: BTreeMap::new(),
             private_notices: VecDeque::new(),
             deferred_saves: false,
             hold_entries: false,
@@ -2210,6 +2214,7 @@ impl Session {
         self.admin_disconnect(owner);
         self.weapons.remove_actor(bri_weapons::ActorId(owner));
         self.weapon_triggers.remove(&owner);
+        self.spawn_claims.remove(&owner);
         self.last_prints.remove(&owner);
         self.ammo_shown.remove(&owner);
         self.inventory_ammo.remove(&owner);

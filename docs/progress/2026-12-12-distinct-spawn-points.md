@@ -271,3 +271,56 @@ Verification: `cargo test -p bri-sim --lib` — 542 passed, 0 failed (540 +
 the 2 new). The addendum-1 drift number moves with the rule: a body now has
 to leave the brick's footprint (brick half-size + body half-width, 1.125u on
 a 2×2 tile) before the next scan frees it, not 0.47u.
+
+## Addendum 3 — third playtest: staggered waves; the settle claim
+
+A third in-game test (two rules bots added seconds apart, plus the host, with
+free bricks left) still showed two entities at one spawn brick. This time the
+geometry was right and the *timing* was the gap, reproduced headlessly with a
+probe that adds bots one at a time and steps between adds:
+
+- Each `add_rules_bot` spawns its bot **synchronously in its own command
+  tick** (`host_place` → `Effect::Spawn` → the scan), so a wave spread over
+  seconds is a sequence of single-spawn scans, not one wave.
+- `Brain::new` arms `next_wander: 0`: a bot picks a wander goal the tick
+  after it lands and walks off at ~5.8 u/s. The probe measured it leaving
+  the 1.125u footprint reach ~30–40 ticks (0.25–0.33 s) after landing while
+  still standing *at* the brick's edge — and stopping up to 1.25u+ from the
+  centre, visually on the brick or the next one, with no claim left.
+- The footprint rule frees the brick the moment the feet step past the
+  reach: a bot added in that band (or scanning a brick its predecessor had
+  just stepped off) reads it as empty. Two members at one brick while
+  another stands free — the playtest's exact picture.
+
+Fix: a **settle claim**. The member that lands on a spawn brick keeps it
+reserved against *other members'* scans for `SPAWN_CLAIM_TICKS = 180` ticks
+(1.5 s at the engine's 120 Hz — the span the rules' own staggered respawns
+cover): `spawn_choice` records `(brick, expiry tick)` once the brick point
+computes, `spawn_brick_blocked` takes any brick another member's live claim
+holds, ahead of the footprint check. A claim whose member has left blocks
+nothing and is dropped on disconnect; it expires on its own. After the
+window the strict footprint rule resumes — a member long gone from a brick
+frees it exactly as before, so respawns and ordinary play keep v21's
+snapshot semantics. Same-tick waves need no change: each member's scan
+already sees the previous landing through the footprint rule, and the claims
+of earlier landers (recorded at the same tick) hold the line for the later
+ones.
+
+Two new tests: `a_spawn_wave_gives_every_member_its_own_brick` (a seven
+brick, seven member world: the create + join wave and a same-tick reset
+wave each land every member on a distinct brick) and
+`a_landed_member_keeps_its_spawn_brick_while_it_steps_off` (a member
+teleported clear of its brick still blocks the others' scans through the
+window; its own scan never does; the brick frees once the window passes).
+
+Test-hygiene note: the first draft of the wave test joined every guest at
+the same spot and failed on the *join*, not the scan — Rapier's query
+pipeline syncs only on `step()`, so a body teleported away still blocks its
+old spot for `Player::clear` until the next step. The scan reads player
+state, not the pipeline, and was never affected; the test now joins guests
+at distinct positions.
+
+Verification: `cargo test -p bri-sim --lib` — 544 passed, 0 failed (542 +
+the 2 new). `python3 tools/check.py focused --crates bri-sim` — fmt and
+clippy green; the only failure is `bot_probe`, the known stale-`content/`
+target already listed in `tools/gate-known-failures.toml`.
