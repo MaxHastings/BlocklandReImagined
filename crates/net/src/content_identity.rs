@@ -882,7 +882,12 @@ impl WeaponContent {
         }
         // Native resource files and the sound files packs ship, each
         // relative to its own pack's folder. A sound playing the game's own
-        // file ships none; the audio pack's identity covers that file.
+        // file ships none; the audio pack's identity covers that file. A
+        // `stream_only` sound ships none either — its file sits under the
+        // package's `stream/` directory, which the identity and the join
+        // listing leave out and the host serves on demand — so a guest never
+        // holds it, and every side skips it alike to keep this fingerprint
+        // identical on both.
         let native = |pack: &bri_weapons::Pack| -> Vec<String> {
             pack.resources
                 .iter()
@@ -890,7 +895,7 @@ impl WeaponContent {
                 .chain(
                     pack.sounds
                         .values()
-                        .filter(|s| !s.stock)
+                        .filter(|s| !s.stock && !s.stream_only)
                         .map(|s| s.file.clone()),
                 )
                 .collect()
@@ -2056,6 +2061,57 @@ mod tests {
             weapons_pack_identity_and_every_choice(&root),
             pack.items.len()
         );
+    }
+    #[test]
+    fn streamed_music_is_not_required_on_disk() {
+        let root = tempfile::tempdir().unwrap().keep().join("weapons");
+        std::fs::create_dir(&root).unwrap();
+        let mut pack = bri_weapons::testing::pack();
+        // A streamed track: the join listing leaves its file out, so a guest
+        // never holds it. The load must not require it, or the whole Add-On
+        // would be left out on every join.
+        pack.sounds.insert(
+            "addon:sound/race-tune".into(),
+            bri_weapons::SoundDef {
+                variants: Vec::new(),
+                sustain: None,
+                file: "stream/music/race.ogg".into(),
+                spatial: None,
+                environment: None,
+                volume: 1.0,
+                looping: false,
+                local: false,
+                music: true,
+                stream_only: true,
+                package: None,
+                stock: false,
+                seconds: None,
+            },
+        );
+        // Every native file the pack ships, minus the streamed one.
+        for name in pack
+            .resources
+            .iter()
+            .filter_map(|r| r.native_file.clone())
+            .chain(
+                pack.sounds
+                    .values()
+                    .filter(|s| !s.stock && !s.stream_only)
+                    .map(|s| s.file.clone()),
+            )
+        {
+            let path = root.join(&name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, format!("native {name}")).unwrap();
+        }
+        write_weapons(&root, &pack);
+        let content = WeaponContent::load(&root).unwrap();
+        // The streamed def still reaches the merged pack, so playback can
+        // ask for it and stream it when the rule starts the round.
+        assert!(content.pack.sounds.contains_key("addon:sound/race-tune"));
+        content
+            .ensure_same(&WeaponContent::load(&root).unwrap())
+            .unwrap();
     }
     #[test]
     #[ignore = "requires generated v20 content"]

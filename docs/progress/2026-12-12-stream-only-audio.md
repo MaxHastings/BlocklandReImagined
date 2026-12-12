@@ -120,3 +120,23 @@ to ~11 MB.
   download skips the tracks, the first race prepare starts a track as soon
   as its header arrives (a couple of chunks), a network stutter stalls
   rather than ends it, and a replay restarts from the top.
+
+## Addendum: the first guest playtest found one more join-time demand
+
+The first real guest join (a laptop running the guest content against this
+machine's `bri-server`) reached the join download and then left the whole
+`gamemode_speedkart` Add-On out: "Missing native resource
+stream/music/speedkart_music_accelerate.ogg". The join listing had done its
+job — the guest never pulled the track — but the weapon-content identity
+(`WeaponContent::load_with`'s `native`, in `crates/net/src/content_identity.rs`)
+still required every non-stock sound file to exist on disk, so the pack's
+streamed defs — correctly absent on the guest — broke its load.
+
+The fix skips `stream_only` sound defs there, on every side alike: the host
+holds those files but must skip them too, or the `BRI_WEAPONS_V1`
+fingerprint the join comparison checks would differ between the two machines.
+The streamed bytes stay covered where they actually arrive — the stream
+manifest carries each file's size and sha256 and the feeder verifies both.
+A regression test (`streamed_music_is_not_required_on_disk`) loads a pack
+whose streamed track is absent and asserts the def survives the load. Both
+binaries must be the fixed build: an old side's fingerprint disagrees.
