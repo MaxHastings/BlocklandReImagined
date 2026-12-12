@@ -341,6 +341,14 @@ impl PumpRing {
                 out.push(sample);
             }
         }
+        if n > 0 {
+            // Waking the pump is what keeps a looping track alive: it waits
+            // here whenever the ring is full, and only this drain makes room
+            // for its next chunk. Without the notify a track longer than the
+            // ring buffers fills it once, strands the pump in the wait, and
+            // goes silent when the buffered tail runs out.
+            self.inner.cv.notify_all();
+        }
         n
     }
 

@@ -119,7 +119,9 @@ to ~11 MB.
 - An end-to-end playtest: host Speedkart, join as a guest, confirm the join
   download skips the tracks, the first race prepare starts a track as soon
   as its header arrives (a couple of chunks), a network stutter stalls
-  rather than ends it, and a replay restarts from the top.
+  rather than ends it, and a replay restarts from the top. (The first run
+  found the join-time identity demand and the ring stall below; both fixed —
+  retesting pending.)
 
 ## Addendum: the first guest playtest found one more join-time demand
 
@@ -140,3 +142,30 @@ manifest carries each file's size and sha256 and the feeder verifies both.
 A regression test (`streamed_music_is_not_required_on_disk`) loads a pack
 whose streamed track is absent and asserts the def survives the load. Both
 binaries must be the fixed build: an old side's fingerprint disagrees.
+
+## Addendum: the second guest playtest found a stall that silence hid
+
+Switching the host from the dedicated `bri-server` (which cannot start a game
+mode — `dedicated.rs` hardcodes `mode: None`, a pre-existing limitation this
+work does not touch) to a client-hosted Speedkart game, the guest heard a
+track for a couple of seconds and then went permanently silent — no later
+round's song played either.
+
+The cause was a lost wakeup in the pump's ring, not the network. The mixer
+drains the ring with `PumpRing::pop`; a track longer than the ring's buffer
+(48 000 × 4 interleaved samples, ~2 s) fills the ring, and the pump then
+blocks in `push_blocking` on the ring's condvar waiting for room. `pop` moved
+samples out but never notified that condvar, so the blocked pump was never
+woken: the ring filled once, the pump stranded in the wait, and once the
+buffered tail was heard the track stayed silent forever. Short tracks and the
+fake decoders in the unit tests never filled the ring, so nothing caught it;
+the real Speedkart tracks (~3–4 min) always do.
+
+The fix is one `notify_all` in `pop` when it moved a sample — the drain is
+what makes room, so the drain is what wakes the producer. The new end-to-end
+suite `crates/audio/tests/live_stream.rs` feeds a real ogg track (longer than
+the ring) chunk by chunk while the engine mixes it, and covers the whole
+sequence a session puts a stream through: it plays and loops across its end
+without ever being culled or finished, a crossfade replay restarts it without
+killing it, and a rewind still answers when the ring is full and no voice is
+draining it. All three fail on the old code and pass on the fix.
