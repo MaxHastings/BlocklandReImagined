@@ -235,6 +235,7 @@ impl App {
                 reconnects: 0,
                 invite: None,
                 arrival: None,
+                stream_fetch: None,
             },
             build: BuildState {
                 ghost_report: None,

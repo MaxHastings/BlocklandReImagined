@@ -254,6 +254,10 @@ struct Attempt {
     /// Joins: the connection the host announced the player on, handed to
     /// [`SessionState::arrival`] once open.
     arrival: Arc<std::sync::Mutex<Option<bri_net::client::Arrival>>>,
+    /// Where streamed files can be fetched from (the joined host's address
+    /// and certificate), once the connection said; None for a game this
+    /// computer hosts, whose files are all local.
+    stream_source: Option<(std::net::SocketAddr, bri_net::client::HostPin)>,
 }
 struct PendingAction {
     action: UiAction,

@@ -1,7 +1,7 @@
 //! Bounded asynchronous transport bridge. The main thread never waits on QUIC.
 use anyhow::{Context, Result};
 use bri_net::{
-    client::{Client, ClientEvent},
+    client::{Client, ClientEvent, HostPin},
     protocol::{Pose, PublicWorld},
     server::ServerHandle,
 };
@@ -18,6 +18,10 @@ pub struct Connected {
     pub host: Option<ServerHandle>,
     /// Add-On packages downloaded from this server and loaded for it.
     pub mods: Arc<bri_package_runtime::Catalog>,
+    /// Where streamed files can be fetched from: a remote host's address
+    /// and the certificate it presented. None for a game this computer
+    /// hosts, whose files are all local already.
+    pub stream_source: Option<(std::net::SocketAddr, HostPin)>,
 }
 #[derive(Clone)]
 pub struct View {
@@ -176,6 +180,9 @@ pub enum Event {
     Failed(String),
     /// The host changed to this map.
     MapChanged(String),
+    /// Where streamed files can be fetched from ([`Connected::stream_source`]),
+    /// sent once the connection is up and before any notice could ask for one.
+    StreamSource(Option<(std::net::SocketAddr, HostPin)>),
 }
 /// Room in the UI event queue. Replies (at most `MAX_PENDING` in flight) and
 /// a failure always fit: presentation cues and notices use only what is left.
@@ -280,6 +287,10 @@ impl Worker {
             let result=match connected {
                 Ok(mut connection)=>{
                     let _=probes_tx.set(Probes{link:connection.client.link_probe(),host:connection.host.as_ref().map(|h|h.perf.clone()),host_port:connection.host.as_ref().map(|h|h.address.port()),host_problems:connection.host.as_ref().map(|h|h.package_problems.clone()),voice:connection.client.voice_link()});
+                    // Before any notice can ask for a streamed file, say
+                    // where it can be fetched from (a full queue drops it;
+                    // streamed music then fails like any missing sound).
+                    let _=events_tx.try_send(Event::StreamSource(connection.stream_source.clone()));
                     let result=tokio::select! {
                         _=&mut stopped=>Ok(()),
                         result=run(&mut connection.client,connection.mods.clone(),rx,movement_rx,&view_tx,&events_tx)=>result,

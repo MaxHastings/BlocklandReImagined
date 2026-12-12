@@ -141,18 +141,24 @@ impl SoundAsset {
                     .read_to_end(&mut bytes)
             })
             .map_err(|e| e.to_string())?;
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        Self::music(id, bytes, &extension)
+    }
+    /// An Add-On's music track from its bytes, `extension` naming its
+    /// format: the same checks [`Self::music_file`] makes, for a track a
+    /// host streams on demand (a `stream_only` sound) instead of shipping
+    /// it at join.
+    pub fn music(id: &str, bytes: Vec<u8>, extension: &str) -> Result<Self, String> {
         if bytes.len() > MAX_DECODED_CLIP_BYTES {
             return Err(format!(
                 "more than the {MAX_DECODED_CLIP_BYTES} bytes a music track may have"
             ));
         }
-        let extension = match path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        let extension = match extension.to_ascii_lowercase().as_str() {
             "wav" => "wav",
             "ogg" => "ogg",
             other => return Err(format!("`.{other}` is not a WAV or Ogg Vorbis sound")),

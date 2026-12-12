@@ -4,12 +4,15 @@
 //! content-addressed cache (`bri_package::sync`). The server offers only
 //! packages it loads on the client side; server-only packages and any other
 //! file are never reachable. Everything received is verified before use.
+//! A package's files under a `stream` directory are no part of its identity
+//! or listing; the host serves them on request, to a player who plays one
+//! (`DownloadRequest::StreamManifest`), rather than shipping them at join.
 use crate::{client::HostPin, codec, protocol::*};
 use anyhow::{Context, Result, bail, ensure};
 use bri_package::{
     environment::{Environment, PackageRef},
     packages::{PackageEntry, PackageSet, package_dir},
-    sync::{Cache, Listing},
+    sync::{Cache, FileEntry, Listing},
 };
 use bri_progress::{Progress, Stage, Unit};
 use std::{
@@ -26,10 +29,12 @@ pub const MAX_FETCH_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const DOWNLOAD_IDLE: Duration = Duration::from_secs(15);
 
 /// What a server offers for download: listings of its shared and client
-/// packages, and where each of their files lives.
+/// packages, where each of their files lives, and the files each package
+/// streams on demand instead of listing.
 pub struct PackageShelf {
     offered: Vec<PackageRef>,
     listings: BTreeMap<String, Listing>,
+    streams: BTreeMap<String, Vec<FileEntry>>,
     objects: BTreeMap<String, Offered>,
 }
 
@@ -68,6 +73,7 @@ impl PackageShelf {
         let mut shelf = Self {
             offered: Vec::new(),
             listings: BTreeMap::new(),
+            streams: BTreeMap::new(),
             objects: BTreeMap::new(),
         };
         for package in offered {
@@ -92,6 +98,31 @@ impl PackageShelf {
                     });
             }
             shelf.listings.insert(package.hash.clone(), listing);
+            // The files under a `stream` directory are no part of the listing
+            // or of the package's identity, but the host still serves them
+            // to a player who asks while playing.
+            let (streams, problems) = match bri_package::sync::stream_files(&dir) {
+                Ok(found) => found,
+                Err(error) => {
+                    eprintln!("Not streaming {package}: {error}");
+                    (Vec::new(), Vec::new())
+                }
+            };
+            for problem in &problems {
+                eprintln!("Not streaming {package}: {problem}");
+            }
+            for file in &streams {
+                let path = dir.join(&file.path);
+                shelf
+                    .objects
+                    .entry(file.sha256.clone())
+                    .or_insert_with(|| Offered {
+                        package: package.id.clone(),
+                        stamp: stamp(&path),
+                        path,
+                    });
+            }
+            shelf.streams.insert(package.id.clone(), streams);
             shelf.offered.push(package);
         }
         Ok(shelf)
@@ -102,6 +133,10 @@ impl PackageShelf {
             DownloadRequest::Environment => DownloadReply::Environment(self.offered.clone()),
             DownloadRequest::Listing { hash } => match self.listings.get(&hash) {
                 Some(listing) => DownloadReply::Listing(Box::new(listing.clone())),
+                None => DownloadReply::Refused("This server does not offer that package".into()),
+            },
+            DownloadRequest::StreamManifest { id } => match self.streams.get(&id) {
+                Some(files) => DownloadReply::StreamManifest(files.clone()),
                 None => DownloadReply::Refused("This server does not offer that package".into()),
             },
             DownloadRequest::Object {
@@ -424,6 +459,95 @@ pub async fn fetch_missing_pinned(
     }
     .await;
     connection.close(0_u32.into(), b"Download complete");
+    drop(endpoint);
+    result
+}
+
+/// Fetch one file a server streams on demand: the manifest of `package` (an
+/// offered package id), then the bytes of `path` (relative to the package,
+/// forward slashes) in [`MAX_OBJECT_CHUNK`] pieces, checked against the
+/// manifest's own size and hash. The bytes never enter the cache — a streamed
+/// file is no part of any package's identity — so the caller gets them back
+/// to play and drop.
+pub async fn fetch_stream_file(
+    address: std::net::SocketAddr,
+    pin: &HostPin,
+    package: &str,
+    path: &str,
+) -> Result<Vec<u8>> {
+    let (endpoint, connection, _) =
+        crate::client::connect_quic(address, pin, Duration::from_secs(10)).await?;
+    let result = async {
+        let (mut send, mut receive) = connection.open_bi().await?;
+        codec::write_small_request(
+            &mut send,
+            &JoinBegin {
+                version: VERSION,
+                purpose: Purpose::Download,
+            },
+        )
+        .await?;
+        let mut ask = async |request: DownloadRequest| -> Result<DownloadReply> {
+            codec::write_small_request(&mut send, &request).await?;
+            let frame = tokio::time::timeout(
+                DOWNLOAD_IDLE,
+                codec::read_frame(&mut receive, codec::MAX_FRAME),
+            )
+            .await
+            .context("The server stopped answering the download")??;
+            match codec::decode::<DownloadReply>(&frame) {
+                Ok(DownloadReply::Refused(reason)) => {
+                    bail!("Server refused the download: {reason}")
+                }
+                Ok(reply) => Ok(reply),
+                Err(_) => match codec::decode::<Message>(&frame) {
+                    Ok(Message::Rejected(reason)) => bail!("Server refused the download: {reason}"),
+                    _ => bail!("Malformed download reply"),
+                },
+            }
+        };
+        let DownloadReply::StreamManifest(files) =
+            ask(DownloadRequest::StreamManifest { id: package.into() }).await?
+        else {
+            bail!("Expected the streamed files of {package}");
+        };
+        let file = files
+            .iter()
+            .find(|file| file.path == path)
+            .with_context(|| format!("This server does not stream {path} of {package}"))?;
+        let mut bytes = Vec::with_capacity(file.size as usize);
+        while (bytes.len() as u64) < file.size {
+            let length = (file.size - bytes.len() as u64).min(MAX_OBJECT_CHUNK as u64) as u32;
+            let DownloadReply::Object(chunk) = ask(DownloadRequest::Object {
+                sha256: file.sha256.clone(),
+                offset: bytes.len() as u64,
+                length,
+            })
+            .await?
+            else {
+                bail!("Expected bytes of {path}");
+            };
+            ensure!(
+                chunk.len() == length as usize,
+                "{path}: the server sent the wrong range"
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        ensure!(
+            bytes.len() as u64 == file.size,
+            "{path}: the server sent {} bytes, the manifest promised {}",
+            bytes.len(),
+            file.size
+        );
+        let digest = crate::discovery::hex(&<sha2::Sha256 as sha2::Digest>::digest(&bytes));
+        ensure!(
+            digest == file.sha256,
+            "{path}: the bytes do not match the manifest"
+        );
+        Ok(bytes)
+    }
+    .await;
+    connection.close(0_u32.into(), b"Stream complete");
     drop(endpoint);
     result
 }

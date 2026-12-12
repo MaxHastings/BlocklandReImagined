@@ -21,7 +21,21 @@ pub(crate) struct PreparedSounds {
     environments: BTreeMap<String, bri_weapons::SoundEnvironment>,
     /// Why each pack sound that did not load failed, by lowercase profile.
     failed: BTreeMap<String, String>,
+    /// Music tracks marked `stream_only` whose file is not on disk, by
+    /// lowercase profile: what the host streams when a rule asks for one.
+    streaming: BTreeMap<String, StreamSpec>,
     warnings: BTreeSet<String>,
+}
+
+/// A music track a pack marks `stream_only` and this client does not hold:
+/// the host streams it on demand when a rule asks for it. `package` is the
+/// package's folder as the merged pack names it (`<dir>/assets`), `file`
+/// the track's path inside the weapons folder, `volume` its authored gain.
+#[derive(Clone, Debug)]
+pub struct StreamSpec {
+    pub package: String,
+    pub file: String,
+    pub volume: f32,
 }
 
 /// How an Add-On asked for one sound to be played.
@@ -106,6 +120,7 @@ impl PreparedSounds {
                 .filter_map(|(id, def)| def.environment.map(|intent| (id.clone(), intent)))
                 .collect(),
             failed: BTreeMap::new(),
+            streaming: BTreeMap::new(),
             warnings: BTreeSet::new(),
         };
         for (profile, def) in &pack.sounds {
@@ -155,6 +170,26 @@ impl PreparedSounds {
                 .ok_or_else(|| format!("the game has no sound {}", def.file))
         });
         let dir = bri_weapons::sound_root(root, def);
+        // A music track marked `stream_only` whose file is not on disk:
+        // the host streams it when a rule asks, so remember what to fetch
+        // instead of failing the sound here. A track whose file is here
+        // (a host, or a client that kept it) loads as usual.
+        if def.music && def.stream_only && !def.stock {
+            if let (Some(package), Ok(path)) =
+                (&def.package, bri_package::path::inside(&dir, &def.file))
+                && !path.exists()
+            {
+                self.streaming.insert(
+                    profile.to_ascii_lowercase(),
+                    StreamSpec {
+                        package: package.clone(),
+                        file: def.file.clone(),
+                        volume: def.volume,
+                    },
+                );
+                return;
+            }
+        }
         let loaded = stock.unwrap_or_else(|| {
             bri_package::path::inside(&dir, &def.file).and_then(|path| {
                 if def.music {
@@ -473,6 +508,9 @@ pub struct ClientAudio {
     pack_sounds: BTreeMap<String, (Arc<SoundAsset>, f32)>,
     pack_sound_variants: BTreeMap<String, Vec<SoundChoice>>,
     pack_environments: BTreeMap<String, bri_weapons::SoundEnvironment>,
+    /// Music tracks marked `stream_only` that are not on disk yet, by
+    /// lower-case profile: what the host streams when a rule asks.
+    pack_sounds_streaming: BTreeMap<String, StreamSpec>,
     acoustic_voices: BTreeMap<SoundHandle, AcousticVoice>,
     enclosure_probe: crate::sound_carry::EnclosureProbe,
     exposure: crate::sound_carry::Exposure,
@@ -669,6 +707,7 @@ impl ClientAudio {
             pack_sounds: BTreeMap::new(),
             pack_sound_variants: BTreeMap::new(),
             pack_environments: BTreeMap::new(),
+            pack_sounds_streaming: BTreeMap::new(),
             acoustic_voices: BTreeMap::new(),
             enclosure_probe: Default::default(),
             exposure: Default::default(),
@@ -1320,6 +1359,7 @@ impl ClientAudio {
         self.pack_sounds = prepared.sounds;
         self.pack_sound_variants = prepared.variants;
         self.pack_environments = prepared.environments;
+        self.pack_sounds_streaming = prepared.streaming;
         self.pack_sound_failures = prepared.failed;
         self.warnings.extend(
             prepared
@@ -1327,6 +1367,21 @@ impl ClientAudio {
                 .into_iter()
                 .take(64usize.saturating_sub(self.warnings.len())),
         );
+    }
+    /// The music track a rule asked for that this client does not hold but
+    /// the host streams on demand (`stream_only`), or None: it plays from
+    /// disk or not at all.
+    pub fn stream_spec(&self, profile: &str) -> Option<&StreamSpec> {
+        self.pack_sounds_streaming
+            .get(&profile.to_ascii_lowercase())
+    }
+    /// A streamed music track the host sent: hold it as a pack sound, so
+    /// playing it finds it like any other, at its authored volume.
+    pub fn install_streamed(&mut self, profile: &str, asset: Arc<SoundAsset>, volume: f32) {
+        let key = profile.to_ascii_lowercase();
+        self.pack_sounds.insert(key.clone(), (asset, volume));
+        self.pack_sounds_streaming.remove(&key);
+        self.pack_sound_failures.remove(&key);
     }
     /// Start `profile`: an Add-On pack's own sound, else the bank's.
     fn start(
@@ -1960,6 +2015,68 @@ mod tests {
                 .contains_key(crate::testing::audio::MUSIC_SOUND)
         );
         assert_eq!(audio.stats().started, before);
+        Ok(())
+    }
+
+    #[test]
+    fn stream_only_music_waits_for_the_host_until_it_arrives() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let scratch = crate::testing::ScratchDir::new("client-audio-stream")?;
+        // The base weapons folder, with the sound's package beside it as
+        // the merged pack names it: `<root>/../pack/content/assets`, where
+        // a file this client holds would be.
+        let root = scratch.path().join("weapons");
+        let held = scratch.path().join("pack/content/assets");
+        std::fs::create_dir_all(&root)?;
+        std::fs::create_dir_all(&held)?;
+        // A real clip on disk, for the track this client holds.
+        let rate = 22_050;
+        let pcm: Vec<f32> = (0..rate / 4)
+            .map(|i| (i as f32 / rate as f32 * 330.0 * std::f32::consts::TAU).sin() * 0.4)
+            .collect();
+        let bytes = bri_audio::wav::encode_pcm16(rate, 1, &pcm);
+        crate::testing::write_file(&held, "tone.wav", &bytes)?;
+        let mut pack = bri_weapons::Pack::default();
+        let def = |file: &str| bri_weapons::SoundDef {
+            file: file.to_string(),
+            spatial: None,
+            environment: None,
+            variants: Vec::new(),
+            volume: 0.8,
+            looping: true,
+            sustain: None,
+            local: false,
+            music: true,
+            stream_only: true,
+            package: Some("pack/content/assets".to_string()),
+            stock: false,
+            seconds: None,
+        };
+        // The same mark on a track whose file is here (a host, or a client
+        // that kept it) loads as any other music: nothing to fetch.
+        pack.sounds.insert("pack:held-tune".into(), def("tone.wav"));
+        // The mark on a track this client does not hold: what to fetch.
+        pack.sounds
+            .insert("pack:racing-tune".into(), def("stream/music/racing.ogg"));
+        audio.set_pack_sounds(&pack, &root);
+        assert!(audio.stream_spec("pack:held-tune").is_none());
+        assert!(audio.has_sound("pack:held-tune"));
+        let spec = audio
+            .stream_spec("pack:racing-tune")
+            .expect("the missing track streams");
+        assert_eq!(spec.package, "pack/content/assets");
+        assert_eq!(spec.file, "stream/music/racing.ogg");
+        assert_eq!(spec.volume, 0.8);
+        // A track that arrived is held like any pack sound, and no longer
+        // fetches.
+        let asset = match bri_audio::SoundAsset::music("pack:racing-tune", bytes, "wav") {
+            Ok(asset) => Arc::new(asset),
+            Err(error) => panic!("the track did not decode: {error}"),
+        };
+        audio.install_streamed("pack:racing-tune", asset, 0.8);
+        assert!(audio.stream_spec("pack:racing-tune").is_none());
+        assert!(audio.has_sound("pack:racing-tune"));
         Ok(())
     }
 
@@ -3003,6 +3120,7 @@ mod tests {
             looping: false,
             local: false,
             music: false,
+            stream_only: false,
             package: None,
             stock: true,
             seconds: None,
@@ -3252,6 +3370,7 @@ mod tests {
                 looping: false,
                 local: false,
                 music: false,
+                stream_only: false,
                 package: None,
                 stock: false,
                 seconds: None,

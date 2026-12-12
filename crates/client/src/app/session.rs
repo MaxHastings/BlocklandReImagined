@@ -34,6 +34,26 @@ pub(super) struct SessionState {
     /// for chat until they enter the game. It outlives the join attempt
     /// across an Add-On reload, so the player is not announced twice.
     pub(super) arrival: Option<HeldArrival>,
+    /// The streamed music track being fetched from the host, when a rule
+    /// asked for one this client does not hold; a newer request replaces it.
+    pub(super) stream_fetch: Option<StreamFetch>,
+}
+
+/// A streamed music track being fetched from the host: the task fetching
+/// it and where its result arrives. A newer request replaces it; the
+/// replaced task is aborted and its result dropped.
+pub(super) struct StreamFetch {
+    pub(super) task: tokio::task::JoinHandle<()>,
+    pub(super) received: tokio::sync::oneshot::Receiver<StreamedMusic>,
+}
+
+/// A streamed music track that arrived: what to hold as a pack sound, and
+/// the request to play it for, with the fade and volume the rule asked.
+pub(super) struct StreamedMusic {
+    pub(super) profile: String,
+    pub(super) asset: Arc<bri_audio::SoundAsset>,
+    pub(super) volume: f32,
+    pub(super) play: bri_sim::session::MusicPlay,
 }
 /// A join's loading connection ([`bri_net::client::Arrival`]).
 pub(super) struct HeldArrival {
@@ -134,6 +154,11 @@ impl App {
         self.clear_gameplay();
     }
     pub(super) fn clear_gameplay(&mut self) {
+        // A streamed track being fetched belongs to this session's music;
+        // the next one fetches what its own rules ask.
+        if let Some(fetching) = self.net.stream_fetch.take() {
+            fetching.task.abort();
+        }
         self.net.invite = None;
         self.ui.core.name_tags.clear();
         self.scene.scene_map = None;
@@ -910,6 +935,7 @@ impl App {
                 client,
                 host: Some(host),
                 mods: Default::default(),
+                stream_source: None,
             })
         });
         // This game runs the Add-Ons as they are now; edits made while it
@@ -944,6 +970,7 @@ impl App {
             add_ons: Default::default(),
             joined: Default::default(),
             arrival: Default::default(),
+            stream_source: None,
         });
         Ok(())
     }
@@ -1361,10 +1388,14 @@ impl App {
                 }
             };
             scene_tx.send(visual).context("Loading cancelled")?;
+            // Streamed files come from the host this client joined,
+            // pinned to the certificate it presented.
+            let stream_source = Some((address, HostPin::Certificate(client.certificate.clone())));
             Ok(Connected {
                 client,
                 host: None,
                 mods,
+                stream_source,
             })
         });
         self.net.attempt = Some(Attempt {
@@ -1396,6 +1427,9 @@ impl App {
             add_ons,
             joined: joined_list,
             arrival: arrival_slot,
+            // The connection reports where streamed files can be fetched
+            // from once it is up (`Event::StreamSource`).
+            stream_source: None,
         });
         Ok(())
     }

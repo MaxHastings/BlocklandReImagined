@@ -272,12 +272,17 @@ impl App {
     pub(super) fn poll_network(&mut self) -> Result<()> {
         self.poll_arrival();
         let Some(mut a) = self.net.attempt.take() else {
+            // No game in flight: a streamed track still arriving is dropped.
+            if let Some(fetching) = self.net.stream_fetch.take() {
+                fetching.task.abort();
+            }
             return Ok(());
         };
         if self.ui.session_request() != Some(a.id) {
             self.disconnect();
             return Ok(());
         }
+        self.drain_stream_music();
         if a.worker.view.has_changed().unwrap_or(false) {
             a.view = a.worker.view.borrow_and_update().clone();
             // A join knows only the typed address until the host names
@@ -728,6 +733,123 @@ impl App {
         Ok(())
     }
 
+    /// A rule's music request: a streamed track this client does not hold
+    /// is fetched from the host first and played when it arrives; any other
+    /// track plays as it always has.
+    fn music_play(&mut self, a: &Attempt, play: bri_sim::session::MusicPlay) {
+        if let Some(track) = play.track.clone()
+            && let Some(spec) = self.audio.stream_spec(&track).cloned()
+            && let Some((address, pin)) = a.stream_source.clone()
+        {
+            // The merged pack names a sound's package by its folder; the
+            // package list this client joined with names the same folder
+            // by its id, which is what the host's stream manifest is asked
+            // by. A package no list names cannot be fetched; the track
+            // fails like any missing sound.
+            let package = self
+                .content
+                .paths
+                .packages
+                .packages
+                .iter()
+                .find(|entry| {
+                    entry.role.is_none() && format!("{}/assets", entry.dir) == spec.package
+                })
+                .map(|entry| entry.id.clone());
+            if let Some(package) = package {
+                self.fetch_music(track, spec, play, address, pin, package);
+                return;
+            }
+        }
+        self.audio.play_music(&play);
+    }
+
+    /// Fetch one streamed music track from the host and decode it when it
+    /// arrives; a newer request replaces the fetch in flight, and the
+    /// replaced one is dropped.
+    fn fetch_music(
+        &mut self,
+        track: String,
+        spec: crate::audio::StreamSpec,
+        play: bri_sim::session::MusicPlay,
+        address: std::net::SocketAddr,
+        pin: bri_net::client::HostPin,
+        package: String,
+    ) {
+        if let Some(fetching) = self.net.stream_fetch.take() {
+            fetching.task.abort();
+        }
+        let (done, received) = tokio::sync::oneshot::channel();
+        let file = format!("assets/{}", spec.file);
+        let task = self.runtime.spawn(async move {
+            // The whole fetch, not each piece: a host that dribbles bytes
+            // cannot hold the request open forever.
+            let fetched = tokio::time::timeout(
+                std::time::Duration::from_secs(60),
+                bri_net::packages::fetch_stream_file(address, &pin, &package, &file),
+            )
+            .await;
+            match fetched {
+                Ok(Ok(bytes)) => {
+                    let extension = std::path::Path::new(&file)
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .unwrap_or_default();
+                    match bri_audio::SoundAsset::music(&track, bytes, extension) {
+                        Ok(asset) => {
+                            let _ = done.send(StreamedMusic {
+                                profile: track.clone(),
+                                asset: Arc::new(asset),
+                                volume: spec.volume,
+                                play,
+                            });
+                        }
+                        Err(error) => bri_console::warn(format!(
+                            "Streamed music {track} could not be decoded: {error}"
+                        )),
+                    }
+                }
+                Ok(Err(error)) => bri_console::warn(format!(
+                    "Streamed music {track} could not be fetched: {error:#}"
+                )),
+                Err(_) => {
+                    bri_console::warn(format!("Streamed music {track} took too long to fetch"))
+                }
+            }
+        });
+        self.net.stream_fetch = Some(StreamFetch { task, received });
+    }
+
+    /// A streamed music track that arrived while the game runs: hold it as
+    /// a pack sound and play the request it was fetched for. One that
+    /// arrives with no game in flight is dropped.
+    fn drain_stream_music(&mut self) {
+        let mut arrived = None;
+        let mut clear = false;
+        if let Some(fetching) = self.net.stream_fetch.as_mut() {
+            match fetching.received.try_recv() {
+                Ok(result) => arrived = Some(result),
+                // The task ended or was replaced: nothing more arrives.
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => clear = true,
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+            }
+        }
+        if clear {
+            self.net.stream_fetch = None;
+        }
+        if let Some(StreamedMusic {
+            profile,
+            asset,
+            volume,
+            play,
+        }) = arrived
+        {
+            self.net.stream_fetch = None;
+            self.audio.install_streamed(&profile, asset, volume);
+            self.audio.play_music(&play);
+        }
+    }
+
     /// Handles the worker's queued events in order; the failure that ends
     /// the connection, if one came.
     fn drain_events(&mut self, a: &mut Attempt) -> Result<Option<String>> {
@@ -749,6 +871,7 @@ impl App {
                     }
                 }
                 network::Event::Ready => a.ready = true,
+                network::Event::StreamSource(source) => a.stream_source = source,
                 network::Event::MapChanged(map) => {
                     a.saved_revision = None;
                     // Movement limits belong to the old map's Tutorial; the
@@ -983,7 +1106,7 @@ impl App {
                             continue;
                         }
                         bri_sim::session::Notice::Music(play) => {
-                            self.audio.play_music(&play);
+                            self.music_play(a, play);
                             continue;
                         }
                         bri_sim::session::Notice::Ambient(play) => {

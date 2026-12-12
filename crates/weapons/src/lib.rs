@@ -815,6 +815,11 @@ pub struct SoundDef {
     /// rather than 30 seconds.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub music: bool,
+    /// `file` is not downloaded with the package at join; a player who
+    /// plays it fetches the file from the server holding it, just before
+    /// playing. Only meaningful for `music` tracks so far.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stream_only: bool,
     /// Content-root-relative directory of the package holding `file`, set
     /// when packs are merged; None is this pack's own directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5182,6 +5187,7 @@ mod music_loop_tests {
                 sustain: None,
                 local: false,
                 music: true,
+                stream_only: false,
                 package: None,
                 stock: false,
                 seconds: None,
@@ -5199,6 +5205,7 @@ mod music_loop_tests {
                 sustain: None,
                 local: false,
                 music: false,
+                stream_only: false,
                 package: None,
                 stock: false,
                 seconds: None,
@@ -5207,6 +5214,31 @@ mod music_loop_tests {
         assert_eq!(
             pack.music_loops(),
             vec![("pack:retro-racer".to_string(), "Retro Racer".to_string())]
+        );
+    }
+
+    #[test]
+    fn stream_only_reads_on_a_sound_def_and_stays_out_when_unset() {
+        // Absent: a sound ships with its package like any other.
+        let plain: super::SoundDef = serde_json::from_str(r#"{"file": "bang.wav"}"#).unwrap();
+        assert!(!plain.stream_only);
+        // Set: the file streams from the server holding it when played.
+        let streamed: super::SoundDef =
+            serde_json::from_str(r#"{"file": "track.ogg", "music": true, "stream_only": true}"#)
+                .unwrap();
+        assert!(streamed.stream_only && streamed.music);
+        // What an Add-On writes back leaves an unset mark out.
+        assert!(
+            !serde_json::to_string(&plain)
+                .unwrap()
+                .contains("stream_only")
+        );
+        // A misspelling is still refused.
+        assert!(
+            serde_json::from_str::<super::SoundDef>(
+                r#"{"file": "track.ogg", "stream_onlyy": true}"#
+            )
+            .is_err()
         );
     }
 }
