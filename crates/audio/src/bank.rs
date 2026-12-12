@@ -17,6 +17,9 @@ pub enum ClipData {
     Pcm(Arc<PcmClip>),
     /// Compressed original bytes decoded incrementally while playing.
     Stream(Arc<StreamingClip>),
+    /// A music track the host streams while it plays (see [`crate::live`]):
+    /// the pump decodes arriving bytes into a ring the mixer drains.
+    Live(Arc<crate::live::LiveClip>),
 }
 
 #[derive(Debug)]
@@ -33,12 +36,14 @@ impl ClipData {
         match self {
             ClipData::Pcm(p) => p.sample_rate,
             ClipData::Stream(s) => s.sample_rate,
+            ClipData::Live(l) => l.pump.sample_rate(),
         }
     }
     pub fn channels(&self) -> u16 {
         match self {
             ClipData::Pcm(p) => p.channels,
             ClipData::Stream(s) => s.channels,
+            ClipData::Live(l) => l.pump.channels(),
         }
     }
 }
@@ -180,6 +185,16 @@ impl SoundAsset {
         asset.playback.spatial = None;
         asset.playback.bus = Bus::Music;
         Ok(asset)
+    }
+    /// A music track the host streams while it plays (see [`crate::live`]):
+    /// nothing is decoded up front, the pump learns the format as bytes
+    /// arrive, and the mixer drains what lands.
+    pub fn live(id: &str, pump: Arc<crate::live::Pump>) -> Self {
+        let data = ClipData::Live(Arc::new(crate::live::LiveClip { pump }));
+        let mut asset = Self::world(id, data, 1.0, 2.0);
+        asset.playback.spatial = None;
+        asset.playback.bus = Bus::Music;
+        asset
     }
     /// This sound as rule music plays it: at the ears, on the music bus,
     /// looping or not; the clip is shared, not copied.

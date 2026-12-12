@@ -235,7 +235,7 @@ impl App {
                 reconnects: 0,
                 invite: None,
                 arrival: None,
-                stream_fetch: None,
+                stream_fetch: BTreeMap::new(),
             },
             build: BuildState {
                 ghost_report: None,

@@ -273,9 +273,11 @@ impl App {
         self.poll_arrival();
         let Some(mut a) = self.net.attempt.take() else {
             // No game in flight: a streamed track still arriving is dropped.
-            if let Some(fetching) = self.net.stream_fetch.take() {
-                fetching.task.abort();
+            for fetching in self.net.stream_fetch.values() {
+                fetching.abort();
             }
+            self.net.stream_fetch.clear();
+            self.audio.drop_streams();
             return Ok(());
         };
         if self.ui.session_request() != Some(a.id) {
@@ -734,120 +736,75 @@ impl App {
     }
 
     /// A rule's music request: a streamed track this client does not hold
-    /// is fetched from the host first and played when it arrives; any other
-    /// track plays as it always has.
+    /// is streamed from the host while it plays; one already streaming
+    /// rewinds and replays; any other track plays as it always has.
     fn music_play(&mut self, a: &Attempt, play: bri_sim::session::MusicPlay) {
-        if let Some(track) = play.track.clone()
-            && let Some(spec) = self.audio.stream_spec(&track).cloned()
-            && let Some((address, pin)) = a.stream_source.clone()
-        {
-            // The merged pack names a sound's package by its folder; the
-            // package list this client joined with names the same folder
-            // by its id, which is what the host's stream manifest is asked
-            // by. A package no list names cannot be fetched; the track
-            // fails like any missing sound.
-            let package = self
-                .content
-                .paths
-                .packages
-                .packages
-                .iter()
-                .find(|entry| {
-                    entry.role.is_none() && format!("{}/assets", entry.dir) == spec.package
-                })
-                .map(|entry| entry.id.clone());
-            if let Some(package) = package {
-                self.fetch_music(track, spec, play, address, pin, package);
+        if let Some(track) = play.track.clone() {
+            if self.audio.has_stream(&track) {
+                // The feed is open: play_music rewinds it for a replay.
+                self.audio.play_music(&play);
                 return;
+            }
+            if let Some(spec) = self.audio.stream_spec(&track).cloned()
+                && let Some((address, pin)) = a.stream_source.clone()
+            {
+                // The merged pack names a sound's package by its folder; the
+                // package list this client joined with names the same folder
+                // by its id, which is what the host's stream manifest is asked
+                // by. A package no list names cannot be fetched; the track
+                // fails like any missing sound.
+                let package = self
+                    .content
+                    .paths
+                    .packages
+                    .packages
+                    .iter()
+                    .find(|entry| {
+                        entry.role.is_none() && format!("{}/assets", entry.dir) == spec.package
+                    })
+                    .map(|entry| entry.id.clone());
+                if let Some(package) = package
+                    && self.open_stream(&track, &spec, &play, address, pin, package)
+                {
+                    return;
+                }
             }
         }
         self.audio.play_music(&play);
     }
 
-    /// Fetch one streamed music track from the host and decode it when it
-    /// arrives; a newer request replaces the fetch in flight, and the
-    /// replaced one is dropped.
-    fn fetch_music(
+    /// Stream one music track from the host while it plays: the feeder task
+    /// writes its bytes into the track's pump as they arrive, and the track
+    /// plays as soon as its header is probed. False when the feed is already
+    /// open (nothing to spawn).
+    fn open_stream(
         &mut self,
-        track: String,
-        spec: crate::audio::StreamSpec,
-        play: bri_sim::session::MusicPlay,
+        track: &str,
+        spec: &crate::audio::StreamSpec,
+        play: &bri_sim::session::MusicPlay,
         address: std::net::SocketAddr,
         pin: bri_net::client::HostPin,
         package: String,
-    ) {
-        if let Some(fetching) = self.net.stream_fetch.take() {
-            fetching.task.abort();
-        }
-        let (done, received) = tokio::sync::oneshot::channel();
+    ) -> bool {
+        let Some(pipe) = self.audio.begin_stream(track, spec, play.clone()) else {
+            return false;
+        };
         let file = format!("assets/{}", spec.file);
         let task = self.runtime.spawn(async move {
-            // The whole fetch, not each piece: a host that dribbles bytes
-            // cannot hold the request open forever.
-            let fetched = tokio::time::timeout(
-                std::time::Duration::from_secs(60),
-                bri_net::packages::fetch_stream_file(address, &pin, &package, &file),
-            )
-            .await;
-            match fetched {
-                Ok(Ok(bytes)) => {
-                    let extension = std::path::Path::new(&file)
-                        .extension()
-                        .and_then(|extension| extension.to_str())
-                        .unwrap_or_default();
-                    match bri_audio::SoundAsset::music(&track, bytes, extension) {
-                        Ok(asset) => {
-                            let _ = done.send(StreamedMusic {
-                                profile: track.clone(),
-                                asset: Arc::new(asset),
-                                volume: spec.volume,
-                                play,
-                            });
-                        }
-                        Err(error) => bri_console::warn(format!(
-                            "Streamed music {track} could not be decoded: {error}"
-                        )),
-                    }
-                }
-                Ok(Err(error)) => bri_console::warn(format!(
-                    "Streamed music {track} could not be fetched: {error:#}"
-                )),
-                Err(_) => {
-                    bri_console::warn(format!("Streamed music {track} took too long to fetch"))
-                }
-            }
+            bri_net::packages::stream_file_to(address, &pin, &package, &file, pipe).await;
         });
-        self.net.stream_fetch = Some(StreamFetch { task, received });
+        self.net
+            .stream_fetch
+            .insert(track.to_ascii_lowercase(), task);
+        true
     }
 
-    /// A streamed music track that arrived while the game runs: hold it as
-    /// a pack sound and play the request it was fetched for. One that
-    /// arrives with no game in flight is dropped.
+    /// Poll the streamed tracks while the game runs: a header that arrived
+    /// starts the request waiting on it, a feed that failed evicts its
+    /// track, and a feeder task that ended leaves the map.
     fn drain_stream_music(&mut self) {
-        let mut arrived = None;
-        let mut clear = false;
-        if let Some(fetching) = self.net.stream_fetch.as_mut() {
-            match fetching.received.try_recv() {
-                Ok(result) => arrived = Some(result),
-                // The task ended or was replaced: nothing more arrives.
-                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => clear = true,
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
-            }
-        }
-        if clear {
-            self.net.stream_fetch = None;
-        }
-        if let Some(StreamedMusic {
-            profile,
-            asset,
-            volume,
-            play,
-        }) = arrived
-        {
-            self.net.stream_fetch = None;
-            self.audio.install_streamed(&profile, asset, volume);
-            self.audio.play_music(&play);
-        }
+        self.net.stream_fetch.retain(|_, task| !task.is_finished());
+        self.audio.drain_streams();
     }
 
     /// Handles the worker's queued events in order; the failure that ends

@@ -6,13 +6,15 @@ race-track music files. The tracks only ever play for a player the rules
 ask to hear one; everyone else downloaded them for nothing. A sound
 datablock can now say `stream_only` beside its `music`: the file is no part
 of the package's identity or download listing, and a player who plays the
-track fetches it from the host just before playing.
+track receives it from the host continuously, voice-chat style — playback
+starts as soon as enough bytes have arrived to decode a header and a little
+of the track, and the rest streams in during playback.
 
 Only flagged datablocks stream. Fanfares, gags, horns, music bricks and the
 audio pack's fifteen songs are exactly as they were. The server music add-on
 and `support_servermusic.rhai` keep working unchanged: track ids are the
 same, and the host's fade and volume settings still apply, because the
-fetched bytes go through the same decode path a shipped file does.
+streamed bytes go through the same ogg decode path a shipped file does.
 
 ## The structural convention
 
@@ -30,9 +32,11 @@ fallback's re-hash check keeps passing. The host serves the files on demand:
   `Object` requests serve them with size and hash verification.
 - `DownloadRequest::StreamManifest { id }` answers with the package's
   streamed `FileEntry` list; an id the server does not offer is refused.
-- `fetch_stream_file(address, pin, package, path)` connects like any
+- `stream_file_to(address, pin, package, path, pipe)` connects like any
   download, asks the manifest, fetches the file in `MAX_OBJECT_CHUNK`
-  pieces and verifies size and SHA-256. The bytes never enter the cache: a
+  pieces, verifies size and SHA-256, and writes every piece into the
+  track's `BytePipe` as it lands — the decoder reads behind the same pipe
+  while the download is still open. The bytes never enter the cache: a
   streamed file is no part of any package's identity.
 
 The client maps a sound's merged `package` folder (`<dir>/assets`, as
@@ -45,16 +49,33 @@ missing sound.
 
 `PreparedSounds` records, per lower-case profile, a `StreamSpec` (package
 folder, file, authored volume) for a `music` + `stream_only` datablock whose
-file is not on disk. A track whose file is here — the host, or a client
-that kept it — loads as always. `ClientAudio::stream_spec` answers a rule's
-request; the App's fetch manager (`music_play` / `fetch_music` /
-`drain_stream_music`) spawns `fetch_stream_file` on the tokio runtime,
-decodes the bytes with `SoundAsset::music` (the checks `music_file` makes,
-now shared), installs the result as a pack sound and re-runs the rule's
-`MusicPlay` — same fade, same volume, same looping. A newer request
-supersedes the fetch in flight; leaving the session aborts it, so a track
-never arrives into the next session. The fetch is bounded at 60 seconds
-whole, not per piece.
+file is not on disk; a streamed track must be an ogg file, and one that is
+not fails loudly at pack load ("a streamed track must be an ogg file, not
+X") instead of failing mid-play. A track whose file is here — the host, or a
+client that kept it — loads as always and plays from disk.
+
+A rule's request for a streamed track opens its feed (`music_play` →
+`open_stream`): `ClientAudio::begin_stream` starts a `Pump` — a std thread
+that owns an ogg decoder reading a `BytePipe` the network feeder writes into
+as chunks land — holds the track as a live pack sound at its authored
+volume, and keeps the request waiting until the pump has probed the header.
+`drain_stream_music` polls every open feed each tick: a header that arrived
+starts the waiting request, a feed that failed evicts its track (the next
+request fetches it fresh), and a feeder task that ended leaves the map.
+Several feeds can be open at once; leaving the session aborts them all and
+ends every pump, so a track never arrives into the next session.
+
+The pump decodes into a bounded PCM ring the mixer drains without ever
+blocking: while the ring starves but the pump runs, the voice stalls —
+silence with the cursor held — instead of ending, so a network stutter rides
+out like a voice-chat dropout. When the stream completes, the feeder
+verifies size and SHA-256 and closes the pipe; mid-stream corruption fails
+the decode, culls the voice, and evicts the track so the next request
+refetches. Looping lives in the pump (it re-reads the bytes it received); a
+replay of a track that already played rewinds the pump before the voice
+starts, so the second run begins from the top. Re-enabling music after it
+was muted adopts the running pump as a new generation rather than restarting
+the download.
 
 Speedkart's 21 tracks moved to
 `gamemode_speedkart/content/assets/stream/music/`, their defs point there
@@ -66,31 +87,36 @@ to ~11 MB.
 
 ## Evidence
 
-- `cargo test -p bri-net --test package_sync`: 18 passed, including the new
-  E7b — a join skips the streamed file, the manifest and bytes are served on
+- `cargo test -p bri-audio`: 49 lib tests passed, including the new
+  `live` tests — the pipe blocks, caps and fails cleanly, a ring holds its
+  bound, a pump drains, loops and answers a rewind, a failed feed culls the
+  ring, a stop ends the pump quietly.
+- `cargo test -p bri-net --test package_sync`: 18 passed, including E7b —
+  a join skips the streamed file, the manifest and bytes are served on
   request, and an unknown package id is refused.
 - `cargo test -p bri-package`: 72 passed, including the `stream_files`
   walker tests (only `stream` directories, code refused, budget capped).
 - `cargo test -p bri-weapons --lib`: passed, including the new
   `stream_only` serde test (absent defaults false, set reads, unset stays
   out of what an Add-On writes back, a misspelling is refused).
-- `cargo test -p bri-client --lib`: passed, including the new
+- `cargo test -p bri-client --lib`: 831 passed, including the rewritten
   `stream_only_music_waits_for_the_host_until_it_arrives` — a held file
-  loads as any music, a missing one records its fetch spec, and an arrived
-  track is held like any pack sound.
+  loads as any music, a missing one records its stream spec, a non-ogg one
+  fails at load, opening the feed holds the track as a pack sound, and
+  ending the session ends every feed while its spec stays for a refetch.
+- `cargo test --workspace`: passed (the `turning_footfalls` GPU capture and
+  one slayer bot test fail intermittently on this checkout; both fail the
+  same way without these changes and pass on rerun).
 - `bri-addon-check content/speedkart-pack/gamemode_speedkart`: the content
   component checks clean (its rules companion's missing sibling Add-Ons are
   the pre-existing environment limitation of this checkout, unchanged).
   All 55 sound defs resolve; the 21 streamed ones are all `music` and all
   under `stream/`.
-- `cargo fmt` clean; `cargo check -p bri-client`, `-p bri-audio`, `-p bri-net`
-  clean.
+- `cargo fmt` clean; `cargo check --workspace` clean.
 
 ## What is next
 
 - An end-to-end playtest: host Speedkart, join as a guest, confirm the join
-  download skips the tracks and the first race prepare fetches and plays one
-  (sub-second for a ~2 MB track).
-- Whether a streamed track the rules re-request while its fetch is in flight
-  should wait on the fetch instead of restarting it (today it restarts; the
-  rules change track at round boundaries, so this is rare).
+  download skips the tracks, the first race prepare starts a track as soon
+  as its header arrives (a couple of chunks), a network stutter stalls
+  rather than ends it, and a replay restarts from the top.

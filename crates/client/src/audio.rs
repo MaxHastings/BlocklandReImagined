@@ -38,6 +38,21 @@ pub struct StreamSpec {
     pub volume: f32,
 }
 
+/// A `stream_only` music track this client is streaming from the host: the
+/// pump decodes the bytes the feeder writes as they arrive, and once its
+/// header is probed the track plays like any other — the rest of the file
+/// streams in during playback. The track stays until the session ends or
+/// its feed fails, so a replay rewinds the pump instead of fetching again.
+pub(crate) struct StreamedTrack {
+    pump: Arc<bri_audio::live::Pump>,
+    /// Whether the pump has probed the header (the track can play).
+    ready: bool,
+    /// Whether the track has played once (a replay restarts from the top).
+    played: bool,
+    /// The rule request waiting for the header; None once played.
+    pending: Option<bri_sim::session::MusicPlay>,
+}
+
 /// How an Add-On asked for one sound to be played.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Voice {
@@ -179,6 +194,24 @@ impl PreparedSounds {
                 (&def.package, bri_package::path::inside(&dir, &def.file))
                 && !path.exists()
             {
+                // Live streaming decodes bytes as they arrive; only ogg can
+                // be stripped incrementally (a WAV header needs the whole
+                // file), so anything else fails here, loudly.
+                let ogg = Path::new(&def.file)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("ogg"));
+                if !ogg {
+                    let error = format!("a streamed track must be an ogg file, not {}", def.file);
+                    if self.failed.len() < 512 {
+                        self.failed
+                            .insert(profile.to_ascii_lowercase(), error.clone());
+                    }
+                    if self.warnings.len() < 64 {
+                        self.warnings
+                            .insert(format!("Weapon sound {profile}: {error}"));
+                    }
+                    return;
+                }
                 self.streaming.insert(
                     profile.to_ascii_lowercase(),
                     StreamSpec {
@@ -511,6 +544,9 @@ pub struct ClientAudio {
     /// Music tracks marked `stream_only` that are not on disk yet, by
     /// lower-case profile: what the host streams when a rule asks.
     pack_sounds_streaming: BTreeMap<String, StreamSpec>,
+    /// The streamed tracks whose feed is open, by lower-case profile: the
+    /// pump decodes as the host serves, and a replay rewinds it.
+    streamed: BTreeMap<String, StreamedTrack>,
     acoustic_voices: BTreeMap<SoundHandle, AcousticVoice>,
     enclosure_probe: crate::sound_carry::EnclosureProbe,
     exposure: crate::sound_carry::Exposure,
@@ -708,6 +744,7 @@ impl ClientAudio {
             pack_sound_variants: BTreeMap::new(),
             pack_environments: BTreeMap::new(),
             pack_sounds_streaming: BTreeMap::new(),
+            streamed: BTreeMap::new(),
             acoustic_voices: BTreeMap::new(),
             enclosure_probe: Default::default(),
             exposure: Default::default(),
@@ -1161,6 +1198,31 @@ impl ClientAudio {
         let Some(track) = &play.track else {
             return;
         };
+        let key = track.to_ascii_lowercase();
+        // A track whose feed is open plays from its pump: while the header
+        // is arriving the request waits in the track; once it has played
+        // once, a replay rewinds the pump so it starts over from the top.
+        if self.streamed.contains_key(&key) {
+            let start = {
+                let live = self.streamed.get_mut(&key).expect("checked above");
+                live.pump.set_looping(play.looping);
+                if !live.ready {
+                    live.pending = Some(play.clone());
+                    return;
+                }
+                if live.played && !live.pump.rewind() {
+                    false
+                } else {
+                    live.played = true;
+                    true
+                }
+            };
+            if !start {
+                // The pump is gone: evict the track so the next request
+                // fetches it fresh. This one fails like a missing sound.
+                self.evict_stream(&key, "it could not restart");
+            }
+        }
         let found = match self.pack_asset(track) {
             Some(asset) => Ok(asset),
             None => self.runtime.bank().resolve(track).map(|a| (a.clone(), 1.0)),
@@ -1375,13 +1437,105 @@ impl ClientAudio {
         self.pack_sounds_streaming
             .get(&profile.to_ascii_lowercase())
     }
-    /// A streamed music track the host sent: hold it as a pack sound, so
-    /// playing it finds it like any other, at its authored volume.
-    pub fn install_streamed(&mut self, profile: &str, asset: Arc<SoundAsset>, volume: f32) {
+    /// Whether a streamed track's feed is open (first fetch or replay).
+    pub fn has_stream(&self, profile: &str) -> bool {
+        self.streamed.contains_key(&profile.to_ascii_lowercase())
+    }
+    /// Open a streamed track's feed: the pump starts decoding the bytes the
+    /// host is about to send, the track becomes a pack sound so playing it
+    /// finds it like any other, and the rule request waits for the header.
+    /// Returns the pipe for the network feeder to fill; None when the feed
+    /// is already open.
+    pub fn begin_stream(
+        &mut self,
+        profile: &str,
+        spec: &StreamSpec,
+        play: bri_sim::session::MusicPlay,
+    ) -> Option<bri_audio::live::BytePipe> {
         let key = profile.to_ascii_lowercase();
-        self.pack_sounds.insert(key.clone(), (asset, volume));
-        self.pack_sounds_streaming.remove(&key);
-        self.pack_sound_failures.remove(&key);
+        if self.streamed.contains_key(&key) {
+            return None;
+        }
+        let pipe = bri_audio::live::BytePipe::new(bri_audio::live::MAX_STREAM_BYTES);
+        let pump = bri_audio::live::Pump::start(pipe.clone(), "ogg");
+        let asset = Arc::new(SoundAsset::live(profile, pump.clone()));
+        self.pack_sounds.insert(key.clone(), (asset, spec.volume));
+        self.streamed.insert(
+            key,
+            StreamedTrack {
+                pump,
+                ready: false,
+                played: false,
+                pending: Some(play),
+            },
+        );
+        Some(pipe)
+    }
+    /// Poll every open feed once: a header that arrived starts the request
+    /// waiting on it, and a feed that failed evicts its track — the next
+    /// request fetches it fresh.
+    pub fn drain_streams(&mut self) {
+        let mut started = Vec::new();
+        let mut evicted = Vec::new();
+        for (key, live) in self.streamed.iter_mut() {
+            if !live.ready {
+                match live.pump.ready_take() {
+                    Some(Ok(_)) => live.ready = true,
+                    Some(Err(reason)) => {
+                        evicted.push((key.clone(), reason));
+                        continue;
+                    }
+                    None => continue,
+                }
+            }
+            // A failed feed ends the track here and now, whether or not its
+            // voice started yet.
+            match live.pump.state() {
+                bri_audio::live::RingStatus::Failed(reason) => {
+                    evicted.push((key.clone(), reason));
+                }
+                bri_audio::live::RingStatus::Stopped => {
+                    evicted.push((key.clone(), "the stream ended".to_string()));
+                }
+                bri_audio::live::RingStatus::Running | bri_audio::live::RingStatus::Finished => {
+                    if live.pending.is_some() {
+                        started.push(key.clone());
+                    }
+                }
+            }
+        }
+        for (key, reason) in evicted {
+            self.evict_stream(&key, &reason);
+        }
+        for key in started {
+            // The request waits in the track; play it like any other.
+            let Some(play) = self
+                .streamed
+                .get_mut(&key)
+                .and_then(|live| live.pending.take())
+            else {
+                continue;
+            };
+            self.play_music(&play);
+        }
+    }
+    /// End one streamed track: its pump stops with the track, the live
+    /// asset leaves the pack sounds, and the spec stays so the next request
+    /// fetches the track fresh.
+    fn evict_stream(&mut self, key: &str, reason: &str) {
+        if let Some(live) = self.streamed.remove(key) {
+            self.pack_sounds.remove(key);
+            live.pump.stop();
+            bri_console::warn(format!("Streamed music {key} stopped: {reason}"));
+        }
+    }
+    /// End every open stream: the session is over. A fresh session refetches
+    /// whatever its rules ask.
+    pub fn drop_streams(&mut self) {
+        for (key, live) in std::mem::take(&mut self.streamed) {
+            self.pack_sounds.remove(&key);
+            live.pump.stop();
+        }
     }
     /// Start `profile`: an Add-On pack's own sound, else the bank's.
     fn start(
@@ -1413,12 +1567,22 @@ impl ClientAudio {
                 voice.volume,
             ),
         };
-        let frames = match &asset.data {
-            bri_audio::ClipData::Pcm(pcm) => pcm.frames() as u64,
-            bri_audio::ClipData::Stream(stream) => stream.frames,
+        // A live track's length is unknown until its stream plays; the
+        // engine holds silence when its ring runs dry, so nothing here
+        // needs a length from it.
+        let duration = match &asset.data {
+            bri_audio::ClipData::Live(_) => f64::INFINITY,
+            _ => {
+                let frames = match &asset.data {
+                    bri_audio::ClipData::Pcm(pcm) => pcm.frames() as u64,
+                    bri_audio::ClipData::Stream(stream) => stream.frames,
+                    bri_audio::ClipData::Live(_) => 0,
+                };
+                frames as f64
+                    / f64::from(asset.data.sample_rate())
+                    / f64::from(asset.playback.pitch)
+            }
         };
-        let duration =
-            frames as f64 / f64::from(asset.data.sample_rate()) / f64::from(asset.playback.pitch);
         let profile_id = asset.id.to_string();
         let looping = asset.playback.looping;
         let handle = self.runtime.play_asset(asset, placement, volume)?;
@@ -2054,29 +2218,54 @@ mod tests {
             seconds: None,
         };
         // The same mark on a track whose file is here (a host, or a client
-        // that kept it) loads as any other music: nothing to fetch.
+        // that kept it) loads as any other music: nothing to stream.
         pack.sounds.insert("pack:held-tune".into(), def("tone.wav"));
-        // The mark on a track this client does not hold: what to fetch.
+        // The mark on a track this client does not hold: what to stream.
         pack.sounds
             .insert("pack:racing-tune".into(), def("stream/music/racing.ogg"));
+        // A streamed track must be an ogg file: one that is not fails here,
+        // loudly, instead of failing mid-play.
+        pack.sounds
+            .insert("pack:nope-tune".into(), def("stream/music/nope.wav"));
         audio.set_pack_sounds(&pack, &root);
         assert!(audio.stream_spec("pack:held-tune").is_none());
         assert!(audio.has_sound("pack:held-tune"));
         let spec = audio
             .stream_spec("pack:racing-tune")
-            .expect("the missing track streams");
+            .expect("the missing track streams")
+            .clone();
         assert_eq!(spec.package, "pack/content/assets");
         assert_eq!(spec.file, "stream/music/racing.ogg");
         assert_eq!(spec.volume, 0.8);
-        // A track that arrived is held like any pack sound, and no longer
-        // fetches.
-        let asset = match bri_audio::SoundAsset::music("pack:racing-tune", bytes, "wav") {
-            Ok(asset) => Arc::new(asset),
-            Err(error) => panic!("the track did not decode: {error}"),
+        assert!(audio.stream_spec("pack:nope-tune").is_none());
+        assert!(!audio.has_sound("pack:nope-tune"));
+        assert!(audio.pack_sound_failures.contains_key("pack:nope-tune"));
+        // Opening the feed starts the pump and holds the track as a pack
+        // sound; the bytes arrive later, from the host's feeder.
+        let play = bri_sim::session::MusicPlay {
+            track: Some("pack:racing-tune".into()),
+            looping: true,
+            fade: 0.0,
+            volume: 1.0,
         };
-        audio.install_streamed("pack:racing-tune", asset, 0.8);
-        assert!(audio.stream_spec("pack:racing-tune").is_none());
+        let pipe = audio
+            .begin_stream("pack:racing-tune", &spec, play.clone())
+            .expect("the feed opens");
+        assert_eq!(pipe.cap(), bri_audio::live::MAX_STREAM_BYTES);
+        assert!(audio.has_stream("pack:racing-tune"));
         assert!(audio.has_sound("pack:racing-tune"));
+        // A second request for the same track finds the feed already open.
+        assert!(
+            audio
+                .begin_stream("pack:racing-tune", &spec, play)
+                .is_none()
+        );
+        // The session ending ends every feed; the next request streams the
+        // track fresh (its spec stays).
+        audio.drop_streams();
+        assert!(!audio.has_stream("pack:racing-tune"));
+        assert!(!audio.has_sound("pack:racing-tune"));
+        assert!(audio.stream_spec("pack:racing-tune").is_some());
         Ok(())
     }
 

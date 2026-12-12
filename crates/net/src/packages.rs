@@ -15,6 +15,7 @@ use bri_package::{
     sync::{Cache, FileEntry, Listing},
 };
 use bri_progress::{Progress, Stage, Unit};
+use sha2::Digest as _;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -463,91 +464,114 @@ pub async fn fetch_missing_pinned(
     result
 }
 
-/// Fetch one file a server streams on demand: the manifest of `package` (an
-/// offered package id), then the bytes of `path` (relative to the package,
-/// forward slashes) in [`MAX_OBJECT_CHUNK`] pieces, checked against the
-/// manifest's own size and hash. The bytes never enter the cache — a streamed
-/// file is no part of any package's identity — so the caller gets them back
-/// to play and drop.
-pub async fn fetch_stream_file(
+/// Stream one file a server serves on demand into a
+/// [`bri_audio::live::BytePipe`] while it plays: the manifest of `package`
+/// (an offered package id), then the bytes of `path` (relative to the
+/// package, forward slashes) in [`MAX_OBJECT_CHUNK`] pieces, written into
+/// the pipe as they arrive so the decoder reads them concurrently. When
+/// every byte has arrived, the manifest's own size and hash are checked and
+/// the pipe is finished — or failed. The bytes never enter the cache: a
+/// streamed file is no part of any package's identity.
+pub async fn stream_file_to(
     address: std::net::SocketAddr,
     pin: &HostPin,
     package: &str,
     path: &str,
-) -> Result<Vec<u8>> {
-    let (endpoint, connection, _) =
-        crate::client::connect_quic(address, pin, Duration::from_secs(10)).await?;
-    let result = async {
-        let (mut send, mut receive) = connection.open_bi().await?;
-        codec::write_small_request(
-            &mut send,
-            &JoinBegin {
-                version: VERSION,
-                purpose: Purpose::Download,
-            },
-        )
-        .await?;
-        let mut ask = async |request: DownloadRequest| -> Result<DownloadReply> {
-            codec::write_small_request(&mut send, &request).await?;
-            let frame = tokio::time::timeout(
-                DOWNLOAD_IDLE,
-                codec::read_frame(&mut receive, codec::MAX_FRAME),
-            )
-            .await
-            .context("The server stopped answering the download")??;
-            match codec::decode::<DownloadReply>(&frame) {
-                Ok(DownloadReply::Refused(reason)) => {
-                    bail!("Server refused the download: {reason}")
-                }
-                Ok(reply) => Ok(reply),
-                Err(_) => match codec::decode::<Message>(&frame) {
-                    Ok(Message::Rejected(reason)) => bail!("Server refused the download: {reason}"),
-                    _ => bail!("Malformed download reply"),
+    pipe: bri_audio::live::BytePipe,
+) {
+    let streamed = async {
+        let (endpoint, connection, _) =
+            crate::client::connect_quic(address, pin, Duration::from_secs(10)).await?;
+        let result = async {
+            let (mut send, mut receive) = connection.open_bi().await?;
+            codec::write_small_request(
+                &mut send,
+                &JoinBegin {
+                    version: VERSION,
+                    purpose: Purpose::Download,
                 },
-            }
-        };
-        let DownloadReply::StreamManifest(files) =
-            ask(DownloadRequest::StreamManifest { id: package.into() }).await?
-        else {
-            bail!("Expected the streamed files of {package}");
-        };
-        let file = files
-            .iter()
-            .find(|file| file.path == path)
-            .with_context(|| format!("This server does not stream {path} of {package}"))?;
-        let mut bytes = Vec::with_capacity(file.size as usize);
-        while (bytes.len() as u64) < file.size {
-            let length = (file.size - bytes.len() as u64).min(MAX_OBJECT_CHUNK as u64) as u32;
-            let DownloadReply::Object(chunk) = ask(DownloadRequest::Object {
-                sha256: file.sha256.clone(),
-                offset: bytes.len() as u64,
-                length,
-            })
-            .await?
-            else {
-                bail!("Expected bytes of {path}");
+            )
+            .await?;
+            let mut ask = async |request: DownloadRequest| -> Result<DownloadReply> {
+                codec::write_small_request(&mut send, &request).await?;
+                let frame = tokio::time::timeout(
+                    DOWNLOAD_IDLE,
+                    codec::read_frame(&mut receive, codec::MAX_FRAME),
+                )
+                .await
+                .context("The server stopped answering the stream")??;
+                match codec::decode::<DownloadReply>(&frame) {
+                    Ok(DownloadReply::Refused(reason)) => {
+                        bail!("Server refused the stream: {reason}")
+                    }
+                    Ok(reply) => Ok(reply),
+                    Err(_) => match codec::decode::<Message>(&frame) {
+                        Ok(Message::Rejected(reason)) => {
+                            bail!("Server refused the stream: {reason}")
+                        }
+                        _ => bail!("Malformed stream reply"),
+                    },
+                }
             };
+            let DownloadReply::StreamManifest(files) =
+                ask(DownloadRequest::StreamManifest { id: package.into() }).await?
+            else {
+                bail!("Expected the streamed files of {package}");
+            };
+            let file = files
+                .iter()
+                .find(|file| file.path == path)
+                .with_context(|| format!("This server does not stream {path} of {package}"))?;
             ensure!(
-                chunk.len() == length as usize,
-                "{path}: the server sent the wrong range"
+                (file.size as usize) <= pipe.cap(),
+                "{path} is larger than the {} bytes a streamed track may have",
+                pipe.cap()
             );
-            bytes.extend_from_slice(&chunk);
+            let mut digest = sha2::Sha256::new();
+            let mut received = 0u64;
+            while received < file.size {
+                let length = (file.size - received).min(MAX_OBJECT_CHUNK as u64) as u32;
+                let DownloadReply::Object(chunk) = ask(DownloadRequest::Object {
+                    sha256: file.sha256.clone(),
+                    offset: received,
+                    length,
+                })
+                .await?
+                else {
+                    bail!("Expected bytes of {path}");
+                };
+                ensure!(
+                    chunk.len() == length as usize,
+                    "{path}: the server sent the wrong range"
+                );
+                // The pipe takes what it can hold; a cap or an abandoned
+                // stream ends the feed rather than growing without bound.
+                pipe.append(&chunk)
+                    .map_err(|error| anyhow::anyhow!("{path}: {error}"))?;
+                digest.update(&chunk);
+                received += chunk.len() as u64;
+            }
+            ensure!(
+                received == file.size,
+                "{path}: the server sent {} bytes, the manifest promised {}",
+                received,
+                file.size
+            );
+            let hex = crate::discovery::hex(&digest.finalize());
+            ensure!(
+                hex == file.sha256,
+                "{path}: the bytes do not match the manifest"
+            );
+            Ok(())
         }
-        ensure!(
-            bytes.len() as u64 == file.size,
-            "{path}: the server sent {} bytes, the manifest promised {}",
-            bytes.len(),
-            file.size
-        );
-        let digest = crate::discovery::hex(&<sha2::Sha256 as sha2::Digest>::digest(&bytes));
-        ensure!(
-            digest == file.sha256,
-            "{path}: the bytes do not match the manifest"
-        );
-        Ok(bytes)
+        .await;
+        connection.close(0_u32.into(), b"Stream complete");
+        drop(endpoint);
+        result
     }
     .await;
-    connection.close(0_u32.into(), b"Stream complete");
-    drop(endpoint);
-    result
+    match streamed {
+        Ok(()) => pipe.finish(),
+        Err(error) => pipe.fail(format!("{error:#}")),
+    }
 }

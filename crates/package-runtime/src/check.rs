@@ -414,6 +414,8 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
                 let actual = match &asset.data {
                     bri_audio::bank::ClipData::Pcm(pcm) => Some(pcm.duration_seconds()),
                     bri_audio::bank::ClipData::Stream(_) => None,
+                    // Streamed at play time; its length is not known here.
+                    bri_audio::bank::ClipData::Live(_) => None,
                 };
                 if let Some(actual) = actual.filter(|a| (a - f64::from(declared)).abs() > 0.05) {
                     diagnostics.push(

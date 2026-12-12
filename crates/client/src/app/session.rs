@@ -34,26 +34,10 @@ pub(super) struct SessionState {
     /// for chat until they enter the game. It outlives the join attempt
     /// across an Add-On reload, so the player is not announced twice.
     pub(super) arrival: Option<HeldArrival>,
-    /// The streamed music track being fetched from the host, when a rule
-    /// asked for one this client does not hold; a newer request replaces it.
-    pub(super) stream_fetch: Option<StreamFetch>,
-}
-
-/// A streamed music track being fetched from the host: the task fetching
-/// it and where its result arrives. A newer request replaces it; the
-/// replaced task is aborted and its result dropped.
-pub(super) struct StreamFetch {
-    pub(super) task: tokio::task::JoinHandle<()>,
-    pub(super) received: tokio::sync::oneshot::Receiver<StreamedMusic>,
-}
-
-/// A streamed music track that arrived: what to hold as a pack sound, and
-/// the request to play it for, with the fade and volume the rule asked.
-pub(super) struct StreamedMusic {
-    pub(super) profile: String,
-    pub(super) asset: Arc<bri_audio::SoundAsset>,
-    pub(super) volume: f32,
-    pub(super) play: bri_sim::session::MusicPlay,
+    /// The streamed music feeds open with the host, by lower-case track:
+    /// each task writes the track's bytes into its pump as they arrive. A
+    /// feed ends when its bytes all arrive (or the session ends).
+    pub(super) stream_fetch: BTreeMap<String, tokio::task::JoinHandle<()>>,
 }
 /// A join's loading connection ([`bri_net::client::Arrival`]).
 pub(super) struct HeldArrival {
@@ -154,11 +138,13 @@ impl App {
         self.clear_gameplay();
     }
     pub(super) fn clear_gameplay(&mut self) {
-        // A streamed track being fetched belongs to this session's music;
-        // the next one fetches what its own rules ask.
-        if let Some(fetching) = self.net.stream_fetch.take() {
-            fetching.task.abort();
+        // The streamed feeds belong to this session's music; the next one
+        // streams whatever its own rules ask.
+        for fetching in self.net.stream_fetch.values() {
+            fetching.abort();
         }
+        self.net.stream_fetch.clear();
+        self.audio.drop_streams();
         self.net.invite = None;
         self.ui.core.name_tags.clear();
         self.scene.scene_map = None;
