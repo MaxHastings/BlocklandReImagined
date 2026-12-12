@@ -229,6 +229,7 @@ impl App {
             set,
             &self.state_dir,
             self.audio.sound_bank(),
+            false,
         )?;
         self.install_packages(set, prepared);
         Ok(())
@@ -384,10 +385,11 @@ impl App {
         let set = request.set.clone();
         let state = self.state_dir.clone();
         let bank = self.audio.sound_bank();
+        let guest = request.downloaded_for.is_some();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let result =
-                PreparedPackages::load(&root, &set, &state, bank).map_err(|e| format!("{e:#}"));
+            let result = PreparedPackages::load(&root, &set, &state, bank, guest)
+                .map_err(|e| format!("{e:#}"));
             let _ = tx.send(result);
         });
         self.addons.reload = Some(ReloadJob {
@@ -943,6 +945,7 @@ impl PreparedPackages {
         requested: &bri_package::packages::PackageSet,
         state: &Path,
         bank: Arc<bri_audio::SoundBank>,
+        guest: bool,
     ) -> Result<Self> {
         let (loaded, mut problems) = crate::add_on_health::collecting(|| {
             ClientContent::load_leaving_out_broken(root, requested)
@@ -982,7 +985,11 @@ impl PreparedPackages {
                 .map(|l| crate::add_on_health::left_out_problem(l)),
         );
         health_problems.extend(rules.iter().map(crate::add_on_health::rules_problem));
-        health_problems.extend(bri_package::health::check_set(root, requested));
+        health_problems.extend(if guest {
+            bri_package::health::check_joined_set(root, requested)
+        } else {
+            bri_package::health::check_set(root, requested)
+        });
         health_problems.extend(crate::add_on_health::check_references(
             &crate::add_on_health::Loaded {
                 weapons: &content.weapons.pack,
@@ -1091,6 +1098,7 @@ mod tests {
                 &set,
                 &app.state_dir,
                 app.audio.sound_bank(),
+                false,
             )
         };
         let cancelled = prepared()?;
@@ -1207,6 +1215,7 @@ mod tests {
             &set,
             &app.state_dir,
             app.audio.sound_bank(),
+            false,
         )?;
         let mut textures: Vec<_> = augmented_base
             .textures
@@ -1356,6 +1365,7 @@ mod tests {
             &app.content.paths.packages,
             &app.state_dir,
             app.audio.sound_bank(),
+            false,
         )?;
         app.ui.core.request(UiAction::CancelConnect);
         tx.send(Ok(prepared)).ok();
