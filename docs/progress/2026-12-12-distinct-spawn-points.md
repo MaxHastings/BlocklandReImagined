@@ -46,8 +46,15 @@ Verified verbatim against
   1.25 × 1.25 × 2.65), not the spawn brick's.
 - `game.cs:765` `spawnPlayer` deletes the old `Player` object *before*
   picking the new point, so a respawning player never blocks their own scan.
-- `allGameScripts.cs:264` — corpses live on a separate collision mask, i.e.
-  dead players are not occupants.
+- `game.cs:771` `spawnPlayer` deletes the dead player's `Player` object and
+  only then calls `getSpawnPoint`, while `allGameScripts.cs:9801`
+  `Player::RemoveBody` times deletion out at `$CorpseTimeoutValue` (5 s):
+  until then the corpse **is still a `Player` carrying `PlayerObjectType`**,
+  and neither `isBlocked` nor `pickSpawnPoint`'s `containerBoxClear` mask
+  filters the dead — a corpse blocks its spot. (An earlier reading of this
+  document claimed corpses lived on a separate mask and were not occupants;
+  line 264's `CorpseObjectType` bit is only for `ClearEventObjects` sweeps.
+  See the addendum.)
 
 Units and axes map 1:1 (STUD 0.5, PLATE 0.2; v21 Z-up ↔ BRI Y-up, v21 X/Y
 horizontal ↔ BRI X/Z).
@@ -66,10 +73,11 @@ because only the host knows where the players stand.
 
 - `first_open_spawn(count, word, blocked)` (free function): v21's draw-a-start
   and walk-forward-wrap-around, shared by both scans.
-- `spawn_brick_blocked(owner, id)` — the `isBlocked` port: living peers other
-  than the respawning owner count as occupants (bots are peers; `AIPlayer`
-  inherits `Player` in Torque, and `combat.alive` excludes corpses exactly
-  where v21's corpse mask does); the radius is `peer.player.tuning().width ×
+- `spawn_brick_blocked(owner, id)` — the `isBlocked` port: peers other than
+  the respawning owner count as occupants while they live **or while their
+  corpse still lies** (`combat.alive || !combat.corpse_cleared`; bots are
+  peers either way — the addendum explains why the corpse half is there);
+  the radius is `peer.player.tuning().width ×
   0.375` — 0.46875 at the default width 1.25, matching v21's
   `(boundingBox[0] / 8) * 0.75` with its 4× datablock bounding box — and only
   the horizontal component counts, as v21 zeroes Z.
@@ -77,7 +85,8 @@ because only the host knows where the players stand.
   clearance box centred at `point + Y × 1.6` with half-extents
   `(0.6, 1.3, 0.6)` must not strictly overlap the player box
   `(width/2, stand_height/2, width/2)` centred at the feet plus half the
-  stand height.
+  stand height. The same occupant rule applies: v21's mask there is the
+  same `PlayerObjectType`, corpses that still lie block too.
 - `spawn_choice` — both branches now scan instead of drawing blindly. The
   minigame branch takes `eligible_spawn_bricks` and scans; the own-bricks
   branch keeps its ungated structure (matching v21's ungated
@@ -162,3 +171,54 @@ crates, clippy (`-D warnings`, all targets), the integration targets of the
 five light crates (298 s, `bot_probe` 7/7 included), and the lib units of
 the two heavy dependents the closure pulled in (`bri-chaos`, `bri-client`:
 830 passed, 0 failed, 87 ignored).
+
+## Addendum — in-game playtest found a corpse gap; fixed
+
+The first in-game test (7 spawn bricks, 6 bots in a minigame plus the host)
+still showed entities spawning under the same brick. Tracing every respawn
+path confirmed they all converge on `Effect::Spawn` → `respawn()` → the
+scan, applied sequentially, so the scan itself saw consistent state. The
+gap was in *who counted as an occupant*:
+
+- The port filtered on `combat.alive`, so a dead peer never blocked. v21
+  has no such filter: `isBlocked` and `pickSpawnPoint`'s `containerBoxClear`
+  both search `$TypeMasks::PlayerObjectType`, and a dead player's object
+  keeps that mask until `Player::RemoveBody` deletes it at
+  `$CorpseTimeoutValue` — five seconds, which BRI's `CORPSE_SECONDS = 5.0`
+  matches (`hold_pending_body` placeholders are `corpse_cleared` from the
+  start, so they stay excluded, as v21's not-yet-spawned clients are).
+- With respawn delays around a second, every corpse was still lying when
+  the next entity scanned: bricks under corpses read as free, and the
+  respawner landed on the corpse. In v21 those bricks were blocked.
+
+Fix: both scans count a peer as an occupant while `alive || !corpse_cleared`
+— players and bots alike, corpses included. Owner exclusion is unchanged and
+re-confirmed against `game.cs:771` (the respawning player's own object is
+deleted before the point is picked). Held placeholders and timed-out/removed
+corpses stay excluded.
+
+Three new tests: `a_corpse_still_lying_blocks_its_spawn_brick`,
+`a_cleared_corpse_frees_the_brick_it_lay_on` (in a minigame, so the guest's
+eligibility matches the real flow), and
+`a_corpse_still_lying_blocks_a_map_drop_point`.
+
+Verification: `cargo test -p bri-sim --lib` — 540 passed, 0 failed (537 +
+the 3 new). `python3 tools/check.py focused --crates bri-sim` — fmt and
+clippy green; the only failure is `bot_probe`, confirmed pre-existing by
+stashing the change and re-running on the clean tree: this branch's
+generated `content/` is stale (its `player_fluidity` Add-On uses
+`on_climb_end`, a field this branch's schema does not know), and
+`tools/gate-known-failures.toml` already lists `bri-sim/bot_probe` as a
+`ci_skip_target`.
+
+What the fix does *not* change, and why it is still v21: the scans are
+snapshots of current positions. An entity that walks ~0.47 world units (≈1
+stud, the spawn radius) away from a brick's centre frees it for the next
+scan — v21 behaves identically when a player respawns after an earlier one
+has moved off. Bot respawn stagger (0.3–1.75 s, seeded per bot) plus bots
+that can stroll immediately after spawning (`next_wander` starts at 0)
+makes that leakier for bot waves than for human ones; a settle-after-spawn
+is a bot-behaviour change, deliberately not part of this fix. Tethered
+brick bots also still respawn straight at their own brick (`bot_spawn_choice`
+home, v21 hole-bot style) and never reach the scan — by design, one bot per
+brick.

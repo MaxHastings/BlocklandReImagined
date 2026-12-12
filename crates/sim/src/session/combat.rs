@@ -3100,10 +3100,10 @@ impl Session {
                 return None;
             }
             // v21's `SimGroup::getBrickSpawnPoint` draws a start index,
-            // walks forward and takes the first brick no living player
-            // stands on; a plain random draw put respawning players on top
-            // of each other. When every eligible brick is taken, v21 keeps
-            // the last one it looked at.
+            // walks forward and takes the first brick no player stands or
+            // lies dead on; a plain random draw put respawning players on
+            // top of each other. When every eligible brick is taken, v21
+            // keeps the last one it looked at.
             let start = (word % eligible.len() as u64) as usize;
             let index = first_open_spawn(eligible.len(), word, |i| {
                 self.spawn_brick_blocked(owner, eligible[i])
@@ -3114,21 +3114,25 @@ impl Session {
         self.brick_spawn_point(chosen?)
     }
 
-    /// v21's `fxDTSBrick::isBlocked`: a living player stands on the brick
-    /// when the horizontal distance from the brick's centre to the
-    /// player's feet is inside the player's spawn radius. v21's box search
-    /// is only a broad phase — its box is the brick's own world-sized box
-    /// and the distance check (vertical zeroed, as v21 zeroes Z) is what
-    /// decides. The respawning player is v20's old `Player` object, which
-    /// v21 deletes before it picks the point, so they never block their
-    /// own scan.
+    /// v21's `fxDTSBrick::isBlocked`: a player stands on the brick when
+    /// the horizontal distance from the brick's centre to the player's
+    /// feet is inside the player's spawn radius. v21's box search is only
+    /// a broad phase — its box is the brick's own world-sized box and the
+    /// distance check (vertical zeroed, as v21 zeroes Z) is what decides.
+    /// v21's mask is `PlayerObjectType` with no alive filter, and a dead
+    /// player's object keeps that mask until `RemoveBody` times it out
+    /// (`$CorpseTimeoutValue`), so a corpse still lying on the brick
+    /// blocks it exactly as a living player does — and BRI's corpse lies
+    /// for the same five seconds, until `corpse_cleared`. The respawning
+    /// player is v20's old `Player` object, which v21 deletes before it
+    /// picks the point, so they never block their own scan.
     fn spawn_brick_blocked(&self, owner: OwnerId, id: BrickId) -> bool {
         let Some(brick) = self.simulation.state().bricks.get(&id) else {
             return false;
         };
         let center = Vec3::from(brick.position);
         self.peers.iter().any(|(other, peer)| {
-            *other != owner && peer.combat.alive && {
+            *other != owner && (peer.combat.alive || !peer.combat.corpse_cleared) && {
                 let feet = Vec3::from(peer.player.state().feet);
                 // v21: `(boundingBox[0] / 8) * 0.75`, and the datablock's
                 // bounding box is 4x the player's width.
@@ -3141,12 +3145,14 @@ impl Session {
     /// v21's `pickSpawnPoint` retry test (`containerBoxClear`): the
     /// player-sized box v21 clears — half extents 0.6, 0.6, 1.3 at 1.6
     /// above the spot, Z-up there and Y-up here — must not intersect a
-    /// living player. v21's mask also clears static geometry, which BRI's
-    /// load-time candidate pass already did; only players move at runtime.
+    /// player. The mask there is the same `PlayerObjectType`, so a corpse
+    /// that still lies blocks the spot too, as on a spawn brick. v21's
+    /// mask also clears static geometry, which BRI's load-time candidate
+    /// pass already did; only players and corpses move or lie at runtime.
     fn drop_point_blocked(&self, owner: OwnerId, point: Vec3) -> bool {
         let center = point + Vec3::Y * 1.6;
         self.peers.iter().any(|(other, peer)| {
-            *other != owner && peer.combat.alive && {
+            *other != owner && (peer.combat.alive || !peer.combat.corpse_cleared) && {
                 let tuning = peer.player.tuning();
                 let feet = Vec3::from(peer.player.state().feet);
                 let body = feet + Vec3::Y * tuning.stand_height * 0.5;
@@ -3543,8 +3549,8 @@ impl Session {
 
 /// v21's spawn scans (`SimGroup::getBrickSpawnPoint` and the retry in
 /// `pickSpawnPoint`) draw a start index, then walk forward wrapping around
-/// for the first candidate no living player stands on. `None` when every
-/// candidate is taken; each caller falls back the way v21 does.
+/// for the first candidate no player stands or lies dead on. `None` when
+/// every candidate is taken; each caller falls back the way v21 does.
 fn first_open_spawn(count: usize, word: u64, blocked: impl Fn(usize) -> bool) -> Option<usize> {
     let start = (word % count as u64) as usize;
     (0..count)
@@ -3934,6 +3940,110 @@ mod tests {
                     && (feet.x - c.x).abs() < 1.0
                     && (feet.z - c.z).abs() < 1.0),
                 "spawned onto the occupied brick at {feet}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A player killed on a brick leaves its corpse there for v21's five
+    /// seconds, and v21's mask has no alive filter: the next respawn walks
+    /// past the brick instead of landing on the corpse.
+    #[test]
+    fn a_corpse_still_lying_blocks_its_spawn_brick() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(2)?;
+        let guest = s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?;
+        s.peers.get_mut(&guest).context("guest")?.player.teleport(
+            &mut s.simulation.physics,
+            centres[1] + Vec3::Y,
+            0.0,
+        )?;
+        s.damage_player(guest, 1000.0, DamageKind::Event, None)?;
+        assert!(
+            !s.peers[&guest].combat.corpse_cleared,
+            "the corpse still lies on the brick"
+        );
+        for _ in 0..8 {
+            let (feet, _) = s.spawn_choice(host).context("spawn choice")?;
+            assert!(
+                (feet.x - centres[0].x).abs() < 1.0 && (feet.z - centres[0].z).abs() < 1.0,
+                "spawned onto the brick the corpse lies on, at {feet}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Once the corpse times out and is cleared, its brick is free again:
+    /// v21's object is gone with `RemoveBody`, so the scan sees no one.
+    #[test]
+    fn a_cleared_corpse_frees_the_brick_it_lay_on() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(2)?;
+        // Sequence continues past the two planted bricks.
+        s.command(
+            host,
+            3,
+            Command::MiniGame(MiniGameRequest::Create {
+                color: 0,
+                settings: Default::default(),
+            }),
+        )?;
+        let game = s.minigame_views()[0].id;
+        let guest = s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?;
+        s.command(guest, 1, Command::MiniGame(MiniGameRequest::Join { game }))?;
+        s.peers.get_mut(&guest).context("guest")?.player.teleport(
+            &mut s.simulation.physics,
+            centres[1] + Vec3::Y,
+            0.0,
+        )?;
+        s.damage_player(guest, 1000.0, DamageKind::Event, None)?;
+        for _ in 0..bri_weapons::TICK_HZ as usize * 6 {
+            s.step()?;
+        }
+        assert!(
+            s.peers[&guest].combat.corpse_cleared,
+            "v21's five seconds are up"
+        );
+        // The host stands on the first brick: only the freed second is open.
+        s.peers.get_mut(&host).context("host")?.player.teleport(
+            &mut s.simulation.physics,
+            centres[0] + Vec3::Y,
+            0.0,
+        )?;
+        let (feet, _) = s.spawn_choice(guest).context("spawn choice")?;
+        assert!(
+            (feet.x - centres[1].x).abs() < 1.0 && (feet.z - centres[1].z).abs() < 1.0,
+            "the cleared brick stayed blocked, got {feet}"
+        );
+        Ok(())
+    }
+
+    /// v21's `pickSpawnPoint` clears the same `PlayerObjectType`: a corpse
+    /// still lying on a drop point blocks the retry as a living player does.
+    #[test]
+    fn a_corpse_still_lying_blocks_a_map_drop_point() -> Result<()> {
+        let mut s = session()?;
+        let points = vec![
+            Vec3::new(-10.0, 0.05, 0.0),
+            Vec3::new(0.0, 0.05, 0.0),
+            Vec3::new(10.0, 0.05, 0.0),
+        ];
+        s.set_spawn_points(points.clone())?;
+        let host = s.join("Host".into(), Vec3::new(-20.0, 0.05, 0.0), true)?;
+        let guest = s.join("Guest".into(), Vec3::new(0.0, 0.05, 20.0), false)?;
+        s.peers.get_mut(&guest).context("guest")?.player.teleport(
+            &mut s.simulation.physics,
+            points[1],
+            0.0,
+        )?;
+        s.damage_player(guest, 1000.0, DamageKind::Event, None)?;
+        assert!(
+            !s.peers[&guest].combat.corpse_cleared,
+            "the corpse still lies on the point"
+        );
+        for _ in 0..6 {
+            let (feet, _) = s.map_spawn(host);
+            assert!(
+                (feet.x.abs() - 10.0).abs() < 1e-3,
+                "dropped onto the point the corpse lies on, at {feet}"
             );
         }
         Ok(())
