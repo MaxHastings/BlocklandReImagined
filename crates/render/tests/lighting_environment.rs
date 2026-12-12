@@ -167,6 +167,92 @@ fn water_follows_the_live_day_night_environment() -> Result<()> {
     Ok(())
 }
 
+/// The Environment picker creates planes, not native WaterBlocks. Check both
+/// authored pigment modes as well as the intentionally self-lit Lava control.
+#[test]
+fn picked_water_darkens_at_night_except_lava() -> Result<()> {
+    use bri_content::environment_pack::Water;
+    use bri_content::scene::Plate;
+    use bri_render::environment_planes::{Planes, append};
+
+    let (device, queue) = gpu()?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let target = color_target(&device, format, 128, 128);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None, false);
+    let picture = Image {
+        file: "white.png".into(),
+        source: "fixture".into(),
+        sha256: "0".repeat(64),
+        width: 1,
+        height: 1,
+    };
+    for (label, color_multiply, kill, color) in [
+        ("Brick", false, false, [0.55, 0.7, 1.0, 0.7]),
+        ("White", true, false, [1.0, 1.0, 1.0, 0.5]),
+        ("Lava", true, true, [1.0; 4]),
+    ] {
+        let water = Water {
+            id: label.into(),
+            label: label.into(),
+            thumbnail: picture.clone(),
+            top: picture.clone(),
+            bottom: picture.clone(),
+            loops_per_unit: 0.15,
+            color,
+            overlay_color: [0.; 4],
+            color_multiply,
+            height: 0.0,
+            kill,
+            scroll: [0.; 2],
+        };
+        let mut scene = SceneData::default();
+        append(
+            &mut scene,
+            &Plate {
+                min: [-20.0; 2],
+                max: [20.0; 2],
+                top: 0.0,
+            },
+            &Planes {
+                ground: None,
+                water: Some(Some((&water, color, 0.0))),
+            },
+            None,
+            Some((SceneImage::white(), SceneImage::white())),
+        );
+        let mesh = renderer.upload(&device, &queue, &scene)?;
+        for mode in [0.0, 3.0] {
+            let mut camera = Camera::perspective([0., 12., 0.1], [0.; 3], 1.0, 1.0, 0.05, 100.);
+            camera.sun_direction = [0.0, -1.0, 0.0, 0.0];
+            camera.sun_color = [0.6, 0.6, 0.6, 1.0];
+            camera.ambient = [0.3, 0.3, 0.3, mode];
+            let mut brightness = |camera: &Camera| -> Result<u32> {
+                renderer.update_camera(&queue, camera);
+                let pixels = render(&device, &queue, &mut renderer, &target, &[&mesh], &[], &[])?;
+                let middle = (64 * 128 + 64) * 4;
+                Ok(pixels[middle..middle + 3]
+                    .iter()
+                    .map(|&c| u32::from(c))
+                    .sum())
+            };
+            let day = brightness(&camera)?;
+            camera.sun_color = [0.01, 0.01, 0.02, 0.0];
+            camera.ambient = [0.02, 0.025, 0.04, mode];
+            let night = brightness(&camera)?;
+            assert!(day > 100, "{label} mode={mode} did not draw");
+            if kill {
+                assert!(
+                    day.abs_diff(night) <= 3,
+                    "{label} mode={mode}: {day} / {night}"
+                );
+            } else {
+                assert!(night * 3 < day, "{label} mode={mode}: {day} / {night}");
+            }
+        }
+    }
+    Ok(())
+}
+
 // "Sky: Enhanced": the procedural atmosphere follows the real sun, Original
 // keeps the map's own sky textures, and far geometry fogs toward whichever sky
 // is drawn.
