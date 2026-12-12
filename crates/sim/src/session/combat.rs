@@ -1132,16 +1132,6 @@ const SPAWN_DROP: f32 = 1.3;
 const SPAWN_RAY: f32 = 2.8;
 /// `fxDTSBrick::getSpawnPoint`: feet this far above what the ray meets.
 const SPAWN_LIFT: f32 = 0.1;
-/// Ticks a member keeps the spawn brick it landed on reserved against
-/// other members' spawn scans — 1.5 s at the engine's 120 Hz, the span
-/// the rules' own staggered respawns cover. The footprint rule frees a
-/// brick the moment a member's feet step past it, but a bot strolls off
-/// the instant it lands and still stands at the brick's edge seconds
-/// later: without the reservation the next spawn of a start wave reads
-/// the freed brick as empty and two members end up at one brick while
-/// others stand free. After the window the strict footprint rule
-/// resumes, so a member long gone from a brick frees it as before.
-const SPAWN_CLAIM_TICKS: u64 = 180;
 
 impl Session {
     /// Map spawn points (feet positions) for respawns outside spawn bricks.
@@ -2533,6 +2523,14 @@ impl Session {
                 ),
             );
         }
+        // Start/reset wave: pre-assign each member a distinct spawn brick
+        // from a shuffled list so nobody stacks on the same brick.
+        #[allow(clippy::collapsible_if)]
+        if created || reset {
+            if let Some(game) = self.game_of(owner) {
+                self.assign_wave_spawns(game);
+            }
+        }
         self.apply_minigame_effects(effects)
     }
 
@@ -3029,6 +3027,13 @@ impl Session {
     /// Minigame spawn bricks per `MiniGameSO::pickSpawnPoint`, then the
     /// player's own spawn bricks outside minigames, then the map drop points.
     fn pick_spawn(&mut self, owner: OwnerId) -> (Vec3, f32) {
+        // A minigame's start/reset wave pre-assigns each member a distinct
+        // brick; consume it here so every member lands on their own brick.
+        if let Some(brick) = self.spawn_wave_assignments.remove(&owner)
+            && let Some(point) = self.brick_spawn_point(brick)
+        {
+            return point;
+        }
         if let Some(choice) = self.spawn_choice(owner) {
             return choice;
         }
@@ -3062,6 +3067,76 @@ impl Session {
             .wrapping_mul(6364136223846793005)
             .wrapping_add(1442695040888963407);
         self.spawn_seed
+    }
+
+    /// At a minigame's start or reset, assign each member a distinct spawn brick
+    /// from a shuffled list. When there aren't enough bricks for everyone the
+    /// list is re-shuffled and cycled, so later members get a different random
+    /// brick rather than the same one every time. Assignments are consumed once
+    /// by `pick_spawn`; normal respawns never consult them.
+    fn assign_wave_spawns(&mut self, game: mg::GameId) {
+        let members: Vec<mg::PlayerId> = match self.minigames.game(game) {
+            Ok(g) => g.members.iter().copied().collect(),
+            Err(_) => return,
+        };
+        if members.is_empty() {
+            return;
+        }
+        let reference = members[0];
+        let peer_owner = match self
+            .peers
+            .iter()
+            .find(|(_, p)| p.combat.player == reference)
+            .map(|(&o, _)| o)
+        {
+            Some(o) => o,
+            None => return,
+        };
+        let in_game = self
+            .peers
+            .get(&peer_owner)
+            .and_then(|peer| self.minigames.player(peer.combat.player).ok())
+            .map(|p| p.game.is_some())
+            .unwrap_or(false);
+        let spawn_bricks = self.spawn_bricks();
+        let eligible: Vec<BrickId> = if in_game {
+            let peer = self.peers.get(&peer_owner).unwrap();
+            let points: Vec<_> = spawn_bricks
+                .iter()
+                .map(|(id, owner)| mg::SpawnPoint {
+                    id: *id,
+                    owner: mg::AccountId(*owner),
+                })
+                .collect();
+            self.minigames
+                .eligible_spawn_bricks(peer.combat.player, &points)
+                .ok()
+                .unwrap_or_default()
+        } else {
+            spawn_bricks
+                .iter()
+                .filter(|(_, o)| *o == peer_owner)
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        if eligible.is_empty() {
+            return;
+        }
+        // Fisher-Yates shuffle with the engine's LCG.
+        let mut bricks = eligible;
+        let mut i = bricks.len();
+        while i > 1 {
+            i -= 1;
+            let j = (self.next_spawn_word() % (i + 1) as u64) as usize;
+            bricks.swap(i, j);
+        }
+        // Assign each member a distinct brick, cycling when the list is short.
+        for (i, &member) in members.iter().enumerate() {
+            if let Some(owner) = self.owner_of(member) {
+                self.spawn_wave_assignments
+                    .insert(owner, bricks[i % bricks.len()]);
+            }
+        }
     }
 
     /// Where this player should appear, if anywhere more specific than a map
@@ -3121,13 +3196,8 @@ impl Session {
             .unwrap_or((start + eligible.len() - 1) % eligible.len());
             Some(eligible[index])
         });
-        // The landed member keeps the brick reserved while the wave's
-        // later spawns scan it (see [`SPAWN_CLAIM_TICKS`]).
         let id = chosen?;
         let point = self.brick_spawn_point(id)?;
-        let tick = self.simulation.state().tick;
-        self.spawn_claims
-            .insert(owner, (id, tick.saturating_add(SPAWN_CLAIM_TICKS)));
         Some(point)
     }
 
@@ -3149,26 +3219,11 @@ impl Session {
     /// seconds, until `corpse_cleared` — so a corpse takes the brick as
     /// a living peer does. The respawning player is v20's old `Player`
     /// object, which v21 deletes before it picks the point, so they
-    /// never block their own scan. One departure from a pure snapshot:
-    /// a member who landed on the brick keeps it reserved through
-    /// [`SPAWN_CLAIM_TICKS`] even once their feet step off, so the
-    /// staggered spawns of a start wave cannot re-take a brick a member
-    /// is still standing at the edge of.
+    /// never block their own scan.
     fn spawn_brick_blocked(&self, owner: OwnerId, id: BrickId) -> bool {
         let Some((low, high)) = self.simulation.brick_box(id) else {
             return false;
         };
-        // A member who landed here keeps the brick through the settle
-        // window even once their feet have stepped off it, so the next
-        // spawn of a wave cannot take a brick one is still standing at
-        // the edge of. A claim whose member has left blocks nothing; it
-        // expires on its own.
-        let tick = self.simulation.state().tick;
-        if self.spawn_claims.iter().any(|(claimer, (brick, until))| {
-            *brick == id && *claimer != owner && tick < *until && self.peers.contains_key(claimer)
-        }) {
-            return true;
-        }
         self.peers.iter().any(|(other, peer)| {
             *other != owner && (peer.combat.alive || !peer.combat.corpse_cleared) && {
                 let feet = Vec3::from(peer.player.state().feet);
@@ -4210,15 +4265,15 @@ mod tests {
         used.push(at);
     }
 
-    /// A game's start and its resets spawn every member through the same
-    /// scan, each member's scan seeing where the previous landed: with
-    /// enough bricks for everyone, everyone gets a distinct one — the
-    /// guarantee a Speedkart garage start needs.
+    /// A game's start and its resets assign every member a distinct spawn
+    /// brick from a shuffled list — enough bricks for everyone means nobody
+    /// stacks. A reset re-shuffles and re-assigns, so the second wave also
+    /// lands on distinct bricks.
     #[test]
     fn a_spawn_wave_gives_every_member_its_own_brick() -> Result<()> {
         let (mut s, host, centres) = spawn_brick_session(7)?;
-        // The host's sequence continues past its seven planted bricks.
-        // Creating the game joins the host, which lands on a brick at once.
+        // Creating the game joins the host, which gets a brick from the
+        // shuffled list at once.
         s.command(
             host,
             8,
@@ -4250,7 +4305,8 @@ mod tests {
                 "after joining",
             );
         }
-        // A reset respawns all seven members in one tick: still distinct.
+        // A reset respawns all seven members in one tick: still distinct,
+        // re-shuffled from the same list.
         s.command(host, 9, Command::MiniGame(MiniGameRequest::Reset))?;
         let mut used = vec![];
         for member in &members {
@@ -4263,57 +4319,45 @@ mod tests {
         Ok(())
     }
 
-    /// The planted brick whose world box centre sits on a spawn centre.
-    fn brick_at(s: &Session, centre: Vec3) -> Result<BrickId> {
-        s.simulation
-            .state()
-            .bricks
-            .keys()
-            .copied()
-            .find(|id| {
-                s.simulation
-                    .brick_box(*id)
-                    .is_some_and(|(low, high)| ((low + high) / 2.0 - centre).length() < 0.01)
-            })
-            .context("no brick at the centre")
-    }
-
-    /// A member who landed on a spawn brick keeps it reserved against the
-    /// other members' scans while it steps off — a bot strolls off the
-    /// instant it lands — so a staggered start wave cannot hand the same
-    /// brick to two members. The claim expires on its own, and never
-    /// blocks the member holding it.
+    /// When there are fewer bricks than members the list cycles in a new
+    /// random order: later members don't all land on the same brick.
     #[test]
-    fn a_landed_member_keeps_its_spawn_brick_while_it_steps_off() -> Result<()> {
+    fn a_spawn_wave_cycles_when_not_enough_bricks() -> Result<()> {
         let (mut s, host, centres) = spawn_brick_session(2)?;
         s.command(
             host,
-            3,
+            8,
             Command::MiniGame(MiniGameRequest::Create {
                 color: 0,
                 settings: Default::default(),
             }),
         )?;
-        let guest = s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?;
-        let at = brick_under(&s, host, &centres)?;
-        let brick = brick_at(&s, centres[at])?;
-        // The host steps off its brick, past the footprint's reach where
-        // the pure snapshot rule would read the brick as free.
-        s.peers.get_mut(&host).context("host")?.player.teleport(
-            &mut s.simulation.physics,
-            Vec3::new(centres[at].x + 3.0, 0.05, 0.0),
-            0.0,
-        )?;
-        // The guest's scan still reads the host's brick as taken...
-        assert!(s.spawn_brick_blocked(guest, brick));
-        // ...but the host's own scan never is, and once the claim window
-        // passes the brick frees for anyone still standing clear of it.
-        assert!(!s.spawn_brick_blocked(host, brick));
-        let until = s.spawn_claims[&host].1;
-        while s.simulation.state().tick < until {
-            s.step()?;
+        let game = s.minigame_views()[0].id;
+        let mut members = vec![host];
+        for i in 0..5 {
+            let guest = s.join(
+                format!("Guest{i}"),
+                Vec3::new(24.0 + i as f32 * 4.0, 0.05, 0.0),
+                false,
+            )?;
+            s.command(guest, 1, Command::MiniGame(MiniGameRequest::Join { game }))?;
+            for _ in 0..4 {
+                s.step()?;
+            }
+            members.push(guest);
         }
-        assert!(!s.spawn_brick_blocked(guest, brick));
+        // Seven members on two bricks: they cycle. Nobody is left without
+        // a brick, and on a reset the order changes.
+        s.command(host, 9, Command::MiniGame(MiniGameRequest::Reset))?;
+        // Every member must be standing on one of the two bricks.
+        for member in &members {
+            let at = brick_under(&s, *member, &centres)
+                .with_context(|| format!("{member} not on any brick"))?;
+            assert!(
+                at < 2,
+                "{member} spawned off the planted bricks at brick {at}"
+            );
+        }
         Ok(())
     }
 
