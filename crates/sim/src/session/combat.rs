@@ -3114,30 +3114,37 @@ impl Session {
         self.brick_spawn_point(chosen?)
     }
 
-    /// v21's `fxDTSBrick::isBlocked`: a player stands on the brick when
-    /// the horizontal distance from the brick's centre to the player's
-    /// feet is inside the player's spawn radius. v21's box search is only
-    /// a broad phase — its box is the brick's own world-sized box and the
-    /// distance check (vertical zeroed, as v21 zeroes Z) is what decides.
-    /// v21's mask is `PlayerObjectType` with no alive filter, and a dead
-    /// player's object keeps that mask until `RemoveBody` times it out
-    /// (`$CorpseTimeoutValue`), so a corpse still lying on the brick
-    /// blocks it exactly as a living player does — and BRI's corpse lies
-    /// for the same five seconds, until `corpse_cleared`. The respawning
-    /// player is v20's old `Player` object, which v21 deletes before it
-    /// picks the point, so they never block their own scan.
+    /// Whether a brick counts as taken for the spawn scan. v21's
+    /// `fxDTSBrick::isBlocked` searched `PlayerObjectType` around the
+    /// brick and measured each hit against
+    /// `(boundingBox[0] / 8) * 0.75` — three quarters of the player's
+    /// half-width, 0.47 world units for the standard 1.25-wide body,
+    /// vertical zeroed as its box search is only a broad phase. That
+    /// radius is narrower than the body standing on the brick, so two
+    /// players side by side on one brick could each sit outside it and
+    /// the next scan read the brick as free — the shared spawn a
+    /// Speedkart playtest hit. BRI keeps v21's structure and decides
+    /// taken with the body's own footprint instead: the brick's world
+    /// box grown horizontally by the peer's half-width, so a brick any
+    /// part of a peer's body leans on is skipped. The mask has no alive
+    /// filter — a dead player's object keeps `PlayerObjectType` until
+    /// `RemoveBody` times it out, and BRI's corpse lies the same five
+    /// seconds, until `corpse_cleared` — so a corpse takes the brick as
+    /// a living peer does. The respawning player is v20's old `Player`
+    /// object, which v21 deletes before it picks the point, so they
+    /// never block their own scan.
     fn spawn_brick_blocked(&self, owner: OwnerId, id: BrickId) -> bool {
-        let Some(brick) = self.simulation.state().bricks.get(&id) else {
+        let Some((low, high)) = self.simulation.brick_box(id) else {
             return false;
         };
-        let center = Vec3::from(brick.position);
         self.peers.iter().any(|(other, peer)| {
             *other != owner && (peer.combat.alive || !peer.combat.corpse_cleared) && {
                 let feet = Vec3::from(peer.player.state().feet);
-                // v21: `(boundingBox[0] / 8) * 0.75`, and the datablock's
-                // bounding box is 4x the player's width.
-                let radius = peer.player.tuning().width * 0.375;
-                Vec3::new(feet.x - center.x, 0.0, feet.z - center.z).length() < radius
+                let reach = peer.player.tuning().width * 0.5;
+                feet.x >= low.x - reach
+                    && feet.x <= high.x + reach
+                    && feet.z >= low.z - reach
+                    && feet.z <= high.z + reach
             }
         })
     }
@@ -4012,6 +4019,56 @@ mod tests {
         assert!(
             (feet.x - centres[1].x).abs() < 1.0 && (feet.z - centres[1].z).abs() < 1.0,
             "the cleared brick stayed blocked, got {feet}"
+        );
+        Ok(())
+    }
+
+    /// v21's radius was narrower than a body, so two peers side by side
+    /// on one brick could each sit outside it and the next scan read the
+    /// brick as free — the sharing a Speedkart playtest hit. A body
+    /// leaning on the brick, half a stud off its centre, takes it: the
+    /// footprint rule grows the brick by the body's half-width instead
+    /// of measuring against a point.
+    #[test]
+    fn a_body_leaning_off_the_brick_centre_still_takes_the_brick() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(2)?;
+        let guest = s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?;
+        // Half a stud off the second brick's centre: outside v21's 0.47
+        // radius, on the brick itself.
+        s.peers.get_mut(&guest).context("guest")?.player.teleport(
+            &mut s.simulation.physics,
+            centres[1] + Vec3::new(0.5, 0.0, 0.0),
+            0.0,
+        )?;
+        let (feet, _) = s.spawn_choice(host).context("spawn choice")?;
+        assert!(
+            (feet.x - centres[0].x).abs() < 1.0 && (feet.z - centres[0].z).abs() < 1.0,
+            "spawned onto the brick the leaning guest holds, at {feet}"
+        );
+        Ok(())
+    }
+
+    /// The leaning body takes the brick dead or alive: a corpse that
+    /// died half a stud off centre blocks the same way v21's unfiltered
+    /// mask would, and the next respawner walks past it.
+    #[test]
+    fn a_corpse_leaning_off_the_brick_centre_still_takes_the_brick() -> Result<()> {
+        let (mut s, host, centres) = spawn_brick_session(2)?;
+        let guest = s.join("Guest".into(), Vec3::new(20.0, 0.05, 0.0), false)?;
+        s.peers.get_mut(&guest).context("guest")?.player.teleport(
+            &mut s.simulation.physics,
+            centres[1] + Vec3::new(0.5, 0.0, 0.0),
+            0.0,
+        )?;
+        s.damage_player(guest, 1000.0, DamageKind::Event, None)?;
+        assert!(
+            !s.peers[&guest].combat.corpse_cleared,
+            "the corpse still lies on the brick"
+        );
+        let (feet, _) = s.spawn_choice(host).context("spawn choice")?;
+        assert!(
+            (feet.x - centres[0].x).abs() < 1.0 && (feet.z - centres[0].z).abs() < 1.0,
+            "spawned onto the brick the leaning corpse lies on, at {feet}"
         );
         Ok(())
     }

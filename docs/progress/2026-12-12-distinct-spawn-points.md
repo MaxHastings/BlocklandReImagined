@@ -73,14 +73,17 @@ because only the host knows where the players stand.
 
 - `first_open_spawn(count, word, blocked)` (free function): v21's draw-a-start
   and walk-forward-wrap-around, shared by both scans.
-- `spawn_brick_blocked(owner, id)` — the `isBlocked` port: peers other than
-  the respawning owner count as occupants while they live **or while their
-  corpse still lies** (`combat.alive || !combat.corpse_cleared`; bots are
-  peers either way — the addendum explains why the corpse half is there);
-  the radius is `peer.player.tuning().width ×
-  0.375` — 0.46875 at the default width 1.25, matching v21's
-  `(boundingBox[0] / 8) * 0.75` with its 4× datablock bounding box — and only
-  the horizontal component counts, as v21 zeroes Z.
+- `spawn_brick_blocked(owner, id)` — the `isBlocked` port, strengthened by
+  the second addendum: peers other than the respawning owner count as
+  occupants while they live **or while their corpse still lies**
+  (`combat.alive || !combat.corpse_cleared`; bots are peers either way — the
+  addendum explains why the corpse half is there), and a brick is taken
+  when such a peer's body overlaps the brick's world footprint — the brick
+  box from `Simulation::brick_box` grown horizontally by `width / 2`. v21's
+  original radius (`width × 0.375`, matching its
+  `(boundingBox[0] / 8) * 0.75`) was narrower than the body itself; the
+  second addendum explains the change. Only the horizontal component counts,
+  as v21 zeroes Z.
 - `drop_point_blocked(owner, point)` — the `containerBoxClear` port: the
   clearance box centred at `point + Y × 1.6` with half-extents
   `(0.6, 1.3, 0.6)` must not strictly overlap the player box
@@ -102,7 +105,7 @@ because only the host knows where the players stand.
 Boundary, documented in the code: v21's retry mask also clears static
 geometry, but BRI's load-time candidate pass (`crates/sim/src/spawn.rs`)
 already ground-snaps and statically clears every drop point at map load, so
-the runtime retry only avoids *living players* — static geometry never moves
+the runtime retry only avoids *players* — static geometry never moves
 between loads. No loader extension and no radius threading was needed.
 
 No content changes are needed for any mode — v21's Speedkart, where the
@@ -213,12 +216,58 @@ generated `content/` is stale (its `player_fluidity` Add-On uses
 
 What the fix does *not* change, and why it is still v21: the scans are
 snapshots of current positions. An entity that walks ~0.47 world units (≈1
-stud, the spawn radius) away from a brick's centre frees it for the next
-scan — v21 behaves identically when a player respawns after an earlier one
-has moved off. Bot respawn stagger (0.3–1.75 s, seeded per bot) plus bots
+stud, the spawn radius — *superseded by the next addendum*) away from a
+brick's centre frees it for the next scan — v21 behaves identically when a
+player respawns after an earlier one has moved off. Bot respawn stagger (0.3–1.75 s, seeded per bot) plus bots
 that can stroll immediately after spawning (`next_wander` starts at 0)
 makes that leakier for bot waves than for human ones; a settle-after-spawn
 is a bot-behaviour change, deliberately not part of this fix. Tethered
 brick bots also still respawn straight at their own brick (`bot_spawn_choice`
 home, v21 hole-bot style) and never reach the scan — by design, one bot per
 brick.
+
+## Addendum 2 — second playtest: side-by-side sharing; point radius → footprint
+
+An even smaller in-game test (7 bricks, rules bots in the minigame plus the
+host) still showed two bots occupying one spawn brick side by side while a
+third brick sat free. This time the scan's *geometry* was the problem:
+
+- v21's `isBlocked` measures the horizontal distance from the brick's
+  centre to the player's feet against `(boundingBox[0] / 8) * 0.75`. With
+  its 4× datablock bounding box that is three quarters of the player's
+  half-width: 0.46875 world units for the standard 1.25-wide body — a disc
+  *narrower than the body standing on the brick*. Two players side by side
+  on one brick can each sit ~0.5u from its centre, both outside the disc;
+  neither blocks, and the next scan reads the brick as free. The port was
+  faithful to the letter (the radius is verbatim `width × 0.375`) — for this
+  use case the faithfulness is the bug.
+- The playtest requirement is stronger than v21's literal algorithm:
+  Speedkart races up to 20 players from garage spawn bricks, and two racers
+  sharing one tile is a problem. The map drop-point path was already
+  body-sized (`containerBoxClear` uses the player box); only the brick path
+  used the thin point radius.
+
+Fix: `spawn_brick_blocked` now takes a brick when any living or lying
+peer's body overlaps the brick's world footprint — the brick box from
+`Simulation::brick_box` (definition mesh, quarter-turn axes swapped) grown
+horizontally by `tuning.width / 2`. Vertical stays ignored, as v21's
+deciding check zeroes Z (its box search is only a loose broad phase), and
+the rule adapts to brick size: a 2×2 tile is taken by any body within
+1.125u of its centre, a wide platform by any body on it. Corpses, owner
+exclusion, the random start draw and the last-scanned fallback are
+unchanged. A reset or join wave spawns every member through
+`Effect::Spawn` → `respawn()`, which picks the point and teleports within
+the same call — members are scanned one after another in a single tick, so
+each spawn sees where the previous one landed and distinct bricks hold as
+long as bricks are available.
+
+Two new tests: `a_body_leaning_off_the_brick_centre_still_takes_the_brick`
+(a guest half a stud off centre — outside v21's 0.47 radius, on the tile —
+and the host still spawns on the other brick) and
+`a_corpse_leaning_off_the_brick_centre_still_takes_the_brick` (the same
+arrangement, dead).
+
+Verification: `cargo test -p bri-sim --lib` — 542 passed, 0 failed (540 +
+the 2 new). The addendum-1 drift number moves with the rule: a body now has
+to leave the brick's footprint (brick half-size + body half-width, 1.125u on
+a 2×2 tile) before the next scan frees it, not 0.47u.
