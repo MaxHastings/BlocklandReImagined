@@ -272,12 +272,19 @@ impl App {
     pub(super) fn poll_network(&mut self) -> Result<()> {
         self.poll_arrival();
         let Some(mut a) = self.net.attempt.take() else {
+            // No game in flight: a streamed track still arriving is dropped.
+            for fetching in self.net.stream_fetch.values() {
+                fetching.abort();
+            }
+            self.net.stream_fetch.clear();
+            self.audio.drop_streams();
             return Ok(());
         };
         if self.ui.session_request() != Some(a.id) {
             self.disconnect();
             return Ok(());
         }
+        self.drain_stream_music();
         if a.worker.view.has_changed().unwrap_or(false) {
             a.view = a.worker.view.borrow_and_update().clone();
             // A join knows only the typed address until the host names
@@ -728,6 +735,83 @@ impl App {
         Ok(())
     }
 
+    /// A rule's music request: a streamed track this client does not hold
+    /// is streamed from the host while it plays; one already streaming
+    /// rewinds and replays; any other track plays as it always has. The
+    /// request itself waits its aligned moment
+    /// ([`ClientAudio::schedule_music`]) so every client begins the song
+    /// together, feeds and on-disk tracks alike.
+    fn music_play(&mut self, a: &Attempt, play: bri_sim::session::MusicPlay) {
+        if let Some(track) = play.track.clone() {
+            if self.audio.has_stream(&track) {
+                // The feed is open: the request waits for its aligned moment,
+                // then play_music rewinds it for a replay.
+                self.audio.schedule_music(play);
+                return;
+            }
+            if let Some(spec) = self.audio.stream_spec(&track).cloned()
+                && let Some((address, pin)) = a.stream_source.clone()
+            {
+                // The merged pack names a sound's package by its folder; the
+                // package list this client joined with names the same folder
+                // by its id, which is what the host's stream manifest is asked
+                // by. A package no list names cannot be fetched; the track
+                // fails like any missing sound.
+                let package = self
+                    .content
+                    .paths
+                    .packages
+                    .packages
+                    .iter()
+                    .find(|entry| {
+                        entry.role.is_none() && format!("{}/assets", entry.dir) == spec.package
+                    })
+                    .map(|entry| entry.id.clone());
+                if let Some(package) = package
+                    && self.open_stream(&track, &spec, address, pin, package)
+                {
+                    // The feed opens now, so its header can arrive during the
+                    // wait; the request starts at its aligned moment.
+                    self.audio.schedule_music(play);
+                    return;
+                }
+            }
+        }
+        self.audio.schedule_music(play);
+    }
+
+    /// Stream one music track from the host while it plays: the feeder task
+    /// writes its bytes into the track's pump as they arrive. False when the
+    /// feed is already open (nothing to spawn).
+    fn open_stream(
+        &mut self,
+        track: &str,
+        spec: &crate::audio::StreamSpec,
+        address: std::net::SocketAddr,
+        pin: bri_net::client::HostPin,
+        package: String,
+    ) -> bool {
+        let Some(pipe) = self.audio.begin_stream(track, spec) else {
+            return false;
+        };
+        let file = format!("assets/{}", spec.file);
+        let task = self.runtime.spawn(async move {
+            bri_net::packages::stream_file_to(address, &pin, &package, &file, pipe).await;
+        });
+        self.net
+            .stream_fetch
+            .insert(track.to_ascii_lowercase(), task);
+        true
+    }
+
+    /// Poll the streamed tracks while the game runs: a header that arrived
+    /// starts the request waiting on it, a feed that failed evicts its
+    /// track, and a feeder task that ended leaves the map.
+    fn drain_stream_music(&mut self) {
+        self.net.stream_fetch.retain(|_, task| !task.is_finished());
+        self.audio.drain_streams();
+    }
+
     /// Handles the worker's queued events in order; the failure that ends
     /// the connection, if one came.
     fn drain_events(&mut self, a: &mut Attempt) -> Result<Option<String>> {
@@ -749,6 +833,7 @@ impl App {
                     }
                 }
                 network::Event::Ready => a.ready = true,
+                network::Event::StreamSource(source) => a.stream_source = source,
                 network::Event::MapChanged(map) => {
                     a.saved_revision = None;
                     // Movement limits belong to the old map's Tutorial; the
@@ -983,7 +1068,7 @@ impl App {
                             continue;
                         }
                         bri_sim::session::Notice::Music(play) => {
-                            self.audio.play_music(&play);
+                            self.music_play(a, play);
                             continue;
                         }
                         bri_sim::session::Notice::Ambient(play) => {

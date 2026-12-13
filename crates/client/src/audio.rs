@@ -10,7 +10,14 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     path::Path,
     sync::Arc,
+    time::{Duration, Instant},
 };
+
+/// How long a rule's music start waits after the client receives the
+/// request: a streamed feed needs a moment to open and probe its header, so
+/// holding every client to the same wait starts the room on the song at the
+/// same instant instead of as each feed happens to be ready.
+pub(crate) const MUSIC_ALIGN_LEAD: Duration = Duration::from_secs(1);
 
 /// Decoded pack sounds can be prepared without the audio device.
 pub(crate) struct PreparedSounds {
@@ -21,7 +28,36 @@ pub(crate) struct PreparedSounds {
     environments: BTreeMap<String, bri_weapons::SoundEnvironment>,
     /// Why each pack sound that did not load failed, by lowercase profile.
     failed: BTreeMap<String, String>,
+    /// Music tracks marked `stream_only` whose file is not on disk, by
+    /// lowercase profile: what the host streams when a rule asks for one.
+    streaming: BTreeMap<String, StreamSpec>,
     warnings: BTreeSet<String>,
+}
+
+/// A music track a pack marks `stream_only` and this client does not hold:
+/// the host streams it on demand when a rule asks for it. `package` is the
+/// package's folder as the merged pack names it (`<dir>/assets`), `file`
+/// the track's path inside the weapons folder, `volume` its authored gain.
+#[derive(Clone, Debug)]
+pub struct StreamSpec {
+    pub package: String,
+    pub file: String,
+    pub volume: f32,
+}
+
+/// A `stream_only` music track this client is streaming from the host: the
+/// pump decodes the bytes the feeder writes as they arrive, and once its
+/// header is probed the track plays like any other — the rest of the file
+/// streams in during playback. The track stays until the session ends or
+/// its feed fails, so a replay rewinds the pump instead of fetching again.
+pub(crate) struct StreamedTrack {
+    pump: Arc<bri_audio::live::Pump>,
+    /// Whether the pump has probed the header (the track can play).
+    ready: bool,
+    /// Whether the track has played once (a replay restarts from the top).
+    played: bool,
+    /// The rule request waiting for the header; None once played.
+    pending: Option<bri_sim::session::MusicPlay>,
 }
 
 /// How an Add-On asked for one sound to be played.
@@ -106,6 +142,7 @@ impl PreparedSounds {
                 .filter_map(|(id, def)| def.environment.map(|intent| (id.clone(), intent)))
                 .collect(),
             failed: BTreeMap::new(),
+            streaming: BTreeMap::new(),
             warnings: BTreeSet::new(),
         };
         for (profile, def) in &pack.sounds {
@@ -155,6 +192,45 @@ impl PreparedSounds {
                 .ok_or_else(|| format!("the game has no sound {}", def.file))
         });
         let dir = bri_weapons::sound_root(root, def);
+        // A music track marked `stream_only` whose file is not on disk:
+        // the host streams it when a rule asks, so remember what to fetch
+        // instead of failing the sound here. A track whose file is here
+        // (a host, or a client that kept it) loads as usual.
+        if def.music
+            && def.stream_only
+            && !def.stock
+            && let (Some(package), Ok(path)) =
+                (&def.package, bri_package::path::inside(&dir, &def.file))
+            && !path.exists()
+        {
+            // Live streaming decodes bytes as they arrive; only ogg can
+            // be stripped incrementally (a WAV header needs the whole
+            // file), so anything else fails here, loudly.
+            let ogg = Path::new(&def.file)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("ogg"));
+            if !ogg {
+                let error = format!("a streamed track must be an ogg file, not {}", def.file);
+                if self.failed.len() < 512 {
+                    self.failed
+                        .insert(profile.to_ascii_lowercase(), error.clone());
+                }
+                if self.warnings.len() < 64 {
+                    self.warnings
+                        .insert(format!("Weapon sound {profile}: {error}"));
+                }
+                return;
+            }
+            self.streaming.insert(
+                profile.to_ascii_lowercase(),
+                StreamSpec {
+                    package: package.clone(),
+                    file: def.file.clone(),
+                    volume: def.volume,
+                },
+            );
+            return;
+        }
         let loaded = stock.unwrap_or_else(|| {
             bri_package::path::inside(&dir, &def.file).and_then(|path| {
                 if def.music {
@@ -473,6 +549,12 @@ pub struct ClientAudio {
     pack_sounds: BTreeMap<String, (Arc<SoundAsset>, f32)>,
     pack_sound_variants: BTreeMap<String, Vec<SoundChoice>>,
     pack_environments: BTreeMap<String, bri_weapons::SoundEnvironment>,
+    /// Music tracks marked `stream_only` that are not on disk yet, by
+    /// lower-case profile: what the host streams when a rule asks.
+    pack_sounds_streaming: BTreeMap<String, StreamSpec>,
+    /// The streamed tracks whose feed is open, by lower-case profile: the
+    /// pump decodes as the host serves, and a replay rewinds it.
+    streamed: BTreeMap<String, StreamedTrack>,
     acoustic_voices: BTreeMap<SoundHandle, AcousticVoice>,
     enclosure_probe: crate::sound_carry::EnclosureProbe,
     exposure: crate::sound_carry::Exposure,
@@ -483,6 +565,13 @@ pub struct ClientAudio {
     windows: Vec<bri_audio::Window>,
     /// The track an Add-On rule plays ([`ClientAudio::play_music`]).
     rule_music: Option<RuleMusic>,
+    /// A rule's music held until its aligned start moment
+    /// ([`ClientAudio::schedule_music`]): the wait that lets the room start
+    /// streamed and disk tracks together.
+    scheduled_music: Option<(bri_sim::session::MusicPlay, Instant)>,
+    /// How long [`ClientAudio::schedule_music`] waits before the start
+    /// ([`MUSIC_ALIGN_LEAD`]); tests shrink it to observe the wait.
+    music_align_lead: Duration,
     /// The ambient beds Add-On rules play, by key
     /// ([`ClientAudio::play_ambient`]).
     rule_ambient: BTreeMap<String, RuleMusic>,
@@ -652,6 +741,8 @@ impl ClientAudio {
             music_dirty: false,
             music_bricks: MusicBricks::default(),
             rule_music: None,
+            scheduled_music: None,
+            music_align_lead: MUSIC_ALIGN_LEAD,
             rule_ambient: BTreeMap::new(),
             rule_sounds: BTreeMap::new(),
             world_volume: None,
@@ -669,6 +760,8 @@ impl ClientAudio {
             pack_sounds: BTreeMap::new(),
             pack_sound_variants: BTreeMap::new(),
             pack_environments: BTreeMap::new(),
+            pack_sounds_streaming: BTreeMap::new(),
+            streamed: BTreeMap::new(),
             acoustic_voices: BTreeMap::new(),
             enclosure_probe: Default::default(),
             exposure: Default::default(),
@@ -1111,6 +1204,20 @@ impl ClientAudio {
             }
         }
     }
+    /// Hold a rule's music request until its aligned start moment: every
+    /// client waits the same lead ([`MUSIC_ALIGN_LEAD`]) after the request
+    /// arrives, so streamed feeds and on-disk tracks alike begin the song at
+    /// the same instant instead of as each feed happens to be ready. A later
+    /// request replaces the waiting one; a stop passes through at once and
+    /// forgets anything waiting.
+    pub fn schedule_music(&mut self, play: bri_sim::session::MusicPlay) {
+        if play.track.is_none() {
+            self.scheduled_music = None;
+            self.play_music(&play);
+            return;
+        }
+        self.scheduled_music = Some((play, Instant::now() + self.music_align_lead));
+    }
     /// Play an Add-On rule's music track at the ears on the music bus,
     /// replacing the one before, or stop it (`track` none); either fades
     /// over `fade` seconds. The track is a pack sound or the bank's.
@@ -1122,6 +1229,31 @@ impl ClientAudio {
         let Some(track) = &play.track else {
             return;
         };
+        let key = track.to_ascii_lowercase();
+        // A track whose feed is open plays from its pump: while the header
+        // is arriving the request waits in the track; once it has played
+        // once, a replay rewinds the pump so it starts over from the top.
+        if self.streamed.contains_key(&key) {
+            let start = {
+                let live = self.streamed.get_mut(&key).expect("checked above");
+                live.pump.set_looping(play.looping);
+                if !live.ready {
+                    live.pending = Some(play.clone());
+                    return;
+                }
+                if live.played && !live.pump.rewind() {
+                    false
+                } else {
+                    live.played = true;
+                    true
+                }
+            };
+            if !start {
+                // The pump is gone: evict the track so the next request
+                // fetches it fresh. This one fails like a missing sound.
+                self.evict_stream(&key, "it could not restart");
+            }
+        }
         let found = match self.pack_asset(track) {
             Some(asset) => Ok(asset),
             None => self.runtime.bank().resolve(track).map(|a| (a.clone(), 1.0)),
@@ -1320,6 +1452,7 @@ impl ClientAudio {
         self.pack_sounds = prepared.sounds;
         self.pack_sound_variants = prepared.variants;
         self.pack_environments = prepared.environments;
+        self.pack_sounds_streaming = prepared.streaming;
         self.pack_sound_failures = prepared.failed;
         self.warnings.extend(
             prepared
@@ -1327,6 +1460,114 @@ impl ClientAudio {
                 .into_iter()
                 .take(64usize.saturating_sub(self.warnings.len())),
         );
+    }
+    /// The music track a rule asked for that this client does not hold but
+    /// the host streams on demand (`stream_only`), or None: it plays from
+    /// disk or not at all.
+    pub fn stream_spec(&self, profile: &str) -> Option<&StreamSpec> {
+        self.pack_sounds_streaming
+            .get(&profile.to_ascii_lowercase())
+    }
+    /// Whether a streamed track's feed is open (first fetch or replay).
+    pub fn has_stream(&self, profile: &str) -> bool {
+        self.streamed.contains_key(&profile.to_ascii_lowercase())
+    }
+    /// Open a streamed track's feed: the pump starts decoding the bytes the
+    /// host is about to send, and the track becomes a pack sound so playing
+    /// it finds it like any other. The rule request itself waits in
+    /// [`ClientAudio::schedule_music`] until its aligned moment, then
+    /// [`ClientAudio::play_music`] finds the feed open (or its header on its
+    /// way) like any request. Returns the pipe for the network feeder to
+    /// fill; None when the feed is already open.
+    pub fn begin_stream(
+        &mut self,
+        profile: &str,
+        spec: &StreamSpec,
+    ) -> Option<bri_audio::live::BytePipe> {
+        let key = profile.to_ascii_lowercase();
+        if self.streamed.contains_key(&key) {
+            return None;
+        }
+        let pipe = bri_audio::live::BytePipe::new(bri_audio::live::MAX_STREAM_BYTES);
+        let pump = bri_audio::live::Pump::start(pipe.clone(), "ogg");
+        let asset = Arc::new(SoundAsset::live(profile, pump.clone()));
+        self.pack_sounds.insert(key.clone(), (asset, spec.volume));
+        self.streamed.insert(
+            key,
+            StreamedTrack {
+                pump,
+                ready: false,
+                played: false,
+                pending: None,
+            },
+        );
+        Some(pipe)
+    }
+    /// Poll every open feed once: a header that arrived starts the request
+    /// waiting on it, and a feed that failed evicts its track — the next
+    /// request fetches it fresh.
+    pub fn drain_streams(&mut self) {
+        let mut started = Vec::new();
+        let mut evicted = Vec::new();
+        for (key, live) in self.streamed.iter_mut() {
+            if !live.ready {
+                match live.pump.ready_take() {
+                    Some(Ok(_)) => live.ready = true,
+                    Some(Err(reason)) => {
+                        evicted.push((key.clone(), reason));
+                        continue;
+                    }
+                    None => continue,
+                }
+            }
+            // A failed feed ends the track here and now, whether or not its
+            // voice started yet.
+            match live.pump.state() {
+                bri_audio::live::RingStatus::Failed(reason) => {
+                    evicted.push((key.clone(), reason));
+                }
+                bri_audio::live::RingStatus::Stopped => {
+                    evicted.push((key.clone(), "the stream ended".to_string()));
+                }
+                bri_audio::live::RingStatus::Running | bri_audio::live::RingStatus::Finished => {
+                    if live.pending.is_some() {
+                        started.push(key.clone());
+                    }
+                }
+            }
+        }
+        for (key, reason) in evicted {
+            self.evict_stream(&key, &reason);
+        }
+        for key in started {
+            // The request waits in the track; play it like any other.
+            let Some(play) = self
+                .streamed
+                .get_mut(&key)
+                .and_then(|live| live.pending.take())
+            else {
+                continue;
+            };
+            self.play_music(&play);
+        }
+    }
+    /// End one streamed track: its pump stops with the track, the live
+    /// asset leaves the pack sounds, and the spec stays so the next request
+    /// fetches the track fresh.
+    fn evict_stream(&mut self, key: &str, reason: &str) {
+        if let Some(live) = self.streamed.remove(key) {
+            self.pack_sounds.remove(key);
+            live.pump.stop();
+            bri_console::warn(format!("Streamed music {key} stopped: {reason}"));
+        }
+    }
+    /// End every open stream: the session is over. A fresh session refetches
+    /// whatever its rules ask.
+    pub fn drop_streams(&mut self) {
+        for (key, live) in std::mem::take(&mut self.streamed) {
+            self.pack_sounds.remove(&key);
+            live.pump.stop();
+        }
     }
     /// Start `profile`: an Add-On pack's own sound, else the bank's.
     fn start(
@@ -1358,12 +1599,22 @@ impl ClientAudio {
                 voice.volume,
             ),
         };
-        let frames = match &asset.data {
-            bri_audio::ClipData::Pcm(pcm) => pcm.frames() as u64,
-            bri_audio::ClipData::Stream(stream) => stream.frames,
+        // A live track's length is unknown until its stream plays; the
+        // engine holds silence when its ring runs dry, so nothing here
+        // needs a length from it.
+        let duration = match &asset.data {
+            bri_audio::ClipData::Live(_) => f64::INFINITY,
+            _ => {
+                let frames = match &asset.data {
+                    bri_audio::ClipData::Pcm(pcm) => pcm.frames() as u64,
+                    bri_audio::ClipData::Stream(stream) => stream.frames,
+                    bri_audio::ClipData::Live(_) => 0,
+                };
+                frames as f64
+                    / f64::from(asset.data.sample_rate())
+                    / f64::from(asset.playback.pitch)
+            }
         };
-        let duration =
-            frames as f64 / f64::from(asset.data.sample_rate()) / f64::from(asset.playback.pitch);
         let profile_id = asset.id.to_string();
         let looping = asset.playback.looping;
         let handle = self.runtime.play_asset(asset, placement, volume)?;
@@ -1706,6 +1957,7 @@ impl ClientAudio {
         self.music_dirty = false;
         self.music_bricks = MusicBricks::default();
         self.rule_music = None;
+        self.scheduled_music = None;
         self.rule_ambient.clear();
         self.rule_sounds.clear();
         self.acoustic_voices.clear();
@@ -1744,6 +1996,16 @@ impl ClientAudio {
     pub fn tick(&mut self, seconds: f32, listener: Listener) {
         let result = self.runtime.set_listener(listener);
         self.record(result);
+        // A rule's music whose aligned moment has arrived starts now, so the
+        // room begins the song together (see [`ClientAudio::schedule_music`]).
+        if self
+            .scheduled_music
+            .as_ref()
+            .is_some_and(|(_, due)| Instant::now() >= *due)
+            && let Some((play, _)) = self.scheduled_music.take()
+        {
+            self.play_music(&play);
+        }
         // Listener precedes starts so distance culling cannot use last session's pose.
         for speech in self.speech.values_mut() {
             speech.remaining -= f64::from(seconds);
@@ -1960,6 +2222,200 @@ mod tests {
                 .contains_key(crate::testing::audio::MUSIC_SOUND)
         );
         assert_eq!(audio.stats().started, before);
+        Ok(())
+    }
+
+    #[test]
+    fn stream_only_music_waits_for_the_host_until_it_arrives() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let scratch = crate::testing::ScratchDir::new("client-audio-stream")?;
+        // The base weapons folder, with the sound's package beside it as
+        // the merged pack names it: `<root>/../pack/content/assets`, where
+        // a file this client holds would be.
+        let root = scratch.path().join("weapons");
+        let held = scratch.path().join("pack/content/assets");
+        std::fs::create_dir_all(&root)?;
+        std::fs::create_dir_all(&held)?;
+        // A real clip on disk, for the track this client holds.
+        let rate = 22_050;
+        let pcm: Vec<f32> = (0..rate / 4)
+            .map(|i| (i as f32 / rate as f32 * 330.0 * std::f32::consts::TAU).sin() * 0.4)
+            .collect();
+        let bytes = bri_audio::wav::encode_pcm16(rate, 1, &pcm);
+        crate::testing::write_file(&held, "tone.wav", &bytes)?;
+        let mut pack = bri_weapons::Pack::default();
+        let def = |file: &str| bri_weapons::SoundDef {
+            file: file.to_string(),
+            spatial: None,
+            environment: None,
+            variants: Vec::new(),
+            volume: 0.8,
+            looping: true,
+            sustain: None,
+            local: false,
+            music: true,
+            stream_only: true,
+            package: Some("pack/content/assets".to_string()),
+            stock: false,
+            seconds: None,
+        };
+        // The same mark on a track whose file is here (a host, or a client
+        // that kept it) loads as any other music: nothing to stream.
+        pack.sounds.insert("pack:held-tune".into(), def("tone.wav"));
+        // The mark on a track this client does not hold: what to stream.
+        pack.sounds
+            .insert("pack:racing-tune".into(), def("stream/music/racing.ogg"));
+        // A streamed track must be an ogg file: one that is not fails here,
+        // loudly, instead of failing mid-play.
+        pack.sounds
+            .insert("pack:nope-tune".into(), def("stream/music/nope.wav"));
+        audio.set_pack_sounds(&pack, &root);
+        assert!(audio.stream_spec("pack:held-tune").is_none());
+        assert!(audio.has_sound("pack:held-tune"));
+        let spec = audio
+            .stream_spec("pack:racing-tune")
+            .expect("the missing track streams")
+            .clone();
+        assert_eq!(spec.package, "pack/content/assets");
+        assert_eq!(spec.file, "stream/music/racing.ogg");
+        assert_eq!(spec.volume, 0.8);
+        assert!(audio.stream_spec("pack:nope-tune").is_none());
+        assert!(!audio.has_sound("pack:nope-tune"));
+        assert!(audio.pack_sound_failures.contains_key("pack:nope-tune"));
+        // Opening the feed starts the pump and holds the track as a pack
+        // sound; the bytes arrive later, from the host's feeder.
+        let pipe = audio
+            .begin_stream("pack:racing-tune", &spec)
+            .expect("the feed opens");
+        assert_eq!(pipe.cap(), bri_audio::live::MAX_STREAM_BYTES);
+        assert!(audio.has_stream("pack:racing-tune"));
+        assert!(audio.has_sound("pack:racing-tune"));
+        // A second request for the same track finds the feed already open.
+        assert!(audio.begin_stream("pack:racing-tune", &spec).is_none());
+        // The session ending ends every feed; the next request streams the
+        // track fresh (its spec stays).
+        audio.drop_streams();
+        assert!(!audio.has_stream("pack:racing-tune"));
+        assert!(!audio.has_sound("pack:racing-tune"));
+        assert!(audio.stream_spec("pack:racing-tune").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn scheduled_music_waits_its_aligned_moment_then_starts() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let play = |track: Option<&str>| bri_sim::session::MusicPlay {
+            track: track.map(str::to_string),
+            looping: true,
+            fade: 0.0,
+            volume: 1.0,
+        };
+        // While the lead is still to come, the request waits: nothing starts.
+        audio.schedule_music(play(Some(crate::testing::audio::MUSIC_SOUND)));
+        audio.tick(0.01, Listener::default());
+        assert!(
+            audio.rule_music.is_none(),
+            "the aligned moment has not come"
+        );
+        // A later request replaces the waiting one.
+        audio.schedule_music(play(Some("pack:other")));
+        assert_eq!(
+            audio
+                .scheduled_music
+                .as_ref()
+                .and_then(|(scheduled, _)| scheduled.track.as_deref()),
+            Some("pack:other")
+        );
+        // Once the lead is spent, the next frame starts it.
+        audio.music_align_lead = Duration::ZERO;
+        audio.schedule_music(play(Some(crate::testing::audio::MUSIC_SOUND)));
+        audio.tick(0.01, Listener::default());
+        assert!(audio.rule_music.is_some(), "the aligned moment starts it");
+        assert!(audio.scheduled_music.is_none());
+        // A stop passes through at once and forgets anything waiting.
+        audio.music_align_lead = Duration::from_secs(3600);
+        audio.schedule_music(play(Some(crate::testing::audio::MUSIC_SOUND)));
+        assert!(audio.scheduled_music.is_some());
+        audio.schedule_music(play(None));
+        assert!(audio.scheduled_music.is_none(), "a stop forgets the wait");
+        assert!(audio.rule_music.is_none(), "and stops what plays");
+        Ok(())
+    }
+
+    #[test]
+    fn a_streamed_track_holds_its_request_until_the_aligned_header_lands() -> Result<()> {
+        // The same ogg the engine's streaming tests feed their pump: a real
+        // header the client's pump can probe as the host's bytes land.
+        const TONE: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../audio/tests/fixtures/live_tone.ogg"
+        ));
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let scratch = crate::testing::ScratchDir::new("client-audio-align")?;
+        let root = scratch.path().join("weapons");
+        std::fs::create_dir_all(&root)?;
+        let mut pack = bri_weapons::Pack::default();
+        pack.sounds.insert(
+            "pack:racing-tune".into(),
+            bri_weapons::SoundDef {
+                file: "stream/music/racing.ogg".to_string(),
+                spatial: None,
+                environment: None,
+                variants: Vec::new(),
+                volume: 0.8,
+                looping: true,
+                sustain: None,
+                local: false,
+                music: true,
+                stream_only: true,
+                package: Some("pack/content/assets".to_string()),
+                stock: false,
+                seconds: None,
+            },
+        );
+        audio.set_pack_sounds(&pack, &root);
+        let spec = audio
+            .stream_spec("pack:racing-tune")
+            .expect("the missing track streams")
+            .clone();
+        let pipe = audio
+            .begin_stream("pack:racing-tune", &spec)
+            .expect("the feed opens");
+        // The aligned moment comes while the header is still on the wire: the
+        // request waits in the track instead of starting.
+        audio.music_align_lead = Duration::ZERO;
+        audio.schedule_music(bri_sim::session::MusicPlay {
+            track: Some("pack:racing-tune".into()),
+            looping: true,
+            fade: 0.0,
+            volume: 1.0,
+        });
+        audio.tick(0.01, Listener::default());
+        assert!(audio.rule_music.is_none(), "the header has not landed");
+        assert!(
+            audio
+                .streamed
+                .get("pack:racing-tune")
+                .expect("feed open")
+                .pending
+                .is_some(),
+            "the request waits in the track"
+        );
+        // The host's bytes land; the track starts at once.
+        for chunk in TONE.chunks(4096) {
+            pipe.append(chunk).expect("the pipe takes the chunk");
+        }
+        pipe.finish();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while audio.rule_music.is_none() {
+            audio.drain_streams();
+            assert!(Instant::now() < deadline, "the track never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(audio.scheduled_music.is_none());
         Ok(())
     }
 
@@ -3003,6 +3459,7 @@ mod tests {
             looping: false,
             local: false,
             music: false,
+            stream_only: false,
             package: None,
             stock: true,
             seconds: None,
@@ -3252,6 +3709,7 @@ mod tests {
                 looping: false,
                 local: false,
                 music: false,
+                stream_only: false,
                 package: None,
                 stock: false,
                 seconds: None,

@@ -17,6 +17,9 @@ pub enum ClipData {
     Pcm(Arc<PcmClip>),
     /// Compressed original bytes decoded incrementally while playing.
     Stream(Arc<StreamingClip>),
+    /// A music track the host streams while it plays (see [`crate::live`]):
+    /// the pump decodes arriving bytes into a ring the mixer drains.
+    Live(Arc<crate::live::LiveClip>),
 }
 
 #[derive(Debug)]
@@ -33,12 +36,14 @@ impl ClipData {
         match self {
             ClipData::Pcm(p) => p.sample_rate,
             ClipData::Stream(s) => s.sample_rate,
+            ClipData::Live(l) => l.pump.sample_rate(),
         }
     }
     pub fn channels(&self) -> u16 {
         match self {
             ClipData::Pcm(p) => p.channels,
             ClipData::Stream(s) => s.channels,
+            ClipData::Live(l) => l.pump.channels(),
         }
     }
 }
@@ -141,18 +146,24 @@ impl SoundAsset {
                     .read_to_end(&mut bytes)
             })
             .map_err(|e| e.to_string())?;
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        Self::music(id, bytes, &extension)
+    }
+    /// An Add-On's music track from its bytes, `extension` naming its
+    /// format: the same checks [`Self::music_file`] makes, for a track a
+    /// host streams on demand (a `stream_only` sound) instead of shipping
+    /// it at join.
+    pub fn music(id: &str, bytes: Vec<u8>, extension: &str) -> Result<Self, String> {
         if bytes.len() > MAX_DECODED_CLIP_BYTES {
             return Err(format!(
                 "more than the {MAX_DECODED_CLIP_BYTES} bytes a music track may have"
             ));
         }
-        let extension = match path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str()
-        {
+        let extension = match extension.to_ascii_lowercase().as_str() {
             "wav" => "wav",
             "ogg" => "ogg",
             other => return Err(format!("`.{other}` is not a WAV or Ogg Vorbis sound")),
@@ -174,6 +185,16 @@ impl SoundAsset {
         asset.playback.spatial = None;
         asset.playback.bus = Bus::Music;
         Ok(asset)
+    }
+    /// A music track the host streams while it plays (see [`crate::live`]):
+    /// nothing is decoded up front, the pump learns the format as bytes
+    /// arrive, and the mixer drains what lands.
+    pub fn live(id: &str, pump: Arc<crate::live::Pump>) -> Self {
+        let data = ClipData::Live(Arc::new(crate::live::LiveClip { pump }));
+        let mut asset = Self::world(id, data, 1.0, 2.0);
+        asset.playback.spatial = None;
+        asset.playback.bus = Bus::Music;
+        asset
     }
     /// This sound as rule music plays it: at the ears, on the music bus,
     /// looping or not; the clip is shared, not copied.

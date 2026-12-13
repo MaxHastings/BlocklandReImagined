@@ -268,6 +268,10 @@ pub enum DownloadRequest {
     Environment,
     /// The file listing of one offered package, by package hash.
     Listing { hash: String },
+    /// The files one offered package streams on demand, by package id:
+    /// the ones its identity and listing leave out, each with the size and
+    /// hash its bytes are fetched and checked as.
+    StreamManifest { id: String },
     /// Bytes of one file of an offered package, by file hash.
     Object {
         sha256: String,
@@ -279,6 +283,7 @@ pub enum DownloadRequest {
 pub enum DownloadReply {
     Environment(Vec<bri_package::environment::PackageRef>),
     Listing(Box<bri_package::sync::Listing>),
+    StreamManifest(Vec<bri_package::sync::FileEntry>),
     Object(#[serde(with = "serde_bytes")] Vec<u8>),
     Refused(String),
 }

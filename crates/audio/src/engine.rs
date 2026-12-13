@@ -124,6 +124,24 @@ struct StreamState {
     ended: bool,
 }
 
+/// A voice hearing a track the host streams while it plays (see
+/// [`crate::live`]): the pump's ring is the buffer, drained here in
+/// non-blocking bites. When the ring runs dry mid-track the voice stalls —
+/// silence with the cursor held — and resumes in place when bytes land.
+struct LiveState {
+    pump: Arc<crate::live::Pump>,
+    /// The ring generation this buffer belongs to; a mismatch means the
+    /// track restarted from the top and the buffer must go.
+    seq: u64,
+    /// Waiting for a rewind the engine asked for (music re-enabled): the
+    /// voice holds silence until the pump's generation bumps, so the track
+    /// truly starts over.
+    adopting: bool,
+    /// Interleaved frames drained from the ring; the cursor indexes these.
+    buf: Vec<f32>,
+    ended: bool,
+}
+
 struct Voice {
     handle: SoundHandle,
     asset: Arc<SoundAsset>,
@@ -143,6 +161,8 @@ struct Voice {
     /// Source frame position (fractional) within the clip / stream buffer.
     cursor: f64,
     stream: Option<StreamState>,
+    /// Set for a track the host streams while it plays (see [`crate::live`]).
+    live: Option<LiveState>,
     last: [f32; 2],
     target: [f32; 2],
     score: f32,
@@ -824,6 +844,13 @@ impl Engine {
                     s.buf.clear();
                     s.ended = false;
                 }
+                if let Some(live) = v.live.as_mut() {
+                    // The pump is shared: ask it to reopen the track from
+                    // byte zero and hold silence until the restart lands,
+                    // so the track truly starts over like a re-decoded one.
+                    live.adopting = true;
+                    live.pump.request_rewind();
+                }
             } else {
                 let v = &mut self.voices[i];
                 if v.looping() {
@@ -941,6 +968,19 @@ impl Engine {
                 Err(_) => return self.reject(handle, CullReason::StreamError),
             },
             ClipData::Pcm(_) => None,
+            // A live track brings its own decoder thread; the voice drains
+            // the pump's ring instead of opening a decoder here.
+            ClipData::Live(_) => None,
+        };
+        let live = match &asset.data {
+            ClipData::Live(l) => Some(LiveState {
+                pump: l.pump.clone(),
+                seq: l.pump.ring().seq(),
+                adopting: false,
+                buf: Vec::with_capacity(8192),
+                ended: false,
+            }),
+            ClipData::Pcm(_) | ClipData::Stream(_) => None,
         };
         let now = self.now_ms();
         let envelope = asset
@@ -959,6 +999,7 @@ impl Engine {
             suspended,
             cursor: 0.0,
             stream,
+            live,
             last: target,
             target,
             score,
@@ -1099,6 +1140,7 @@ fn mix_voice(
         let gl = (from[0] + (to[0] - from[0]) * t) * env;
         let gr = (from[1] + (to[1] - from[1]) * t) * env;
 
+        let mut starved = false;
         let frame = match (&v.asset.data, v.stream.as_mut()) {
             (ClipData::Pcm(pcm), _) => {
                 let total = pcm.frames();
@@ -1128,7 +1170,32 @@ fn mix_voice(
                 }
             },
             (ClipData::Stream(_), None) => None,
+            (ClipData::Live(_), _) => match v.live.as_mut() {
+                Some(live) => match live_frame(live, src_ch, &mut v.cursor, &mut starved) {
+                    Ok(Some(f)) => {
+                        v.cursor += step;
+                        compact_live(live, src_ch, &mut v.cursor);
+                        Some(f)
+                    }
+                    Ok(None) => None,
+                    Err(()) => {
+                        v.done = Some(AudioEvent::Culled {
+                            handle: v.handle,
+                            reason: CullReason::StreamError,
+                        });
+                        break;
+                    }
+                },
+                // A live voice always carries its state; treat otherwise as
+                // an ended track rather than panic in the mix thread.
+                None => None,
+            },
         };
+        if starved {
+            // The ring ran dry but the stream is alive: hold this frame of
+            // silence and the cursor; the pump refills as bytes land.
+            continue;
+        }
         let Some(mut f) = frame else {
             v.done = Some(AudioEvent::Finished { handle: v.handle });
             break;
@@ -1194,6 +1261,62 @@ fn compact_stream(st: &mut StreamState, ch: usize, cursor: &mut f64) {
     }
 }
 
+/// Pull one frame from a live track's ring, draining what has landed. The
+/// ring is the stream: when it runs dry but the pump still runs, the voice
+/// stalls (silence, cursor held) instead of ending — buffering, like a voice
+/// chat catching up. A rewind the engine asked for holds until the pump's
+/// generation bumps, so a re-enabled track truly starts over; a generation
+/// bump from elsewhere drops the drained buffer and restarts the cursor.
+fn live_frame(
+    live: &mut LiveState,
+    ch: usize,
+    pos: &mut f64,
+    starved: &mut bool,
+) -> Result<Option<[f32; 2]>, ()> {
+    let seq = live.pump.ring().seq();
+    if seq != live.seq {
+        // The track restarted from the top: drop what was drained.
+        live.seq = seq;
+        live.adopting = false;
+        live.buf.clear();
+        live.ended = false;
+        *pos = 0.0;
+    }
+    if live.adopting {
+        // A rewind is on its way; hold silence until it lands.
+        *starved = true;
+        return Ok(None);
+    }
+    let need = *pos as usize + 2;
+    while live.buf.len() / ch < need && !live.ended {
+        let mut drained = Vec::with_capacity(4096);
+        if live.pump.ring().pop(&mut drained) == 0 {
+            match live.pump.state() {
+                crate::live::RingStatus::Running => {
+                    // Stream alive but nothing landed yet: stall this frame.
+                    *starved = true;
+                    return Ok(None);
+                }
+                crate::live::RingStatus::Failed(_) => return Err(()),
+                crate::live::RingStatus::Finished | crate::live::RingStatus::Stopped => {
+                    live.ended = true;
+                }
+            }
+        }
+        live.buf.extend(drained);
+    }
+    let frames = live.buf.len() / ch;
+    Ok(pcm_frame(&live.buf, ch, frames, *pos, false, 0))
+}
+
+fn compact_live(live: &mut LiveState, ch: usize, cursor: &mut f64) {
+    let consumed = *cursor as usize;
+    if consumed >= 4096 {
+        live.buf.drain(..consumed * ch);
+        *cursor -= consumed as f64;
+    }
+}
+
 /// Virtual voices keep time so revived loops continue in phase.
 fn advance_virtual(v: &mut Voice, frames: usize, out_rate: u32, time_scale: f64) {
     if let Some(envelope) = &mut v.envelope {
@@ -1221,6 +1344,9 @@ fn advance_virtual(v: &mut Voice, frames: usize, out_rate: u32, time_scale: f64)
         }
         // Streams pause while virtual (no decode work); they resume in place.
         ClipData::Stream(_) => {}
+        // Live tracks pause the same way; the ring keeps its bound and the
+        // voice resumes from its cursor when it mixes again.
+        ClipData::Live(_) => {}
     }
 }
 

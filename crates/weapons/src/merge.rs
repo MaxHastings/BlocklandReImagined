@@ -507,6 +507,7 @@ mod tests {
             looping: false,
             local: false,
             music: false,
+            stream_only: false,
             package: None,
             stock: false,
             seconds: None,
