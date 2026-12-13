@@ -78,8 +78,9 @@ was muted adopts the running pump as a new generation rather than restarting
 the download.
 
 Speedkart's 21 tracks moved to
-`gamemode_speedkart/content/assets/stream/music/`, their defs point there
-and say `"stream_only": true`. The distribution zip still carries the files
+`gamemode_speedkart/content/assets/stream/sounds/music/` (nested under a
+`sounds` folder for consistency with the pack's other sounds), their defs
+point there and say `"stream_only": true`. The distribution zip still carries the files
 (the install limit and walker are unchanged), so a host that installs the
 pack holds them and can serve them; a guest's join listing leaves them out.
 The join download for the gamemode's content component drops from ~54 MB
