@@ -11,6 +11,20 @@ use std::collections::{BTreeMap, BTreeSet};
 mod checkpoint;
 mod tires;
 pub use tires::{TireState, WheelState};
+/// What the ground under a wheel is made of, by the surface kind a map
+/// names (`bri_content::surface`). The host and its prediction mirror
+/// share one implementation, so both weigh a tyre's grip by the same
+/// kind: a wheel ray names the collider and triangle it hit, and the
+/// resolver says what kind that is, when anything does. A kind nothing
+/// names — an actor, a vehicle, anything but the map — is None, and the
+/// vehicle's `surface_grip` row's `*`, or v20's whole circle, stands
+/// for it.
+pub trait SurfaceResolver {
+    /// The surface kind the hit's `triangle` of `collider` names, when
+    /// anything does. `world` is the physics the ray was cast in: the
+    /// resolver reads what the collider is tagged as.
+    fn kind(&self, world: &PhysicsWorld, collider: ColliderHandle, triangle: u32) -> Option<&str>;
+}
 /// Torque vehicles and players fall at 20 m/s^2 whatever the shared world uses.
 pub const VEHICLE_GRAVITY: f32 = 20.;
 /// Below this speed a `throttle_brakes` vehicle's reversed throttle drives
@@ -1797,18 +1811,23 @@ impl VehiclesWorld {
             waters,
             &(),
             &bri_content::passage::Passages::default(),
+            None,
         )?;
         Ok(())
     }
     /// Step player-type mounts through the host's openings with the same
     /// motor and collision-part identities as walking players. Physical
-    /// vehicles still cross after the shared physics step.
+    /// vehicles still cross after the shared physics step. `resolver`
+    /// names the surface kind under each wheel ray, when the map names
+    /// one ([`SurfaceResolver`]); None leaves every wheel's grip at
+    /// v20's whole circle whatever the ground is made of.
     pub fn pre_step_through(
         &mut self,
         world: &mut PhysicsWorld,
         waters: &[bri_content::water::Water],
         parts: &dyn bri_motor::torque::PartTags,
         passages: &bri_content::passage::Passages,
+        resolver: Option<&dyn SurfaceResolver>,
     ) -> Result<Vec<(VehicleId, glam::Affine3A)>> {
         let mut carried = Vec::new();
         ensure!(
@@ -2306,6 +2325,7 @@ impl VehiclesWorld {
                     },
                     FIXED_DT,
                     &through,
+                    resolver,
                 );
             }
             if alive {

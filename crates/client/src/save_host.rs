@@ -133,6 +133,7 @@ impl SaveHost {
         };
         let definitions = session.simulation().definitions.clone();
         let waters = session.simulation().waters.clone();
+        let surfaces = session.simulation().map_surfaces().clone();
         drop(session);
         let mut building =
             crate::building::Building::new(definitions.clone(), loaded.query_colliders.clone())?;
@@ -143,6 +144,10 @@ impl SaveHost {
             waters,
         );
         mirror.sync(&world.bricks)?;
+        // The mirror resolves wheel rays' surface kinds exactly as the
+        // host's simulation does, so both weigh a tyre's grip by the
+        // same kind.
+        mirror.set_map_surfaces(surfaces);
         crate::world_chunks::ChunkedWorld::default()
             .update(
                 world,

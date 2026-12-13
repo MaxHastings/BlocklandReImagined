@@ -79,6 +79,20 @@ pub(super) fn opposites(d: &Definition) -> Vec<Option<usize>> {
 struct Surface {
     normal: Vec3,
     point: Vec3,
+    /// What the ground under the wheel is worth as a share of the tyre's
+    /// friction (`Definition::surface_grip`): 1 is v20's whole circle.
+    share: f32,
+}
+/// What a wheel ray meets: how far along it ran, that surface's normal
+/// as seen from the body's side, and the hit's collider and triangle —
+/// what the surface kind under the wheel is named on
+/// ([`SurfaceResolver`]).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Hit {
+    pub distance: f32,
+    pub normal: Vec3,
+    pub collider: ColliderHandle,
+    pub triangle: u32,
 }
 /// `WheeledVehicle::extendWheels` then the wheel half of `updateForces`:
 /// finds each wheel's ground, adds the spring and tyre forces to the body
@@ -92,9 +106,9 @@ pub(super) struct Through {
 impl Through {
     /// A ray from the hub's mount at `start` along `direction` for
     /// `length`, as from the body's middle at `from`: through any opening
-    /// between the middle and the mount, and then any it goes in by. The
-    /// distance to what it meets, and that surface's normal as seen from
-    /// the body's side.
+    /// between the middle and the mount, and then any it goes in by. What
+    /// it meets ([`Hit`]): the distance, that surface's normal as seen
+    /// from the body's side, and the hit's collider and triangle.
     pub fn cast(
         &self,
         q: &QueryPipeline,
@@ -102,11 +116,16 @@ impl Through {
         start: Vec3,
         direction: Vec3,
         length: f32,
-    ) -> Option<(f32, Vec3)> {
+    ) -> Option<Hit> {
         if self.openings.list.is_empty() {
             return q
                 .cast_ray_and_get_normal(&Ray::new(start, direction), length, true)
-                .map(|(_, hit)| (hit.time_of_impact, hit.normal));
+                .map(|(collider, hit)| Hit {
+                    distance: hit.time_of_impact,
+                    normal: hit.normal,
+                    collider,
+                    triangle: hit.subshape,
+                });
         }
         // A mount already past an opening's plane is beyond the partner.
         let (start, before) = self.openings.travel(from, start);
@@ -116,14 +135,22 @@ impl Through {
             .cast(start, direction, length, |leg| {
                 Ok::<_, ()>(
                     q.cast_ray_and_get_normal(&Ray::new(leg.from, leg.direction), leg.length, true)
-                        .map(|(_, hit)| (leg.start + hit.time_of_impact, hit.normal)),
+                        .map(|(collider, hit)| Hit {
+                            distance: leg.start + hit.time_of_impact,
+                            normal: hit.normal,
+                            collider,
+                            triangle: hit.subshape,
+                        }),
                 )
             })
             .ok()
             .flatten()
-            .map(|((distance, normal), leg)| {
+            .map(|(hit, leg)| {
                 let back = (leg.carry * before).inverse();
-                (distance, back.transform_vector3(normal))
+                Hit {
+                    normal: back.transform_vector3(hit.normal),
+                    ..hit
+                }
             })
     }
 }
@@ -137,6 +164,7 @@ pub(super) fn update(
     drive: Drive,
     dt: f32,
     through: &Through,
+    resolver: Option<&dyn SurfaceResolver>,
 ) {
     let wake = drive.wake;
     let (origin, rotation, middle) = {
@@ -163,6 +191,11 @@ pub(super) fn update(
                 .exclude_sensors()
                 .groups(groups),
         );
+        // The resolver reads the physics the ray hit — what its collider
+        // is tagged as — so the loop below holds the world as a shared
+        // borrow: the query pipeline and the resolver are both borrows
+        // of it, and neither outlives this block.
+        let ground: &PhysicsWorld = world;
         d.wheels
             .iter()
             .zip(wheels.iter_mut())
@@ -171,16 +204,28 @@ pub(super) fn update(
                 let start = mount(w);
                 let hit = through.cast(&q, middle, start, -up, length + radius);
                 s.contact = hit.is_some();
-                s.extension = hit.map_or(1., |(distance, _)| {
-                    ((distance - radius) / length).clamped(0., 1.)
-                });
-                hit.map(|(distance, normal)| Surface {
-                    normal: if normal.length_squared() > 0.5 {
-                        normal
+                s.extension = hit.map_or(1., |h| ((h.distance - radius) / length).clamped(0., 1.));
+                // What the ground under the wheel is worth: the row's
+                // share for the kind the resolver names, `*` for a kind
+                // nothing names, and v20's whole circle when no row, no
+                // resolver or no hit — times 1 changes no bits.
+                let share = match (d.surface_grip.as_ref(), resolver, hit.as_ref()) {
+                    (Some(row), Some(r), Some(h)) => match r.kind(ground, h.collider, h.triangle) {
+                        Some(kind) => row.get(kind).or_else(|| row.get("*")),
+                        None => row.get("*"),
+                    }
+                    .copied()
+                    .unwrap_or(1.),
+                    _ => 1.,
+                };
+                hit.map(|h| Surface {
+                    normal: if h.normal.length_squared() > 0.5 {
+                        h.normal
                     } else {
                         up
                     },
-                    point: start - up * distance,
+                    point: start - up * h.distance,
+                    share,
                 })
             })
             .collect()
@@ -300,7 +345,12 @@ pub(super) fn update(
             let dx = xv - relax_rate(t.lateral_relaxation, tire.spin, dt) * tire.lateral;
             tire.lateral += dx * dt;
             let mut fx = -(t.lateral_force * tire.lateral + t.lateral_damping * dx);
+            // `surface.share`: what the ground under the wheel is worth
+            // (`Definition::surface_grip`) — ice worth 0.3 slides where
+            // tarmac holds. A share of 1 — no row, or a kind the row
+            // names no share for — is v20's grip bit for bit.
             let grip = (load.max(0.) + downforce)
+                * surface.share
                 * if tire.slipping {
                     t.kinetic_friction
                 } else {

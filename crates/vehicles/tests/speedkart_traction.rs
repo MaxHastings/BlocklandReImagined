@@ -212,6 +212,26 @@ fn step(v: &mut VehiclesWorld, w: &mut PhysicsWorld) -> Vec<VehicleSnapshot> {
     v.snapshot(w).vehicles
 }
 
+/// `step`, with a wheel-surface resolver naming the ground under each
+/// wheel ([`VehiclesWorld::pre_step_through`]'s last argument).
+fn step_resolved(
+    v: &mut VehiclesWorld,
+    w: &mut PhysicsWorld,
+    resolver: Option<&dyn SurfaceResolver>,
+) -> Vec<VehicleSnapshot> {
+    v.pre_step_through(
+        w,
+        &[],
+        &(),
+        &bri_content::passage::Passages::default(),
+        resolver,
+    )
+    .unwrap();
+    w.step();
+    v.post_step(w).unwrap();
+    v.snapshot(w).vehicles
+}
+
 fn seconds(s: f32) -> usize {
     (s * 120.).round() as usize
 }
@@ -1092,4 +1112,141 @@ fn a_kart_climbing_a_steep_face_keeps_its_suspension_off_the_bumps() {
         bottomed_pct < 50.,
         "the front springs bottomed out {bottomed_pct:.0}% of the climb"
     );
+}
+
+/// A resolver naming every wheel hit `dirt` — the surface kind a grip
+/// row prices. The hit's physics and identity are not the question: the
+/// row's share for the kind the resolver names is.
+struct Dirt;
+impl SurfaceResolver for Dirt {
+    fn kind(
+        &self,
+        _world: &PhysicsWorld,
+        _collider: ColliderHandle,
+        _triangle: u32,
+    ) -> Option<&str> {
+        Some("dirt")
+    }
+}
+
+#[test]
+fn a_surface_grip_row_prices_the_ground_under_the_wheels() {
+    // The row is a share of the tyre's friction by the surface kind a
+    // map names: on ground worth half of v20's grip, the same steering
+    // demand runs past the shrunk edge sooner — round a held turn the
+    // tyres slip where v20's hold — yet the kart still turns on dirt:
+    // it keeps its control. The share needs a resolver naming the
+    // ground's kind — with none, the row never comes into it, and the
+    // kart holds v20's line bit for bit, row or no row.
+    let dirt = Dirt;
+    let half: std::collections::BTreeMap<String, f32> =
+        [("*".to_string(), 0.5)].into_iter().collect();
+    let grass: std::collections::BTreeMap<String, f32> =
+        [("grass".to_string(), 0.5)].into_iter().collect();
+    let turn = |row: Option<std::collections::BTreeMap<String, f32>>,
+                resolver: Option<&dyn SurfaceResolver>|
+     -> (f32, f32, f32, u32) {
+        let mut pack = speedkart();
+        pack.definitions
+            .iter_mut()
+            .find(|d| d.id == KART)
+            .unwrap()
+            .surface_grip = row;
+        let (mut v, mut w) = (VehiclesWorld::new(pack).unwrap(), flat());
+        ride(
+            &mut v,
+            &mut w,
+            VehicleId(1),
+            OwnerId(10),
+            OccupantId(20),
+            Vec3::new(0., 0.5, 8.),
+            Quat::IDENTITY,
+        );
+        settle(&mut v, &mut w, 1.5);
+        // Build speed in a straight line, then hold the turn. The held
+        // key turns every tick, so the steering holds with it, as the
+        // pack ships.
+        let mut start_hdg = None;
+        let mut end_hdg = None;
+        let mut end_speed = 0f32;
+        let mut max_slip = 0f32;
+        let mut slip_ticks = 0u32;
+        for tick in 0..seconds(3.0) {
+            let mut c = Controls {
+                throttle: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            };
+            if tick >= seconds(1.5) {
+                c.strafe = 1.;
+            }
+            drive(&mut v, OwnerId(10), OccupantId(20), c);
+            let s = step_resolved(&mut v, &mut w, resolver).remove(0);
+            slip_ticks += s.wheel_tire.iter().filter(|t| t.slipping).count() as u32;
+            if tick == seconds(1.5) - 1 {
+                start_hdg = Some(heading(&s.transform));
+            }
+            if tick >= seconds(1.5) {
+                let vel = Vec3::from(s.velocity);
+                if vel.length() > 1. {
+                    let f = Quat::from_array(s.transform.rotation) * Vec3::NEG_Z;
+                    let nose = (f - Vec3::Y * f.y).normalize();
+                    let in_plane = vel - Vec3::Y * vel.y;
+                    max_slip = max_slip.max(in_plane.normalize().angle_between(nose).to_degrees());
+                }
+            }
+            if tick == seconds(3.0) - 1 {
+                end_hdg = Some(heading(&s.transform));
+                end_speed = Vec3::from(s.velocity).length();
+            }
+        }
+        let yaw = end_hdg.unwrap().to_degrees() - start_hdg.unwrap().to_degrees();
+        (yaw, end_speed, max_slip, slip_ticks)
+    };
+    // v20: no row, no resolver.
+    let baseline = turn(None, None);
+    // The row prices every kind at half of v20's grip: the same turn
+    // runs the tyres past their shrunk edge — they slip where v20's
+    // hold — yet the kart still turns: it keeps its control.
+    let priced = turn(Some(half.clone()), Some(&dirt));
+    // No resolver: the row never comes into it — v20's line, bit for
+    // bit, row or no row.
+    let row_alone = turn(Some(half), None);
+    // A row naming only kinds the resolver never names, and no `*`:
+    // the ground holds v20's whole circle.
+    let other = turn(Some(grass), Some(&dirt));
+    eprintln!(
+        "held turn: v20 turns {:+.1}° at {:.1} m/s, slips {:.1}° over {} tyre-ticks; \
+         dirt at 0.5: {:+.1}° at {:.1} m/s, {:.1}° over {}; \
+         row without resolver: {:+.1}°; an unpriced kind: {:+.1}°",
+        baseline.0,
+        baseline.1,
+        baseline.2,
+        baseline.3,
+        priced.0,
+        priced.1,
+        priced.2,
+        priced.3,
+        row_alone.0,
+        other.0
+    );
+    assert!(
+        priced.3 > baseline.3,
+        "half the grip should slip more often"
+    );
+    assert!(
+        priced.0 > 45.,
+        "the kart on dirt still turns — it keeps its control"
+    );
+    assert_eq!(
+        row_alone.0, baseline.0,
+        "a row without a resolver changes no bits"
+    );
+    assert_eq!(row_alone.1, baseline.1);
+    assert_eq!(row_alone.2, baseline.2);
+    assert_eq!(row_alone.3, baseline.3);
+    assert_eq!(other.0, baseline.0, "an unpriced kind holds v20");
+    assert_eq!(other.1, baseline.1);
+    assert_eq!(other.2, baseline.2);
+    assert_eq!(other.3, baseline.3);
 }

@@ -183,6 +183,13 @@ pub struct CollisionMirror {
     bricks: BTreeMap<BrickId, (Option<ColliderHandle>, Geometry)>,
     chunks: crate::chunks::Chunks,
     terrain: Option<crate::map::TerrainStream>,
+    /// Map colliders in `NativeMap::colliders` order, rebuilt exactly as
+    /// the host keeps them: what a wheel ray's hit resolves to a surface
+    /// kind on (`crate::map::WheelSurfaces`).
+    map_handles: Vec<ColliderHandle>,
+    /// What the map's colliders are made of (`NativeMap::surfaces`), for
+    /// the same resolver.
+    surfaces: crate::map::MapSurfaces,
     broken: BrokenShapes,
     movers: MoverMirror,
     /// Removed bricks' colliders (see `parking`).
@@ -219,6 +226,8 @@ impl CollisionMirror {
             water_generation: next_water_generation(),
             bricks: BTreeMap::new(),
             terrain: None,
+            map_handles: handles.clone(),
+            surfaces: Default::default(),
             movers: MoverMirror::new(handles.clone()),
             broken: BrokenShapes::new(handles, &[]),
             chunks: Default::default(),
@@ -242,6 +251,12 @@ impl CollisionMirror {
     /// (`Session::map_mover_states`). Returns whether any moved.
     pub fn set_map_movers(&mut self, states: &[bri_content::mover::MoverState], tick: u64) -> bool {
         self.movers.apply(&mut self.physics, states, tick)
+    }
+    /// What the map's colliders are made of (`NativeMap::surfaces`), for
+    /// wheel rays resolving a surface kind under a vehicle
+    /// (`crate::map::WheelSurfaces`).
+    pub fn set_map_surfaces(&mut self, surfaces: crate::map::MapSurfaces) {
+        self.surfaces = surfaces;
     }
     /// Incrementally mirror replicated brick collision. Returns whether any
     /// collider changed. Unknown definitions reject the update atomically.
@@ -611,6 +626,14 @@ impl Drive {
                 &mirror.waters,
                 &mirror.chunks,
                 mirror.links.passages(),
+                // The same wheel-surface resolver the host uses, built
+                // from disjoint fields of the mirror: host and prediction
+                // weigh a tyre's grip by the same surface kind.
+                Some(&crate::map::WheelSurfaces {
+                    map_handles: &mirror.map_handles,
+                    map_surfaces: &mirror.surfaces,
+                    terrain: mirror.terrain.as_ref(),
+                }),
             )?
             .into_iter()
             .find_map(|(id, carry)| (id == self.id).then_some(carry));

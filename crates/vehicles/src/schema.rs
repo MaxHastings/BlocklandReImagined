@@ -930,6 +930,15 @@ pub struct Definition {
     /// speed keep v20's circle whole. Left out, v20 at every speed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<Drift>,
+    /// Surface grip: what the ground under a wheel is worth as a share of
+    /// the tyre's friction, by the surface kind a map names (`default`,
+    /// `terrain`, `brick` and up to 64 of the map's own — the vocabulary
+    /// of `bri_content::surface`). `*` worths every surface the row names
+    /// no kind for; a surface the row names no share for holds v20's
+    /// whole circle. Left out, every surface grips as in v20, whatever
+    /// the map names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_grip: Option<BTreeMap<String, f32>>,
     /// How hard the vehicle speeds up and brakes, as the speed change a
     /// second on flat ground, in place of `engine_force` and `brake_force`
     /// (Halo's `speed_acceleration` and `speed_deceleration`). Loading turns
@@ -2005,6 +2014,17 @@ impl Pack {
                 "invalid drift: finite min_speed of 0 or more and grip from 0.05 to 1"
             );
             ensure!(
+                d.surface_grip.as_ref().is_none_or(|row| {
+                    (1..=65).contains(&row.len())
+                        && row.iter().all(|(kind, share)| {
+                            (kind == "*" || bri_content::surface::valid_name(kind))
+                                && share.is_finite()
+                                && (0. ..=4.).contains(share)
+                        })
+                }),
+                "invalid surface grip: `*` or a surface kind's name, each worth 0 to 4"
+            );
+            ensure!(
                 d.gravity_scale
                     .is_none_or(|g| g.is_finite() && (0. ..=4.).contains(&g)),
                 "invalid gravity scale: 0 to 4"
@@ -2481,5 +2501,46 @@ mod tests {
         assert!((linear.steer_angle(-lock) + lock).abs() < 1e-6);
         // A speed lock is a share of the actual angle, not squared again.
         assert!((linear.steer_angle(lock * 0.6) - lock * 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn surface_grip_rows_name_real_kinds_and_hold_shares_in_range() {
+        let mut pack = crate::testing::pack();
+        // `*` and the map's own kind names, each worth a share in 0 to 4.
+        pack.definitions[0].surface_grip = Some(BTreeMap::from([
+            ("*".to_string(), 1.0),
+            ("dirt".to_string(), 0.5),
+            ("metal_grate".to_string(), 0.8),
+            ("snow-2".to_string(), 0.3),
+        ]));
+        pack.validate().unwrap();
+        // The most a row may hold: the map's 64 kinds plus `*`.
+        let widest: BTreeMap<String, f32> = (0..64)
+            .map(|i| (format!("kind{i}"), 1.0))
+            .chain([("*".to_string(), 1.0)])
+            .collect();
+        assert_eq!(widest.len(), 65);
+        pack.definitions[0].surface_grip = Some(widest);
+        pack.validate().unwrap();
+        // Shares past the range, not finite, names no kind, an empty row
+        // and a row past the most are all rejected.
+        let mut bad: Vec<Option<BTreeMap<String, f32>>> = vec![
+            Some(BTreeMap::from([("dirt".to_string(), -0.5)])),
+            Some(BTreeMap::from([("dirt".to_string(), 4.5)])),
+            Some(BTreeMap::from([("dirt".to_string(), f32::NAN)])),
+            Some(BTreeMap::from([("dirt".to_string(), f32::INFINITY)])),
+            Some(BTreeMap::from([("two words".to_string(), 1.0)])),
+            Some(BTreeMap::from([("".to_string(), 1.0)])),
+            Some(BTreeMap::from([(format!("x{}", "y".repeat(32)), 1.0)])),
+            Some(BTreeMap::new()),
+            Some((0..66).map(|i| (format!("k{i}"), 1.0)).collect()),
+        ];
+        for row in bad.drain(..) {
+            pack.definitions[0].surface_grip = row;
+            assert!(pack.validate().is_err());
+        }
+        // Left out, every surface holds v20's whole circle.
+        pack.definitions[0].surface_grip = None;
+        pack.validate().unwrap();
     }
 }
