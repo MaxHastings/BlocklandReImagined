@@ -626,12 +626,21 @@ fn rejects_invalid_native_data_and_fixed_rate(f: &Fixture) {
     p.definitions[0].drift = Some(schema::Drift {
         min_speed: -1.,
         grip: 0.5,
+        brake: None,
     });
     assert!(p.validate().is_err());
     let mut p = f.pack.clone();
     p.definitions[0].drift = Some(schema::Drift {
         min_speed: 10.,
         grip: 1.5,
+        brake: None,
+    });
+    assert!(p.validate().is_err());
+    let mut p = f.pack.clone();
+    p.definitions[0].drift = Some(schema::Drift {
+        min_speed: 10.,
+        grip: 0.5,
+        brake: Some(1.5),
     });
     assert!(p.validate().is_err());
     let (mut v, mut w) = setup(f);

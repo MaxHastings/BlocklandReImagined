@@ -247,27 +247,29 @@ pub(super) fn update(
     // stop the kart far before a slide can build, and a turn entered at
     // speed grips instead of drifting — the playtest's karts "can't
     // drift when braking at high speed". Past `min_speed`, while the
-    // driver brakes into a turn, the brake's demand backs off to `grip`
-    // of its v20 strength — so the kart keeps its speed in the drift
-    // window — and the tyre's lateral room, the cornering share of its
-    // friction circle, shrinks to `grip` of its v20 size, so the
-    // steering's demand runs past the shrunk edge and the kart drifts:
-    // a long, steered slide that carries its speed through the turn.
-    // Braking straight keeps v20's full strength, a turn on the
-    // throttle keeps v20's circle, and released or below `min_speed`,
-    // the tyres hold v20's ellipse bit for bit.
-    let drift_share = d
-        .drift
-        .as_ref()
-        .filter(|drift| {
-            b.linvel().length() > drift.min_speed && drive.braking && drive.steering != 0.
-        })
-        .map_or(1., |drift| drift.grip);
-    // Engine and brakes: the brake — backed off to the drift's share
-    // while the drift is live — else the throttle (doubled while
+    // driver brakes into a turn, the brake's demand backs off to the
+    // drift's brake share — None, `grip`'s share — of its v20 strength,
+    // so the kart keeps its speed in the drift window, and the tyre's
+    // lateral room, the cornering share of its friction circle, shrinks
+    // to `grip` of its v20 size, so the steering's demand runs past the
+    // shrunk edge and the kart drifts: a long, steered slide that
+    // carries its speed through the turn. Braking straight keeps v20's
+    // full strength, a turn on the throttle keeps v20's circle, and
+    // released or below `min_speed`, the tyres hold v20's ellipse bit
+    // for bit. The two shares are apart so a pack can raise
+    // `brake_force` — the plain pedal locking the wheels, as the
+    // speedkart playtest asked — without moving the braking its tuned
+    // drift was measured with.
+    let drifting = d.drift.as_ref().filter(|drift| {
+        b.linvel().length() > drift.min_speed && drive.braking && drive.steering != 0.
+    });
+    let drift_share = drifting.map_or(1., |drift| drift.grip);
+    let drift_brake = drifting.map_or(1., |drift| drift.brake.unwrap_or(drift.grip));
+    // Engine and brakes: the brake — backed off to the drift's brake
+    // share while the drift is live — else the throttle (doubled while
     // jetting forward), else the engine brake.
     let (engine, brake) = if drive.braking {
-        (0., d.brake_force / momentum * dt * drift_share)
+        (0., d.brake_force / momentum * dt * drift_brake)
     } else if drive.throttle != 0. {
         let doubled = if drive.throttle > 0. && drive.jetting {
             2.
@@ -406,8 +408,9 @@ pub(super) fn update(
         // straight. The pedal only: never the engine brake, and never
         // a reversed throttle's brake either, whose crisp lockup stop
         // is what turns a kart around — the floor's stretch-limited
-        // braking drags that stop out (0.72 s against 0.26 s from 6 m/s
-        // on the speedkart pack) while a held steer yaws the wrong way.
+        // braking drags that stop out (measured on the pre-lock-up
+        // speedkart force: 0.72 s against 0.26 s from 6 m/s) while a
+        // held steer yaws the wrong way.
         // And only above a few rad/s of rolling speed: near a stop a
         // locked wheel is what lets the tyre's damper settle the
         // vehicle, and a floor there keeps the wheel spinning — and the

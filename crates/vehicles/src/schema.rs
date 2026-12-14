@@ -404,24 +404,31 @@ impl DriveRates {
 /// Drift assist ([`Definition::drift`]): v20's brakes stop a kart far
 /// before a slide can build, so it cannot be drifted. With drift, above
 /// `min_speed` a braking turn trades grip for a slide: the brake's
-/// demand backs off to `grip` of its v20 strength — the kart keeps its
-/// speed in the drift window — and the tyre's lateral room, the
-/// cornering share of its friction circle, shrinks by the same share, so
-/// the steering's demand runs past the shrunk edge and the kart drifts:
-/// a long, steered slide that carries its speed through the turn.
-/// Braking straight keeps v20's full strength, a turn on the throttle
-/// keeps v20's circle, and released or below `min_speed` the tyres hold
-/// v20's ellipse bit for bit.
+/// demand backs off to [`Drift::brake`]'s share of its v20 strength
+/// (None, `grip`'s share) — the kart keeps its speed in the drift
+/// window — and the tyre's lateral room, the cornering share of its
+/// friction circle, shrinks by `grip`, so the steering's demand runs
+/// past the shrunk edge and the kart drifts: a long, steered slide
+/// that carries its speed through the turn. Braking straight keeps
+/// v20's full strength, a turn on the throttle keeps v20's circle, and
+/// released or below `min_speed` the tyres hold v20's ellipse bit for
+/// bit.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Drift {
     /// The ground speed (units per second) the assist waits for. Below
     /// it the tyres hold their whole circle, exactly as in v20.
     pub min_speed: f32,
-    /// The share of v20's brake strength and of the lateral room the
-    /// tyre keeps in a live drift: 1 changes nothing, less slides
-    /// harder — and less stops the kart.
+    /// The share of v20's lateral room the tyre keeps in a live drift:
+    /// 1 changes nothing, less slides harder.
     pub grip: f32,
+    /// The share of `brake_force` a live drift's brake demand runs at,
+    /// apart from the lateral share: None rides `grip`'s share, bit for
+    /// bit as every drift ran before the field. A pack that raises
+    /// `brake_force` — so the plain pedal locks the wheels — can keep
+    /// its drift's braking at the share it was tuned with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brake: Option<f32>,
 }
 impl Drift {
     pub fn valid(&self) -> bool {
@@ -429,6 +436,9 @@ impl Drift {
             && self.min_speed >= 0.
             && self.grip.is_finite()
             && (0.05..=1.).contains(&self.grip)
+            && self
+                .brake
+                .is_none_or(|brake| brake.is_finite() && (0.05..=1.).contains(&brake))
     }
 }
 
@@ -922,12 +932,13 @@ pub struct Definition {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub brake_assist: f32,
     /// Drift assist: above `min_speed`, a braking turn backs the brake's
-    /// demand off to `grip` of its v20 strength and shrinks a tyre's
-    /// lateral room — the cornering share of its friction circle — by
-    /// the same share, so the kart drifts through the turn — a long,
-    /// steered slide that carries its speed — instead of stopping
-    /// straight. Braking straight, throttle turns, and driving below the
-    /// speed keep v20's circle whole. Left out, v20 at every speed.
+    /// demand off to [`Drift::brake`]'s share (None, `grip`'s) of its v20
+    /// strength and shrinks a tyre's lateral room — the cornering share
+    /// of its friction circle — by `grip`, so the kart drifts through
+    /// the turn — a long, steered slide that carries its speed — instead
+    /// of stopping straight. Braking straight, throttle turns, and
+    /// driving below the speed keep v20's circle whole. Left out, v20 at
+    /// every speed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<Drift>,
     /// Surface grip: what the ground under a wheel is worth as a share of
