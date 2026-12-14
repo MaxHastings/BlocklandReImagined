@@ -991,6 +991,23 @@ pub struct Definition {
     /// stops on the tyre's whole circle, v20's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brake_skid: Option<BrakeSkid>,
+    /// Pedal lock-up in seconds: while the brake pedal is held, a wheel
+    /// on the ground winds its spin toward the lock at a rate that would
+    /// finish in this many seconds from its own rolling speed, so the
+    /// lock-up winds on progressively — the playtest's every
+    /// brake-attempt-to-drift failing under the pedal's instant slam:
+    /// "lock up the steering tires progressively like 0.5 seconds when
+    /// the space button is being held down to force the tires to skid
+    /// and for drifting". Each wheel winds at its own rolling speed, so
+    /// front and rear reach the lock together and the skid stays
+    /// balanced; the tyre slides on the stretch the wind-up feeds it,
+    /// the force along it still under [`BrakeSkid`]'s cap above its
+    /// floor, so the kart skids on carrying its momentum. A wheel with
+    /// no rolling to track — the air, a settled stop — keeps the pedal's
+    /// v20 demand, which stops the spin outright. Left out, every wheel
+    /// winds at the pedal's full demand, v20's lock-up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brake_lock_seconds: Option<f32>,
     /// Surface grip: what the ground under a wheel is worth as a share of
     /// the tyre's friction, by the surface kind a map names (`default`,
     /// `terrain`, `brick` and up to 64 of the map's own — the vocabulary
@@ -2088,6 +2105,11 @@ impl Pack {
             ensure!(
                 d.brake_skid.as_ref().is_none_or(|skid| skid.valid()),
                 "invalid brake skid: finite min_speed of 0 or more and friction from 0 to 10"
+            );
+            ensure!(
+                d.brake_lock_seconds
+                    .is_none_or(|s| s.is_finite() && (0. ..=10.).contains(&s)),
+                "invalid brake lock: seconds to the lock, above 0 and up to 10"
             );
             ensure!(
                 d.surface_grip.as_ref().is_none_or(|row| {

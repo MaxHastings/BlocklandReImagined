@@ -175,6 +175,37 @@ fn the_shipped_speedkart_karts_skid_rather_than_stop_above_their_speed() {
     }
 }
 
+/// Every shipped kart winds the pedal's wheels to their lock
+/// progressively (`brake_lock_seconds` 0.5): the playtest's every
+/// brake-attempt-to-drift failed under the pedal's whole demand
+/// slamming every wheel to spin 0 in 0.108 s, and the ask was to lock
+/// the tires up progressively - like 0.5 seconds of held pedal - to
+/// force them to skid and for drifting. The wind-up's rate finishes
+/// the lock in half a second from each wheel's own rolling speed:
+/// measured, the first lock lands 0.583 s into a straight brake from
+/// 31.8 m/s, the kart carrying 25.8 m/s half a second in and easing
+/// off over 2.94 s under the skid cap; front and rear wind together
+/// so the skid stays balanced, and a held turn runs the drift's
+/// shrunk lateral room under the wound lock - 172.7° of yaw carrying
+/// 22.7 m/s half a second in (see speedkart_traction.rs).
+#[test]
+fn the_shipped_speedkart_karts_lock_their_wheels_up_progressively() {
+    let pack = bri_vehicles::Pack::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../content/speedkart-pack/speedkart-karts/assets/vehicles.json"
+    ))
+    .expect("the speedkart karts pack loads");
+    for d in &pack.definitions {
+        assert_eq!(
+            d.brake_lock_seconds,
+            Some(0.5),
+            "{}'s pedal slams its wheels to the lock again - playtesting \
+             asked for a wind-up that forces the tires to skid and drift",
+            d.id
+        );
+    }
+}
+
 /// Every shipped kart eases off on a straight reversed throttle
 /// (`throttle_brake_share` 0.05, halved with the lock's force
 /// doubling so 25600 × 0.05 is the very product 12800 × 0.1 was)

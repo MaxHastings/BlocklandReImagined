@@ -1104,6 +1104,380 @@ fn slowed_run(share: f32, accel: f32, c: Controls) -> (f32, f32, f32, u32, u32) 
     )
 }
 
+/// A kart at speed, the driver pressing the brake pedal (space) —
+/// straight (`steer` 0) or into a held turn (`steer` 1) — with the
+/// pack's `brake_lock_seconds` winding the wheels to their lock: the
+/// progressive lock-up's numbers. Returns the ground speed carried
+/// into the brake, the seconds the first wheel took to reach spin 0,
+/// the speed still carried half a second in, the seconds the stop took
+/// from entry, the degrees it yawed over the braking, and how many
+/// wheel-ticks the wheels spent locked.
+fn lock_up(steer: f32, lock: Option<f32>) -> (f32, Option<f32>, f32, f32, f32, u32) {
+    let mut pack = speedkart();
+    pack.definitions
+        .iter_mut()
+        .find(|d| d.id == KART)
+        .unwrap()
+        .brake_lock_seconds = lock;
+    let (mut v, mut w) = (VehiclesWorld::new(pack).unwrap(), flat());
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 8.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    // Build speed in a straight line, as the drift runs do.
+    for _ in 0..seconds(4.5) {
+        drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+        step(&mut v, &mut w);
+    }
+    let start = step(&mut v, &mut w).remove(0);
+    let entry = Vec3::from(start.velocity).length();
+    let start_hdg = heading(&start.transform);
+    let c = Controls {
+        strafe: steer,
+        brake: true,
+        ..Default::default()
+    };
+    let mut first_lock = None;
+    let mut locked = 0u32;
+    let mut half = None;
+    let mut stopped_at = None;
+    for tick in 0..seconds(6.0) {
+        drive(&mut v, OwnerId(10), OccupantId(20), c);
+        let s = step(&mut v, &mut w).remove(0);
+        if first_lock.is_none() && s.wheel_tire.iter().any(|t| t.spin == 0.) {
+            first_lock = Some(tick as f32 / 120.);
+        }
+        locked += s.wheel_tire.iter().filter(|t| t.spin == 0.).count() as u32;
+        let speed = Vec3::from(s.velocity).length();
+        if half.is_none() && tick >= seconds(0.5) {
+            half = Some(speed);
+        }
+        if stopped_at.is_none() && speed < 0.5 {
+            stopped_at = Some(tick as f32 / 120.);
+        }
+    }
+    let end = step(&mut v, &mut w).remove(0);
+    let yaw = heading(&end.transform).to_degrees() - start_hdg.to_degrees();
+    (
+        entry,
+        first_lock,
+        half.unwrap_or(0.),
+        stopped_at.unwrap_or(6.0),
+        yaw,
+        locked,
+    )
+}
+
+/// What a pedal's release mid-skid measured over the two seconds after
+/// it: the speed carried into the release, the speed a true half
+/// second after it, the average deceleration over that half second,
+/// the metres carried, the degrees the heading turned (wrapped each
+/// tick, so a drift's spin reads whole), the seconds until every
+/// wound wheel's mark lifted — the unwind finished — and the seconds
+/// until the kart's drift angle, heading against its velocity,
+/// settled within 3° of straight while moving faster than 0.5 m/s,
+/// None if it never did.
+struct Release {
+    entry: f32,
+    half: f32,
+    worst: f32,
+    carried: f32,
+    yaw: f32,
+    unwound: Option<f32>,
+    settled: Option<f32>,
+}
+
+/// A kart at speed, the driver braking into a skid — straight or into
+/// a held turn — then letting go of the pedal mid-slide. With
+/// `drive_away` the driver gets back on the throttle and off the turn
+/// after the release, the playtest's shape; otherwise the hands stay
+/// off and the slide runs its course.
+fn released_mid_skid(steer: f32, drive_away: bool) -> Release {
+    let mut pack = speedkart();
+    pack.definitions
+        .iter_mut()
+        .find(|d| d.id == KART)
+        .unwrap()
+        .brake_lock_seconds = Some(0.5);
+    let (mut v, mut w) = (VehiclesWorld::new(pack).unwrap(), flat());
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 8.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    for _ in 0..seconds(4.5) {
+        drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+        step(&mut v, &mut w);
+    }
+    let braking = Controls {
+        strafe: steer,
+        brake: true,
+        ..Default::default()
+    };
+    for _ in 0..seconds(1.0) {
+        drive(&mut v, OwnerId(10), OccupantId(20), braking);
+        step(&mut v, &mut w);
+    }
+    let release = step(&mut v, &mut w).remove(0);
+    let entry = Vec3::from(release.velocity).length();
+    let mut hdg = heading(&release.transform);
+    let after = if drive_away {
+        Controls {
+            throttle: 1.,
+            ..Default::default()
+        }
+    } else {
+        Controls::default()
+    };
+    let mut half = 0.;
+    let mut worst = 0.;
+    let mut carried = 0.;
+    let mut yaw = 0.;
+    let mut unwound = None;
+    let mut settled = None;
+    for tick in 1..=seconds(2.0) {
+        drive(&mut v, OwnerId(10), OccupantId(20), after);
+        let s = step(&mut v, &mut w).remove(0);
+        let speed = Vec3::from(s.velocity).length();
+        if tick == 60 {
+            half = speed;
+            worst = (entry - speed) / 0.5;
+        }
+        carried += speed / 120.;
+        let now = heading(&s.transform);
+        let mut d = now - hdg;
+        if d.abs() > std::f32::consts::PI {
+            d -= d.signum() * 2. * std::f32::consts::PI;
+        }
+        yaw += d.to_degrees();
+        hdg = now;
+        if speed > 0.5 {
+            let vel = Vec3::from(s.velocity);
+            let vh = vel.x.atan2(-vel.z);
+            if unwound.is_none() && s.wheel_tire.iter().all(|t| !t.pedal_skid) {
+                unwound = Some(tick as f32 / 120.);
+            }
+            let mut drift = hdg - vh;
+            if drift.abs() > std::f32::consts::PI {
+                drift -= drift.signum() * 2. * std::f32::consts::PI;
+            }
+            if settled.is_none() && speed > 2. && drift.abs().to_degrees() < 3. {
+                settled = Some(tick as f32 / 120.);
+            }
+        }
+    }
+    Release {
+        entry,
+        half,
+        worst,
+        carried,
+        yaw,
+        unwound,
+        settled,
+    }
+}
+
+#[test]
+fn the_release_of_the_pedal_mid_skid_carries_the_karts_momentum() {
+    // The playtest: holding the pedal into a skid and then letting go,
+    // "the car seemingly comes to a stop like it lost its momentum and
+    // inertia" — the `brake_skid`'s cap died with the pedal, and the
+    // tyre's whole circle, worth some 100 m/s² at this pack's friction,
+    // slammed the momentum away in a few ticks (measured before the
+    // wound wheel's mark: 20.4 m/s into the release, 9.2 m/s a tenth
+    // later — 112 m/s² over the first tenth). The mark carries the
+    // soft pull past the release until the tyre rolls again, and the
+    // unwind turns the wound wheels back up to their rolling speed at
+    // the rate the lock wound them down: measured, a straight release
+    // gives up 8.7 m/s² over the first half second — the cap's pull
+    // with the drag on top — carrying 16.1 of its 20.4 m/s a half
+    // second after and 26.4 m over the two seconds after it, its
+    // mark lifting at 0.43 s as the wheels roll again; a held turn's
+    // release carries 10.6 of its 15.6 m/s at 10.1 m/s² over the half
+    // second, turning 111.6° as the slide runs its course hands-off,
+    // its mark lifting at 0.40 s.
+    let straight = released_mid_skid(0., false);
+    let turned = released_mid_skid(1., false);
+    assert!(
+        straight.half > 15.,
+        "the release killed the momentum: {:.1} m/s half a second after",
+        straight.half
+    );
+    assert!(
+        straight.worst < 20.,
+        "the release still slams the circle's grip in: {:.1} m/s² over the \
+         first half second",
+        straight.worst
+    );
+    assert!(
+        straight.carried > 15.,
+        "the released kart barely travelled: {:.1} m over two seconds",
+        straight.carried
+    );
+    assert!(
+        turned.half > 10.,
+        "the drift's release killed the momentum: {:.1} m/s half a second \
+         after",
+        turned.half
+    );
+    assert!(
+        turned.worst < 25.,
+        "the drift's release still slams: {:.1} m/s² over the first half \
+         second",
+        turned.worst
+    );
+    for (name, r) in [("straight", &straight), ("turned", &turned)] {
+        let unwound = r.unwound.expect("the wound wheels never rolled again");
+        assert!(
+            unwound < 1.5,
+            "the {name} release's wheels stayed wound {unwound:.1} s — the \
+             unwind never finished"
+        );
+    }
+    eprintln!(
+        "straight: {:.1} m/s into the release, {:.1} m/s half a second after, \
+         {:.1} m/s² over the first half second, {:.1} m carried, {:.1}° yawed, \
+         unwound at {:.2} s, settled at {:?}; steered: {:.1} m/s in, {:.1} m/s \
+         half a second after, {:.1} m/s², {:.1} m carried, {:.1}° yawed, \
+         unwound at {:.2} s",
+        straight.entry,
+        straight.half,
+        straight.worst,
+        straight.carried,
+        straight.yaw,
+        straight.unwound.unwrap(),
+        straight.settled.map_or(f32::NAN, |s| s),
+        turned.entry,
+        turned.half,
+        turned.worst,
+        turned.carried,
+        turned.yaw,
+        turned.unwound.unwrap(),
+    );
+}
+
+#[test]
+fn the_released_drift_settles_rather_than_spinning_on() {
+    // The playtest's next round: the lock and the carry both worked,
+    // but "after letting go, the car seems to go crazy like I set the
+    // timescale to 2 so I can turn faster" — the wound wheels stayed
+    // wound for the whole slide, because the cap's weak reaction
+    // torque (some 375 N a wheel at this pack's skid friction) spun
+    // them back up at only some 4 rad/s², and a locked tyre's stretch
+    // integrates raw slip with no relaxation at all: the kart steered
+    // on skis, its drift angle pinned at some -10° and its heading
+    // turning on long after the pedal was gone. The unwind turns the
+    // wheels back up at the rate the lock wound them down; measured
+    // with the driver back on the throttle and off the turn, the
+    // drift's release settles 0.19 s out — the drift angle converging
+    // from -10.7° to within 3° of straight — where before it never
+    // settled at all, the kart turns just 33.0° of heading over the
+    // two seconds after, and the throttle drives it away: 16.5 m/s
+    // and climbing by the half-second mark.
+    let r = released_mid_skid(1., true);
+    let settled = r.settled.expect("the released drift never settled");
+    assert!(
+        settled < 0.6,
+        "the released drift kept turning: settled {:.2} s out",
+        settled
+    );
+    assert!(
+        r.yaw.abs() < 90.,
+        "the released kart spun on: {:.1}° of heading over two seconds",
+        r.yaw
+    );
+    assert!(
+        r.half > 10.,
+        "the release killed the momentum: {:.1} m/s half a second after",
+        r.half
+    );
+    eprintln!(
+        "drift's release, driver driving away: {:.1} m/s in, {:.1} m/s half \
+         a second after, {:.1} m/s² over the first half second, settled \
+         {:.2} s out, {:.1}° of heading over two seconds, {:.1} m carried",
+        r.entry, r.half, r.worst, settled, r.yaw, r.carried
+    );
+}
+
+#[test]
+fn the_pedal_winds_the_wheels_to_their_lock_progressively() {
+    // The playtest: every brake-attempt-to-drift failed — the pedal's
+    // whole demand slammed every wheel to spin 0 in 0.108 s (25600 over
+    // momentum), the skid never got a wind-up to ride, and the ask was
+    // to "lock up the steering tires progressively like 0.5 seconds when
+    // the space button is being held down to force the tires to skid
+    // and for drifting". The wind-up's rate finishes the lock in the
+    // pack's seconds from each wheel's own rolling speed: measured, the
+    // first lock lands 0.583 s into a straight brake from 31.8 m/s where
+    // the pedal's demand took 0.108 s, the kart still carrying 25.8 m/s
+    // half a second in and easing off over 2.94 s — the skid's momentum
+    // under a lock that winds instead of slams. Every wheel winds at its
+    // own rolling speed, so front and rear reach the lock together and
+    // the skid stays balanced. A held turn winds the same lock (0.592 s)
+    // and runs the drift's shrunk lateral room under it: 172.7° of yaw
+    // carrying 22.7 m/s half a second in, the momentum-carrying slide
+    // the cap alone measured (169.7°) with the wind-up beneath it.
+    let plain = lock_up(0., None);
+    let wound = lock_up(0., Some(0.5));
+    let turned = lock_up(1., Some(0.5));
+    assert!(wound.0 > 20., "the run never reached speed: {:.1}", wound.0);
+    assert!(
+        plain.1.is_some_and(|s| s < 0.2),
+        "the pedal's demand no longer slams the lock: {:?}",
+        plain.1
+    );
+    assert!(
+        wound.1.is_some_and(|s| (0.4..0.8).contains(&s)),
+        "the lock-up no longer winds over about half a second: {:?}",
+        wound.1
+    );
+    assert!(
+        wound.2 > 20.,
+        "the wind-up killed the momentum: {:.1} m/s half a second in",
+        wound.2
+    );
+    assert!(
+        wound.3 < 3.5,
+        "the skid never settled: {:.2} s to halt",
+        wound.3
+    );
+    assert!(
+        turned.4.abs() > 15.,
+        "the steered skid barely turned: {:.1}° of yaw",
+        turned.4
+    );
+    assert!(
+        turned.2 > 15.,
+        "the held turn killed the momentum: {:.1} m/s half a second in",
+        turned.2
+    );
+    eprintln!(
+        "straight brake from {:.1} m/s: the pedal's demand locks in {:.3} s, \
+         the 0.5 s wind-up in {:.3} s — {:.1} m/s half a second in, a halt in \
+         {:.2} s, {} locked wheel-ticks; steered, the wind-up yaws {:.1}° \
+         carrying {:.1} m/s half a second in",
+        wound.0,
+        plain.1.unwrap(),
+        wound.1.unwrap(),
+        wound.2,
+        wound.3,
+        wound.5,
+        turned.4,
+        turned.2
+    );
+}
+
 #[test]
 fn the_pedal_brake_skids_on_carrying_the_karts_momentum_above_its_speed() {
     // The playtest: "the brake feels way too intense... while the wheels

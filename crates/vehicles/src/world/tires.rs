@@ -41,6 +41,18 @@ pub struct TireState {
     pub longitudinal: f32,
     /// Past its grip at the last update: kinetic friction holds it.
     pub slipping: bool,
+    /// The brake pedal wound this wheel into a slide at the last update:
+    /// its [`brake_skid`](crate::schema::Definition)'s soft pull carries
+    /// past letting go of the pedal, and the same definition's
+    /// `brake_lock_seconds` unwind turns the wound wheel back up to its
+    /// rolling speed at the rate the lock wound it down — until the tyre rolls again, its own
+    /// pull back within the cap's softness — so a skid's release hands
+    /// the force back gently instead of slamming the friction circle's
+    /// whole grip into the momentum the skid was carrying, and the kart
+    /// stops steering on locked tyres. Older checkpoints restore it
+    /// false.
+    #[serde(default)]
+    pub pedal_skid: bool,
 }
 impl TireState {
     pub fn is_finite(&self) -> bool {
@@ -243,14 +255,24 @@ pub(super) fn update(
     // circles alone below, never the springs, so a winged kart pins
     // itself down without its ride height turning stiff.
     let downforce = d.downforce * b.linvel().length_squared() / wheels.len().max(1) as f32;
-    // `brake_skid`'s cap for the pedal's wheels above its speed:
+    // `brake_skid`'s cap for the pedal's wheels: the wheel loop below
+    // checks its windows per wheel — the pedal's above its speed, and a
+    // wheel the pedal wound carrying its soft pull past the release.
     // `None` for every other brake — the engine's, and a reversed
-    // throttle's crisp stop — and at every speed at or below the floor,
-    // where a locked wheel is what settles the vehicle.
-    let skid = d
-        .brake_skid
-        .as_ref()
-        .filter(|skid| drive.brake_pedal && b.linvel().length() > skid.min_speed);
+    // throttle's crisp stop.
+    let skid = d.brake_skid.as_ref();
+    // `brake_lock_seconds`: the pedal's progressive lock-up — while the
+    // pedal is held, a wheel on the ground winds its spin toward the
+    // lock at a rate that would finish in `seconds` from its own
+    // rolling speed, so the lock-up winds on over about half a second
+    // and the tyre slides on the stretch the wind-up feeds it, instead
+    // of the pedal's whole demand slamming every wheel to spin 0 in a
+    // few ticks. Each wheel winds at its own rolling speed, so front
+    // and rear reach the lock together and the skid stays balanced;
+    // the drift's lateral share still shapes the slide a held turn
+    // runs. The pedal only: a reversed throttle's brake never winds
+    // here, its crisp stop untouched.
+    let lock = d.brake_lock_seconds.filter(|_| drive.brake_pedal);
     // `drift`: braking at speed trades grip for a slide. V20's brakes
     // stop the kart far before a slide can build, and a turn entered at
     // speed grips instead of drifting — the playtest's karts "can't
@@ -382,12 +404,42 @@ pub(super) fn update(
             // with. Below the floor the lock settles the stop crisply,
             // and no other brake reaches here — the engine's never, and
             // a reversed throttle never sets the pedal.
-            if let Some(skid) = skid.filter(|_| fy * rolling < 0.) {
+            //
+            // And past the pedal's release: a wheel the pedal wound
+            // (`pedal_skid`) asks for the cap while it still slides —
+            // below the floor too — until the tyre's own pull falls back
+            // within the cap's softness and the wheel has rolled again:
+            // letting go of a skid hands the force back gently instead
+            // of slamming the circle's whole grip — this pack's friction
+            // is worth some 100 m/s² — into the momentum the skid was
+            // carrying. Only the pedal's winding ever marks a wheel, so
+            // the engine's brake and a reversed throttle's crisp stop,
+            // braking karts that never slid, never land in this window.
+            let braking = fy * rolling < 0.;
+            if drive.brake_pedal && braking {
+                tire.pedal_skid = true;
+            } else if !drive.brake_pedal && !braking {
+                // The pedal is off and the wheel no longer pulls against
+                // its rolling — rolled again, coasting on a spun-up wheel,
+                // or settled: nothing left for the mark to carry, and a
+                // stale mark must not leak the cap into the next brake —
+                // a reversed throttle's crisp stop, above all.
+                tire.pedal_skid = false;
+            }
+            let skid = skid.filter(|skid| {
+                (drive.brake_pedal && b.linvel().length() > skid.min_speed)
+                    || (tire.pedal_skid && !drive.brake_pedal && braking)
+            });
+            if let Some(skid) = skid.filter(|_| braking) {
                 let cap = (load.max(0.) + downforce) * surface.share * skid.friction;
                 if fy.abs() > cap {
                     let k = cap / fy.abs();
                     fy *= k;
                     tire.longitudinal *= k;
+                } else if tire.pedal_skid && !drive.brake_pedal {
+                    // The tyre has rolled again: its pull is within the
+                    // skid's softness, and the wound wheel's mark lifts.
+                    tire.pedal_skid = false;
                 }
             }
             // `surface.share`: what the ground under the wheel is worth
@@ -464,17 +516,50 @@ pub(super) fn update(
         } else {
             0.
         };
-        let sign = tire.spin.signum();
-        let braked = if brake > tire.spin.abs() {
-            0.
+        // The lock's unwind past the pedal's release: a wheel the pedal
+        // wound spins back up to its rolling speed at the rate the lock
+        // wound it down, and never past it — the brake let go, the road
+        // turns the wheel again, and the tyre's relaxation and grip come
+        // back inside the half second the lock took. Without it the
+        // cap's weak reaction torque — this pack's skid friction is
+        // worth some 375 N a wheel — leaves the wheel locked for the
+        // whole slide at some 4 rad/s² of spin-up, and the kart steers
+        // on locked tyres, their stretch integrating raw slip with no
+        // relaxation at all: a drift's release that never ends, the
+        // playtest's "goes crazy like the timescale is 2".
+        if let Some(seconds) = d
+            .brake_lock_seconds
+            .filter(|_| !drive.brake_pedal && tire.pedal_skid && rolling != 0.)
+        {
+            let rate = rolling.abs() / seconds * dt;
+            tire.spin = if rolling > 0. {
+                (tire.spin + rate).min(rolling)
+            } else {
+                (tire.spin - rate).max(rolling)
+            };
         } else {
-            tire.spin - brake * sign
-        };
-        tire.spin = if sign == rolling.signum() && braked.abs() < floor {
-            floor * sign
-        } else {
-            braked
-        };
+            // The lock's own demand winds the spin toward the lock at a
+            // rate that would finish in `seconds` from the rolling speed;
+            // it stands in for the pedal's demand while there is rolling to
+            // track, and the pedal's v20 demand — which stops a wheel's
+            // spin outright in the air — takes a wheel with no rolling
+            // under it.
+            let demand = match lock.filter(|_| rolling != 0.) {
+                Some(seconds) => rolling.abs() / seconds * dt,
+                None => brake,
+            };
+            let sign = tire.spin.signum();
+            let braked = if demand > tire.spin.abs() {
+                0.
+            } else {
+                tire.spin - demand * sign
+            };
+            tire.spin = if sign == rolling.signum() && braked.abs() < floor {
+                floor * sign
+            } else {
+                braked
+            };
+        }
         s.rotation = (s.rotation + tire.spin * dt).rem_euclid(std::f32::consts::TAU);
     }
 }
@@ -736,6 +821,7 @@ mod tests {
             lateral: 0.2,
             longitudinal: -0.2,
             slipping: true,
+            pedal_skid: false,
         };
         let motion = Motion {
             passage_frame: Default::default(),
