@@ -1103,6 +1103,28 @@ impl Building {
         ]
     }
 
+    /// The host's game turned building off for this player (the minigames'
+    /// `cancel_building`, v21's `updateEnableBuilding`): the brick cart
+    /// empties as `/clearinventory` does and the ghost (`%player.tempBrick`)
+    /// is deleted. The bar itself stows through the `BuildingAllowed` flag
+    /// and the hand's brick image with the host's unmount, each on its own
+    /// path; a copied build is no v21 tempBrick and stays.
+    pub fn cancel_building(&mut self) -> Vec<UiUpdate> {
+        let empty: Vec<Option<String>> = vec![None; SLOTS];
+        self.inventory = empty.clone().try_into().unwrap();
+        self.selected_slot = None;
+        if matches!(self.equipment, Equipment::Brick(_)) {
+            self.equipment = Equipment::None;
+        }
+        if self.ghost.take().is_some() {
+            self.ghost_generation = self.ghost_generation.wrapping_add(1);
+        }
+        vec![
+            UiUpdate::BrickInventory(empty),
+            UiUpdate::SetActiveBrick(None),
+        ]
+    }
+
     /// A map change builds a new controller; the player keeps the bricks
     /// they bought (those the new catalog still offers) and their paint,
     /// which the next world sync clamps to the new palette.
@@ -2459,6 +2481,34 @@ mod tests {
             .unwrap();
         b.ui_action(&fire(), &player()).unwrap();
         assert_eq!(b.ghost().map(|g| g.color), Some(0));
+    }
+
+    /// V21's `updateEnableBuilding` reaches the client as the host's
+    /// clear: the cart empties, the ghost (`%player.tempBrick`) is
+    /// deleted and a brick in hand is put away. A copied build is no
+    /// v21 tempBrick and stays.
+    #[test]
+    fn building_cancel_empties_the_cart_and_deletes_the_ghost() {
+        let mut b = controller();
+        buy(&mut b);
+        b.ui_action(&UiAction::UseBrickSlot { slot: 3 }, &player())
+            .unwrap();
+        b.ui_action(&fire(), &player()).unwrap();
+        assert!(b.ghost().is_some());
+        let generation = b.ghost_generation();
+        let updates = b.cancel_building();
+        assert!(b.inventory().iter().all(Option::is_none));
+        assert!(b.ghost().is_none());
+        assert!(matches!(b.equipment(), Equipment::None));
+        assert_ne!(b.ghost_generation(), generation);
+        assert!(updates.iter().any(
+            |u| matches!(u, UiUpdate::BrickInventory(slots) if slots.iter().all(Option::is_none))
+        ));
+        assert!(
+            updates
+                .iter()
+                .any(|u| matches!(u, UiUpdate::SetActiveBrick(None)))
+        );
     }
 
     #[test]

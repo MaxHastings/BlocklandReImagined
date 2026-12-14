@@ -504,6 +504,17 @@ impl HudModel {
         open_bsd_key: &str,
         out: &mut Outbox,
     ) -> bool {
+        // A minigame with building off refuses every brick pull (v21 gates
+        // the brick paths with `$BuildingDisabled`); putting the held brick
+        // away with its own key stays allowed.
+        let stowing = self.has_brick(index)
+            && self.mode == ScrollMode::Bricks
+            && self.cur_brick == Some(index)
+            && self.brick_active;
+        if self.building_disabled && !stowing {
+            out.center_prints.push((BUILDING_DISABLED.to_string(), 2.0));
+            return false;
+        }
         if self.has_brick(index) {
             if self.mode == ScrollMode::Bricks {
                 if self.cur_brick == Some(index) && self.brick_active {
@@ -590,6 +601,33 @@ impl HudModel {
             .find(|&i| self.has_brick(i))
             .unwrap_or(0);
         self.direct_select_inv(first, open_bsd_key, out);
+    }
+
+    /// V21's `clientCmdSetBuildingDisabled` (c:1636): when building turns
+    /// off, a brick bar that is out is stowed at once — whatever was in hand
+    /// before the minigame (or an instant-use brick) does not stay there.
+    /// Turning building back on changes nothing until the player picks
+    /// again. Utility tools are not building; they stay as they are.
+    pub fn set_building_disabled(&mut self, disabled: bool, out: &mut Outbox) {
+        self.building_disabled = disabled;
+        if disabled && self.mode == ScrollMode::Bricks {
+            self.set_active_inv(None);
+            out.actions.push(UiAction::UnUseTool);
+            self.set_scroll_mode(ScrollMode::None, out);
+        }
+    }
+
+    /// V21's `clientCmdSetPaintingDisabled` (c:1650): when painting turns
+    /// off, a paint box that is out is stowed at once, like the brick bar.
+    /// Leaving the box stows what is in hand as every box exit does; the
+    /// can itself also comes off with the host's unmount (the minigames'
+    /// `unmount_paint`). Turning painting back on changes nothing until the
+    /// player presses E again.
+    pub fn set_painting_disabled(&mut self, disabled: bool, out: &mut Outbox) {
+        self.painting_disabled = disabled;
+        if disabled && self.mode == ScrollMode::Paint {
+            self.set_scroll_mode(ScrollMode::None, out);
+        }
     }
 
     /// `scrollBricks` (c:4542).
@@ -846,6 +884,12 @@ impl HudModel {
         match self.mode {
             ScrollMode::Paint if !vertical => self.shift_paint_column(-val, out),
             ScrollMode::None => {
+                // Arrows force straight into the brick bar; with building
+                // off that pull is refused like every other one (v21).
+                if self.building_disabled {
+                    out.center_prints.push((BUILDING_DISABLED.to_string(), 2.0));
+                    return;
+                }
                 self.set_scroll_mode(ScrollMode::Bricks, out);
                 self.scroll_inventory(dir, key, out);
             }
@@ -1151,6 +1195,99 @@ mod tests {
         h.scroll_inventory(1, "B", &mut o);
         assert_eq!(h.mode, ScrollMode::Tools);
         assert!(h.tool_active);
+    }
+
+    /// A minigame with building off refuses every brick pull — slot keys and
+    /// the arrow-key force entry only say so — while v21's tool-bar wheel path
+    /// and re-enabling stay untouched.
+    #[test]
+    fn building_disabled_refuses_every_brick_pull() {
+        let mut h = model();
+        let mut o = Outbox::default();
+        h.set_building_disabled(true, &mut o);
+        assert!(o.actions.is_empty());
+        // Slot keys: refused with the v21 message, nothing pulled, no mode.
+        for slot in [0, 3, 9] {
+            o = Outbox::default();
+            assert!(!h.direct_select_inv(slot, "B", &mut o));
+            assert_eq!(h.mode, ScrollMode::None);
+            assert!(!h.brick_active);
+            assert!(o.actions.is_empty());
+            assert_eq!(o.center_prints, vec![(BUILDING_DISABLED.to_string(), 2.0)]);
+        }
+        // Arrow keys no longer force into the brick bar from None.
+        for key in [InvKey::Up, InvKey::Down, InvKey::Left, InvKey::Right] {
+            o = Outbox::default();
+            h.inv_key(key, "B", &mut o);
+            assert_eq!(h.mode, ScrollMode::None);
+            assert!(o.actions.is_empty());
+            assert_eq!(o.center_prints, vec![(BUILDING_DISABLED.to_string(), 2.0)]);
+        }
+        // The wheel keeps v21's tool-bar path: tools are not building.
+        o = Outbox::default();
+        h.scroll_inventory(1, "B", &mut o);
+        assert_eq!(h.mode, ScrollMode::Tools);
+        // Turning building back on changes nothing until the player picks.
+        o = Outbox::default();
+        h.set_building_disabled(false, &mut o);
+        assert_eq!(h.mode, ScrollMode::Tools);
+        assert!(o.actions.is_empty());
+        assert!(h.direct_select_inv(3, "B", &mut o));
+        assert_eq!(h.mode, ScrollMode::Bricks);
+    }
+
+    /// V21's `clientCmdSetBuildingDisabled` (c:1636): a brick out when
+    /// building turns off is stowed at once, and a brick the host acks while
+    /// disabled can still be put away with its own key.
+    #[test]
+    fn building_disabled_stows_a_brick_already_in_hand() {
+        let mut h = model();
+        let mut o = Outbox::default();
+        h.direct_select_inv(3, "B", &mut o);
+        assert_eq!(h.mode, ScrollMode::Bricks);
+        o = Outbox::default();
+        h.set_building_disabled(true, &mut o);
+        assert_eq!(h.mode, ScrollMode::None);
+        assert!(!h.brick_active);
+        assert_eq!(o.actions, vec![UiAction::UnUseTool]);
+        // Re-pulling is refused even though the slot still holds a brick.
+        o = Outbox::default();
+        assert!(!h.direct_select_inv(3, "B", &mut o));
+        assert_eq!(h.mode, ScrollMode::None);
+        // A host-acked brick while disabled stays stowable.
+        o = Outbox::default();
+        h.apply_active_brick(Some(3));
+        assert_eq!(h.mode, ScrollMode::Bricks);
+        assert!(h.direct_select_inv(3, "B", &mut o));
+        assert_eq!(h.mode, ScrollMode::None);
+        assert!(!h.brick_active);
+        assert_eq!(o.actions, vec![UiAction::UnUseTool]);
+    }
+
+    /// V21's `clientCmdSetPaintingDisabled` (c:1650): a paint box out
+    /// when painting turns off is stowed at once, like the brick bar.
+    /// Turning painting back on changes nothing until the player picks
+    /// again.
+    #[test]
+    fn painting_disabled_stows_a_paint_box_already_out() {
+        let mut h = model();
+        let mut o = Outbox::default();
+        h.shift_paint_column(1, &mut o);
+        assert_eq!(h.mode, ScrollMode::Paint);
+        assert!(h.paint_active);
+        o = Outbox::default();
+        h.set_painting_disabled(true, &mut o);
+        assert_eq!(h.mode, ScrollMode::None);
+        assert!(!h.paint_active);
+        // Leaving the paint box stows what is in hand, as every box exit
+        // does.
+        assert_eq!(o.actions, vec![UiAction::UnUseTool]);
+        // Turning painting back on changes nothing until the player picks
+        // again.
+        o = Outbox::default();
+        h.set_painting_disabled(false, &mut o);
+        assert_eq!(h.mode, ScrollMode::None);
+        assert!(o.actions.is_empty());
     }
 
     #[test]

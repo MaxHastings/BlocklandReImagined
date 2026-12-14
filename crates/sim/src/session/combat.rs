@@ -719,6 +719,12 @@ pub enum Notice {
     /// The host emptied this player's hand (an Add-On's `unmount_image`):
     /// bricks, spray can and tools are put away on the client too.
     PutAway,
+    /// The minigame turned building off for this player (the minigames'
+    /// `cancel_building`, v21's `updateEnableBuilding`): the brick cart
+    /// empties and the ghost goes with it, as v21's `MsgSetInvData(0)`
+    /// reaches the client. Joining a disabled game sends nothing — the
+    /// cart survives joining, as v21's `addMember` leaves it.
+    BuildingCancelled,
     /// A score report in its own window (an Add-On's `show_report`, Slayer's
     /// End of Round Report), or `None` to close it.
     Report(Option<Box<bri_package_runtime::report::Report>>),
@@ -2588,7 +2594,8 @@ impl Session {
                     equipment,
                     changed_slots,
                     change_player_type,
-                    ..
+                    cancel_building,
+                    unmount_paint,
                 } => {
                     if let Some(owner) = self.owner_of(player) {
                         // `MiniGameSO::updatePlayerDatablock` for live members.
@@ -2606,6 +2613,15 @@ impl Session {
                         }
                         if changed_slots.iter().any(|c| *c) {
                             self.give_loadout(owner, Some(&equipment))?;
+                        }
+                        // `updateEnableBuilding`/`updateEnablePainting`'s
+                        // per-member cleanups, after the loadout: a stowed
+                        // brick is not re-mounted by the game's tools.
+                        if cancel_building {
+                            self.cancel_building(owner)?;
+                        }
+                        if unmount_paint {
+                            self.unmount_paint(owner)?;
                         }
                     }
                 }

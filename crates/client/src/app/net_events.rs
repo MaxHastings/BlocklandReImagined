@@ -1212,6 +1212,17 @@ impl App {
                             }
                             continue;
                         }
+                        bri_sim::session::Notice::BuildingCancelled => {
+                            // v21's `updateEnableBuilding` cart clear: the
+                            // bricks empty here, the bar stows through the
+                            // `BuildingAllowed` flag on its own.
+                            if let Some(building) = self.build.building.as_mut() {
+                                for update in building.cancel_building() {
+                                    self.ui.apply_session(a.id, update);
+                                }
+                            }
+                            continue;
+                        }
                         bri_sim::session::Notice::MirrorCopy { across_z } => {
                             if let Some(building) = self.build.building.as_mut() {
                                 building.mirror_copy(across_z);
