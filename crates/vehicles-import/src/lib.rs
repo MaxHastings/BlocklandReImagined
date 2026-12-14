@@ -644,6 +644,7 @@ pub fn lower(
         impact_damage: number(b, "collDamageMultiplier", 0.),
         strafe_steering,
         throttle_brakes: false,
+        throttle_brake_share: None,
         reverse_limited: false,
         return_seconds: None,
         board_on_use: false,

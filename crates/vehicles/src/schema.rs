@@ -436,9 +436,12 @@ impl Drift {
             && self.min_speed >= 0.
             && self.grip.is_finite()
             && (0.05..=1.).contains(&self.grip)
+            // The brake share's floor sits under grip's: a pack that
+            // raises brake_force for a sooner lock keeps its drift's
+            // swept torque with a share as small as 1/32.
             && self
                 .brake
-                .is_none_or(|brake| brake.is_finite() && (0.05..=1.).contains(&brake))
+                .is_none_or(|brake| brake.is_finite() && (0.01..=1.).contains(&brake))
     }
 }
 /// The pedal's skid ([`Definition::brake_skid`]): what a wheel the
@@ -2079,7 +2082,8 @@ impl Pack {
             );
             ensure!(
                 d.drift.as_ref().is_none_or(|drift| drift.valid()),
-                "invalid drift: finite min_speed of 0 or more and grip from 0.05 to 1"
+                "invalid drift: finite min_speed of 0 or more, grip from 0.05 to 1, \
+                 and brake share from 0.01 to 1 or absent"
             );
             ensure!(
                 d.brake_skid.as_ref().is_none_or(|skid| skid.valid()),

@@ -12,8 +12,9 @@
 //! below its compression damping (the crease and climb tests are why),
 //! brakes on reversed throttle (the reverse-turn test is why), a locked
 //! wheel's skid, brake_skid 10/0.5 (the pedal-skid test is why), and the
-//! handling tuning (speed_lock 0.8, brake_assist 0, brake_force 12800,
-//! drift 16/0.25 with the brake share 1/16, downforce 2) that
+//! handling tuning (speed_lock 0.8, brake_assist 0, brake_force 25600,
+//! drift 10/0.25 with the brake share 1/32 and the deceleration share
+//! 0.05, downforce 2) that
 //! speedkart_pack.rs pins and the package's provenance notes record.
 //! Each test prints its numbers; the asserts are loose bounds that a
 //! fix must keep, not a verdict on the feel.
@@ -38,10 +39,11 @@ fn speedkart() -> Pack {
         d.max_speed = 45.;
         d.reverse_speed = 20.;
         d.engine_force = 3200.;
-        // The pedal locks: 12800 saturates the tyres' grip under the
-        // brake (a straight brake from 31.8 m/s stops in 0.33 s against
-        // 3200's grip-limited 1.16 s, the wheels reaching spin 0), after
-        // the playtest's "pressing space or brake is the same as slowing
+        // The pedal locks: a fat brake_force saturates the tyres' grip
+        // under the brake (at the 3200 the pack carried when the drift
+        // was tuned, a straight brake from 31.8 m/s was grip-limited to
+        // 1.16 s with the wheels never reaching spin 0), after the
+        // playtest's "pressing space or brake is the same as slowing
         // down ... the wheels are supposed to lock". The lock alone
         // stopped the kart in a yard — "the brake feels way too intense
         // ... it should just cause the wheels to start skidding, not stop
@@ -49,13 +51,21 @@ fn speedkart() -> Pack {
         // momentum" — so `brake_skid` below caps the pedal's braking
         // force above 10 m/s at 0.5 of the wheel's load instead, and
         // the reversed throttle's crisp stop (what turns a kart around)
-        // never touches it: only the pedal sets `brake_pedal`. The drift's
-        // braking keeps its tuned torque through the drift's own brake
-        // share (12800 * 1/16 = 800 = 3200 * 0.25, exactly in binary
-        // floating point), so the tuned drift is bit for bit unchanged -
-        // the share test below pins that, and the sweeps and baselines
-        // ran at the 3200 the pack carried when they were measured.
-        d.brake_force = 12800.;
+        // never touches it: only the pedal sets `brake_pedal`. 12800 was
+        // the lock that settled; the next playtest asked the wheels to
+        // lock up a bit sooner (measured: 0.225 s from top speed against
+        // 12800, the spin winding down at brake_force over momentum), so
+        // the force doubles to 25600 — the lock lands in ~0.11 s — and
+        // the two shares that keep the tuned feel exact in binary
+        // floating point follow: the drift's brake share halves to 1/32
+        // (25600 * 1/32 = 800 = 12800 * 1/16 = 3200 * 0.25, the swept
+        // torque), so the tuned drift is bit for bit unchanged, and the
+        // reversed throttle's straight deceleration share halves to
+        // 0.05 (0.05 is exactly half of 0.1 in binary, so 25600 * 0.05
+        // is the very product 12800 * 0.1 was), keeping its measured
+        // casual 10.0 m/s². The sweeps and baselines ran at the 3200 the
+        // pack carried when they were measured.
+        d.brake_force = 25600.;
         d.engine_brake = 700.;
         d.drag = 4.5;
         d.angular_drag = 0.;
@@ -793,10 +803,10 @@ fn a_kart_reversing_into_a_held_turn_stops_rather_than_plowing_on() {
     // lets go — 72 wheel-ticks of slip, its stretch blown out to -58
     // against the other rear's -10. That's the slide. With the pack's
     // throttle_brakes, braking against the roll stops the kart in
-    // 0.11 s and turns it where the driver points it instead (+0.8°
-    // wrong way, -33.2° of heading at 1.5 s, 0.30 m of plow) — the
+    // 0.11 s and turns it where the driver points it instead (+1.1°
+    // wrong way, -33.6° of heading at 1.5 s, 0.26 m of plow) — the
     // locking pedal tightens that stop well past the ~0.26 s the
-    // pre-lock-up force measured. The loaded rear still lets go - 82
+    // pre-lock-up force measured. The loaded rear still lets go - 84
     // of the 720 wheel-ticks - but the hang pair's lighter gravity
     // transfers more load through the braking turn, and all of the
     // slide lands in the turnaround that follows the stop: the tyre's
@@ -1101,7 +1111,7 @@ fn the_pedal_brake_skids_on_carrying_the_karts_momentum_above_its_speed() {
     // cause the wheels to start skidding, not stop the speedkart
     // immediately basically carry the inertia and momentum."
     //
-    // The lock alone (brake_skid off) is that yard-long stop: 12800
+    // The lock alone (brake_skid off) is that yard-long stop: 25600
     // saturates the whole 6.67 circle on every wheel, the wheels wind
     // down to their lock inside the third of a second it takes the kart
     // to halt from 31.8 m/s, and the skid never gets a word in. The
@@ -1163,11 +1173,11 @@ fn the_pedal_brake_skids_on_carrying_the_karts_momentum_above_its_speed() {
         turned.2
     );
     // ...measured: the same held turn without the cap stops the kart in
-    // 0.34 s yawing 6.3° — the kart never carries the speed for the
-    // turn to bite — while the capped one rolls on for 1.68 s and the
-    // held steer, on the drift's shrunk lateral room, yaws it 171.3°
-    // round: a full momentum-carrying slide, the cap holding the force
-    // along the tyre alone.
+    // 0.64 s yawing 14.4° — its speed gone before the turn can bite —
+    // while the capped one rolls on for 1.68 s and the held steer, on
+    // the drift's shrunk lateral room, yaws it 169.7° round: a full
+    // momentum-carrying slide, the cap holding the force along the tyre
+    // alone.
     // ...where the reversed throttle never lands: a held turn keeps its
     // crisp stop (the reverse-turn test's business), and rolled straight
     // the pack's `throttle_brake_share` eases the kart off instead (its
@@ -1191,17 +1201,19 @@ fn a_straight_reversed_throttle_decelerates_while_a_held_turn_stops_crisp() {
     // the floor — while the pedal's locked skid was the one that
     // carried 25.7 m/s half a second in. The share decouples them:
     // rolled straight, the reversed throttle's brake pulls with the
-    // pack's share of brake_force — 12800 × 0.1 — a casual 10.0 m/s²,
-    // about twice the coasting's 5.4, the stop easing off over 2.92 s
-    // still carrying 26.8 m/s half a second on, and not one wheel-tick
-    // locked or slipped: the decelerator never touches the wheels'
-    // roll. A held turn keeps the whole force — the crisp stop-and-turn
-    // the reversed throttle exists for, the share never reaching past
-    // the straight — and the pedal never lands in the share's branch at
-    // all: its lock-up skid measures the same stop and lock with the
-    // share set.
+    // pack's share of brake_force — 25600 × 0.05, the very product
+    // 12800 × 0.1 was when the share was tuned (0.05 is exactly half
+    // of 0.1 in binary, the force having doubled for the sooner lock)
+    // — a casual 10.0 m/s², about twice the coasting's 5.4, the stop
+    // easing off over 2.92 s still carrying 26.8 m/s half a second on,
+    // and not one wheel-tick locked or slipped: the decelerator never
+    // touches the wheels' roll. A held turn keeps the whole force —
+    // the crisp stop-and-turn the reversed throttle exists for, the
+    // share never reaching past the straight — and the pedal never
+    // lands in the share's branch at all: its lock-up skid measures
+    // the same stop and lock with the share set.
     let (entry, half, stopped, locked, slipped) = slowed_run(
-        0.1,
+        0.05,
         4.5,
         Controls {
             throttle: -1.,
@@ -1232,7 +1244,7 @@ fn a_straight_reversed_throttle_decelerates_while_a_held_turn_stops_crisp() {
     // A held turn from the maneuver's own speed keeps the crisp stop:
     // the share is the straight's alone.
     let (entry, _, stopped, _, _) = slowed_run(
-        0.1,
+        0.05,
         0.5,
         Controls {
             throttle: -1.,
@@ -1252,7 +1264,7 @@ fn a_straight_reversed_throttle_decelerates_while_a_held_turn_stops_crisp() {
     // The pedal keeps its lock-up skid with the share set: same 2.28 s
     // stop, same locked wheels, same momentum carried.
     let (entry, half, stopped, locked, _) = slowed_run(
-        0.1,
+        0.05,
         4.5,
         Controls {
             brake: true,
@@ -1295,7 +1307,7 @@ fn a_kart_braking_into_a_fast_turn_drifts_rather_than_stopping_straight() {
     // pinned after.
     // The sweep ran at the 3200 the pack carried when it was tuned: the
     // drift's braking is brake_force times the share, and the shipping
-    // 12800 * 1/16 reproduces every swept torque exactly (the share
+    // 25600 * 1/32 reproduces every swept torque exactly (the share
     // test below pins that bit for bit).
     let sweep = |min_speed: f32, grip: f32| {
         let (yaw, speed, slip, ticks, entry) = held_turn(
@@ -1334,7 +1346,7 @@ fn a_kart_braking_into_a_fast_turn_drifts_rather_than_stopping_straight() {
          max slip {slip:4.1}°, {ticks}/960 slipping wheel-ticks"
     );
 
-    // The shipped drift (min_speed 16, grip 0.25, the pack's numbers):
+    // The shipped drift (min_speed 10, grip 0.25, the pack's numbers):
     // a braking turn from top speed slides where v20 stopped straight —
     // the tyres let go 0.17 s into the maneuver and spend 440 slipping
     // wheel-ticks against the no-drift run's 61 (the hang pair's lighter
@@ -1348,11 +1360,11 @@ fn a_kart_braking_into_a_fast_turn_drifts_rather_than_stopping_straight() {
     // too — |velocity · axle| peaks near 8.4, strength 0.39 over 166 of
     // the turn's ticks — so the squeal, dust and streaks all ride it.
     let drift = held_turn(
-        12800.,
+        25600.,
         Some(schema::Drift {
-            min_speed: 16.,
+            min_speed: 10.,
             grip: 0.25,
-            brake: Some(0.0625),
+            brake: Some(0.03125),
         }),
         4.5,
         2.0,
@@ -1361,7 +1373,9 @@ fn a_kart_braking_into_a_fast_turn_drifts_rather_than_stopping_straight() {
     );
     // The no-drift contrast stays at the 3200 the sweep and its quoted
     // numbers ran at; the drift run above is bit for bit that force's
-    // (the share test below pins it), so every number quoted here holds.
+    // (the share test below pins it - the floor's drop from 16 to 10
+    // leaves the measured slide untouched, the kart never falling below
+    // 16 inside the window), so every number quoted here holds.
     let v20 = held_turn(3200., None, 4.5, 2.0, true, 1.);
     eprintln!(
         "shipped drift: {}/960 slipping wheel-ticks vs v20's {}",
@@ -1393,9 +1407,9 @@ fn drift_only_reaches_into_a_braking_turn_above_its_speed() {
     // from top speed (the throttle keeps v20's circle whole).
     let drift = || {
         Some(schema::Drift {
-            min_speed: 16.,
+            min_speed: 10.,
             grip: 0.25,
-            brake: Some(0.0625),
+            brake: Some(0.03125),
         })
     };
     let same = |a: (f32, f32, f32, u32, f32), b: (f32, f32, f32, u32, f32), what: &str| {
@@ -1405,22 +1419,22 @@ fn drift_only_reaches_into_a_braking_turn_above_its_speed() {
             "drift reached into {what}"
         );
     };
-    let slow = held_turn(12800., drift(), 0.75, 1.5, true, 1.);
+    let slow = held_turn(25600., drift(), 0.75, 1.5, true, 1.);
     same(
         slow,
-        held_turn(12800., None, 0.75, 1.5, true, 1.),
+        held_turn(25600., None, 0.75, 1.5, true, 1.),
         "a braked turn below its speed",
     );
-    let straight = held_turn(12800., drift(), 4.5, 1.5, true, 0.);
+    let straight = held_turn(25600., drift(), 4.5, 1.5, true, 0.);
     same(
         straight,
-        held_turn(12800., None, 4.5, 1.5, true, 0.),
+        held_turn(25600., None, 4.5, 1.5, true, 0.),
         "a straight brake from speed",
     );
-    let turned = held_turn(12800., drift(), 4.5, 1.5, false, 1.);
+    let turned = held_turn(25600., drift(), 4.5, 1.5, false, 1.);
     same(
         turned,
-        held_turn(12800., None, 4.5, 1.5, false, 1.),
+        held_turn(25600., None, 4.5, 1.5, false, 1.),
         "a throttle turn from speed",
     );
     eprintln!(
@@ -1435,13 +1449,17 @@ fn the_drift_brake_share_reproduces_the_tuned_drift_bit_for_bit() {
     // The pedal-lock retune raised brake_force 3200 -> 12800 so a
     // straight brake saturates the tyres' grip and locks the wheels
     // (measured: 0.33 s of stop from 31.8 m/s against 3200's
-    // grip-limited 1.16 s, spin reaching 0), but the drift's braking
-    // is brake_force times the drift's share - and the shipping pair
-    // 12800 * 1/16 = 800 reproduces 3200 * 0.25 = 800 exactly in
-    // binary floating point, both quotients and both shares being
-    // powers of two over the same dt. The drift's lateral room never
-    // moved (grip 0.25 either way), so the tuned braking turn at the
-    // shipping force must come out bit for bit the swept one.
+    // grip-limited 1.16 s, spin reaching 0), and the next playtest's
+    // sooner lock doubled it to 25600 - but the drift's braking is
+    // brake_force times the drift's share, and the shipping pair
+    // 25600 * 1/32 = 800 still reproduces 3200 * 0.25 = 800 exactly
+    // in binary floating point, every quotient and share a power of
+    // two over the same dt. The floor's drop 16 -> 10 leaves the
+    // measured slide untouched - the kart never falls below 16 m/s
+    // inside the window, the drift staying live throughout - and the
+    // drift's lateral room never moved (grip 0.25 either way), so the
+    // tuned braking turn at the shipping numbers must come out bit
+    // for bit the swept one.
     let swept = held_turn(
         3200.,
         Some(schema::Drift {
@@ -1455,11 +1473,11 @@ fn the_drift_brake_share_reproduces_the_tuned_drift_bit_for_bit() {
         1.,
     );
     let shipped = held_turn(
-        12800.,
+        25600.,
         Some(schema::Drift {
-            min_speed: 16.,
+            min_speed: 10.,
             grip: 0.25,
-            brake: Some(0.0625),
+            brake: Some(0.03125),
         }),
         4.5,
         2.0,
