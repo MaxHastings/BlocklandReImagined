@@ -170,6 +170,40 @@ fn the_shipped_speedkart_karts_skid_rather_than_stop_above_their_speed() {
     }
 }
 
+/// Every shipped kart eases off on a straight reversed throttle
+/// (`throttle_brake_share` 0.1) instead of braking with the whole
+/// force: playtesting found braking and decelerating conflated —
+/// "braking and decelerating feel the same... braking should try to
+/// lock the wheels... decelerate just tries to slow the car down
+/// without wheel locking" — and measured, the reversed throttle
+/// against the roll was the hardest brake in the game: 68.8 m/s²,
+/// 31.8 m/s to a halt in 0.34 s and straight into reverse, the
+/// momentum dead, while the pedal's locked skid was the one carrying
+/// 25.7 m/s half a second in. The share backs the straight brake off
+/// to a tenth of the force: 10.0 m/s², about twice the coasting's,
+/// 2.92 s off from top speed still carrying 26.8 m/s half a second
+/// on, and not one wheel-tick locked or slipped. A held turn keeps
+/// the whole force's crisp stop-and-turn, and the pedal never lands
+/// in the share's branch (see speedkart_traction.rs).
+#[test]
+fn the_shipped_speedkart_karts_decelerate_on_a_straight_reversed_throttle() {
+    let pack = bri_vehicles::Pack::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../content/speedkart-pack/speedkart-karts/assets/vehicles.json"
+    ))
+    .expect("the speedkart karts pack loads");
+    for d in &pack.definitions {
+        assert_eq!(
+            d.throttle_brake_share,
+            Some(0.1),
+            "{}'s reversed throttle brakes the kart to a standstill \
+             straight again - playtesting asked for a deceleration \
+             that carries the momentum and never locks the wheels",
+            d.id
+        );
+    }
+}
+
 /// Every shipped kart's chase camera trails its heading
 /// (`camera.lag` 0.2 s): the dynamic camera the playtest asked for —
 /// "more dynamic like a chase cam sort of so it follows the speedkart

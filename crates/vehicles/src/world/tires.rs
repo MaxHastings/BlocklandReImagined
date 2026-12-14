@@ -277,7 +277,22 @@ pub(super) fn update(
     // share while the drift is live — else the throttle (doubled while
     // jetting forward), else the engine brake.
     let (engine, brake) = if drive.braking {
-        (0., d.brake_force / momentum * dt * drift_brake)
+        // `throttle_brake_share`: the reversed throttle's brake, rolled
+        // straight, pulls with the pack's share of `brake_force` instead
+        // of all of it — a casual deceleration that carries the kart's
+        // momentum without winding the wheels down to their lock. A held
+        // turn keeps the whole force (its crisp stop is what turns a kart
+        // around, and past the drift's floor the drift's share backs it
+        // off just the same), and the pedal never lands here: its
+        // lock-up skid is the whole force under the `brake_skid` cap.
+        // Multiplying by 1 changes no bits, so every pack that leaves
+        // the share out brakes exactly as before.
+        let share = if drive.brake_pedal || drive.steering != 0. {
+            1.
+        } else {
+            d.throttle_brake_share.unwrap_or(1.)
+        };
+        (0., d.brake_force * share / momentum * dt * drift_brake)
     } else if drive.throttle != 0. {
         let doubled = if drive.throttle > 0. && drive.jetting {
             2.

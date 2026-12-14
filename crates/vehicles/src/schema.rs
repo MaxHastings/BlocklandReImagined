@@ -1028,6 +1028,16 @@ pub struct Definition {
     /// engine pushes back, which near top speed is next to nothing.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub throttle_brakes: bool,
+    /// The share of `brake_force` the reversed throttle's brake pulls
+    /// with while the vehicle rolls straight: a casual deceleration that
+    /// carries the momentum and never winds the wheels to their lock.
+    /// A held turn keeps the whole force — its crisp stop is what turns
+    /// a kart around, and past the drift's floor the drift's own share
+    /// backs it off — and the pedal keeps the whole force for its
+    /// lock-up skid. Left out, the reversed throttle brakes with the
+    /// whole `brake_force`, bit for bit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throttle_brake_share: Option<f32>,
     /// A wheeled vehicle's engine stops pushing it backward at
     /// `reverse_speed`, as Halo's Warthog backs up at under half its
     /// forward speed. Off, v20's: wheeled vehicles back up as fast as they

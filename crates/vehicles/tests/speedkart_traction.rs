@@ -1034,6 +1034,66 @@ fn pedal_brake(skid: bool, steer: f32) -> (f32, f32, f32, u32, f32) {
     )
 }
 
+/// A kart that has carried `accel` seconds of throttle, the driver then
+/// holding one slowing control (`c`) with the pack's
+/// `throttle_brake_share` set: the numbers of whatever that control
+/// does. Returns the ground speed carried in, the forward speed half a
+/// second on, the seconds the forward speed took to fall below half a
+/// metre per second, how many wheel-ticks the wheels spent locked, and
+/// how many the tyres spent slipping.
+fn slowed_run(share: f32, accel: f32, c: Controls) -> (f32, f32, f32, u32, u32) {
+    let mut pack = speedkart();
+    pack.definitions
+        .iter_mut()
+        .find(|d| d.id == KART)
+        .unwrap()
+        .throttle_brake_share = Some(share);
+    let (mut v, mut w) = (VehiclesWorld::new(pack).unwrap(), flat());
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 8.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    for _ in 0..seconds(accel) {
+        drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+        step(&mut v, &mut w);
+    }
+    let start = step(&mut v, &mut w).remove(0);
+    let entry = Vec3::from(start.velocity).length();
+    let fwd0 = Vec3::from(start.velocity) / entry;
+    let mut locked = 0u32;
+    let mut slipped = 0u32;
+    let mut half = None;
+    let mut stopped_at = None;
+    for tick in 0..seconds(6.0) {
+        drive(&mut v, OwnerId(10), OccupantId(20), c);
+        let s = step(&mut v, &mut w).remove(0);
+        for t in &s.wheel_tire {
+            locked += (t.spin == 0.) as u32;
+            slipped += t.slipping as u32;
+        }
+        let fwd = Vec3::from(s.velocity).dot(fwd0);
+        if half.is_none() && tick >= seconds(0.5) {
+            half = Some(fwd);
+        }
+        if stopped_at.is_none() && fwd < 0.5 {
+            stopped_at = Some(tick as f32 / 120.);
+        }
+    }
+    (
+        entry,
+        half.unwrap_or(0.),
+        stopped_at.unwrap_or(6.0),
+        locked,
+        slipped,
+    )
+}
+
 #[test]
 fn the_pedal_brake_skids_on_carrying_the_karts_momentum_above_its_speed() {
     // The playtest: "the brake feels way too intense... while the wheels
@@ -1108,12 +1168,112 @@ fn the_pedal_brake_skids_on_carrying_the_karts_momentum_above_its_speed() {
     // held steer, on the drift's shrunk lateral room, yaws it 171.3°
     // round: a full momentum-carrying slide, the cap holding the force
     // along the tyre alone.
-    // ...where the reversed throttle's crisp stop stays crisp — that's
-    // the reverse-turn test's business, and it never sets the pedal.
+    // ...where the reversed throttle never lands: a held turn keeps its
+    // crisp stop (the reverse-turn test's business), and rolled straight
+    // the pack's `throttle_brake_share` eases the kart off instead (its
+    // own test below) — neither ever sets the pedal.
     eprintln!(
         "lock alone: {:.1} m/s to a halt in {:.2} s; with the skid: {:.2} s, \
          {:.1} m/s half a second in; steered through the skid: {:.1}°",
         plain.0, plain.1, skid.1, skid.4, turned.2
+    );
+}
+
+#[test]
+fn a_straight_reversed_throttle_decelerates_while_a_held_turn_stops_crisp() {
+    // The playtest: "braking and decelerating feel the same... braking
+    // should try to lock the wheels... decelerate just tries to slow
+    // the car down without wheel locking" — and the decelerate key is
+    // S, the reversed throttle against the roll. Measured, the two were
+    // backwards from that ask: the reversed throttle against the roll
+    // was the hardest brake in the game — 68.8 m/s², 31.8 m/s to a halt
+    // in 0.34 s and straight into reverse, the kart's momentum dead on
+    // the floor — while the pedal's locked skid was the one that
+    // carried 25.7 m/s half a second in. The share decouples them:
+    // rolled straight, the reversed throttle's brake pulls with the
+    // pack's share of brake_force — 12800 × 0.1 — a casual 10.0 m/s²,
+    // about twice the coasting's 5.4, the stop easing off over 2.92 s
+    // still carrying 26.8 m/s half a second on, and not one wheel-tick
+    // locked or slipped: the decelerator never touches the wheels'
+    // roll. A held turn keeps the whole force — the crisp stop-and-turn
+    // the reversed throttle exists for, the share never reaching past
+    // the straight — and the pedal never lands in the share's branch at
+    // all: its lock-up skid measures the same stop and lock with the
+    // share set.
+    let (entry, half, stopped, locked, slipped) = slowed_run(
+        0.1,
+        4.5,
+        Controls {
+            throttle: -1.,
+            ..Default::default()
+        },
+    );
+    let decel = (entry - half) / 0.5;
+    eprintln!(
+        "straight reversed throttle from {entry:.1} m/s: {decel:.1} m/s², \
+         a halt in {stopped:.2} s carrying {half:.1} m/s half a second in, \
+         {locked} locked + {slipped} slipped wheel-ticks",
+    );
+    assert!(entry > 30., "the run never reached speed: {entry:.1} m/s");
+    assert!(
+        (9.0..11.0).contains(&decel),
+        "the straight deceleration measures {decel:.1} m/s², off the swept 10.0"
+    );
+    assert!(
+        (2.5..3.4).contains(&stopped),
+        "the straight stop took {stopped:.2} s, off the swept 2.92"
+    );
+    assert!(
+        half > 25.,
+        "the deceleration killed the momentum: {half:.1} m/s half a second in"
+    );
+    assert_eq!(locked, 0, "the decelerator locked its wheels");
+    assert_eq!(slipped, 0, "the decelerator slipped its wheels");
+    // A held turn from the maneuver's own speed keeps the crisp stop:
+    // the share is the straight's alone.
+    let (entry, _, stopped, _, _) = slowed_run(
+        0.1,
+        0.5,
+        Controls {
+            throttle: -1.,
+            strafe: 1.,
+            ..Default::default()
+        },
+    );
+    eprintln!("held turn from {entry:.1} m/s: a halt in {stopped:.2} s");
+    assert!(
+        entry > 4.,
+        "the maneuver never started at speed: {entry:.1} m/s"
+    );
+    assert!(
+        stopped < 0.4,
+        "the share bled into the held turn: {stopped:.2} s to a halt"
+    );
+    // The pedal keeps its lock-up skid with the share set: same 2.28 s
+    // stop, same locked wheels, same momentum carried.
+    let (entry, half, stopped, locked, _) = slowed_run(
+        0.1,
+        4.5,
+        Controls {
+            brake: true,
+            ..Default::default()
+        },
+    );
+    eprintln!(
+        "pedal from {entry:.1} m/s with the share set: a halt in {stopped:.2} s, \
+         {half:.1} m/s half a second in, {locked} locked wheel-ticks",
+    );
+    assert!(
+        (2.0..2.6).contains(&stopped),
+        "the pedal's skid moved off its 2.28 s: {stopped:.2} s"
+    );
+    assert!(
+        locked > 2000,
+        "the pedal no longer locks: {locked} wheel-ticks"
+    );
+    assert!(
+        half > 24.,
+        "the pedal's skid lost its momentum: {half:.1} m/s"
     );
 }
 
