@@ -1267,7 +1267,9 @@ fn blend(a: &PlayerState, b: &PlayerState, t: f32) -> PlayerState {
         .to_array();
     out.yaw = lerp_angle(a.yaw, b.yaw, t);
     out.pitch = a.pitch + (b.pitch - a.pitch) * t;
-    out.head_yaw = a.head_yaw + (b.head_yaw - a.head_yaw) * t;
+    // A strafe driver's third-person free look wraps through the whole
+    // circle, so the head's turn blends the short way round too.
+    out.head_yaw = lerp_angle(a.head_yaw, b.head_yaw, t);
     // A controller's own heading turns smoothly too, from or to the look
     // when only one side has one.
     if let Some(controller) = &mut out.controller

@@ -100,7 +100,9 @@ pub struct Controls {
     held: BTreeSet<HeldControl>,
     pub yaw: f32,
     pub pitch: f32,
-    /// Held free look turns the head, not the body (`mHead.z`).
+    /// Held free look turns the head, not the body (`mHead.z`). A strafe
+    /// driver in third person wraps it through the whole circle
+    /// ([`Self::driver_free_looks_a_full_turn`]).
     free_yaw: f32,
     pub third_person: bool,
     /// [`Self::set_first_person_only`].
@@ -151,6 +153,9 @@ pub struct Controls {
     ride: Option<Ride>,
     /// `mHead.x` relative to a vehicle seat while riding one, up positive.
     head_pitch: f32,
+    /// The mouse turned the head this frame: the strafe driver's ease-back
+    /// waits for the next still frame (`advance_head` takes it).
+    look_turned: bool,
     /// A mouse driver's head returning on v20's 32 ms ticks, which
     /// `head_pitch` shows between.
     driver_head: HeadTicks,
@@ -321,8 +326,10 @@ pub enum SeatLook {
     Passenger,
     /// A strafe-steered vehicle's driver (Jeep, Tank): 0x5b2d7a treats the
     /// move as free looking whenever the vehicle steers by the strafe keys,
-    /// so the mouse turns and pitches the head without Free Look, and
-    /// nothing returns.
+    /// so the mouse turns and pitches the head without Free Look. First
+    /// person nothing returns, as v20; third person the turn wraps through
+    /// the whole circle and eases back behind the nose when the mouse
+    /// rests (`driver_free_looks_a_full_turn`).
     StrafeDriver,
     /// A mouse-steered vehicle's driver (Stunt Plane, Flying Wheeled Jeep,
     /// Magic Carpet, skis, and the Jeep and Tank with strafe steering off):
@@ -333,6 +340,10 @@ pub enum SeatLook {
 }
 /// `Player::updateMove` halves a returning head every 32 ms tick.
 const HEAD_RETURN_TICK: f32 = 0.032;
+/// Seconds per halving of a strafe driver's eased-back look: the
+/// [`HEAD_RETURN_TICK`] halving feel on its own dial, because a drive's
+/// ease-back is a feel choice to tune, not a v20 port.
+const DRIVER_LOOK_RETURN_TICK: f32 = 0.032;
 /// The client's half of a replicated camera [`ControlObject`]: look and move
 /// keys steer it instead of the body.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -520,7 +531,15 @@ impl Controls {
             // Free looking hands the rider the whole turn and the vehicle
             // none (`Player::processTick` 0x5b2df7 zeroes the vehicle's yaw
             // and pitch), and `pitch()` goes back to Invert Mouse.
-            self.free_yaw = (self.free_yaw + yaw).clamped(-MAX_FREELOOK, MAX_FREELOOK);
+            self.free_yaw = if self.driver_free_looks_a_full_turn() {
+                // The strafe driver's third-person look runs the whole
+                // circle round; `advance_head` eases it back behind the
+                // nose on the frames the mouse rests.
+                wrap(self.free_yaw + yaw)
+            } else {
+                (self.free_yaw + yaw).clamped(-MAX_FREELOOK, MAX_FREELOOK)
+            };
+            self.look_turned = true;
             let (low, high) = self
                 .orbit_pitch
                 .filter(|_| self.driver_head_yaw().is_some())
@@ -608,6 +627,7 @@ impl Controls {
             self.driver_head = HeadTicks::default();
             self.body_turn = 0.0;
             self.free_yaw = 0.0;
+            self.look_turned = false;
             self.look_heading = None;
             self.look_nose = None;
         }
@@ -626,6 +646,16 @@ impl Controls {
     /// `isFirstPerson`); on foot in first person the mouse turns the body.
     fn free_looking(&self) -> bool {
         self.held(HeldControl::FreeLook) && (self.mounted || self.camera_pos != 0.0)
+    }
+    /// The strafe driver's free look turns the whole circle and eases back
+    /// behind the nose: third person only — first person keeps v20's
+    /// clamped turn that never returns — and never on a `toward_look`
+    /// seat, where [`Self::hold_world_look`] holds the view's direction in
+    /// the world and an ease-back would fight it.
+    fn driver_free_looks_a_full_turn(&self) -> bool {
+        self.seat_look() == Some(SeatLook::StrafeDriver)
+            && self.camera_pos != 0.0
+            && self.look_heading.is_none()
     }
     /// What the rider is doing, for control profile layers: (driving, steering
     /// with the mouse). None when not riding anything.
@@ -668,7 +698,20 @@ impl Controls {
             }
             return;
         };
-        if !seconds.is_finite() || look == SeatLook::StrafeDriver {
+        if look == SeatLook::StrafeDriver {
+            // The mouse turns this head directly; the ease-back runs on
+            // the frames it does not.
+            let moved = std::mem::take(&mut self.look_turned);
+            if !seconds.is_finite() || moved || !self.driver_free_looks_a_full_turn() {
+                return;
+            }
+            let seconds = seconds.clamped(0.0, 1.0);
+            let keep = 0.5f32.powf(seconds / DRIVER_LOOK_RETURN_TICK);
+            self.free_yaw = wrap(self.free_yaw * keep);
+            self.head_pitch = self.driver_head.advance(seconds, true);
+            return;
+        }
+        if !seconds.is_finite() {
             return;
         }
         if self.held(HeldControl::FreeLook) {
@@ -2841,12 +2884,13 @@ mod tests {
         );
         assert_eq!(c.driver_head_yaw(), None);
     }
-    /// The Jeep's or Tank's driver: the strafe keys steer, so the move goes
-    /// down the free-look path and the mouse turns and pitches the head
-    /// without Free Look; nothing returns, and the chase camera swings with
-    /// the turn.
+    /// The Jeep's or Tank's driver in first person: the strafe keys steer,
+    /// so the move goes down the free-look path and the mouse turns and
+    /// pitches the head without Free Look; v20's clamped turn stays and
+    /// never returns. Third person gets the whole circle instead
+    /// (`a_third_person_strafe_driver_looks_a_full_circle_...` below).
     #[test]
-    fn a_strafe_driver_looks_round_with_the_mouse_and_it_stays() {
+    fn a_first_person_strafe_driver_looks_round_with_the_mouse_and_it_stays() {
         let mut c = seated(SeatLook::StrafeDriver);
         mouse(&mut c, 0.7, -0.3);
         assert!(close(c.movement().head_yaw, 0.7));
@@ -2855,6 +2899,48 @@ mod tests {
         assert!(close(c.movement().head_yaw, 0.7));
         assert!(close(c.view_angles().1, -0.3));
         assert_eq!(c.driver_head_yaw(), Some(c.movement().head_yaw));
+    }
+    /// A strafe driver in third person looks the whole circle round: the
+    /// turn wraps past v20's half-turn clamp, the ease-back waits on the
+    /// frames the mouse moves, and at rest it halves per tick and settles
+    /// behind the nose, pitch included.
+    #[test]
+    fn a_third_person_strafe_driver_looks_a_full_circle_and_it_eases_back() {
+        let mut c = seated(SeatLook::StrafeDriver);
+        third_person(&mut c);
+        // Past the clamp: the turn wraps through the back of the head.
+        mouse(&mut c, 3.5, 0.4);
+        assert!(close(c.movement().head_yaw, 3.5 - 2.0 * PI));
+        assert!(
+            c.movement().head_yaw.abs() <= std::f32::consts::PI,
+            "and stays inside what the wire takes"
+        );
+        // A second lap keeps accumulating round the circle.
+        mouse(&mut c, 3.5, -0.2);
+        assert!(close(c.movement().head_yaw, 7.0 - 2.0 * PI));
+        // The frame the mouse moves, the ease-back waits.
+        c.advance_head(DRIVER_LOOK_RETURN_TICK);
+        assert!(close(c.movement().head_yaw, 7.0 - 2.0 * PI));
+        // At rest it halves per tick...
+        c.advance_head(DRIVER_LOOK_RETURN_TICK);
+        assert!(close(c.movement().head_yaw, (7.0 - 2.0 * PI) / 2.0));
+        // ...and settles behind the nose, pitch too.
+        c.advance_head(1.0);
+        assert!(c.movement().head_yaw.abs() < 1e-3, "back ahead");
+        assert!(c.body_pitch().abs() < 1e-3, "pitch too");
+    }
+    /// A `toward_look` seat holds the view's direction in the world
+    /// (`hold_world_look`): an ease-back would fight it, so the seat keeps
+    /// v20's clamped turn and no return, third person or not.
+    #[test]
+    fn a_toward_look_strafe_driver_holds_its_look_and_never_eases_back() {
+        let mut c = seated(SeatLook::StrafeDriver);
+        third_person(&mut c);
+        c.hold_world_look(Some(0.5), None);
+        mouse(&mut c, 3.5, 0.0);
+        assert!(close(c.movement().head_yaw, MAX_FREELOOK), "the v20 clamp");
+        c.advance_head(1.0);
+        assert!(close(c.movement().head_yaw, MAX_FREELOOK), "and it stays");
     }
     /// A mouse driver's mouse steers and leaves the head alone; Free Look
     /// moves the head, which springs back after in either view.
