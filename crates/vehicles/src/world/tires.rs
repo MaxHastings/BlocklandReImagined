@@ -417,7 +417,11 @@ pub(super) fn update(
             // front and unloads the rear; throttle does the reverse.
             let z = Vec3::from_array(w.position).z;
             let sign = if z < 0. { 1. } else { -1. };
-            let input = if drive.brake_pedal { 1. } else { drive.throttle };
+            let input = if drive.brake_pedal {
+                1.
+            } else {
+                drive.throttle
+            };
             let transfer = w.weight_transfer * input * sign;
             let load = (spring + damping + anti_sway + transfer).max(0.);
             b.add_force_at_point(up * load, at, wake);
@@ -534,7 +538,8 @@ pub(super) fn update(
                 s.brake_release_ease = 0.;
             } else if released {
                 s.brake_release_ease = (s.brake_release_ease + 0.25).min(1.0);
-                fx = s.brake_release_from + (fx_demand - s.brake_release_from) * s.brake_release_ease;
+                fx = s.brake_release_from
+                    + (fx_demand - s.brake_release_from) * s.brake_release_ease;
             } else {
                 s.brake_release_ease = 0.;
             }

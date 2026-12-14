@@ -410,16 +410,8 @@ pub fn engine_loops(
 /// again — a gearbox feel from the same looping sound. With one gear
 /// (`EngineSound::gears == 1`, the default) there is no shifting and RPM
 /// tracks speed exactly as before.
-pub fn engine_rpm(
-    state: &mut EngineRpm,
-    d: &bri_vehicles::Definition,
-    speed: f32,
-    dt: f32,
-) -> f32 {
-    let max_gears: u32 = d
-        .engine_sound
-        .as_ref()
-        .map_or(1, |e| e.gears.max(1)) as u32;
+pub fn engine_rpm(state: &mut EngineRpm, d: &bri_vehicles::Definition, speed: f32, dt: f32) -> f32 {
+    let max_gears: u32 = d.engine_sound.as_ref().map_or(1, |e| e.gears.max(1)) as u32;
     let full_speed = d
         .engine_sound
         .as_ref()
