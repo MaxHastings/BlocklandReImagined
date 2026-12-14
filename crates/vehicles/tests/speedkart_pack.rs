@@ -72,3 +72,42 @@ fn the_shipped_speedkart_karts_brake_on_reversed_throttle() {
         );
     }
 }
+
+/// Every shipped kart carries the pack's handling tuning (see the
+/// provenance notes in package.json and the sweeps in
+/// speedkart_traction.rs): the steering lock narrows with speed so a
+/// fast kart held at full lock grips instead of sliding its front tyres
+/// straight; the brake pedal keeps a braking wheel's spin near its
+/// rolling speed so braking into a corner still turns the kart; and the
+/// wing presses the tyres down with the square of the ground speed so a
+/// ramp landing keeps its grip. The values are the sweeps' winners, not
+/// round numbers: 0.8 is the no-slide lock that keeps its mid-speed
+/// bite (0.6 turned 44°/s at full lock from 19 m/s against 54°/s here
+/// and 65°/s unlocked — playtested as hard to turn), 0.95 sits where
+/// the kart's stiff tyres stop saturating the friction circle, and 2
+/// is where the kart's slip ticks bottom out (4 buys nothing more).
+#[test]
+fn the_shipped_speedkart_karts_keep_their_tuned_handling() {
+    let pack = bri_vehicles::Pack::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../content/speedkart-pack/speedkart-karts/assets/vehicles.json"
+    ))
+    .expect("the speedkart karts pack loads");
+    for d in &pack.definitions {
+        assert_eq!(
+            d.steering.speed_lock, 0.8,
+            "{}'s steering lock has drifted off the no-slide tuning",
+            d.id
+        );
+        assert_eq!(
+            d.brake_assist, 0.95,
+            "{} no longer keeps its braking wheels rolling",
+            d.id
+        );
+        assert_eq!(
+            d.downforce, 2.,
+            "{}'s wing has drifted off the tuning",
+            d.id
+        );
+    }
+}

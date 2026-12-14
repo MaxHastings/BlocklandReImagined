@@ -53,6 +53,9 @@ pub(super) struct Drive {
     pub steering: f32,
     pub throttle: f32,
     pub braking: bool,
+    /// The brake pedal itself, apart from a reversed throttle's brake
+    /// under `throttle_brakes`: `brake_assist` floors the pedal only.
+    pub brake_pedal: bool,
     pub jetting: bool,
     /// Whether each tyre force wakes the body (a driven vehicle) or
     /// leaves Rapier's sleep timer alone (an empty one).
@@ -190,6 +193,11 @@ pub(super) fn update(
     let b = &mut world.bodies[body];
     let mass = d.mass;
     let momentum = mass / wheels.len().max(1) as f32;
+    // `downforce`: the wing's grip bonus, grown by the square of the
+    // ground speed and split across the wheels. It feeds the friction
+    // circles alone below, never the springs, so a winged kart pins
+    // itself down without its ride height turning stiff.
+    let downforce = d.downforce * b.linvel().length_squared() / wheels.len().max(1) as f32;
     // Engine and brakes: the brake, else the throttle (doubled while
     // jetting forward), else the engine brake.
     let (engine, brake) = if drive.braking {
@@ -225,6 +233,10 @@ pub(super) fn update(
         let t = &w.tire;
         let tire = &mut s.tire;
         let mut fy = 0.;
+        // The ground speed along the tyre in rad/s, for the brake
+        // assist's floor: 0 in the air, where v20's brake still stops
+        // a wheel's spin outright.
+        let mut rolling = 0.;
         if let Some(surface) = surface {
             let at = mount(w);
             let velocity = b.velocity_at_point(at);
@@ -259,6 +271,7 @@ pub(super) fn update(
             let across = along.cross(surface.normal).normalize_or_zero();
             let ground = b.velocity_at_point(surface.point);
             let (xv, yv) = (across.dot(ground), along.dot(ground));
+            rolling = yv / radius;
             let dy = (tire.spin * radius - yv)
                 - relax_rate(t.longitudinal_relaxation, tire.spin, dt) * tire.longitudinal;
             tire.longitudinal += dy * dt;
@@ -266,7 +279,7 @@ pub(super) fn update(
             let dx = xv - relax_rate(t.lateral_relaxation, tire.spin, dt) * tire.lateral;
             tire.lateral += dx * dt;
             let mut fx = -(t.lateral_force * tire.lateral + t.lateral_damping * dx);
-            let grip = load.max(0.)
+            let grip = (load.max(0.) + downforce)
                 * if tire.slipping {
                     t.kinetic_friction
                 } else {
@@ -310,12 +323,37 @@ pub(super) fn update(
             0.
         };
         tire.spin += (scale_torque * engine - fy * radius) / momentum * dt;
-        // Brakes after, so a braked wheel comes to a full stop.
-        if brake > tire.spin.abs() {
-            tire.spin = 0.;
+        // Brakes after, so a braked wheel comes to a full stop —
+        // except `brake_assist`, which never lets a braking wheel's
+        // spin drop below its share of the rolling speed: a tyre that
+        // keeps some slip keeps room in its friction circle to steer
+        // with, where v20's lockup spends nearly all of it sliding
+        // straight. The pedal only: never the engine brake, and never
+        // a reversed throttle's brake either, whose crisp lockup stop
+        // is what turns a kart around — the floor's stretch-limited
+        // braking drags that stop out (0.72 s against 0.26 s from 6 m/s
+        // on the speedkart pack) while a held steer yaws the wrong way.
+        // And only above a few rad/s of rolling speed: near a stop a
+        // locked wheel is what lets the tyre's damper settle the
+        // vehicle, and a floor there keeps the wheel spinning — and the
+        // backwards creep its stretch feeds — alive. At 0 the floor is
+        // 0 and this is v20 bit for bit.
+        let floor = if drive.brake_pedal && rolling.abs() > 4. {
+            rolling.abs() * d.brake_assist
         } else {
-            tire.spin -= brake * tire.spin.signum();
-        }
+            0.
+        };
+        let sign = tire.spin.signum();
+        let braked = if brake > tire.spin.abs() {
+            0.
+        } else {
+            tire.spin - brake * sign
+        };
+        tire.spin = if sign == rolling.signum() && braked.abs() < floor {
+            floor * sign
+        } else {
+            braked
+        };
         s.rotation = (s.rotation + tire.spin * dt).rem_euclid(std::f32::consts::TAU);
     }
 }

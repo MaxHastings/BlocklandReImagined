@@ -606,6 +606,10 @@ pub fn lower(
         engine_force: number(b, "engineTorque", number(b, "runForce", 4320.)),
         engine_brake: number(b, "engineBrake", 0.),
         brake_force: number(b, "brakeTorque", 0.),
+        // Native additions with no Add-On field to map: the imported
+        // kart keeps v20's grip and brakes until its pack says otherwise.
+        downforce: 0.,
+        brake_assist: 0.,
         drive: None,
         max_speed: number(b, "maxWheelSpeed", number(b, "maxForwardSpeed", 20.)),
         reverse_speed: number(b, "maxBackwardSpeed", 20.),

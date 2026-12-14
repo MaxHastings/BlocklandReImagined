@@ -2300,6 +2300,7 @@ impl VehiclesWorld {
                         steering: v.steering,
                         throttle: c.throttle,
                         braking: c.brake || against,
+                        brake_pedal: c.brake,
                         jetting: v.jetting,
                         wake,
                     },

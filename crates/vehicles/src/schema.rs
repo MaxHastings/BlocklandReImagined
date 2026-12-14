@@ -869,6 +869,27 @@ pub struct Definition {
     pub engine_force: f32,
     pub engine_brake: f32,
     pub brake_force: f32,
+    /// Aero downforce: a grip bonus in newtons per square of ground
+    /// speed, split across the wheels' friction circles. Only the
+    /// circles grow — never the springs, the ride height or the load
+    /// transfer — so a winged vehicle pins itself through a loop or a
+    /// crest at speed without its suspension turning stiff. 0, v20's:
+    /// grip never grows with speed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub downforce: f32,
+    /// Brake assist, an ABS-like share: on the ground, at speed and on
+    /// the brake pedal, a braking wheel's spin never drops below this
+    /// share of its rolling speed, so the tyre keeps slip room inside
+    /// its friction circle to steer with. v20's stands near a stop,
+    /// under engine braking and under a reversed throttle's brake
+    /// (`throttle_brakes`): a locked wheel is what lets the tyre
+    /// settle the vehicle near a stop, and the reversed throttle's
+    /// crisp stop is what turns a kart around, which the floor's
+    /// stretch-limited braking would drag out. 0, v20's: the brake
+    /// locks whatever wheel it holds, and a locked tyre spends nearly
+    /// its whole circle sliding straight.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub brake_assist: f32,
     /// How hard the vehicle speeds up and brakes, as the speed change a
     /// second on flat ground, in place of `engine_force` and `brake_force`
     /// (Halo's `speed_acceleration` and `speed_deceleration`). Loading turns
@@ -1870,6 +1891,10 @@ impl Pack {
                 "invalid steering speed lock: 0 to 1"
             );
             ensure!(
+                d.brake_assist.is_finite() && (0. ..=0.99).contains(&d.brake_assist),
+                "invalid brake assist: 0 to 0.99"
+            );
+            ensure!(
                 d.gravity_scale
                     .is_none_or(|g| g.is_finite() && (0. ..=4.).contains(&g)),
                 "invalid gravity scale: 0 to 4"
@@ -1901,6 +1926,7 @@ impl Pack {
                 d.engine_force,
                 d.engine_brake,
                 d.brake_force,
+                d.downforce,
                 d.max_speed,
                 d.reverse_speed,
                 d.mount_distance,

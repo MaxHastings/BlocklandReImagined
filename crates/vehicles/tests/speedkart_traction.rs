@@ -8,9 +8,11 @@
 //! is gitignored, so the tests embed them instead of loading it) onto the
 //! synthetic car's hull and seats: same mass, tyres, springs, engine and
 //! steering, so every measurement below is the shipped handling's. The
-//! two native additions ride along — rebound damping on every spring,
-//! 450, below its compression damping (the crease and climb tests are
-//! why), and brakes on reversed throttle (the reverse-turn test is why).
+//! native additions ride along — rebound damping on every spring, 450,
+//! below its compression damping (the crease and climb tests are why),
+//! brakes on reversed throttle (the reverse-turn test is why), and the
+//! handling tuning (speed_lock 0.8, brake_assist 0.95, downforce 2) that
+//! speedkart_pack.rs pins and the package's provenance notes record.
 //! Each test prints its numbers; the asserts are loose bounds that a
 //! fix must keep, not a verdict on the feel.
 #![allow(unused_macros)]
@@ -46,6 +48,11 @@ fn speedkart() -> Pack {
         // The pack's second native addition: reversed throttle brakes
         // instead of pushing on (see the reverse-turn test).
         d.throttle_brakes = true;
+        // The pack's handling tuning (speedkart_pack.rs pins the values,
+        // the package's provenance notes the sweeps behind them).
+        d.steering.speed_lock = 0.8;
+        d.brake_assist = 0.95;
+        d.downforce = 2.;
         d.steering.strafe_rate = 0.08;
         d.steering.auto_return = true;
         d.steering.auto_return_rate = 1.0;
@@ -718,8 +725,11 @@ fn a_kart_reversing_into_a_held_turn_stops_rather_than_plowing_on() {
     // lets go — 72 wheel-ticks of slip, its stretch blown out to -58
     // against the other rear's -10. That's the slide. With the pack's
     // throttle_brakes, braking against the roll stops the kart in ~0.25 s
-    // and turns it where the driver points it instead (+1.7° wrong way,
-    // 23 slipping wheel-ticks, -27.8° of heading at 1.5 s).
+    // and turns it where the driver points it instead (+1.6° wrong way,
+    // 18 slipping wheel-ticks, -24.6° of heading at 1.5 s). The pack's
+    // brake_assist stays off the reversed throttle on purpose: its floor
+    // would stretch the stop out to 0.72 s and let the held steer yaw
+    // 15.6° the wrong way before the kart ever reversed (see tires.rs).
     let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), flat());
     ride(
         &mut v,
