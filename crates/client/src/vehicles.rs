@@ -969,6 +969,13 @@ pub struct VehicleFrame {
     pub wheel_suspension: Vec<f32>,
     pub wheel_rotation: Vec<f32>,
     pub wheel_contact: Vec<bool>,
+    /// Each wheel's spin in rad/s, rolling forward positive (from the
+    /// newest pose's [`bri_vehicles::TireState`]s): the client
+    /// reads it against the presented speed for the skid's slide along
+    /// the wheel, so a locking brake or a wheelspin squeals. Empty when
+    /// the pose carries no tyre state, and the slide reads across the
+    /// axle alone.
+    pub wheel_spin: Vec<f32>,
     pub turret_aim: [f32; 2],
     /// The driver is holding the jump input (from the newest pose).
     pub driver_jump_held: bool,
@@ -984,8 +991,9 @@ pub struct ClientVehicles {
     driven: Option<Warp>,
     /// Server ticks at the last update: the clock animation threads run on.
     clock: f64,
-    /// The driven vehicle's predicted place (`set_predicted`).
-    predicted: Option<(u64, Vec3, Quat)>,
+    /// The driven vehicle's predicted place and steering wheel
+    /// (`set_predicted`).
+    predicted: Option<(u64, Vec3, Quat, f32)>,
     /// The openings vehicles pass through (`set_passages`).
     passages: Passages,
     /// The vehicles drawn part way through an opening this frame.
@@ -1232,13 +1240,18 @@ impl ClientVehicles {
             let predicted = self.predicted.filter(|(p, ..)| p == id);
             let frame = match server_tick {
                 // The vehicle this client drives, predicted: v20 runs the
-                // controlled object's moves on the client too.
+                // controlled object's moves on the client too. Its steering
+                // rides the prediction's own ticks like the body does: the
+                // replicated poses arrive in steps, and a steering wheel -
+                // or the driver's hands on it - sampled off them would
+                // turn in those steps, not with the render.
                 _ if predicted.is_some() => {
-                    let (_, position, rotation) = predicted.unwrap();
+                    let (_, position, rotation, steering) = predicted.unwrap();
                     self.driven = None;
                     VehicleFrame {
                         position,
                         rotation,
+                        steering,
                         ..frame_of(newest)
                     }
                 }
@@ -1285,10 +1298,12 @@ impl ClientVehicles {
             self.frames.insert(*id, frame);
         }
     }
-    /// The driven vehicle's predicted place this frame (`Motion::driven_frame`),
-    /// drawn instead of its extrapolated pose; `None` without a prediction.
-    pub fn set_predicted(&mut self, predicted: Option<(u64, Vec3, Quat)>) {
-        self.predicted = predicted.filter(|(_, p, r)| p.is_finite() && r.is_finite());
+    /// The driven vehicle's predicted place and steering wheel this frame
+    /// (`Motion::driven_frame`), drawn instead of its extrapolated pose;
+    /// `None` without a prediction.
+    pub fn set_predicted(&mut self, predicted: Option<(u64, Vec3, Quat, f32)>) {
+        self.predicted =
+            predicted.filter(|(_, p, r, s)| p.is_finite() && r.is_finite() && s.is_finite());
     }
     /// Aim the local gunner's barrel from their own look this frame, as v20
     /// clients do for the object they control, instead of waiting for the
@@ -2002,6 +2017,7 @@ fn frame_of(pose: &VehiclePose) -> VehicleFrame {
         wheel_suspension: pose.wheel_suspension.clone(),
         wheel_rotation: pose.wheel_rotation.clone(),
         wheel_contact: pose.wheel_contact.clone(),
+        wheel_spin: pose.wheel_tire.iter().map(|t| t.spin).collect(),
         turret_aim: pose.turret_aim,
         driver_jump_held: pose.driver_jump_held,
         driver_reversing: pose.driver_reversing,
@@ -2078,6 +2094,9 @@ fn sample(
                 wheel_suspension: lerp(&fa.wheel_suspension, &fb.wheel_suspension),
                 // Wheel spin wraps; take the newer value rather than blending.
                 wheel_rotation: fb.wheel_rotation,
+                // The spin reads against the presented speed as a slide;
+                // the newer pose's, like the rotation's.
+                wheel_spin: fb.wheel_spin,
                 wheel_contact: fb.wheel_contact,
                 // Turret yaw wraps at the hull's back; blend the short way
                 // or a barrel crossing it sweeps round the front for a frame.
@@ -2388,6 +2407,7 @@ pub(crate) mod tests {
             damping: 800.0,
             anti_sway: 0.0,
             rebound_damping: 0.,
+            weight_transfer: 0.,
             tire: Default::default(),
             steering: 1.0,
             powered: false,

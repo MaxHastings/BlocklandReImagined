@@ -719,7 +719,7 @@ impl App {
         self.enter_when_ready(&mut a)?;
         self.present_session(&mut a)?;
         if let Some(view) = &a.view
-            && let Err(error) = self.motion.observe(view)
+            && let Err(error) = self.motion.observe(view, self.vehicle_assets.pack())
         {
             self.ui.apply_session(
                 a.id,

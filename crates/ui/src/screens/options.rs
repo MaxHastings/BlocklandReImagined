@@ -993,6 +993,55 @@ fn audio_rows(v: &mut View) {
     v.add(parent, captions);
 }
 
+/// The steering toggles ship in the Advanced pane, but they are input
+/// options like the rest of the Controls pane: clone them into its Options
+/// section, under Invert Mouse In Vehicles, and hide the Advanced originals.
+/// The section pruning retires the emptied Advanced section on its own.
+fn steering_rows(v: &mut View) {
+    let Some(anchor) = v.walk().find(|&n| {
+        v.node(n)
+            .ctrl
+            .variable
+            .as_deref()
+            .is_some_and(|var| var.eq_ignore_ascii_case(VEHICLE_MOUSE_INVERT))
+    }) else {
+        return;
+    };
+    let Some(parent) = v.node(anchor).parent else {
+        return;
+    };
+    let (x, y) = {
+        let c = &v.node(anchor).ctrl;
+        (c.position[0], c.position[1])
+    };
+    for (i, pref) in [USE_STRAFE_STEERING, USE_AUTO_RETURN_STEERING]
+        .into_iter()
+        .enumerate()
+    {
+        let Some(src) = v.walk().find(|&n| {
+            v.node(n)
+                .ctrl
+                .variable
+                .as_deref()
+                .is_some_and(|var| var.eq_ignore_ascii_case(pref))
+        }) else {
+            continue;
+        };
+        if !v.node(src).state.visible {
+            continue;
+        }
+        let mut clone = v.node(src).ctrl.clone();
+        // The Advanced pair carries stock v20's duplicated
+        // OptGraphicsTexturedFog name; identity is the variable, so the
+        // clone needs no name of its own.
+        clone.name = None;
+        clone.position = [x, y + 5 + i as i32 * 8];
+        clone.extent[0] = clone.extent[0].max(220);
+        v.add(parent, clone);
+        v.set_visible(src, false);
+    }
+}
+
 /// Controls addition: a Toggle Crouch checkbox under v20's own input
 /// checkboxes, styled like them.
 fn input_rows(v: &mut View) {
@@ -1039,12 +1088,19 @@ fn input_rows(v: &mut View) {
     let (Some(&first), Some(&last)) = (rows.first(), rows.last()) else {
         return;
     };
-    let height = checks
+    let mut height = checks
         .iter()
         .map(|&k| v.node(k).ctrl.extent[1])
         .max()
         .unwrap_or(23);
     if last + height + 4 > room && rows.len() > 1 {
+        // The steering toggles push the section past what its authored
+        // heights allow; shrink every row to the checkbox row's height so
+        // they tile exactly and each keeps a click target of its own.
+        for &k in &checks {
+            v.nodes[k].ctrl.extent[1] = CHECKBOX_ROW;
+        }
+        height = CHECKBOX_ROW;
         let step = (room - 4 - height - first) / (rows.len() as i32 - 1);
         for &k in &checks {
             let i = rows
@@ -1060,6 +1116,10 @@ fn input_rows(v: &mut View) {
 
 /// Where v20's option panes end: every tab's sections stop above Done.
 const PANE_BOTTOM: i32 = 368;
+/// The Options rows shrink to this when they no longer fit: the 13-pixel
+/// checkbox bitmap and the 14-pixel text line both fit, and at the fitted
+/// pitch the rows tile without overlapping click targets.
+const CHECKBOX_ROW: i32 = 15;
 
 /// The resolution menu fits "1920 x 1080"; Fullscreen, Vsync and Apply
 /// shift right to make room.
@@ -2082,6 +2142,9 @@ impl Options {
             v.add(section, label);
             v.add(section, menu);
         }
+        // The steering toggles move before the section pruning below, so
+        // the Advanced section they leave behind retires with them.
+        steering_rows(v);
         let sections: Vec<NodeId> = v.walk().filter(|&n| is_section(v, n)).collect();
         for &n in &sections {
             if !shows_values(v, n) {
@@ -4601,6 +4664,124 @@ mod tests {
         change(&mut s, &mut ui, n);
         click(&mut s, "done", &mut ui);
         assert!(!saved_prefs(&mut ui).bool_or(VEHICLE_MOUSE_INVERT, true));
+    }
+
+    #[test]
+    fn steering_toggles_move_from_advanced_to_the_controls_options_section() {
+        let mut ui = Ui::new(
+            crate::testing::screens_pack(),
+            UiConfig {
+                size: (1024, 768),
+                scale: Some(1.0),
+                platform: Platform::Windows,
+            },
+            Settings {
+                binds: Some(vec![]),
+                ..Default::default()
+            },
+        );
+        ui.drain_actions();
+        let s = Options::new(&ui.core);
+        let with_var = |var: &str| -> Vec<NodeId> {
+            s.view
+                .walk()
+                .filter(|&n| {
+                    s.view
+                        .node(n)
+                        .ctrl
+                        .variable
+                        .as_deref()
+                        .is_some_and(|v| v.eq_ignore_ascii_case(var))
+                })
+                .collect()
+        };
+        let invert = with_var(VEHICLE_MOUSE_INVERT)
+            .into_iter()
+            .find(|&n| s.view.node(n).state.visible)
+            .expect("Invert Mouse In Vehicles shows");
+        for (var, text) in [
+            (USE_STRAFE_STEERING, "Strafe Steering"),
+            (USE_AUTO_RETURN_STEERING, "Steering Auto-Return"),
+        ] {
+            // The Advanced original stays in the tree, hidden; only the
+            // clone shows...
+            let nodes = with_var(var);
+            assert_eq!(nodes.len(), 2, "{var}: original and clone");
+            let visible: Vec<NodeId> = nodes
+                .iter()
+                .copied()
+                .filter(|&n| s.view.node(n).state.visible)
+                .collect();
+            assert_eq!(visible.len(), 1, "{var}: exactly one checkbox shows");
+            // ...and the visible one sits in the Controls pane's Options
+            // section, right below Invert Mouse In Vehicles.
+            let clone = visible[0];
+            assert_eq!(
+                s.view.node(clone).parent,
+                s.view.node(invert).parent,
+                "{var} lands beside Invert Mouse In Vehicles"
+            );
+            assert!(
+                s.view.node(clone).ctrl.position[1] > s.view.node(invert).ctrl.position[1],
+                "{var} sits below Invert Mouse In Vehicles"
+            );
+            assert_eq!(s.view.text_of(clone), text);
+            let mut pane = s.view.node(clone).parent.unwrap();
+            while s.view.node(pane).ctrl.name.as_deref() != Some("OptControlsPane") {
+                pane = s.view.node(pane).parent.expect("a pane above the section");
+            }
+        }
+        // The emptied Advanced section retires with its checkboxes.
+        let advanced = find_section(&s.view, "Control Options").expect("the Advanced section");
+        assert!(!s.view.node(advanced).state.visible);
+    }
+
+    #[test]
+    fn steering_toggles_saved_from_the_controls_options_section() {
+        let mut prefs = std::collections::BTreeMap::new();
+        prefs.insert(USE_STRAFE_STEERING.into(), "1".into());
+        let mut ui = Ui::new(
+            crate::testing::screens_pack(),
+            UiConfig {
+                size: (1024, 768),
+                scale: Some(1.0),
+                platform: Platform::Windows,
+            },
+            Settings {
+                prefs,
+                binds: Some(vec![]),
+                ..Default::default()
+            },
+        );
+        ui.drain_actions();
+        let mut s = Options::new(&ui.core);
+        let visible_for = |var: &str| -> NodeId {
+            s.view
+                .walk()
+                .find(|&n| {
+                    s.view.node(n).state.visible
+                        && s.view
+                            .node(n)
+                            .ctrl
+                            .variable
+                            .as_deref()
+                            .is_some_and(|v| v.eq_ignore_ascii_case(var))
+                })
+                .expect("a visible steering checkbox")
+        };
+        // The saved preference shows on the moved checkbox...
+        let strafe = visible_for(USE_STRAFE_STEERING);
+        assert!(s.view.bool_value(strafe));
+        // ...and turning it off saves off. The untouched toggle keeps its
+        // native default.
+        s.view.set_bool(strafe, false);
+        change(&mut s, &mut ui, strafe);
+        click(&mut s, "done", &mut ui);
+        let saved = saved_prefs(&mut ui);
+        assert!(!saved.bool_or(USE_STRAFE_STEERING, true));
+        // The untouched toggle saves off; matching the native default may
+        // drop the key entirely, so off is its fallback too.
+        assert!(!saved.bool_or(USE_AUTO_RETURN_STEERING, false));
     }
 
     #[test]

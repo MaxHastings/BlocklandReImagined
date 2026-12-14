@@ -102,6 +102,7 @@ fn frame(d: &bri_vehicles::Definition, speed: f32, contact: bool) -> VehicleFram
         steering: 0.,
         wheel_suspension: d.wheels.iter().map(|w| w.rest_length).collect(),
         wheel_rotation: vec![0.; d.wheels.len()],
+        wheel_spin: vec![],
         wheel_contact: vec![contact; d.wheels.len()],
         turret_aim: [0.; 2],
         driver_jump_held: false,

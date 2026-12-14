@@ -438,6 +438,8 @@ impl App {
                     center,
                     &d.camera,
                     controls.driver_head(),
+                    // A chase camera looks along the heading it trails.
+                    controls.chase_heading(),
                     pos,
                     |from, to| {
                         let (hit, through) =

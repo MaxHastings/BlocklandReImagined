@@ -208,8 +208,12 @@ impl MoveInput {
         if let Some(look) = self.action_look {
             look.validate()?;
         }
+        // A strafe driver's third-person free look turns the whole circle,
+        // so the head's turn rides the wrapped range; the on-foot,
+        // passenger and clamped seat turns stay within `MAX_FREELOOK`
+        // before they send.
         ensure!(
-            self.head_yaw.is_finite() && self.head_yaw.abs() <= MAX_FREELOOK,
+            self.head_yaw.is_finite() && self.head_yaw.abs() <= std::f32::consts::PI,
             "Invalid head turn"
         );
         Ok(())

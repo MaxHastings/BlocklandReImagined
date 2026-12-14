@@ -378,6 +378,7 @@ pub fn lower(
             damping: number(spring, "damping", 10.),
             anti_sway: number(spring, "antiSwayForce", 1.),
             rebound_damping: 0.,
+            weight_transfer: 0.,
             linear_steering: false,
             tire: Tire {
                 static_friction: number(tire, "staticFriction", 1.),
@@ -606,6 +607,14 @@ pub fn lower(
         engine_force: number(b, "engineTorque", number(b, "runForce", 4320.)),
         engine_brake: number(b, "engineBrake", 0.),
         brake_force: number(b, "brakeTorque", 0.),
+        // Native additions with no Add-On field to map: the imported
+        // kart keeps v20's grip and brakes until its pack says otherwise.
+        downforce: 0.,
+        brake_assist: 0.,
+        drift: None,
+        brake_skid: None,
+        brake_lock_seconds: None,
+        surface_grip: None,
         drive: None,
         max_speed: number(b, "maxWheelSpeed", number(b, "maxForwardSpeed", 20.)),
         reverse_speed: number(b, "maxBackwardSpeed", 20.),
@@ -637,6 +646,7 @@ pub fn lower(
         impact_damage: number(b, "collDamageMultiplier", 0.),
         strafe_steering,
         throttle_brakes: false,
+        throttle_brake_share: None,
         reverse_limited: false,
         return_seconds: None,
         board_on_use: false,

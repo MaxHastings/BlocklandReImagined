@@ -336,6 +336,17 @@ pub struct EngineLoop {
     pub volume: f32,
     pub pitch: f32,
 }
+
+/// Per-vehicle effective RPM state, tracked client-side only for the
+/// engine sound's simulated transmission. Nothing rides on the wire.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct EngineRpm {
+    /// Normalized revs, 0 idle to 1 redline (can briefly exceed 1 before a
+    /// shift).
+    pub rpm: f32,
+    /// Current gear, 0-indexed.
+    pub gear: u32,
+}
 /// The engine loop vehicle `info` plays this frame, if its definition has
 /// one and it is running: someone is in the seat that drives it (any
 /// seat, when none does), it is not destroyed, and its power is on - a
@@ -346,16 +357,20 @@ pub fn engine_loop(
     d: &bri_vehicles::Definition,
     info: &bri_sim::session::VehicleInfo,
     frame: &crate::vehicles::VehicleFrame,
+    rpm: Option<f32>,
 ) -> Option<EngineLoop> {
-    engine_loops(d, info, frame).into_iter().next()
+    engine_loops(d, info, frame, rpm).into_iter().next()
 }
 /// Every loop of vehicle `info`'s engine this frame: its `engine_sound`
 /// first, then each of its `engine_layers` that is audible, with the layer's
-/// number (0 for the first).
+/// number (0 for the first). When `rpm` is `Some`, the loop's pitch follows
+/// the effective RPM instead of raw speed — a simulated transmission's
+/// rev-and-shift — while volume still tracks actual speed.
 pub fn engine_loops(
     d: &bri_vehicles::Definition,
     info: &bri_sim::session::VehicleInfo,
     frame: &crate::vehicles::VehicleFrame,
+    rpm: Option<f32>,
 ) -> Vec<EngineLoop> {
     let Some(engine) = d.engine_sound.as_ref() else {
         return Vec::new();
@@ -371,11 +386,14 @@ pub fn engine_loops(
         return Vec::new();
     }
     let speed = frame.velocity.length();
+    // Pitch source: RPM when provided (simulated transmission), else raw speed.
+    let pitch_source = rpm.map_or(speed, |rpm| rpm * engine.full_speed(d.max_speed));
     std::iter::once(engine)
         .chain(&d.engine_layers)
         .enumerate()
         .filter_map(|(layer, engine)| {
-            let (volume, pitch) = engine.at(speed, d.max_speed);
+            let volume = engine.at(speed, d.max_speed).0;
+            let pitch = engine.at(pitch_source, d.max_speed).1;
             // The first loop always plays: it is what marks the engine on.
             (layer == 0 || volume > 0.001).then(|| EngineLoop {
                 sound: engine.sound.clone(),
@@ -387,10 +405,53 @@ pub fn engine_loops(
         .collect()
 }
 
+/// Update vehicle `id`'s effective RPM this frame and return it. The RPM
+/// climbs with speed, hits redline, shifts up (pitch drops), and climbs
+/// again — a gearbox feel from the same looping sound. With one gear
+/// (`EngineSound::gears == 1`, the default) there is no shifting and RPM
+/// tracks speed exactly as before.
+pub(crate) fn engine_rpm(
+    state: &mut EngineRpm,
+    d: &bri_vehicles::Definition,
+    speed: f32,
+    dt: f32,
+) -> f32 {
+    let max_gears: u32 = d.engine_sound.as_ref().map_or(1, |e| e.gears.max(1)) as u32;
+    let full_speed = d
+        .engine_sound
+        .as_ref()
+        .map_or(d.max_speed, |e| e.full_speed(d.max_speed))
+        .max(1.0);
+
+    // Target RPM: speed fraction scaled so each gear's redline hits at
+    // full_speed / (max_gears - gear). Low gear revs fast, high gear
+    // revs slow — a real gearbox. In top gear RPM reaches 1.0 at top
+    // speed, matching the old behaviour's full pitch.
+    let gear_div = (max_gears - state.gear) as f32;
+    let target = Clamp::clamped((speed / full_speed) * gear_div.max(1.0), 0., 1.5);
+
+    // Smooth rev lag: RPM chases the target instead of snapping.
+    let rate = Clamp::clamped(4.0 * dt, 0., 1.0);
+    state.rpm += (target - state.rpm) * rate;
+
+    // Shift up at redline: the RPM drops sharply so the next gear starts
+    // low and climbs again as you accelerate — an audible rev-and-shift
+    // from the same looping sound.
+    if state.rpm >= 1.0 && state.gear < max_gears - 1 {
+        state.rpm *= 0.4;
+        state.gear += 1;
+    }
+
+    Clamp::clamped(state.rpm, 0., 2.0)
+}
+
 /// The squeal of vehicle `info`'s sliding tyres this frame, if its
 /// definition has a skid sound and a wheel skids
-/// ([`crate::actor_effects::tire_skids`]): louder and a little higher the
-/// harder it slides.
+/// ([`crate::actor_effects::tire_skids`]): louder the harder it slides,
+/// its pitch riding the slide too — a light skid rumbles low, a hard
+/// one screams high. The volume rides 15% under the slide's raw
+/// strength: the playtest asked for the squeal quieter at the same
+/// slide, and the pitch curve stays untouched.
 pub fn skid_loop(
     d: &bri_vehicles::Definition,
     info: &bri_sim::session::VehicleInfo,
@@ -404,10 +465,14 @@ pub fn skid_loop(
     (strength > 0.0).then(|| EngineLoop {
         sound: sound.clone(),
         position: frame.position.to_array(),
-        volume: strength,
-        pitch: 0.9 + 0.2 * strength,
+        volume: SKID_VOLUME * strength,
+        pitch: 0.75 + 0.5 * strength,
     })
 }
+
+/// The squeal's share of the slide's raw strength: the playtest heard
+/// the skid at full strength and asked for it 15% quieter.
+const SKID_VOLUME: f32 = 0.85;
 
 /// The world's music bricks (a resolved `sound`), kept in step with each
 /// replica revision from what changed in it (`Bricks::diff` skips the
@@ -534,6 +599,9 @@ pub struct ClientAudio {
     image_loops: BTreeMap<(u64, u8), (String, SoundHandle)>,
     /// Vehicle engine loops keyed by vehicle id; see [`engine_loop`].
     engines: BTreeMap<u64, (String, SoundHandle)>,
+    /// Effective RPM per vehicle for the simulated transmission
+    /// ([`EngineRpm`]). Presentational only.
+    pub(crate) engine_rpms: BTreeMap<u64, EngineRpm>,
     /// Held actor sounds, including voices completing a cancellable release.
     held: BTreeMap<u64, HeldVoice>,
     /// Projectile `sound` loops keyed by projectile id.
@@ -752,6 +820,7 @@ impl ClientAudio {
             projectiles: BTreeSet::new(),
             image_loops: BTreeMap::new(),
             engines: BTreeMap::new(),
+            engine_rpms: BTreeMap::new(),
             held: BTreeMap::new(),
             master: 1.,
             mute_in_background: false,
@@ -2576,6 +2645,7 @@ mod tests {
             steering: 0.0,
             wheel_suspension: vec![],
             wheel_rotation: vec![],
+            wheel_spin: vec![],
             wheel_contact: vec![],
             driver_jump_held: false,
             driver_reversing: false,
@@ -2583,31 +2653,31 @@ mod tests {
             turret_aim: [0.0; 2],
         };
         // Only a passenger: the engine is off.
-        assert_eq!(engine_loop(&d, &info, &frame(0.0)), None);
+        assert_eq!(engine_loop(&d, &info, &frame(0.0), None), None);
         info.occupants[0] = Some(7);
-        let idle = engine_loop(&d, &info, &frame(0.0)).unwrap();
+        let idle = engine_loop(&d, &info, &frame(0.0), None).unwrap();
         assert_eq!(idle.sound, "buggy:engine");
         assert_eq!(idle.position, [1.0, 2.0, 3.0]);
         assert_eq!((idle.volume, idle.pitch), (0.6, 0.8));
         // Half the car's top speed (30) is half way; past it holds.
-        let half = engine_loop(&d, &info, &frame(15.0)).unwrap();
+        let half = engine_loop(&d, &info, &frame(15.0), None).unwrap();
         assert!((half.volume - 0.8).abs() < 1e-5 && (half.pitch - 1.2).abs() < 1e-5);
-        let flat_out = engine_loop(&d, &info, &frame(90.0)).unwrap();
+        let flat_out = engine_loop(&d, &info, &frame(90.0), None).unwrap();
         assert_eq!((flat_out.volume, flat_out.pitch), (1.0, 1.6));
         info.destroyed = true;
-        assert_eq!(engine_loop(&d, &info, &frame(15.0)), None);
+        assert_eq!(engine_loop(&d, &info, &frame(15.0), None), None);
         // Power off: the driver can sit in it, but the engine is silent -
         // and back on with its power.
         info.destroyed = false;
         info.powered_off = true;
-        assert_eq!(engine_loop(&d, &info, &frame(15.0)), None);
+        assert_eq!(engine_loop(&d, &info, &frame(15.0), None), None);
         info.powered_off = false;
-        let back_on = engine_loop(&d, &info, &frame(15.0)).unwrap();
+        let back_on = engine_loop(&d, &info, &frame(15.0), None).unwrap();
         assert!((back_on.volume - 0.8).abs() < 1e-5 && (back_on.pitch - 1.2).abs() < 1e-5);
         // A vehicle without an engine sound plays none.
         info.destroyed = false;
         d.engine_sound = None;
-        assert_eq!(engine_loop(&d, &info, &frame(15.0)), None);
+        assert_eq!(engine_loop(&d, &info, &frame(15.0), None), None);
     }
 
     /// A layered engine plays its main loop and every layer whose curve has
@@ -2651,13 +2721,14 @@ mod tests {
             steering: 0.0,
             wheel_suspension: vec![],
             wheel_rotation: vec![],
+            wheel_spin: vec![],
             wheel_contact: vec![],
             driver_jump_held: false,
             driver_reversing: false,
             driver_braking: false,
             turret_aim: [0.0; 2],
         };
-        let at = |speed: f32| engine_loops(&d, &info, &frame(speed));
+        let at = |speed: f32| engine_loops(&d, &info, &frame(speed), None);
         // Parked: only the main loop, at its first key.
         let idle = at(0.0);
         assert_eq!(idle.len(), 1);
@@ -2709,6 +2780,7 @@ mod tests {
             steering: 0.0,
             wheel_suspension: vec![],
             wheel_rotation: vec![],
+            wheel_spin: vec![],
             wheel_contact: vec![grounded; wheels],
             driver_jump_held: false,
             driver_reversing: false,
@@ -2733,8 +2805,16 @@ mod tests {
         assert!((hardest - 0.5).abs() < 1e-4, "{hardest}");
         let squeal = skid_loop(&d, &info, &drift).unwrap();
         assert_eq!(squeal.sound, "car:squeal");
+        // Half a slide (4.5 of the 9-unit slip ramp) rides mid-pitch;
+        // the pitch rides the slide: low for a light skid, high for a
+        // hard one. The volume rides 15% under the slide's raw
+        // strength: half a slide is 0.425, a full one 0.85.
+        assert!((squeal.pitch - 1.0).abs() < 1e-4, "{}", squeal.pitch);
+        assert!((squeal.volume - 0.425).abs() < 1e-4, "{}", squeal.volume);
         let hard = skid_loop(&d, &info, &frame(glam::Vec3::new(30.0, 0.0, 0.0), true)).unwrap();
-        assert!(hard.volume > squeal.volume && hard.pitch > squeal.pitch);
+        assert!(hard.volume > squeal.volume, "{}", hard.volume);
+        assert!((hard.volume - 0.85).abs() < 1e-4, "{}", hard.volume);
+        assert!((hard.pitch - 1.25).abs() < 1e-4, "{}", hard.pitch);
         let airborne = frame(glam::Vec3::new(30.0, 0.0, 0.0), false);
         assert!(
             crate::actor_effects::tire_skids(1, &d, &airborne)

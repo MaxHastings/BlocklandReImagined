@@ -491,6 +491,10 @@ fn prepare_map(
     );
     mirror.attach_terrain(native_map.terrain.clone())?;
     mirror.set_breakables(&native_map.breakables);
+    // The mirror resolves wheel rays' surface kinds exactly as the host
+    // does, so `building` gets its own copy (`native_map.surfaces` moves
+    // below).
+    mirror.set_map_surfaces(native_map.surfaces.clone());
     light_volume.set_light_shapes(&native_map.breakables);
     let mut building = crate::building::Building::new(definitions, native_map.colliders)?;
     building.set_map_surfaces(native_map.surfaces);

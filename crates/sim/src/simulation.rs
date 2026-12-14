@@ -644,7 +644,10 @@ impl Simulation {
         )
     }
     /// Step vehicle actors against the same current chunks and linked
-    /// openings as `step_body`, before the shared physics step.
+    /// openings as `step_body`, before the shared physics step. Wheel rays
+    /// resolve the surface kind under each tyre through the same
+    /// [`crate::map::WheelSurfaces`] the prediction mirror uses, so both
+    /// weigh a kart's grip by the map's kinds.
     pub fn step_vehicle_bodies(
         &mut self,
         vehicles: &mut bri_vehicles::VehiclesWorld,
@@ -658,6 +661,11 @@ impl Simulation {
             waters,
             &self.chunks,
             self.links.passages(),
+            Some(&crate::map::WheelSurfaces {
+                map_handles: &self.map_handles,
+                map_surfaces: &self.map_surfaces,
+                terrain: self.terrain.as_ref(),
+            }),
         )
     }
     pub(crate) fn support_epoch(&self) -> u64 {
@@ -749,6 +757,10 @@ impl Simulation {
     }
     pub fn set_map_surfaces(&mut self, surfaces: crate::map::MapSurfaces) {
         self.map_surfaces = surfaces;
+    }
+    /// What the map's colliders are made of (`NativeMap::surfaces`).
+    pub fn map_surfaces(&self) -> &crate::map::MapSurfaces {
+        &self.map_surfaces
     }
     /// Install the map's validated partition. A replacement clears the old map.
     pub fn set_map_regions(

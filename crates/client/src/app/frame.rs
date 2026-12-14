@@ -503,6 +503,16 @@ impl App {
                         orbit.map_or(0.0, |o| o.lag),
                         game_elapsed.as_secs_f32(),
                     );
+                    // A driver's chase camera trails the vehicle's heading
+                    // by `camera.lag`; an orbiting camera trails its pivot
+                    // instead, and every other seat rides rigidly.
+                    let chase = matches!(role, SeatRole::StrafeDriver | SeatRole::MouseDriver)
+                        && orbit.is_none();
+                    self.controls.trail_chase(
+                        chase.then(|| (forward.x.atan2(-forward.z), frame.position)),
+                        if chase { d.camera.lag } else { 0. },
+                        game_elapsed.as_secs_f32(),
+                    );
                     Some((
                         role,
                         forward.x.atan2(-forward.z),
@@ -515,6 +525,7 @@ impl App {
                 });
                 if riding.is_none() {
                     self.controls.trail_orbit(None, 0.0, 0.0);
+                    self.controls.trail_chase(None, 0.0, 0.0);
                     // A passenger on another player (no control object)
                     // turns on its seat like one on a vehicle.
                     let seat = ride.filter(|r| !r.steers).and_then(|r| {
@@ -869,6 +880,7 @@ impl App {
                 }
                 self.audio.sync_image_loops(&loops);
                 let mut engines = BTreeMap::new();
+                let dt = game_elapsed.as_secs_f32();
                 for (id, info) in &view.vehicles {
                     let (Some(d), Some(frame)) = (
                         self.vehicle_assets.definition(&info.definition),
@@ -876,8 +888,16 @@ impl App {
                     ) else {
                         continue;
                     };
+                    // Effective RPM for the simulated transmission: the
+                    // client tracks revs per vehicle and shifts up at
+                    // redline, so the same looping sound revs and drops
+                    // like a geared engine. One gear (the default) is the
+                    // old straight speed-to-pitch line.
+                    let speed = frame.velocity.length();
+                    let state = self.audio.engine_rpms.entry(*id).or_default();
+                    let rpm = crate::audio::engine_rpm(state, d, speed, dt);
                     // Layer n plays under the key of its vehicle and n.
-                    for (layer, e) in crate::audio::engine_loops(d, info, frame)
+                    for (layer, e) in crate::audio::engine_loops(d, info, frame, Some(rpm))
                         .into_iter()
                         .enumerate()
                     {
@@ -1951,6 +1971,8 @@ impl App {
                     ))
                 })
                 .collect();
+            // Slipping tyres streak dark marks on the ground beneath them.
+            self.fx.skid_marks.update(&drawn, &mut self.fx.decals);
             for burst in self
                 .fx
                 .wheel_contacts

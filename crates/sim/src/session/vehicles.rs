@@ -38,8 +38,10 @@ const USE_BOARD_REACH: f32 = 6.0;
 /// as landing on it. A hop lands at 7 or more; standing on a hull that
 /// rocks on its suspension loses a fraction of one, every few ticks.
 pub(super) const LANDING_SPEED: f32 = 2.0;
-/// Collider tag namespace for vehicles (players use 1 << 64).
-pub(super) const VEHICLE_TAG: u128 = 2 << 64;
+/// Collider tag namespace for vehicles (players use 1 << 64). The client's
+/// prediction mirror tags its copies of remote vehicles with it too, so a
+/// contact read off the mirror tells a kart from a brick as on the host.
+pub(crate) const VEHICLE_TAG: u128 = 2 << 64;
 
 #[derive(Default)]
 pub(super) struct Vehicles {
@@ -2251,6 +2253,39 @@ impl Session {
         if !alive || self.vehicles.mounted.contains_key(&owner) {
             return Ok(());
         }
+        self.tumble_body(owner, transform, velocity, scale)
+    }
+    /// A corpse launched out of the lane where a ram just killed it: the
+    /// death vehicle flies it the way a tumble carries the living, so the
+    /// killing vehicle rolls on through instead of trading wall-stops with
+    /// the body lying in it. The dead never respawn from a ride, but a
+    /// respawn or the corpse's own clearing ejects it all the same.
+    pub(super) fn launch_corpse(&mut self, owner: OwnerId, velocity: Vec3) -> Result<()> {
+        if self.vehicles.mounted.contains_key(&owner) {
+            return Ok(());
+        }
+        let Some(peer) = self.peers.get(&owner) else {
+            return Ok(());
+        };
+        let state = peer.player.state();
+        let transform = veh::Transform {
+            position: state.feet,
+            rotation: glam::Quat::from_rotation_y(-state.yaw).to_array(),
+        };
+        self.tumble_body(owner, transform, velocity, 1.0)
+    }
+    /// The tumble's own machinery: the invisible death vehicle spawned at
+    /// `transform` moving at `velocity`, `owner` mounted on its one seat and
+    /// the ride marked. The vehicle's physics carries the rider away, not
+    /// the body's motor: a corpse's input starves between feeds, and a ram's
+    /// launched body has no quarter second to spare.
+    fn tumble_body(
+        &mut self,
+        owner: OwnerId,
+        transform: veh::Transform,
+        velocity: Vec3,
+        scale: f32,
+    ) -> Result<()> {
         let Some(id) = self.spawn_transient(
             owner,
             "v20.vehicle.deathvehicle",
@@ -2735,9 +2770,17 @@ impl Session {
                     if shoves && bowls_over {
                         // Bowled over: the victim tumbles away from it, so
                         // the vehicle rolls on through instead of stopping
-                        // against a standing player.
+                        // against a standing player. The kill lands inside
+                        // this intent before the bowl-over, and a corpse
+                        // cannot tumble: launched on the same death vehicle
+                        // out of the lane, or the vehicle trades wall-stops
+                        // with the body lying in it until its momentum is
+                        // gone.
+                        let launch = Vec3::from(velocity) + Vec3::Y * 4.0;
                         if self.is_alive(victim) {
-                            self.tumble_player(victim, Vec3::from(velocity) + Vec3::Y * 4.0)?;
+                            self.tumble_player(victim, launch)?;
+                        } else {
+                            self.launch_corpse(victim, launch)?;
                         }
                         continue;
                     }

@@ -32,6 +32,7 @@ pub mod decals;
 pub mod footsteps;
 pub mod ragdoll;
 pub mod rule_regions;
+pub mod skid_marks;
 pub mod sun_flare;
 pub mod wheel_contacts;
 pub use bri_sim::crouch;

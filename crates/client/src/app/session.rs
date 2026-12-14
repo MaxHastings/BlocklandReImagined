@@ -674,6 +674,10 @@ impl App {
                 mirror.attach_terrain(loaded.terrain.clone())?;
                 mirror.set_breakables(&loaded.breakables);
                 mirror.set_movers(&loaded.movers);
+                // The mirror resolves wheel rays' surface kinds exactly as
+                // the host's simulation does, so both weigh a tyre's grip
+                // by the same kind.
+                mirror.set_map_surfaces(loaded.simulation.map_surfaces().clone());
                 let mut building = crate::building::Building::new(
                     loaded.simulation.definitions.clone(),
                     loaded.query_colliders.clone(),
