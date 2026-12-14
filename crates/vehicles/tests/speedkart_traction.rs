@@ -2088,7 +2088,7 @@ fn facets(slope: f32, depth: f32, count: usize, bump: f32) -> PhysicsWorld {
             ColliderBuilder::cuboid(20., 0.5, len / 2.),
         );
         // The next facet's nose: along this facet's face, `depth` in Z.
-        nose = nose + Vec3::new(0., depth * a.tan(), -depth);
+        nose += Vec3::new(0., depth * a.tan(), -depth);
     }
     w
 }

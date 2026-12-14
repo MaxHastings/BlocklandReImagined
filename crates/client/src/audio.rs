@@ -410,7 +410,12 @@ pub fn engine_loops(
 /// again — a gearbox feel from the same looping sound. With one gear
 /// (`EngineSound::gears == 1`, the default) there is no shifting and RPM
 /// tracks speed exactly as before.
-pub fn engine_rpm(state: &mut EngineRpm, d: &bri_vehicles::Definition, speed: f32, dt: f32) -> f32 {
+pub(crate) fn engine_rpm(
+    state: &mut EngineRpm,
+    d: &bri_vehicles::Definition,
+    speed: f32,
+    dt: f32,
+) -> f32 {
     let max_gears: u32 = d.engine_sound.as_ref().map_or(1, |e| e.gears.max(1)) as u32;
     let full_speed = d
         .engine_sound
@@ -423,11 +428,10 @@ pub fn engine_rpm(state: &mut EngineRpm, d: &bri_vehicles::Definition, speed: f3
     // revs slow — a real gearbox. In top gear RPM reaches 1.0 at top
     // speed, matching the old behaviour's full pitch.
     let gear_div = (max_gears - state.gear) as f32;
-    let mut target = (speed / full_speed) * gear_div.max(1.0);
-    target = target.clamp(0., 1.5);
+    let target = Clamp::clamped((speed / full_speed) * gear_div.max(1.0), 0., 1.5);
 
     // Smooth rev lag: RPM chases the target instead of snapping.
-    let rate = (4.0 * dt).clamp(0., 1.0);
+    let rate = Clamp::clamped(4.0 * dt, 0., 1.0);
     state.rpm += (target - state.rpm) * rate;
 
     // Shift up at redline: the RPM drops sharply so the next gear starts
@@ -438,7 +442,7 @@ pub fn engine_rpm(state: &mut EngineRpm, d: &bri_vehicles::Definition, speed: f3
         state.gear += 1;
     }
 
-    state.rpm.clamp(0., 2.0)
+    Clamp::clamped(state.rpm, 0., 2.0)
 }
 
 /// The squeal of vehicle `info`'s sliding tyres this frame, if its
