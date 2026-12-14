@@ -630,14 +630,17 @@ no seats cannot be mounted. These fields exist for Add-Ons:
   lens attributes. See [native presentation](native-presentation.md).
 
 - `"skid": { "emitter": "your-id:skid", "sound": "your-id:squeal" }`
-  makes its tyres skid. A grounded wheel whose contact slides sideways
-  (the vehicle's motion across the wheel's steered axle) faster than
-  `min_slip` units a second (3) runs `emitter` at the contact, harder the
-  harder it slides, and the vehicle plays `sound` (a looping sound, as for
-  `engine_sound`) louder and a little higher up to `full_slip` (12). Name
-  either or both; the emitter is one of the vehicle's `effects` or a base
-  game emitter. Every player sees and hears it from the vehicle's motion
-  as they see it; nothing is sent for it, and v20's vehicles have none.
+  makes its tyres skid. A grounded wheel whose contact slides — across
+  its steered axle, the vehicle's motion, or along its roll, the
+  difference between the speed the wheel's spin would carry and the
+  speed the vehicle travels, so a locking brake or a wheelspin skids
+  too — faster than `min_slip` units a second (3) runs `emitter` at the
+  contact, harder the harder it slides, and the vehicle plays `sound` (a
+  looping sound, as for `engine_sound`) louder and a little higher up to
+  `full_slip` (12). Name either or both; the emitter is one of the
+  vehicle's `effects` or a base game emitter. Every player sees and hears
+  it from the vehicle's motion as they see it; nothing is sent for it,
+  and v20's vehicles have none.
   `bri-addon-check` checks the sound as it does an engine sound.
 
 Every vehicle can be placed from a vehicle spawn brick and spawned by a
@@ -680,8 +683,11 @@ engine changes. The fields that decide how it flies and looks:
 | `gravity_scale` | gravity on this vehicle as a share (0 to 4) of the game's (0.85 floats its jumps). Absent: the game's | none (new) |
 | `wheels[].tire.lateral_grip` | the tyre's grip across as a share (0.05 to 20) of its grip along (`static_friction`, `kinetic_friction`), stretching the friction circle into an ellipse: Halo's Warthog front tyres 0.6, rear 1.44. 1, the default: v20's circle | none (new) |
 | `surface_grip` | what the ground under a wheel is worth as a share (0 to 4) of the tyre's friction, by the surface kind a map names (`default`, `terrain`, `brick` and the map's own, up to 64): `*` worths every kind the row names no share for, and a kind the row names no share for holds v20's whole circle. Absent: every surface grips as in v20, whatever the map names | none (new) |
+| `downforce` | a grip bonus in newtons per square of the ground speed, split across the wheels' friction circles alone - never the springs - so a wing pins the vehicle through a loop or a crest at speed without its suspension turning stiff. 0, v20's: grip never grows with speed | none (new) |
 | `board_on_use` | the use key (the empty-hand click) on the vehicle within 6 units seats the player in the free seat nearest them; an upturned one still flips. Off: riders board only by landing on it, as in v20 | none (new) |
 | `throttle_brakes` | the throttle against the way the vehicle rolls brakes it with `brake_force` until it stops, then drives the other way (Halo's hard stop when you pull back). Off: v20's reversed engine, which does next to nothing near top speed | none (new) |
+| `brake_assist` | an ABS-like floor: on the ground, at speed and on the brake pedal, a braking wheel's spin never drops below this share of its rolling speed, so the tyre keeps slip room inside its friction circle to steer with. v20's stands near a stop, under engine braking and under a reversed throttle's brake. 0, v20's: the pedal locks whatever wheel it holds | none (new) |
+| `drift` | drift assist: above `min_speed`, a braking turn backs the brake's demand off to `brake`'s share (None, `grip`'s) of `brake_force` and shrinks the tyre's lateral room - the cornering share of its friction circle - by `grip`, so the kart keeps its speed and slides through the turn instead of stopping straight. Both shares run 0.05 to 1. Braking straight, throttle turns and driving below the speed keep v20's circle whole. Absent: v20 at every speed | none (new) |
 | `reverse_limited` | a wheeled vehicle's engine stops pushing it backward at `reverse_speed`. Off: v20's wheeled vehicles back up as fast as they go forward | none (new) |
 | `weapon.automatic` | the gun fires for as long as the trigger is held: `rate` [first, last] rounds a second rising over `spin_up_ticks`, and `spread` [first, last] radians each round may stray from the aim, rising over `spread_ticks` (120 ticks a second); letting go starts both again from the first. Absent: one shot a pull, at most every `cooldown_ticks` | none (new; Halo's `weap` rate of fire and error angle) |
 | `weapon.recoil` | each shot's kick, as a speed change in units a second back from the shot and up (the impulse is that times `mass`). Absent: v20's 5, and 0 for a cannon | the fixed kick in v20's vehicle gun |
