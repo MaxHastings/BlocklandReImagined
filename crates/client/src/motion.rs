@@ -380,14 +380,21 @@ impl Motion {
         self.correction = Vec3::ZERO;
         true
     }
-    /// Where the driven vehicle is drawn: between its last two predicted
-    /// ticks, with any correction still fading.
-    pub fn driven_frame(&self) -> Option<(u64, Vec3, glam::Quat)> {
+    /// Where the driven vehicle is drawn, and the wheel it turns with:
+    /// between its last two predicted ticks, with any correction still
+    /// fading. The steering rides the prediction's own ticks like the
+    /// body does — the replicated poses arrive in steps, and a steering
+    /// wheel sampled off them would turn in those steps, not with the
+    /// render.
+    pub fn driven_frame(&self) -> Option<(u64, Vec3, glam::Quat, f32)> {
         let (id, position, rotation) = self.drawn_drive()?;
+        let (previous, current) = self.predictor.as_ref()?.driven_steer()?;
+        let alpha = (self.accumulator / TICK).clamped(0.0, 1.0);
         Some((
             id,
             position + self.drive_offset,
             (self.drive_turn * rotation).normalize(),
+            previous + (current - previous) * alpha,
         ))
     }
     /// The predicted place between the driven vehicle's last two ticks,
@@ -2744,7 +2751,7 @@ mod tests {
                         // The Jeep default third-person boom starts from the same
                         // drawn root/heading; its point and look agree with a
                         // continuously unfolded camera across the quarter turn.
-                        let (_, root, rotation) = motion.driven_frame().unwrap();
+                        let (_, root, rotation, _) = motion.driven_frame().unwrap();
                         let d = pack
                             .definitions
                             .iter()
@@ -3066,7 +3073,7 @@ mod tests {
                     }
                 }
             }
-            let (_, position, rotation) = motion.driven_frame().unwrap();
+            let (_, position, rotation, _) = motion.driven_frame().unwrap();
             if time > 1.0 {
                 run.pop.0 = run.pop.0.max(position.distance(before.1));
                 run.pop.1 = run.pop.1.max(rotation.angle_between(before.2));
@@ -3169,6 +3176,164 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+    /// The steering wheel in the driver's hands turns with the prediction's
+    /// own ticks, drawn between them with the render's time. Sampled off the
+    /// replicated poses - 40 Hz, jittered - it holds still between them and
+    /// turns in steps: the 30 FPS wheel in a 60 FPS game.
+    #[test]
+    fn a_driven_wheel_turns_with_the_render_between_ticks() -> Result<()> {
+        use bri_vehicles::{
+            Occupant, OccupantId, OwnerId as VehicleOwner, Spawn, Transform, VehicleId,
+            VehiclesWorld,
+        };
+        use rapier3d::prelude::{ColliderBuilder, RigidBodyBuilder, Vector};
+        // The shipped steering prefs: the mouse steers, nothing returns.
+        let steering = bri_sim::session::DEFAULT_STEERING;
+        let ground =
+            || ColliderBuilder::cuboid(2000., 0.5, 2000.).translation(Vector::new(0., -0.5, 0.));
+        let pack = bri_vehicles::testing::pack();
+        let occupant = Occupant {
+            id: OccupantId(2),
+            owner: VehicleOwner(2),
+            body: [1.25, 2.65],
+        };
+        let spawn = Spawn {
+            scale: 1.,
+            id: VehicleId(7),
+            owner: VehicleOwner(2),
+            definition: bri_vehicles::testing::CAR.into(),
+            transform: Transform {
+                position: [0., 3., 0.],
+                ..Default::default()
+            },
+            spawn_id: None,
+            respawn_ticks: None,
+        };
+        // The host: the vehicle settled on the ground with its driver, the
+        // pose the client's prediction starts from.
+        let mut host = VehiclesWorld::new(pack.clone())?;
+        let mut world = bri_physics::new_world();
+        world.insert(RigidBodyBuilder::fixed(), ground());
+        host.spawn(&mut world, spawn.clone())?;
+        bri_physics::detect_collisions(&mut world);
+        let seat = host.seat_position(&world, VehicleId(7), 0).unwrap();
+        host.mount(&world, VehicleId(7), 0, occupant, seat)?;
+        for _ in 0..60 {
+            host.set_controls(
+                VehicleOwner(2),
+                OccupantId(2),
+                bri_sim::session::driver_controls(
+                    &MoveInput::default(),
+                    (0., 0.),
+                    false,
+                    (!steering.0, !steering.1),
+                    false,
+                ),
+            )?;
+            host.pre_step(&mut world, &[])?;
+            world.step();
+            host.post_step(&mut world)?;
+            host.drain_intents();
+        }
+        let s = host.vehicle_snapshot(&world, VehicleId(7)).unwrap();
+        let start = bri_sim::session::VehiclePose {
+            passage_frame: Default::default(),
+            id: 7,
+            tick: 0,
+            position: s.shown_transform().position,
+            rotation: s.transform.rotation,
+            velocity: s.velocity,
+            steering: s.steering,
+            wheel_suspension: s.wheel_suspension,
+            wheel_rotation: s.wheel_rotation,
+            wheel_contact: s.wheel_contact,
+            wheel_tire: s.wheel_tire,
+            turret_aim: s.turret_aim,
+            jetting: s.jetting,
+            driver_jump_held: s.driver_jump_held,
+            driver_reversing: s.driver_reversing,
+            driver_braking: s.driver_braking,
+            angular_velocity: s.angular_velocity,
+            mouse_steering: s.mouse_steering,
+            driver_input: 0,
+            driver_steering: steering,
+            steering_quiet: s.steering_quiet,
+            actor: s.actor,
+        };
+        // The client, seated and predicting from that pose. No host pose
+        // ever arrives again: everything the wheel draws comes from the
+        // prediction, and a wheel sampled off poses would sit at its start.
+        let mirror = CollisionMirror::new(Default::default(), vec![ground()], vec![]);
+        let rider = PlayerState {
+            feet: start.position,
+            ..state(0.0, 0.0)
+        };
+        let mut motion = Motion {
+            predictor: Some(Predictor::new(mirror, rider, Default::default())?),
+            mounted: true,
+            ..Default::default()
+        };
+        motion.drive(Some((
+            7,
+            pack,
+            bri_sim::prediction::DriveSpawn {
+                spawn,
+                seat: 0,
+                prefs: (!steering.0, !steering.1),
+                powered_off: false,
+            },
+            start.motion(),
+        )))?;
+        // A slow mouse ramp: the wheel turns every tick the prediction
+        // records, well inside the lock, for the whole run.
+        let ramp = |frame: usize| MoveInput {
+            yaw: frame as f32 * 0.01,
+            ..Default::default()
+        };
+        for frame in 0..30 {
+            motion.advance(0.01, ramp(frame), 6)?;
+        }
+        // Small frames: the prediction steps about every eighth one, and
+        // between its steps the drawn wheel must keep turning with the
+        // render's own time - by exactly the share of the tick the render
+        // advanced through.
+        let frame = TICK / 8.;
+        let mut last: Option<(f32, f32, f32, f32)> = None;
+        let mut turned = 0;
+        let mut swept = (f32::MAX, f32::MIN);
+        for f in 0..48 {
+            motion.advance(frame, ramp(30 + f), 6)?;
+            let (previous, current) = motion.predictor.as_ref().unwrap().driven_steer().unwrap();
+            let alpha = (motion.accumulator / TICK).clamped(0.0, 1.0);
+            let drawn = motion.driven_frame().unwrap().3;
+            swept = (swept.0.min(drawn), swept.1.max(drawn));
+            if let Some((p0, c0, a0, d0)) = last
+                && (previous, current) == (p0, c0)
+                && current != p0
+            {
+                assert!(
+                    (drawn - d0).abs() > 1e-6,
+                    "frame {f}: the wheel held still at {drawn} between ticks"
+                );
+                let expected = (current - p0) * (alpha - a0);
+                assert!(
+                    ((drawn - d0) - expected).abs() < 1e-4,
+                    "frame {f}: the wheel moved {} of the tick's share {expected}",
+                    drawn - d0
+                );
+                turned += 1;
+            }
+            last = Some((previous, current, alpha, drawn));
+        }
+        assert!(turned >= 8, "only {turned} frames between ticks");
+        assert!(
+            swept.1 - swept.0 > 0.05,
+            "the wheel barely turned: {:.3}..{:.3}",
+            swept.0,
+            swept.1
+        );
         Ok(())
     }
 }

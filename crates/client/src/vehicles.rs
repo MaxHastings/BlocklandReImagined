@@ -991,8 +991,9 @@ pub struct ClientVehicles {
     driven: Option<Warp>,
     /// Server ticks at the last update: the clock animation threads run on.
     clock: f64,
-    /// The driven vehicle's predicted place (`set_predicted`).
-    predicted: Option<(u64, Vec3, Quat)>,
+    /// The driven vehicle's predicted place and steering wheel
+    /// (`set_predicted`).
+    predicted: Option<(u64, Vec3, Quat, f32)>,
     /// The openings vehicles pass through (`set_passages`).
     passages: Passages,
     /// The vehicles drawn part way through an opening this frame.
@@ -1239,13 +1240,18 @@ impl ClientVehicles {
             let predicted = self.predicted.filter(|(p, ..)| p == id);
             let frame = match server_tick {
                 // The vehicle this client drives, predicted: v20 runs the
-                // controlled object's moves on the client too.
+                // controlled object's moves on the client too. Its steering
+                // rides the prediction's own ticks like the body does: the
+                // replicated poses arrive in steps, and a steering wheel -
+                // or the driver's hands on it - sampled off them would
+                // turn in those steps, not with the render.
                 _ if predicted.is_some() => {
-                    let (_, position, rotation) = predicted.unwrap();
+                    let (_, position, rotation, steering) = predicted.unwrap();
                     self.driven = None;
                     VehicleFrame {
                         position,
                         rotation,
+                        steering,
                         ..frame_of(newest)
                     }
                 }
@@ -1292,10 +1298,12 @@ impl ClientVehicles {
             self.frames.insert(*id, frame);
         }
     }
-    /// The driven vehicle's predicted place this frame (`Motion::driven_frame`),
-    /// drawn instead of its extrapolated pose; `None` without a prediction.
-    pub fn set_predicted(&mut self, predicted: Option<(u64, Vec3, Quat)>) {
-        self.predicted = predicted.filter(|(_, p, r)| p.is_finite() && r.is_finite());
+    /// The driven vehicle's predicted place and steering wheel this frame
+    /// (`Motion::driven_frame`), drawn instead of its extrapolated pose;
+    /// `None` without a prediction.
+    pub fn set_predicted(&mut self, predicted: Option<(u64, Vec3, Quat, f32)>) {
+        self.predicted =
+            predicted.filter(|(_, p, r, s)| p.is_finite() && r.is_finite() && s.is_finite());
     }
     /// Aim the local gunner's barrel from their own look this frame, as v20
     /// clients do for the object they control, instead of waiting for the

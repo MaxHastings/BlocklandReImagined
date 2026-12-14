@@ -578,6 +578,11 @@ struct Drive {
     current: bri_vehicles::Transform,
     previous_centre: Vec3,
     current_centre: Vec3,
+    /// The steering wheel before and after the newest step: the wheel the
+    /// client draws turns with the prediction's own ticks, not in the
+    /// replicated poses' steps.
+    previous_steer: f32,
+    current_steer: f32,
 }
 impl Drive {
     fn step(
@@ -668,6 +673,7 @@ impl Drive {
         self.world.post_step(&mut mirror.physics)?;
         self.world.drain_intents();
         self.previous = self.current.clone();
+        self.previous_steer = self.current_steer;
         self.previous_centre = self.current_centre;
         // Through an opening of a linked brick, as the host carries it; the
         // step it was drawn from is carried too, so it never slides across.
@@ -718,7 +724,9 @@ impl Drive {
                 rotation: rotation.normalize().to_array(),
             };
         }
-        self.current = self.body(mirror)?;
+        let (transform, steer) = self.body(mirror)?;
+        self.current = transform;
+        self.current_steer = steer;
         self.current_centre = self
             .world
             .shown_centre(&mirror.physics, self.id)
@@ -736,11 +744,13 @@ impl Drive {
             DriveCrossing { carry, entry }
         }))
     }
-    fn body(&self, mirror: &CollisionMirror) -> Result<bri_vehicles::Transform> {
-        self.world
+    /// The predicted body's shown transform and its steering wheel.
+    fn body(&self, mirror: &CollisionMirror) -> Result<(bri_vehicles::Transform, f32)> {
+        let v = self
+            .world
             .vehicle_snapshot(&mirror.physics, self.id)
-            .map(|v| v.shown_transform())
-            .ok_or_else(|| anyhow::anyhow!("Predicted vehicle is gone"))
+            .ok_or_else(|| anyhow::anyhow!("Predicted vehicle is gone"))?;
+        Ok((v.shown_transform(), v.steering))
     }
 }
 /// Prediction ticks per second: poses age in ticks, and their velocity
@@ -1304,6 +1314,9 @@ impl Predictor {
         let centre = world
             .shown_centre(&self.world.physics, id)
             .ok_or_else(|| anyhow::anyhow!("Predicted vehicle is gone"))?;
+        let steer = world
+            .vehicle_snapshot(&self.world.physics, id)
+            .map_or(0., |v| v.steering);
         // The mirrored copy of this kart, if one stood in the mirror while
         // the client was on foot, makes way for the simulated body.
         if let Some(mirror) = self.vehicles.remove(&id.0) {
@@ -1327,6 +1340,8 @@ impl Predictor {
             current: motion.transform,
             previous_centre: centre,
             current_centre: centre,
+            previous_steer: steer,
+            current_steer: steer,
         });
         Ok(())
     }
@@ -1417,6 +1432,12 @@ impl Predictor {
                 .shown_centre(&self.world.physics, drive.id)
                 .ok_or_else(|| anyhow::anyhow!("Predicted vehicle is gone"))?;
             drive.previous_centre = drive.current_centre;
+            let steer = drive
+                .world
+                .vehicle_snapshot(&self.world.physics, drive.id)
+                .map_or(0., |v| v.steering);
+            drive.current_steer = steer;
+            drive.previous_steer = steer;
             let inputs: Vec<(u64, MoveInput)> = drive.pending.iter().copied().collect();
             let mut last = drive.base;
             for (sequence, input) in &inputs {
@@ -1445,6 +1466,14 @@ impl Predictor {
         self.drive
             .as_ref()
             .map(|d| (d.id.0, &d.previous, &d.current))
+    }
+    /// The driven vehicle's steering wheel before and after its newest
+    /// predicted step: the wheel the client draws turns with the
+    /// prediction's own ticks, not in the replicated poses' steps.
+    pub fn driven_steer(&self) -> Option<(f32, f32)> {
+        self.drive
+            .as_ref()
+            .map(|d| (d.previous_steer, d.current_steer))
     }
     /// Travel middles at the two shown poses; rendering interpolates these
     /// to decide when the mounted view has reached a pending crossing.
