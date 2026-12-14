@@ -198,10 +198,31 @@ pub(super) fn update(
     // circles alone below, never the springs, so a winged kart pins
     // itself down without its ride height turning stiff.
     let downforce = d.downforce * b.linvel().length_squared() / wheels.len().max(1) as f32;
-    // Engine and brakes: the brake, else the throttle (doubled while
+    // `drift`: braking at speed trades grip for a slide. V20's brakes
+    // stop the kart far before a slide can build, and a turn entered at
+    // speed grips instead of drifting — the playtest's karts "can't
+    // drift when braking at high speed". Past `min_speed`, while the
+    // driver brakes into a turn, the brake's demand backs off to `grip`
+    // of its v20 strength — so the kart keeps its speed in the drift
+    // window — and the tyre's lateral room, the cornering share of its
+    // friction circle, shrinks to `grip` of its v20 size, so the
+    // steering's demand runs past the shrunk edge and the kart drifts:
+    // a long, steered slide that carries its speed through the turn.
+    // Braking straight keeps v20's full strength, a turn on the
+    // throttle keeps v20's circle, and released or below `min_speed`,
+    // the tyres hold v20's ellipse bit for bit.
+    let drift_share = d
+        .drift
+        .as_ref()
+        .filter(|drift| {
+            b.linvel().length() > drift.min_speed && drive.braking && drive.steering != 0.
+        })
+        .map_or(1., |drift| drift.grip);
+    // Engine and brakes: the brake — backed off to the drift's share
+    // while the drift is live — else the throttle (doubled while
     // jetting forward), else the engine brake.
     let (engine, brake) = if drive.braking {
-        (0., d.brake_force / momentum * dt)
+        (0., d.brake_force / momentum * dt * drift_share)
     } else if drive.throttle != 0. {
         let doubled = if drive.throttle > 0. && drive.jetting {
             2.
@@ -287,8 +308,12 @@ pub(super) fn update(
                 };
             // Across the tyre the grip is `lateral_grip` of the grip along
             // it: measured against an ellipse, which is Torque's circle
-            // when it is 1 (dividing by 1 changes no bits).
-            let across_share = fx / t.lateral_grip;
+            // when it is 1 (dividing by 1 changes no bits). The live
+            // drift's share shrinks that lateral room, so a braked turn's
+            // steering runs the forces past the shrunk edge and the slide
+            // runs on; outside the drift, this is v20's ellipse bit for
+            // bit.
+            let across_share = fx / (t.lateral_grip * drift_share);
             let (limit, pull) = (grip * grip, across_share * across_share + fy * fy);
             if pull > limit {
                 let k = (limit / pull).sqrt();

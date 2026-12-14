@@ -610,6 +610,7 @@ pub fn lower(
         // kart keeps v20's grip and brakes until its pack says otherwise.
         downforce: 0.,
         brake_assist: 0.,
+        drift: None,
         drive: None,
         max_speed: number(b, "maxWheelSpeed", number(b, "maxForwardSpeed", 20.)),
         reverse_speed: number(b, "maxBackwardSpeed", 20.),

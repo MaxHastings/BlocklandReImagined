@@ -401,6 +401,37 @@ impl DriveRates {
     }
 }
 
+/// Drift assist ([`Definition::drift`]): v20's brakes stop a kart far
+/// before a slide can build, so it cannot be drifted. With drift, above
+/// `min_speed` a braking turn trades grip for a slide: the brake's
+/// demand backs off to `grip` of its v20 strength — the kart keeps its
+/// speed in the drift window — and the tyre's lateral room, the
+/// cornering share of its friction circle, shrinks by the same share, so
+/// the steering's demand runs past the shrunk edge and the kart drifts:
+/// a long, steered slide that carries its speed through the turn.
+/// Braking straight keeps v20's full strength, a turn on the throttle
+/// keeps v20's circle, and released or below `min_speed` the tyres hold
+/// v20's ellipse bit for bit.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drift {
+    /// The ground speed (units per second) the assist waits for. Below
+    /// it the tyres hold their whole circle, exactly as in v20.
+    pub min_speed: f32,
+    /// The share of v20's brake strength and of the lateral room the
+    /// tyre keeps in a live drift: 1 changes nothing, less slides
+    /// harder — and less stops the kart.
+    pub grip: f32,
+}
+impl Drift {
+    pub fn valid(&self) -> bool {
+        self.min_speed.is_finite()
+            && self.min_speed >= 0.
+            && self.grip.is_finite()
+            && (0.05..=1.).contains(&self.grip)
+    }
+}
+
 /// Halo's seat acceleration overlays for a body: three additive clips (front
 /// to back, left to right, up and down; the middle key is the pose with no
 /// acceleration) blended by how the vehicle is being accelerated
@@ -890,6 +921,15 @@ pub struct Definition {
     /// its whole circle sliding straight.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub brake_assist: f32,
+    /// Drift assist: above `min_speed`, a braking turn backs the brake's
+    /// demand off to `grip` of its v20 strength and shrinks a tyre's
+    /// lateral room — the cornering share of its friction circle — by
+    /// the same share, so the kart drifts through the turn — a long,
+    /// steered slide that carries its speed — instead of stopping
+    /// straight. Braking straight, throttle turns, and driving below the
+    /// speed keep v20's circle whole. Left out, v20 at every speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<Drift>,
     /// How hard the vehicle speeds up and brakes, as the speed change a
     /// second on flat ground, in place of `engine_force` and `brake_force`
     /// (Halo's `speed_acceleration` and `speed_deceleration`). Loading turns
@@ -1959,6 +1999,10 @@ impl Pack {
             ensure!(
                 d.brake_assist.is_finite() && (0. ..=0.99).contains(&d.brake_assist),
                 "invalid brake assist: 0 to 0.99"
+            );
+            ensure!(
+                d.drift.as_ref().is_none_or(|drift| drift.valid()),
+                "invalid drift: finite min_speed of 0 or more and grip from 0.05 to 1"
             );
             ensure!(
                 d.gravity_scale

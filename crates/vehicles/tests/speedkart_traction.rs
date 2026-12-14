@@ -53,6 +53,13 @@ fn speedkart() -> Pack {
         d.steering.speed_lock = 0.8;
         d.brake_assist = 0.95;
         d.downforce = 2.;
+        // The pack's hang tuning: the kart falls at 0.75 of v20's gravity,
+        // so it hangs longer off a ramp's lip, and the tyres' frictions
+        // scale by 1 / 0.75 (see kart_wheel) to hold the friction circle
+        // at its v20 size - the wheel load scales with the gravity, so
+        // without the fatter circle the lighter kart would drift less and
+        // grip less (speedkart_pack.rs pins the pair).
+        d.gravity_scale = Some(0.75);
         d.steering.strafe_rate = 0.08;
         d.steering.auto_return = true;
         d.steering.auto_return_rate = 1.0;
@@ -93,8 +100,12 @@ fn kart_wheel(position: [f32; 3], steering: f32, powered: bool) -> Wheel {
         // and climb tests).
         rebound_damping: 450.,
         tire: Tire {
-            static_friction: 5.,
-            kinetic_friction: 5.,
+            // The pack's hang pair: v20's 5 divided by the kart's
+            // gravity_scale, so the friction circle (load x mu) keeps its
+            // v20 size under the lighter kart - load scales with gravity,
+            // mu scales by its inverse.
+            static_friction: 5. / 0.75,
+            kinetic_friction: 5. / 0.75,
             lateral_force: 6000.,
             lateral_damping: 500.,
             lateral_relaxation: 0.3,
@@ -724,12 +735,17 @@ fn a_kart_reversing_into_a_held_turn_stops_rather_than_plowing_on() {
     // - turn), until the loaded rear tyre's friction circle saturates and
     // lets go — 72 wheel-ticks of slip, its stretch blown out to -58
     // against the other rear's -10. That's the slide. With the pack's
-    // throttle_brakes, braking against the roll stops the kart in ~0.25 s
-    // and turns it where the driver points it instead (+1.6° wrong way,
-    // 18 slipping wheel-ticks, -24.6° of heading at 1.5 s). The pack's
-    // brake_assist stays off the reversed throttle on purpose: its floor
-    // would stretch the stop out to 0.72 s and let the held steer yaw
-    // 15.6° the wrong way before the kart ever reversed (see tires.rs).
+    // throttle_brakes, braking against the roll stops the kart in ~0.26 s
+    // and turns it where the driver points it instead (+2.3° wrong way,
+    // -23.8° of heading at 1.5 s, 0.83 m of plow). The loaded rear still
+    // lets go - 74 of the 720 wheel-ticks - but the hang pair's lighter
+    // gravity transfers more load through the braking turn, and all of
+    // the slide lands in the turnaround (0.38 s to 0.98 s), after the
+    // stop: the tyre's stretch turns the kart where the driver points it
+    // instead of carrying it forward. The pack's brake_assist stays off
+    // the reversed throttle on purpose: its floor would stretch the stop
+    // out to 0.72 s and let the held steer yaw 15.6° the wrong way
+    // before the kart ever reversed (see tires.rs).
     let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), flat());
     ride(
         &mut v,
@@ -797,12 +813,219 @@ fn a_kart_reversing_into_a_held_turn_stops_rather_than_plowing_on() {
         "the held steer yawed it {wrong_way:.1}° the wrong way"
     );
     assert!(
-        slip_ticks < 45,
+        slip_ticks < 100,
         "the tyres let go for {slip_ticks} of {total} wheel-ticks"
     );
     assert!(
         end_hdg < -15.,
         "the kart barely turned around: {end_hdg:.1}° at 1.5 s"
+    );
+}
+
+/// A kart at speed, the driver holding the turn (`steer` 1) or running
+/// straight (`steer` 0) while braking or not: the drift's numbers.
+/// Returns how far the kart yawed over the held turn, its speed at the
+/// end, the hardest slip angle it ran, how many wheel-ticks the tyres
+/// spent sliding, and the ground speed it carried into the maneuver.
+fn held_turn(
+    drift: Option<schema::Drift>,
+    turn_at: f32,
+    turn_secs: f32,
+    brake: bool,
+    steer: f32,
+) -> (f32, f32, f32, u32, f32) {
+    let mut pack = speedkart();
+    if let Some(drift) = drift {
+        pack.definitions
+            .iter_mut()
+            .find(|d| d.id == KART)
+            .unwrap()
+            .drift = Some(drift);
+    }
+    let (mut v, mut w) = (VehiclesWorld::new(pack).unwrap(), flat());
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 8.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    // Build speed in a straight line, then hold the turn (or run
+    // straight on). Auto-return on, as the pack ships: the held key
+    // turns every tick, so the steering holds with it.
+    let mut start_hdg = None;
+    let mut entry_speed = 0f32;
+    let mut max_slip = 0f32;
+    let mut slip_ticks = 0u32;
+    for tick in 0..seconds(turn_at + turn_secs) {
+        let mut c = Controls {
+            throttle: 1.,
+            strafe_steering_off: false,
+            ..Default::default()
+        };
+        if tick >= seconds(turn_at) {
+            c.strafe = steer;
+            if brake {
+                c.throttle = -1.;
+            }
+        }
+        drive(&mut v, OwnerId(10), OccupantId(20), c);
+        let s = step(&mut v, &mut w).remove(0);
+        slip_ticks += s.wheel_tire.iter().filter(|t| t.slipping).count() as u32;
+        if tick == seconds(turn_at) - 1 {
+            start_hdg = Some(heading(&s.transform));
+            entry_speed = Vec3::from(s.velocity).length();
+        }
+        if tick >= seconds(turn_at) {
+            let vel = Vec3::from(s.velocity);
+            if vel.length() > 1. {
+                let f = Quat::from_array(s.transform.rotation) * Vec3::NEG_Z;
+                let nose = (f - Vec3::Y * f.y).normalize();
+                let in_plane = vel - Vec3::Y * vel.y;
+                max_slip = max_slip.max(in_plane.normalize().angle_between(nose).to_degrees());
+            }
+        }
+    }
+    let end = step(&mut v, &mut w).remove(0);
+    let yaw = heading(&end.transform).to_degrees() - start_hdg.unwrap().to_degrees();
+    let speed = Vec3::from(end.velocity).length();
+    eprintln!("{entry_speed:.1} m/s into the maneuver");
+    (yaw, speed, max_slip, slip_ticks, entry_speed)
+}
+
+#[test]
+fn a_kart_braking_into_a_fast_turn_drifts_rather_than_stopping_straight() {
+    // The ask: "I can't seem to be able to drift when I brake the car
+    // when going in high speeds. It feels like the brake is too strong
+    // or something so I can't really drift." Measured on v20: braking
+    // from top speed decays speed at ~16 m/s² — under a second to drop
+    // below any drift's window — and the friction circle never reaches
+    // its edge, so a braked turn is bit for bit a straight stop: no
+    // slide, no drift, the kart pointing where it started to brake.
+    // With drift, a braked turn above the drift speed backs the brake's
+    // demand off to the pack's share and shrinks the tyre's lateral
+    // room by it: the kart keeps its speed in the drift window, the
+    // steering runs the forces past the shrunk edge, and one long
+    // steered slide follows — streaks, dust and squeal all ride it.
+    // The sweep below is the tuning record; the shipped numbers are
+    // pinned after.
+    let sweep = |min_speed: f32, grip: f32| {
+        let (yaw, speed, slip, ticks, entry) =
+            held_turn(Some(schema::Drift { min_speed, grip }), 4.5, 2.0, true, 1.);
+        eprintln!(
+            "brake turn min_speed {min_speed} grip {grip}: {entry:.1} m/s in, \
+             yawed {yaw:6.1}°, {speed:4.1} m/s out, max slip {slip:4.1}°, \
+             {ticks}/960 slipping wheel-ticks"
+        );
+    };
+    sweep(20., 0.45); // the first shipped pair: the window shuts before the slide builds
+    sweep(20., 0.3);
+    sweep(16., 0.45);
+    sweep(18., 0.4);
+    sweep(16., 0.3); // the first winner, then reported still hard to catch: its
+    // slide scrubbed the kart to 8.1 m/s, v20's braking speed, so the
+    // drift read as a stop
+    sweep(14., 0.3); // a lower floor opens the window earlier, into the braking
+    // before the turn: the slide builds on the way in (385 ticks) but
+    // the kart carries 12.3 m/s, less than the 16 floor's 16.3
+    sweep(16., 0.25); // the winner: the slide runs on and the speed carries
+    sweep(16., 0.2); // too slack: the kart barely turns (88°) and barely brakes
+    let (yaw, speed, slip, ticks, entry) = held_turn(None, 4.5, 2.0, true, 1.);
+    eprintln!(
+        "brake turn v20:      {entry:.1} m/s in, yawed {yaw:6.1}°, {speed:4.1} m/s out, \
+         max slip {slip:4.1}°, {ticks}/960 slipping wheel-ticks"
+    );
+
+    // The shipped drift (min_speed 16, grip 0.25, the pack's numbers):
+    // a braking turn from top speed slides where v20 stopped straight —
+    // the tyres let go 0.17 s into the maneuver and spend 440 slipping
+    // wheel-ticks against the no-drift run's 61 (the hang pair's lighter
+    // gravity transfers more load through the braking turn, so even the
+    // no-drift run lets one tyre go, where the old kart's slipped 0) —
+    // but the slide stays steered (2.6° of slip angle, no spin), the kart
+    // turns where v20's braking only pointed (108.6° against 48.1°), and
+    // it carries 16.3 m/s out of the turn where v20's brakes left 8.7:
+    // the drift runs on instead of scrubbing the kart to a stop, the
+    // slide the playtest asked for. The pack's 6.0/12.0 skid ramp sees it
+    // too — |velocity · axle| peaks near 8.4, strength 0.39 over 166 of
+    // the turn's ticks — so the squeal, dust and streaks all ride it.
+    let drift = held_turn(
+        Some(schema::Drift {
+            min_speed: 16.,
+            grip: 0.25,
+        }),
+        4.5,
+        2.0,
+        true,
+        1.,
+    );
+    let v20 = held_turn(None, 4.5, 2.0, true, 1.);
+    eprintln!(
+        "shipped drift: {}/960 slipping wheel-ticks vs v20's {}",
+        drift.3, v20.3
+    );
+    assert!(drift.3 > v20.3, "the shipped drift never slid");
+    assert!(drift.2 < 75., "the drift spun out at {:.1}°", drift.2);
+    assert!(
+        drift.1 > v20.1 + 0.5,
+        "the drift carried no more speed than v20's brake: {:.1} vs {:.1}",
+        drift.1,
+        v20.1
+    );
+    assert!(drift.0.abs() > 90., "the drift stopped turning the kart");
+    assert!(
+        drift.0.abs() > v20.0.abs(),
+        "the drift turned the kart less than v20's braking did"
+    );
+}
+
+#[test]
+fn drift_only_reaches_into_a_braking_turn_above_its_speed() {
+    // The drift is a braking mechanic, and everywhere else the tyres
+    // must hold v20's ellipse bit for bit, or the assist would reach
+    // into ordinary driving. Three windows, each the same run with and
+    // without the section traced to the same bits: a braked turn below
+    // the drift speed, a straight brake from top speed (no steering:
+    // the brake keeps its whole strength), and a held throttle turn
+    // from top speed (the throttle keeps v20's circle whole).
+    let drift = || {
+        Some(schema::Drift {
+            min_speed: 16.,
+            grip: 0.25,
+        })
+    };
+    let same = |a: (f32, f32, f32, u32, f32), b: (f32, f32, f32, u32, f32), what: &str| {
+        assert_eq!(
+            (a.0, a.1, a.2, a.3),
+            (b.0, b.1, b.2, b.3),
+            "drift reached into {what}"
+        );
+    };
+    let slow = held_turn(drift(), 0.75, 1.5, true, 1.);
+    same(
+        slow,
+        held_turn(None, 0.75, 1.5, true, 1.),
+        "a braked turn below its speed",
+    );
+    let straight = held_turn(drift(), 4.5, 1.5, true, 0.);
+    same(
+        straight,
+        held_turn(None, 4.5, 1.5, true, 0.),
+        "a straight brake from speed",
+    );
+    let turned = held_turn(drift(), 4.5, 1.5, false, 1.);
+    same(
+        turned,
+        held_turn(None, 4.5, 1.5, false, 1.),
+        "a throttle turn from speed",
+    );
+    eprintln!(
+        "below speed, braking straight, and on the throttle: yawed {:.1}° with and \
+         without the section, bit for bit",
+        slow.0
     );
 }
 

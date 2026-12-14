@@ -114,14 +114,18 @@ fn the_shipped_speedkart_karts_keep_their_tuned_handling() {
 
 /// Every shipped kart shows its skids, the drift presentation the
 /// playtest asked for: the pack's squeal loops at the kart while a tyre
-/// slides, a pack-authored skid puff - the base game's chunk-tyred tyre
-/// dust at smaller sizes, where the playtest found the tyre emitter's
-/// puffs read as smoke - kicks up at each sliding wheel's contact, and
-/// dark streaks mark the ground beneath, their marks overlapping into
-/// one streak rather than a row of dots (see the provenance notes in
-/// package.json). All of it stays cosmetic: every client derives the
-/// slide from the vehicle's presented motion, with nothing riding on
-/// the wire.
+/// slides, the base game's own tyre emitter fires at each sliding
+/// wheel's contact - the playtest asked for the tyre emitter to be the
+/// skid effect, where the pack first authored a smaller puff of its own -
+/// and dark streaks mark the ground beneath, their marks overlapping
+/// into one streak rather than a row of dots (see the provenance notes in
+/// package.json). The slide has to be real before any of it fires: the
+/// pack doubles the default `min_slip` to 6.0, because at 3.0 even a tap
+/// of the turn key at cruising speed fired the effect (a 0.4 s tap at
+/// 15.5 m/s peaked at 4.3 with the tyres gripping) while a hard brake
+/// into a drift peaks at 8 or above. All of it stays cosmetic: every
+/// client derives the slide from the vehicle's presented motion, with
+/// nothing riding on the wire.
 #[test]
 fn the_shipped_speedkart_karts_show_their_skids() {
     let pack = bri_vehicles::Pack::load(concat!(
@@ -142,16 +146,14 @@ fn the_shipped_speedkart_karts_show_their_skids() {
         );
         assert_eq!(
             skid.emitter.as_deref(),
-            Some("speedkart-karts:emitter/skidpuff"),
-            "{} no longer puffs at its sliding tyres",
+            Some("v20/emitter/vehicletireemitter"),
+            "{} no longer sprays the base game's tyre dust at its sliding wheels",
             d.id
         );
-        assert!(
-            d.effects
-                .emitters
-                .iter()
-                .any(|e| Some(e.id.as_str()) == skid.emitter.as_deref()),
-            "{}'s skid emitter is no longer one of its own effects",
+        assert_eq!(
+            (skid.min_slip, skid.full_slip),
+            (6.0, 12.0),
+            "{}'s skid sensitivity has drifted off the real-slides-only tuning",
             d.id
         );
         assert!(
@@ -166,5 +168,109 @@ fn the_shipped_speedkart_karts_show_their_skids() {
             d.id
         );
         skid.validate().expect("the kart's skid validates");
+    }
+}
+
+/// Every shipped kart drifts when the driver brakes into a turn at
+/// speed, the pack's answer to the report that the karts cannot be
+/// drifted when braking (see speedkart_traction.rs): v20's brakes stop
+/// the kart in under a second from top speed, below any slide's window,
+/// so a braked turn is bit for bit a straight stop. Above the drift
+/// speed a braking turn backs the brake's demand off to the pack's
+/// share and shrinks the tyre's lateral room - the cornering share of
+/// its friction circle - by it, so the kart keeps its speed in the
+/// window, slides where v20 stopped, and stays steered. The values are
+/// the sweeps' winners, not round numbers: 16 m/s is where the drift
+/// window opens wide enough for a slide to build (at 20 the kart fell
+/// out of the window before the tyres let go), and 0.25 is the share
+/// that slides on (440 slipping wheel-ticks through a held braking turn
+/// from 31.8 m/s, where the no-drift run slipped 61 under the hang
+/// pair's load transfer) while the slide stays steered - bounded at
+/// 2.6°, no spin - and turns the kart 108.6° against the no-drift run's
+/// 48.1°, carrying 16.3 m/s out where the brakes left 8.7. The first
+/// winner's 0.3 still scrubbed the kart to 8.1 m/s, a stop in play
+/// rather than a drift. Braking straight, throttle turns, and driving
+/// below 16 m/s stay bit for bit v20.
+#[test]
+fn the_shipped_speedkart_karts_drift_when_they_brake_at_speed() {
+    let pack = bri_vehicles::Pack::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../content/speedkart-pack/speedkart-karts/assets/vehicles.json"
+    ))
+    .expect("the speedkart karts pack loads");
+    for d in &pack.definitions {
+        let drift = d
+            .drift
+            .as_ref()
+            .unwrap_or_else(|| panic!("{} does not drift at all", d.id));
+        assert_eq!(
+            drift.min_speed, 16.,
+            "{}'s drift speed has drifted off the tuning",
+            d.id
+        );
+        assert_eq!(
+            drift.grip, 0.25,
+            "{}'s drift grip has drifted off the tuning",
+            d.id
+        );
+    }
+}
+
+/// Every shipped kart hangs longer off a jump: the pack's hang tuning.
+/// `gravity_scale` 0.75 falls the kart at 0.75 of v20's gravity, so a
+/// ramp launch carries 1.31 s of hang against 1.04 s at full weight,
+/// and every tyre's frictions scale by 1 / 0.75 - 6.6666665 against
+/// v20's 5 - to hold the friction circles at their v20 size: the wheel
+/// load scales with the gravity, so uncompensated the lighter kart
+/// would drift less (82.9° of yaw through the held braking turn against
+/// 108.6° with the pair) and grip less. The pair costs 2 cm of ride
+/// height and measures clean everywhere else: launch and landing speeds
+/// within 0.3 m/s of v20's, no pogo off the ramp's lip, the drift's
+/// slide and the grip turns' bite intact.
+#[test]
+fn the_shipped_speedkart_karts_hang_on_a_lighter_gravity() {
+    let pack = bri_vehicles::Pack::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../content/speedkart-pack/speedkart-karts/assets/vehicles.json"
+    ))
+    .expect("the speedkart karts pack loads");
+    for d in &pack.definitions {
+        assert_eq!(
+            d.gravity_scale,
+            Some(0.75),
+            "{}'s hang has drifted off the tuning",
+            d.id
+        );
+        for w in &d.wheels {
+            assert_eq!(
+                (w.tire.static_friction, w.tire.kinetic_friction),
+                (6.6666665, 6.6666665),
+                "{}'s tyres no longer hold their v20-sized friction circles under the hang pair",
+                d.id
+            );
+        }
+    }
+}
+
+/// The karts keep their tyre dust on the slide: the Add-On's datablocks
+/// carried a tyre emitter that sprayed at every grounded wheel while
+/// the kart moved, but the playtest found the puffs read as smoke, and
+/// the pack drops them - the base game's tyre emitter fires at each
+/// sliding wheel's contact instead (pinned above), so the dust means a
+/// slide. A datablock sprays while driving again, and the karts read as
+/// smoking on straights, this guard fails.
+#[test]
+fn the_shipped_speedkart_karts_keep_their_tyre_dust_on_the_slide() {
+    let pack = bri_vehicles::Pack::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../content/speedkart-pack/speedkart-karts/assets/vehicles.json"
+    ))
+    .expect("the speedkart karts pack loads");
+    for d in &pack.definitions {
+        assert!(
+            !d.authored.contains_key("tireemitter"),
+            "{} sprays tyre dust while it drives again",
+            d.id
+        );
     }
 }
