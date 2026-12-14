@@ -378,6 +378,7 @@ pub fn lower(
             damping: number(spring, "damping", 10.),
             anti_sway: number(spring, "antiSwayForce", 1.),
             rebound_damping: 0.,
+            weight_transfer: 0.,
             linear_steering: false,
             tire: Tire {
                 static_friction: number(tire, "staticFriction", 1.),

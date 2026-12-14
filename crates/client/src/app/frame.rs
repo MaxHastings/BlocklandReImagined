@@ -880,6 +880,7 @@ impl App {
                 }
                 self.audio.sync_image_loops(&loops);
                 let mut engines = BTreeMap::new();
+                let dt = game_elapsed.as_secs_f32();
                 for (id, info) in &view.vehicles {
                     let (Some(d), Some(frame)) = (
                         self.vehicle_assets.definition(&info.definition),
@@ -887,8 +888,16 @@ impl App {
                     ) else {
                         continue;
                     };
+                    // Effective RPM for the simulated transmission: the
+                    // client tracks revs per vehicle and shifts up at
+                    // redline, so the same looping sound revs and drops
+                    // like a geared engine. One gear (the default) is the
+                    // old straight speed-to-pitch line.
+                    let speed = frame.velocity.length();
+                    let state = self.audio.engine_rpms.entry(*id).or_default();
+                    let rpm = crate::audio::engine_rpm(state, d, speed, dt);
                     // Layer n plays under the key of its vehicle and n.
-                    for (layer, e) in crate::audio::engine_loops(d, info, frame)
+                    for (layer, e) in crate::audio::engine_loops(d, info, frame, Some(rpm))
                         .into_iter()
                         .enumerate()
                     {
