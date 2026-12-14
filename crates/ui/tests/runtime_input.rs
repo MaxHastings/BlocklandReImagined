@@ -1277,6 +1277,71 @@ fn open_bsd_with_building_disabled_only_says_so() {
     );
 }
 
+/// A minigame that disables building refuses every brick pull end to end:
+/// the slot keys and arrows only say so, the wheel keeps v21's tool-bar
+/// path, and a brick already out is stowed when the flag flips.
+#[test]
+fn building_disabled_refuses_brick_pulls_and_stows_what_is_out() {
+    let mut u = ui();
+    play(&mut u);
+    let brick = |id: &str| BrickInfo {
+        id: id.into(),
+        ui_name: id.into(),
+        category: "Bricks".into(),
+        subcategory: "Basic".into(),
+        icon: IconRef::None,
+    };
+    u.apply(UiUpdate::Bricks(vec![brick("a")]));
+    u.apply(UiUpdate::BrickInventory(vec![Some("a".into())]));
+    u.apply(UiUpdate::Tools(vec![Some(ToolInfo {
+        id: "hammer".into(),
+        name: "Hammer".into(),
+        icon: IconRef::None,
+        tint: None,
+    })]));
+
+    // Building on: a slot key pulls the brick out.
+    assert!(u.core.run_command("useSecondSlot", true));
+    assert_eq!(actions(&mut u), vec![UiAction::UseBrickSlot { slot: 0 }]);
+    assert_eq!(u.core.hud.mode, bri_ui::models::hud::ScrollMode::Bricks);
+
+    // The flag flips: v21's `clientCmdSetBuildingDisabled` stows at once.
+    u.apply(UiUpdate::BuildingAllowed(false));
+    assert_eq!(actions(&mut u), vec![UiAction::UnUseTool]);
+    assert_eq!(u.core.hud.mode, bri_ui::models::hud::ScrollMode::None);
+
+    // Slot keys and arrows now only say so.
+    for cmd in [
+        "useFirstSlot",
+        "useSecondSlot",
+        "invUp",
+        "invDown",
+        "invLeft",
+        "invRight",
+    ] {
+        assert!(u.core.run_command(cmd, true));
+        assert!(actions(&mut u).is_empty(), "{cmd} sent an action");
+        assert!(
+            u.core
+                .center_print
+                .as_ref()
+                .is_some_and(|(t, _)| t.contains("Building is currently disabled.")),
+            "{cmd} did not say so"
+        );
+    }
+
+    // The wheel keeps v21's tool-bar path: tools are not building.
+    u.core.binds.bind(BindInput::Wheel, "scrollInventory");
+    u.handle_input(InputEvent::Wheel { delta: -1.0 });
+    assert!(
+        !actions(&mut u)
+            .iter()
+            .any(|a| matches!(a, UiAction::UseBrickSlot { .. })),
+        "the wheel reached bricks"
+    );
+    assert_eq!(u.core.hud.mode, bri_ui::models::hud::ScrollMode::Tools);
+}
+
 /// Playtest (v0.1.12): holding fire with a bow when the game ended showed
 /// "Request Rejected: Not connected" over the Connection Failed box. The
 /// ended session's held trigger was released to a host that was gone; its

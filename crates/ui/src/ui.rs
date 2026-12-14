@@ -2251,8 +2251,22 @@ impl Ui {
             }
             UiUpdate::Events(e) => c.events = e,
             UiUpdate::Datablocks(d) => c.datablocks = d,
-            UiUpdate::BuildingAllowed(b) => c.hud.building_disabled = !b,
-            UiUpdate::PaintingAllowed(b) => c.hud.painting_disabled = !b,
+            UiUpdate::BuildingAllowed(b) => {
+                // Turning building off stows a brick bar that is out (v21's
+                // `clientCmdSetBuildingDisabled`); the stow request goes out
+                // like every other HUD-generated one.
+                let mut o = Outbox::default();
+                c.hud.set_building_disabled(!b, &mut o);
+                c.apply_outbox(o);
+            }
+            UiUpdate::PaintingAllowed(b) => {
+                // Turning painting off stows a paint box that is out (v21's
+                // `clientCmdSetPaintingDisabled`); the stow request goes out
+                // like every other HUD-generated one.
+                let mut o = Outbox::default();
+                c.hud.set_painting_disabled(!b, &mut o);
+                c.apply_outbox(o);
+            }
             UiUpdate::BrickInventory(ids) => {
                 let inv = ids
                     .iter()
