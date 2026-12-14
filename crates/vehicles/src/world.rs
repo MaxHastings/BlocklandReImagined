@@ -1169,6 +1169,8 @@ impl VehiclesWorld {
                         .clamped(0., 1.),
                     contact: motion.wheel_contact[i],
                     rotation: motion.wheel_rotation[i],
+                    brake_release_from: 0.,
+                    brake_release_ease: 0.,
                     tire: motion.wheel_tire[i],
                 };
             }

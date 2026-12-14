@@ -19,6 +19,19 @@ pub struct WheelState {
     pub contact: bool,
     /// Rolled angle, radians, forward positive (`apos`).
     pub rotation: f32,
+    /// While the brake pedal was held and the wheel was braking, the
+    /// lateral force the friction circle actually let through. Stored so
+    /// the release can ease cornering back up from it instead of
+    /// snapping to full the instant the pedal comes up.
+    #[serde(default)]
+    pub brake_release_from: f32,
+    /// 0 at the tick the brake pedal is released while the wheel is still
+    /// sliding, ramping to 1 over about four ticks. Multiplies the gap
+    /// between the brake-limited lateral force and full demand, so the
+    /// kart turns in smoothly instead of twitching — trail braking stays
+    /// a skill, not a one-tick snap.
+    #[serde(default)]
+    pub brake_release_ease: f32,
     pub tire: TireState,
 }
 impl Default for WheelState {
@@ -27,6 +40,8 @@ impl Default for WheelState {
             extension: 1.,
             contact: false,
             rotation: 0.,
+            brake_release_from: 0.,
+            brake_release_ease: 0.,
             tire: TireState::default(),
         }
     }
@@ -367,7 +382,27 @@ pub(super) fn update(
             // Torque's damper only resists compression; an Add-On's
             // `rebound_damping` resists the spring extending again, never
             // pulling the wheel off the ground harder than it pushes.
-            let closing = -up.dot(velocity);
+            // The rate it reads is the strut's own — how fast the ray's
+            // hit distance shortens — and the body's velocity along
+            // `up` is not that on a face: the ground rises under the
+            // wheel as the kart climbs it, and a forward speed projects
+            // onto the pitched `up` as phantom extension. So the rate
+            // is the plane's: for a hit normal `n`, the distance
+            // shortens at (n·v)/(n·up), and on level ground, where `n`
+            // is `up`, that is exactly -up·v, the body's reading. A
+            // damper reading the body instead pulls its rebound
+            // through a climb as though the strut were extending,
+            // unloading the strut exactly where the face needs the
+            // push — the catch on sharp brick geometry a rebound soak
+            // was never meant to carry. A ray grazing the surface
+            // (`n·up` near zero) has no sane plane rate and falls back
+            // to the body's reading.
+            let through = surface.normal.dot(up);
+            let closing = if through > 0.05 {
+                -(surface.normal.dot(velocity)) / through
+            } else {
+                -up.dot(velocity)
+            };
             let damping = if closing >= 0. {
                 w.damping * closing / length
             } else {
@@ -376,7 +411,15 @@ pub(super) fn update(
             let anti_sway = opposite[i]
                 .and_then(|o| extensions[o])
                 .map_or(0., |other| ((other - s.extension) * w.anti_sway).max(0.));
-            let load = (spring + damping + anti_sway).max(0.);
+            // `weight_transfer`: load shifts front-to-back under brake or
+            // throttle — the kart dives under brake and squats under power.
+            // position[2] < 0 is front (forward is -Z). Brake loads the
+            // front and unloads the rear; throttle does the reverse.
+            let z = Vec3::from_array(w.position).z;
+            let sign = if z < 0. { 1. } else { -1. };
+            let input = if drive.brake_pedal { 1. } else { drive.throttle };
+            let transfer = w.weight_transfer * input * sign;
+            let load = (spring + damping + anti_sway + transfer).max(0.);
             b.add_force_at_point(up * load, at, wake);
             // The tyre's own axes along the ground.
             let axle = right * cos + forward * (sin * w.steering);
@@ -392,6 +435,11 @@ pub(super) fn update(
             let dx = xv - relax_rate(t.lateral_relaxation, tire.spin, dt) * tire.lateral;
             tire.lateral += dx * dt;
             let mut fx = -(t.lateral_force * tire.lateral + t.lateral_damping * dx);
+            // The lateral force the driver is asking for this tick,
+            // before the friction circle trims it to fit alongside
+            // braking. Saved so the brake release can ease cornering
+            // back up from the brake-limited value instead of snapping.
+            let fx_demand = fx;
             // `brake_skid`: above the skid's speed, a wheel the pedal
             // brakes pulls with at most the skid's own friction of its
             // load instead of the tyre's whole circle: the kart skids on
@@ -471,6 +519,38 @@ pub(super) fn update(
                 tire.slipping = true;
             } else {
                 tire.slipping = false;
+            }
+            // `brake_release_ease`: easing the cornering force back after
+            // the pedal lets go, so the kart doesn't snap into a sharper
+            // turn the instant the brake is released — trail braking stays
+            // a skill instead of a one-tick twitch. While the pedal is
+            // held and the wheel is braking we remember what the circle
+            // actually let the tyre pull sideways; past the release we
+            // interpolate from that brake-limited value back up to the
+            // full demand over about four ticks.
+            let released = tire.pedal_skid && !drive.brake_pedal;
+            if drive.brake_pedal && braking {
+                s.brake_release_from = fx;
+                s.brake_release_ease = 0.;
+            } else if released {
+                s.brake_release_ease = (s.brake_release_ease + 0.25).min(1.0);
+                fx = s.brake_release_from + (fx_demand - s.brake_release_from) * s.brake_release_ease;
+            } else {
+                s.brake_release_ease = 0.;
+            }
+            // `counter_steer`: sliding and steering opposite to the
+            // lateral force straightens the kart — a quick flick recovers
+            // grip. Steering into the slide holds the drift angle. Arcadey
+            // but physical: a slide you can catch, or hold.
+            if tire.slipping && drive.steering != 0. {
+                let steer = drive.steering.signum();
+                let recovering = steer * fx.signum() < 0.;
+                let max_lat = grip * t.lateral_grip;
+                fx = if recovering {
+                    (fx + steer * max_lat * 0.2).clamped(-max_lat, max_lat)
+                } else {
+                    fx * 0.9
+                };
             }
             // Tyre forces act at the hub.
             let hub = at - up * (length * s.extension);

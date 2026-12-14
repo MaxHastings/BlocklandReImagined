@@ -298,6 +298,13 @@ pub struct Wheel {
     /// landing without pogoing (an off-road truck) sets it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rebound_damping: f32,
+    /// Weight transfer: newtons of load shifted front-to-back per unit of
+    /// brake or throttle input. Under braking the front wheels (negative
+    /// z) take more load and the rear less; under throttle it reverses.
+    /// Gives the kart a visible dive under brake and squat under power
+    /// without changing the ride height. 0, the default, is v20 bit for bit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub weight_transfer: f32,
     pub tire: Tire,
     pub steering: f32,
     /// Steering is already a wheel angle in radians. Off preserves the
@@ -2576,6 +2583,7 @@ mod tests {
             damping: 1.0,
             anti_sway: 0.0,
             rebound_damping: 0.,
+            weight_transfer: 0.,
             tire: Tire::default(),
             steering,
             linear_steering: false,

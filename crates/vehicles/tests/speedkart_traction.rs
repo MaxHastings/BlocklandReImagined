@@ -146,6 +146,7 @@ fn kart_wheel(position: [f32; 3], steering: f32, powered: bool) -> Wheel {
         // collapsed them to the bumps under climb load (see the crease
         // and climb tests).
         rebound_damping: 450.,
+        weight_transfer: 0.,
         tire: Tire {
             // The pack's hang pair: v20's 5 divided by the kart's
             // gravity_scale, so the friction circle (load x mu) keeps its
@@ -2066,4 +2067,84 @@ fn a_surface_grip_row_prices_the_ground_under_the_wheels() {
     assert_eq!(other.1, baseline.1);
     assert_eq!(other.2, baseline.2);
     assert_eq!(other.3, baseline.3);
+}
+
+/// A steep incline faceted like a ModTer rock face: `count` flat
+/// facets, each tilted `bump` above or below the mean `slope`, meeting
+/// at sharp convex creases — wedge bricks laid up a hill. Facet `i`
+/// spans `depth` metres along Z, its nose at the crease before it.
+fn facets(slope: f32, depth: f32, count: usize, bump: f32) -> PhysicsWorld {
+    let mut w = flat();
+    let mut nose = Vec3::new(0., 0., 0.);
+    for i in 0..count {
+        let a = slope + if i % 2 == 0 { bump } else { -bump };
+        let len = depth / a.cos();
+        // The facet's nose (its top's front edge) sits at `nose`; the
+        // slab hangs 0.5 below its top face, tilted by `a`.
+        let t = Quat::from_rotation_x(a);
+        let pose = Pose::from_parts(nose - t * Vec3::new(0., 0.5, len / 2.), t);
+        w.insert(
+            RigidBodyBuilder::fixed().pose(pose),
+            ColliderBuilder::cuboid(20., 0.5, len / 2.),
+        );
+        // The next facet's nose: along this facet's face, `depth` in Z.
+        nose = nose + Vec3::new(0., depth * a.tan(), -depth);
+    }
+    w
+}
+
+#[test]
+fn a_kart_climbing_a_faceted_face_does_not_catch_on_its_creases() {
+    // The catch report: karts catching and sticking on sharp brick
+    // geometry — ModTer-style rock faces, steep faceted inclines. A
+    // faceted hill at brick scale, the shipped pack at full throttle
+    // from two run-ups. The strut's damper read the body's velocity
+    // along `up`; on a face that misreads the climb as extension, and
+    // the rebound unloaded the strut mid-face — the kart stuck to the
+    // creases it should roll over, crossing the nose at 4.5 m/s from a
+    // 16 m run-up where it carries 12.6. The damper reads the hit
+    // plane's rate now, and the climb holds at any rebound.
+    for run_up in [10., 16.] {
+        let mut w = facets(40f32.to_radians(), 2.0, 8, 10f32.to_radians());
+        let mut v = VehiclesWorld::new(speedkart()).unwrap();
+        ride(
+            &mut v,
+            &mut w,
+            VehicleId(1),
+            OwnerId(10),
+            OccupantId(20),
+            Vec3::new(0., 0.6, run_up),
+            Quat::IDENTITY,
+        );
+        settle(&mut v, &mut w, 1.);
+        let mut entry = 0.;
+        let mut entered = false;
+        let mut low = 0.;
+        let mut worst_stall = 0.;
+        for _ in 0..seconds(4.) {
+            drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+            let s = step(&mut v, &mut w).remove(0);
+            let speed = Vec3::from(s.velocity).length();
+            if !entered && Vec3::from(s.transform.position).z < 0. {
+                entered = true;
+                entry = speed;
+            }
+            if entered {
+                if speed < 0.5 {
+                    low += 1. / 120.;
+                    worst_stall = worst_stall.max(low);
+                } else {
+                    low = 0.;
+                }
+            }
+        }
+        assert!(
+            entry >= 8.,
+            "run-up {run_up} m: the face took the kart at {entry:.1} m/s —              caught on its creases"
+        );
+        assert!(
+            worst_stall < 0.5,
+            "run-up {run_up} m: stalled {worst_stall:.2} s against the face"
+        );
+    }
 }
