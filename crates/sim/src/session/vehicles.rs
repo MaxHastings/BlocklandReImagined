@@ -38,8 +38,10 @@ const USE_BOARD_REACH: f32 = 6.0;
 /// as landing on it. A hop lands at 7 or more; standing on a hull that
 /// rocks on its suspension loses a fraction of one, every few ticks.
 pub(super) const LANDING_SPEED: f32 = 2.0;
-/// Collider tag namespace for vehicles (players use 1 << 64).
-pub(super) const VEHICLE_TAG: u128 = 2 << 64;
+/// Collider tag namespace for vehicles (players use 1 << 64). The client's
+/// prediction mirror tags its copies of remote vehicles with it too, so a
+/// contact read off the mirror tells a kart from a brick as on the host.
+pub(crate) const VEHICLE_TAG: u128 = 2 << 64;
 
 #[derive(Default)]
 pub(super) struct Vehicles {

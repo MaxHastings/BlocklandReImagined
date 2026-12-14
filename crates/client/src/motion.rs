@@ -481,8 +481,9 @@ impl Motion {
         }
     }
     /// Ingest the latest replicated view: brick collision, the local
-    /// authoritative pose and remote pose history.
-    pub fn observe(&mut self, view: &View) -> Result<()> {
+    /// authoritative pose, remote pose history and the vehicles around
+    /// them (the pack they are defined in, to mirror their hulls).
+    pub fn observe(&mut self, view: &View, vehicles: &bri_vehicles::Pack) -> Result<()> {
         self.owner = view.owner;
         if self
             .mirrored
@@ -579,6 +580,11 @@ impl Motion {
                     .filter_map(|(_, history)| history.back())
                     .map(|pose| &pose.player),
             )?;
+            // The host collides every live vehicle with every other, so the
+            // predicted body must too: remote karts are mirrored as solids
+            // at their poses, or the kart a client drives passes through
+            // the karts around it.
+            predictor.set_vehicles(vehicles, &view.vehicles, &view.vehicle_poses)?;
         }
         Ok(())
     }

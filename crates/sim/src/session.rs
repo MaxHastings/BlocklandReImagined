@@ -100,6 +100,7 @@ pub use grips::{body_grips, shape_grips};
 mod riding;
 pub use riding::{Ride, shape_mount_points};
 mod vehicles;
+pub(crate) use vehicles::VEHICLE_TAG;
 use vehicles::combat_input_burst;
 pub use vehicles::{
     DEFAULT_STEERING, SeatedPace, VehicleInfo, VehiclePose, actor_controls, carry_through_openings,
