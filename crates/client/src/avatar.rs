@@ -962,6 +962,7 @@ impl AvatarAssets {
             roles: None,
             fits: None,
             held: ([false; 2], 0.0),
+            head_side: None,
             skipped: Vec::new(),
             draw_scale,
             opacity: 1.0,
@@ -1098,6 +1099,9 @@ pub struct AvatarMesh {
     /// The hands the last pose held something up in, and its aim's pitch:
     /// a fitted body's held hand points along the aim.
     held: ([bool; 2], f32),
+    /// The head's side turn's phase the last pose played, eased toward the
+    /// look's phase instead of jumping to it (`head_side_position`).
+    head_side: Option<f32>,
     /// Clips the last pose asked for that the body lacks, left out.
     skipped: Vec<String>,
     /// How much bigger the body is drawn than it is (`Dress::scale`); only
@@ -1110,6 +1114,10 @@ pub struct AvatarMesh {
 /// Steps a fading body's opacity is drawn in: each one lays the mesh out
 /// afresh, so a fade of seconds costs this many rebuilds, not one a frame.
 const FADE_STEPS: f32 = 16.0;
+/// Phases of the head's side clip per second its phase travels at most: a
+/// look flipping through straight behind sweeps the head from one end of
+/// the clip to the other over a sixth of a second, not at once.
+const HEAD_SIDE_RATE: f32 = 6.0;
 
 /// How a player's archetype fits the mesh drawn for it: where its sockets
 /// are, which clips play each animation role, and whether the mesh is the
@@ -1303,6 +1311,15 @@ fn look_position(pitch: f32, limits: Option<[f32; 2]>) -> f32 {
         Some([down, up]) if down <= up => position.clamped(down, up),
         _ => position,
     }
+}
+/// The head's side turn's phase in its clip: straight ahead at the clip's
+/// middle, the profile at either end, and past the profile the head holds
+/// at its end. A third person's whole-circle look wraps through straight
+/// behind, where the phase flips from one end to the other at once —
+/// [`AvatarMesh`] eases across the flip rather than snapping it
+/// (`HEAD_SIDE_RATE`).
+fn head_side_position(head_yaw: f32) -> f32 {
+    (0.5 + head_yaw / std::f32::consts::PI).clamped(0.0, 1.0)
 }
 
 /// An active original avatar-thread animation. `started_at` is in the same
@@ -2712,6 +2729,16 @@ impl AvatarMesh {
                 phase: *phase,
             })
             .collect();
+        // The head's side turn eases toward the look instead of jumping to
+        // it: a third person's whole-circle look wraps through straight
+        // behind, where the clip's phase flips from one end to the other at
+        // once — the head's snap the playtest saw. Eased, the head swings
+        // across the clip in a sixth of a second.
+        let head_side = head_side_position(player.head_yaw);
+        let head_side = self.head_side.map_or(head_side, |from| {
+            from + (head_side - from).clamped(-HEAD_SIDE_RATE * elapsed, HEAD_SIDE_RATE * elapsed)
+        });
+        self.head_side = Some(head_side);
         let bri_content::body_pose::BodyLayerPlan {
             mut layers,
             unacted,
@@ -2737,7 +2764,7 @@ impl AvatarMesh {
                 seat_aim: animation_input.seat_aim,
                 seat_overlays: &seat_overlays,
                 look_phase: look_position(player.pitch, animation_input.look_limits),
-                head_yaw: player.head_yaw,
+                head_side_phase: head_side,
                 crouched: movement.crouched,
                 prone: movement.posture.prone,
             },
@@ -3963,6 +3990,7 @@ mod tests {
         jets_interrupt_a_jump_without_restarting_it_on_release,
         jet_history_survives_skipped_poses_and_first_remote_observation,
         free_look_turns_only_the_head_toward_the_camera,
+        the_head_eases_across_the_looks_flip_instead_of_snapping,
         original_outfits_materials_and_customization_rules,
         ragdoll_on_the_real_blockhead,
         ragdoll_keeps_accessories_on,
@@ -7145,6 +7173,66 @@ mod tests {
         assert!(look.x > 0.5, "head turns toward the camera: {look}");
         assert!(look.y.abs() < 0.1, "free look turns, not tilts: {look}");
         assert_eq!(mesh.world_node(assets, "Torso"), Some(torso));
+        Ok(())
+    }
+    /// The playtest's head snap: looking round through straight behind in
+    /// the third person's whole circle, the character's head snapped from
+    /// one end of its clip to the other at once, left or right by which
+    /// side of behind the look stood. Eased, the flip sweeps the head
+    /// across the clip over a sixth of a second, and a turn inside the rate
+    /// still tracks the look one to one.
+    fn the_head_eases_across_the_looks_flip_instead_of_snapping(fx: &Avatar) -> Result<()> {
+        let assets = &fx.assets;
+        let mut mesh = assets.mesh(assets.package.defaults.clone())?;
+        let mut p = player();
+        // Straight behind on the right: the look holds the clip's right end.
+        p.head_yaw = std::f32::consts::PI;
+        mesh.pose(assets, &p, 0.0)?;
+        assert!(
+            (mesh.head_side.unwrap() - 1.0).abs() < 1e-6,
+            "the first pose sets the phase where the look holds it"
+        );
+        // The look wraps through straight behind to the left: the phase's
+        // target flips to the clip's other end at once, and the head takes
+        // a frame's step toward it, not the whole clip.
+        p.head_yaw = -std::f32::consts::PI;
+        let dt = 1.0 / 60.0;
+        mesh.pose(assets, &p, dt)?;
+        assert!(
+            (mesh.head_side.unwrap() - (1.0 - HEAD_SIDE_RATE / 60.0)).abs() < 1e-5,
+            "a frame's step, not the snap: {}",
+            mesh.head_side.unwrap()
+        );
+        // A sixth of a second later the head has arrived at the clip's left
+        // end.
+        mesh.pose(assets, &p, dt + 1.0 / f64::from(HEAD_SIDE_RATE))?;
+        assert!(
+            mesh.head_side.unwrap().abs() < 1e-6,
+            "arrived at the far end: {}",
+            mesh.head_side.unwrap()
+        );
+        // Ahead again the head settles at the clip's middle...
+        p.head_yaw = 0.0;
+        for i in 1..=30 {
+            mesh.pose(
+                assets,
+                &p,
+                dt + 1.0 / f64::from(HEAD_SIDE_RATE) + i as f64 * dt,
+            )?;
+        }
+        assert!(
+            (mesh.head_side.unwrap() - 0.5).abs() < 1e-6,
+            "settled ahead at the clip's middle: {}",
+            mesh.head_side.unwrap()
+        );
+        // ...and a turn smaller than the rate's step tracks one to one.
+        p.head_yaw = 0.1;
+        mesh.pose(assets, &p, dt + 1.0 / f64::from(HEAD_SIDE_RATE) + 31.0 * dt)?;
+        assert!(
+            (mesh.head_side.unwrap() - head_side_position(0.1)).abs() < 1e-5,
+            "a small turn tracks one to one: {}",
+            mesh.head_side.unwrap()
+        );
         Ok(())
     }
 

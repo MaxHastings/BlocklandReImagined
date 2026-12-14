@@ -21,6 +21,14 @@ const RAY_REACH: f32 = 1.1;
 /// nothing from a wall faced head on, most of it along a grazed one.
 const BACK_OFF: f32 = 0.8;
 const MIN_BACK_OFF_SHARE: f32 = 0.05;
+/// How far the chase camera's boom swings around the vehicle with the
+/// driver's head pitch - the elevation, looking down positive: looking
+/// down raises it toward the bird's view (75°), looking up lowers it
+/// until the boom's own ray grounds it (-30°, the camera near the kart's
+/// own height and the look no higher than its nose). The head's own
+/// clamp (±90° off an orbitless camera) is wider; the boom's geometry
+/// is not, and the head simply runs past it.
+const CHASE_PITCH: (f32, f32) = (-30.0f32.to_radians(), 75.0f32.to_radians());
 
 /// Where the driver's camera sits and how it looks (yaw, pitch).
 ///
@@ -28,15 +36,18 @@ const MIN_BACK_OFF_SHARE: f32 = 0.05;
 /// center in vehicle space, and `pos` how far the view has slid out to
 /// third person. `head` is the driver's head turn and pitch on the vehicle:
 /// v20 builds the camera from the rider's head, turned by it and pitched by
-/// `cameraTilt`, before levelling it, so only the turn counts. `trail` is a
-/// chase camera's trailed heading yaw (`VehicleCamera::lag`), or `None` for
-/// the rigid v20 chase: with it the boom points along the world yaw it
-/// trails by, turned by the head's turn, at a distance that never changes —
-/// through a turn the camera swings round the vehicle and catches up
-/// instead of falling behind it. A camera with an `orbit` swings round by
-/// both instead ([`orbit_view`]). `solid` casts a ray from the
-/// first point to the second against terrain, interiors and colliding bricks
-/// (mask 0x300000c), returning the hit's distance and surface normal.
+/// `cameraTilt`, before levelling it. The rigid chase keeps that levelling -
+/// only the turn counts - while the trailed chase lets the head's pitch
+/// swing the boom up and down around the box center within [`CHASE_PITCH`],
+/// the look pitching with it. `trail` is a chase camera's trailed heading
+/// yaw (`VehicleCamera::lag`), or `None` for the rigid v20 chase: with it
+/// the boom points along the world yaw it trails by, turned by the head's
+/// turn, at a distance that never changes — through a turn the camera
+/// swings round the vehicle and catches up instead of falling behind it. A
+/// camera with an `orbit` swings round by both instead ([`orbit_view`]).
+/// `solid` casts a ray from the first point to the second against terrain,
+/// interiors and colliding bricks (mask 0x300000c), returning the hit's
+/// distance and surface normal.
 #[allow(clippy::too_many_arguments)]
 pub fn driver_view(
     position: Vec3,
@@ -56,6 +67,7 @@ pub fn driver_view(
             && camera.max_dist > 0.0
             && camera.offset.is_finite()
             && camera.tilt.is_finite()
+            && head.is_none_or(|(turn, pitch)| turn.is_finite() && pitch.is_finite())
             && trail.is_none_or(f32::is_finite)
             && pos.is_finite(),
         "Invalid vehicle camera"
@@ -72,14 +84,21 @@ pub fn driver_view(
             solid,
         );
     }
-    let heading = match trail {
+    let (heading, elev) = match trail {
         // The trailed chase heading: the world yaw the camera trails,
         // turned by the head's turn. Level by construction — a vehicle
         // tipping never swings it — and the boom keeps its distance from
-        // the vehicle whatever the yaw trails by.
+        // the vehicle whatever the yaw trails by. The head's pitch
+        // swings the boom up and down around the box center within
+        // `CHASE_PITCH` instead of levelling: looking down raises it,
+        // the rigid chase never does.
         Some(trail) => {
-            let yaw = trail + head.map_or(0.0, |(turn, _)| turn);
-            Vec3::new(yaw.sin(), 0.0, -yaw.cos())
+            let (turn, pitch) = head.unwrap_or((0.0, 0.0));
+            let yaw = trail + turn;
+            (
+                Vec3::new(yaw.sin(), 0.0, -yaw.cos()),
+                (-pitch).clamped(CHASE_PITCH.0, CHASE_PITCH.1),
+            )
         }
         None => {
             let local = match head.map(|(yaw, _)| yaw) {
@@ -97,20 +116,41 @@ pub fn driver_view(
             // tail falls back to the roof's heading.
             let forward = rotation * local;
             let up = rotation * Vec3::Y;
-            Vec3::new(forward.x, 0.0, forward.z)
-                .try_normalize()
-                .or_else(|| Vec3::new(-up.x, 0.0, -up.z).try_normalize())
-                .unwrap_or(Vec3::NEG_Z)
+            (
+                Vec3::new(forward.x, 0.0, forward.z)
+                    .try_normalize()
+                    .or_else(|| Vec3::new(-up.x, 0.0, -up.z).try_normalize())
+                    .unwrap_or(Vec3::NEG_Z),
+                0.0,
+            )
         }
     };
     // `cameraMinDist` is 0 on every stock vehicle (the data default).
     let center = position + rotation * bounds_center;
-    let back = center - heading * (camera.max_dist * pos.clamped(0.0, 1.0));
+    let dist = camera.max_dist * pos.clamped(0.0, 1.0);
+    let back = center - heading * dist;
     // The camera's height over the vehicle's origin grows with its level
     // distance from it, reaching `cameraOffset` at `cameraMaxDist`.
     let rise = Vec2::new(back.x - position.x, back.z - position.z).length() / camera.max_dist;
     let end = Vec3::new(back.x, position.y + camera.offset * rise, back.z);
-    let look = Vec3::new(heading.x, -camera.tilt, heading.z).normalize();
+    // The head's pitch swings that boom around the box center the way an
+    // orbiting camera swings round its pivot: the boom's level reach and
+    // its rise trade by the elevation, its length from the center never
+    // changing. The ray below runs from the swung end, so walls and the
+    // ground still pull the camera in.
+    let (sin_e, cos_e) = elev.sin_cos();
+    let rest = end.y - center.y;
+    let reach = dist * cos_e - rest * sin_e;
+    let end = Vec3::new(
+        center.x - heading.x * reach,
+        center.y + (dist * sin_e + rest * cos_e),
+        center.z - heading.z * reach,
+    );
+    // The look keeps its shape — the heading turned down by the tilt —
+    // rotated by the same elevation: looking down tilts it further down,
+    // looking up raises it.
+    let look = (heading * (cos_e - camera.tilt * sin_e) - Vec3::Y * (sin_e + camera.tilt * cos_e))
+        .normalize();
     let (yaw, pitch) = (
         heading.x.atan2(-heading.z),
         look.y.clamped(-1.0, 1.0).asin(),
@@ -362,8 +402,11 @@ mod tests {
                 - std::f32::consts::PI;
             assert!(turn.abs() < 1e-5, "{yaw}");
         }
-        // The head's turn swings it round the trailed heading, pitch
-        // levelled as ever...
+        // The head's turn swings it round the trailed heading, and the
+        // head's pitch swings the boom around the box center: looking
+        // down 0.3 trades the boom's reach and its rise by the
+        // elevation - its length from the vehicle never changing - and
+        // pitches the look down with it, past the tilt alone...
         let (eye, yaw, pitch) = driver_view(
             at,
             turned,
@@ -376,8 +419,17 @@ mod tests {
         )
         .unwrap();
         assert!((yaw - 0.8).abs() < 1e-5, "{yaw}");
-        assert!((pitch - (-0.4f32).atan()).abs() < 1e-6, "{pitch}");
         assert!((eye.distance(at) - reach).abs() < 1e-4, "{eye}");
+        let (sin, cos) = (0.3f32).sin_cos();
+        let heading = Vec3::new(0.8f32.sin(), 0.0, -0.8f32.cos());
+        assert!(
+            eye.distance(
+                at - heading * (13.0 * cos - 7.5 * sin) + Vec3::Y * (13.0 * sin + 7.5 * cos)
+            ) < 1e-4,
+            "{eye}"
+        );
+        let look_down = (sin + 0.4 * cos) / (1.0f32 + 0.4 * 0.4).sqrt();
+        assert!((pitch + look_down.asin()).abs() < 1e-6, "{pitch}");
         // ...and a vehicle tipping never swings it: level by construction.
         let level = driver_view(
             at,
@@ -410,6 +462,74 @@ mod tests {
             assert!((yaw - level.1).abs() < 1e-5, "{yaw}");
             assert!((pitch - level.2).abs() < 1e-6, "{pitch}");
         }
+    }
+
+    /// The chase camera's boom swings with the driver's head pitch within
+    /// `CHASE_PITCH`: looking down raises it toward the bird's view,
+    /// looking up lowers it toward the kart's own height, and the head
+    /// running past the range leaves the boom holding at its edge. Its
+    /// length from the vehicle never changes, and the boom's ray runs
+    /// from the swung end, so the ground and walls pull it in as they
+    /// always did.
+    #[test]
+    fn the_chase_boom_swing_clamps_with_the_heads_pitch() {
+        let at = Vec3::ZERO;
+        let reach = (13.0f32 * 13.0 + 7.5 * 7.5).sqrt();
+        // Looking down past the range: the boom holds at 75°, high over
+        // the kart and a little in front of it, the look nearly straight
+        // down.
+        let down = 75.0f32.to_radians();
+        let (eye, _, pitch) = driver_view(
+            at,
+            Quat::IDENTITY,
+            Vec3::ZERO,
+            &jeep(),
+            Some((0.0, -down - 0.5)),
+            Some(0.0),
+            1.0,
+            open,
+        )
+        .unwrap();
+        let (sin, cos) = down.sin_cos();
+        assert!(
+            eye.distance(Vec3::new(
+                0.0,
+                13.0 * sin + 7.5 * cos,
+                13.0 * cos - 7.5 * sin
+            )) < 1e-4,
+            "{eye}"
+        );
+        assert!((eye.distance(at) - reach).abs() < 1e-4, "{eye}");
+        let look = (sin + 0.4 * cos) / (1.0f32 + 0.4 * 0.4).sqrt();
+        // Near vertical the asin's slope amplifies the last bits of
+        // rounding, so this one holds at 1e-4 (0.006°).
+        assert!((pitch + look.asin()).abs() < 1e-4, "{pitch}");
+        // Looking up past the range: the boom holds at -30°, the camera
+        // at the kart's own height behind it, the look a little up.
+        let up = -30.0f32.to_radians();
+        let (eye, _, pitch) = driver_view(
+            at,
+            Quat::IDENTITY,
+            Vec3::ZERO,
+            &jeep(),
+            Some((0.0, 2.0)),
+            Some(0.0),
+            1.0,
+            open,
+        )
+        .unwrap();
+        let (sin, cos) = up.sin_cos();
+        assert!(
+            eye.distance(Vec3::new(
+                0.0,
+                13.0 * sin + 7.5 * cos,
+                13.0 * cos - 7.5 * sin
+            )) < 1e-4,
+            "{eye}"
+        );
+        assert!((eye.distance(at) - reach).abs() < 1e-4, "{eye}");
+        let look = (sin + 0.4 * cos) / (1.0f32 + 0.4 * 0.4).sqrt();
+        assert!((pitch + look.asin()).abs() < 1e-6, "{pitch}");
     }
 
     #[test]
