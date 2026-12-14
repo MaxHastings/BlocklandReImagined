@@ -9,6 +9,7 @@ fn frame() -> VehicleFrame {
         steering: -1.,
         wheel_suspension: vec![],
         wheel_rotation: vec![],
+        wheel_spin: vec![],
         wheel_contact: vec![],
         turret_aim: [0.; 2],
         driver_jump_held: false,

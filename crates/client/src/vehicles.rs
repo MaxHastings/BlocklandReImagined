@@ -969,6 +969,13 @@ pub struct VehicleFrame {
     pub wheel_suspension: Vec<f32>,
     pub wheel_rotation: Vec<f32>,
     pub wheel_contact: Vec<bool>,
+    /// Each wheel's spin in rad/s, rolling forward positive (from the
+    /// newest pose's [`bri_vehicles::TireState`]s): the client
+    /// reads it against the presented speed for the skid's slide along
+    /// the wheel, so a locking brake or a wheelspin squeals. Empty when
+    /// the pose carries no tyre state, and the slide reads across the
+    /// axle alone.
+    pub wheel_spin: Vec<f32>,
     pub turret_aim: [f32; 2],
     /// The driver is holding the jump input (from the newest pose).
     pub driver_jump_held: bool,
@@ -2002,6 +2009,7 @@ fn frame_of(pose: &VehiclePose) -> VehicleFrame {
         wheel_suspension: pose.wheel_suspension.clone(),
         wheel_rotation: pose.wheel_rotation.clone(),
         wheel_contact: pose.wheel_contact.clone(),
+        wheel_spin: pose.wheel_tire.iter().map(|t| t.spin).collect(),
         turret_aim: pose.turret_aim,
         driver_jump_held: pose.driver_jump_held,
         driver_reversing: pose.driver_reversing,
@@ -2078,6 +2086,9 @@ fn sample(
                 wheel_suspension: lerp(&fa.wheel_suspension, &fb.wheel_suspension),
                 // Wheel spin wraps; take the newer value rather than blending.
                 wheel_rotation: fb.wheel_rotation,
+                // The spin reads against the presented speed as a slide;
+                // the newer pose's, like the rotation's.
+                wheel_spin: fb.wheel_spin,
                 wheel_contact: fb.wheel_contact,
                 // Turret yaw wraps at the hull's back; blend the short way
                 // or a barrel crossing it sweeps round the front for a frame.
