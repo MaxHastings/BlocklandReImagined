@@ -587,6 +587,7 @@ fn a_vehicle_driver_camera_uses_portal_cuts_and_keeps_surface_normals() {
             Vec3::ZERO,
             &camera,
             None,
+            None,
             1.0,
             |from, to| {
                 let (hit, through) = crate::app::App::driver_camera_ray(

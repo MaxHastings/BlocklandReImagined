@@ -10,7 +10,8 @@
 //! steering, so every measurement below is the shipped handling's. The
 //! native additions ride along — rebound damping on every spring, 450,
 //! below its compression damping (the crease and climb tests are why),
-//! brakes on reversed throttle (the reverse-turn test is why), and the
+//! brakes on reversed throttle (the reverse-turn test is why), a locked
+//! wheel's skid, brake_skid 10/0.5 (the pedal-skid test is why), and the
 //! handling tuning (speed_lock 0.8, brake_assist 0, brake_force 12800,
 //! drift 16/0.25 with the brake share 1/16, downforce 2) that
 //! speedkart_pack.rs pins and the package's provenance notes record.
@@ -41,9 +42,16 @@ fn speedkart() -> Pack {
         // brake (a straight brake from 31.8 m/s stops in 0.33 s against
         // 3200's grip-limited 1.16 s, the wheels reaching spin 0), after
         // the playtest's "pressing space or brake is the same as slowing
-        // down ... the wheels are supposed to lock". The drift's braking
-        // keeps its tuned torque through the drift's own brake share
-        // (12800 * 1/16 = 800 = 3200 * 0.25, exactly in binary
+        // down ... the wheels are supposed to lock". The lock alone
+        // stopped the kart in a yard — "the brake feels way too intense
+        // ... it should just cause the wheels to start skidding, not stop
+        // the speedkart immediately basically carry the inertia and
+        // momentum" — so `brake_skid` below caps the pedal's braking
+        // force above 10 m/s at 0.5 of the wheel's load instead, and
+        // the reversed throttle's crisp stop (what turns a kart around)
+        // never touches it: only the pedal sets `brake_pedal`. The drift's
+        // braking keeps its tuned torque through the drift's own brake
+        // share (12800 * 1/16 = 800 = 3200 * 0.25, exactly in binary
         // floating point), so the tuned drift is bit for bit unchanged -
         // the share test below pins that, and the sweeps and baselines
         // ran at the 3200 the pack carried when they were measured.
@@ -69,6 +77,18 @@ fn speedkart() -> Pack {
         // engaged - a held braking turn is bit for bit with and without).
         d.steering.speed_lock = 0.8;
         d.brake_assist = 0.;
+        // The pack's third native addition: a locked wheel's skid. Above
+        // 10 m/s the pedal's locked wheel pulls with at most 0.5 of its
+        // load instead of the tyre's whole 6.67 circle - the kart skids
+        // on carrying its momentum, the wheel still locked (the squeal
+        // and the streaks ride spin 0), the steering's share untouched -
+        // and below the floor the lock still settles the stop crisply.
+        // (speedkart_traction's pedal-brake test measures the pair;
+        // speedkart_pack.rs pins it on every kart.)
+        d.brake_skid = Some(schema::BrakeSkid {
+            min_speed: 10.,
+            friction: 0.5,
+        });
         d.downforce = 2.;
         // The pack's hang tuning: the kart falls at 0.75 of v20's gravity,
         // so it hangs longer off a ramp's lip, and the tyres' frictions
@@ -940,6 +960,161 @@ fn held_turn(
     let speed = Vec3::from(end.velocity).length();
     eprintln!("{entry_speed:.1} m/s into the maneuver");
     (yaw, speed, max_slip, slip_ticks, entry_speed)
+}
+
+/// A kart at speed, the driver pressing the brake pedal (space) —
+/// straight (`steer` 0) or into a held turn (`steer` 1), with or without
+/// the pack's `brake_skid`: the pedal lock-up's numbers. Returns the
+/// ground speed carried into the brake, the seconds the stop took from
+/// there, the degrees it yawed over the braking, how many wheel-ticks
+/// the wheels spent locked, and the speed it still carried half a second
+/// in.
+fn pedal_brake(skid: bool, steer: f32) -> (f32, f32, f32, u32, f32) {
+    let mut pack = speedkart();
+    if !skid {
+        pack.definitions
+            .iter_mut()
+            .find(|d| d.id == KART)
+            .unwrap()
+            .brake_skid = None;
+    }
+    let (mut v, mut w) = (VehiclesWorld::new(pack).unwrap(), flat());
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 8.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    // Build speed in a straight line, as the drift runs do.
+    for _ in 0..seconds(4.5) {
+        drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+        step(&mut v, &mut w);
+    }
+    let start = step(&mut v, &mut w).remove(0);
+    let entry = Vec3::from(start.velocity).length();
+    let start_hdg = heading(&start.transform);
+    let c = Controls {
+        strafe: steer,
+        brake: true,
+        ..Default::default()
+    };
+    let mut locked = 0u32;
+    let mut half = None;
+    let mut stopped_at = None;
+    for tick in 0..seconds(6.0) {
+        drive(&mut v, OwnerId(10), OccupantId(20), c);
+        let s = step(&mut v, &mut w).remove(0);
+        locked += s.wheel_tire.iter().filter(|t| t.spin == 0.).count() as u32;
+        let speed = Vec3::from(s.velocity).length();
+        if half.is_none() && tick >= seconds(0.5) {
+            half = Some(speed);
+        }
+        if stopped_at.is_none() && speed < 0.5 {
+            stopped_at = Some(tick as f32 / 120.);
+        }
+    }
+    let end = step(&mut v, &mut w).remove(0);
+    let yaw = heading(&end.transform).to_degrees() - start_hdg.to_degrees();
+    eprintln!(
+        "{entry:.1} m/s into the pedal: stopped in {:.2} s, yawed {yaw:.1}°, \
+         {locked} wheel-ticks locked, {:.1} m/s half a second in",
+        stopped_at.unwrap_or(6.0),
+        half.unwrap_or(0.0)
+    );
+    (
+        entry,
+        stopped_at.unwrap_or(6.0),
+        yaw,
+        locked,
+        half.unwrap_or(0.0),
+    )
+}
+
+#[test]
+fn the_pedal_brake_skids_on_carrying_the_karts_momentum_above_its_speed() {
+    // The playtest: "the brake feels way too intense... while the wheels
+    // should lock, if the speedkart is going too fast, it should just
+    // cause the wheels to start skidding, not stop the speedkart
+    // immediately basically carry the inertia and momentum."
+    //
+    // The lock alone (brake_skid off) is that yard-long stop: 12800
+    // saturates the whole 6.67 circle on every wheel, the wheels wind
+    // down to their lock inside the third of a second it takes the kart
+    // to halt from 31.8 m/s, and the skid never gets a word in. The
+    // pack's brake_skid (min_speed 10, friction 0.5) caps the pedal's
+    // braking force above the floor at 0.5 of the wheel's load instead
+    // of the tyre's whole circle: the kart skids on carrying its
+    // momentum — still doing 25.7 m/s half a second in, 2.28 s to a
+    // halt — the wheels winding down to their lock inside the quarter
+    // second, the squeal and the streaks riding spin 0, and the
+    // steering's share of the circle untouched, until the floor lifts
+    // the cap near a stop and the lock settles it crisply. A first cap
+    // of 1.5 stretched the stop to 0.87 s and drew the next round's
+    // "the breaks feel too intense ... the brakes or deceleration
+    // shouldnt stop the car immediately", which is why the cap rides
+    // at 0.5.
+    let plain = pedal_brake(false, 0.);
+    let skid = pedal_brake(true, 0.);
+    assert!(plain.0 > 20., "the run never reached speed: {:.1}", plain.0);
+    assert!(
+        plain.1 < 0.5,
+        "the lock alone no longer stops crisply: {:.2} s",
+        plain.1
+    );
+    assert!(
+        skid.0 > 20.,
+        "the skid run never reached the cap's floor: {:.1}",
+        skid.0
+    );
+    assert!(
+        skid.1 > 2.0 * plain.1,
+        "the skid stopped in {:.2} s against the lock's {:.2} s",
+        skid.1,
+        plain.1
+    );
+    assert!(
+        skid.4 > 5.,
+        "half a second into the brake the kart still carried only {:.1} m/s",
+        skid.4
+    );
+    assert!(
+        skid.1 < 3.,
+        "the cap never lifted near a stop: {:.2} s to halt",
+        skid.1
+    );
+    // The wheels lock inside the quarter second and stay locked through
+    // the skid: the streaks and the squeal read spin 0.
+    let ticks = seconds(6.0) as u32 * 4;
+    assert!(
+        skid.3 > ticks / 2,
+        "the wheels unlocked for much of the skid: {} of {ticks} ticks",
+        skid.3
+    );
+    // A skidding kart still steers: the cap touches the force along the
+    // tyre alone, so the held turn yaws it round the skid...
+    let turned = pedal_brake(true, 1.);
+    assert!(
+        turned.2.abs() > 15.,
+        "the skidding kart barely steered: {:.1}° of yaw",
+        turned.2
+    );
+    // ...measured: the same held turn without the cap stops the kart in
+    // 0.34 s yawing 6.3° — the kart never carries the speed for the
+    // turn to bite — while the capped one rolls on for 1.68 s and the
+    // held steer, on the drift's shrunk lateral room, yaws it 171.3°
+    // round: a full momentum-carrying slide, the cap holding the force
+    // along the tyre alone.
+    // ...where the reversed throttle's crisp stop stays crisp — that's
+    // the reverse-turn test's business, and it never sets the pedal.
+    eprintln!(
+        "lock alone: {:.1} m/s to a halt in {:.2} s; with the skid: {:.2} s, \
+         {:.1} m/s half a second in; steered through the skid: {:.1}°",
+        plain.0, plain.1, skid.1, skid.4, turned.2
+    );
 }
 
 #[test]

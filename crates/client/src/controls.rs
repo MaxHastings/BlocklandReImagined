@@ -156,6 +156,12 @@ pub struct Controls {
     /// The mouse turned the head this frame: the strafe driver's ease-back
     /// waits for the next still frame (`advance_head` takes it).
     look_turned: bool,
+    /// Seconds the strafe driver's turned look has been held at rest, and
+    /// where it stood when the hold ran out, to ease it back from
+    /// (`DRIVER_LOOK_HOLD_SECONDS`). The mouse turning it again starts the
+    /// hold over from wherever it left the look.
+    look_hold: f32,
+    look_hold_from: Option<(f32, f32)>,
     /// A mouse driver's head returning on v20's 32 ms ticks, which
     /// `head_pitch` shows between.
     driver_head: HeadTicks,
@@ -171,6 +177,11 @@ pub struct Controls {
     /// Where an orbiting camera's trailing pivot is (`CameraOrbit::lag`),
     /// with the vehicle's place it trails, both this frame.
     orbit_trail: Option<(glam::Vec3, glam::Vec3)>,
+    /// Where a chase camera's heading trails the vehicle's
+    /// (`VehicleCamera::lag`), with the vehicle's place it trails past —
+    /// a jump of over 20 units catches up at once — both this frame
+    /// (`Self::trail_chase`).
+    chase_trail: Option<(f32, glam::Vec3)>,
     /// The nose pitch of such a vehicle that flies, as last seen: the head
     /// tips back by each pitch the nose makes, likewise.
     look_nose: Option<f32>,
@@ -328,8 +339,9 @@ pub enum SeatLook {
     /// move as free looking whenever the vehicle steers by the strafe keys,
     /// so the mouse turns and pitches the head without Free Look. First
     /// person nothing returns, as v20; third person the turn wraps through
-    /// the whole circle and eases back behind the nose when the mouse
-    /// rests (`driver_free_looks_a_full_turn`).
+    /// the whole circle, holds where the mouse left it for five seconds,
+    /// then eases home smoothly (`driver_free_looks_a_full_turn`,
+    /// [`DRIVER_LOOK_HOLD_SECONDS`]).
     StrafeDriver,
     /// A mouse-steered vehicle's driver (Stunt Plane, Flying Wheeled Jeep,
     /// Magic Carpet, skis, and the Jeep and Tank with strafe steering off):
@@ -340,10 +352,15 @@ pub enum SeatLook {
 }
 /// `Player::updateMove` halves a returning head every 32 ms tick.
 const HEAD_RETURN_TICK: f32 = 0.032;
-/// Seconds per halving of a strafe driver's eased-back look: the
-/// [`HEAD_RETURN_TICK`] halving feel on its own dial, because a drive's
-/// ease-back is a feel choice to tune, not a v20 port.
-const DRIVER_LOOK_RETURN_TICK: f32 = 0.032;
+/// Seconds a strafe driver's turned look is held after the mouse rests
+/// before it eases back behind the nose. The playtest found the instant
+/// halving snap too strict — "usually the camera would snap back smoother
+/// and after 5 seconds" — so the turned look stays where it was for five
+/// seconds, then goes home smoothly.
+const DRIVER_LOOK_HOLD_SECONDS: f32 = 5.0;
+/// Seconds the held look takes to ease back behind the nose once the
+/// hold is over, smoothly at both ends.
+const DRIVER_LOOK_RETURN_SECONDS: f32 = 1.0;
 /// The client's half of a replicated camera [`ControlObject`]: look and move
 /// keys steer it instead of the body.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -533,8 +550,9 @@ impl Controls {
             // and pitch), and `pitch()` goes back to Invert Mouse.
             self.free_yaw = if self.driver_free_looks_a_full_turn() {
                 // The strafe driver's third-person look runs the whole
-                // circle round; `advance_head` eases it back behind the
-                // nose on the frames the mouse rests.
+                // circle round; `advance_head` holds it where the mouse
+                // left it for five seconds after the mouse rests, then
+                // eases it home.
                 wrap(self.free_yaw + yaw)
             } else {
                 (self.free_yaw + yaw).clamped(-MAX_FREELOOK, MAX_FREELOOK)
@@ -628,8 +646,11 @@ impl Controls {
             self.body_turn = 0.0;
             self.free_yaw = 0.0;
             self.look_turned = false;
+            self.look_hold = 0.0;
+            self.look_hold_from = None;
             self.look_heading = None;
             self.look_nose = None;
+            self.chase_trail = None;
         }
         self.ride = ride;
     }
@@ -677,8 +698,12 @@ impl Controls {
     /// Ease a seated head back as v20 does, halving it every 32 ms tick
     /// (`Player::updateMove`, blocklandv20.exe 0x5aeae3): without Free Look
     /// a passenger's turn returns, and so do a mouse driver's turn and
-    /// pitch, in first and third person alike. A strafe driver's head never
-    /// returns.
+    /// pitch, in first and third person alike. A strafe driver's turned
+    /// look is instead held where the mouse left it for five seconds, then
+    /// eased home smoothly over a second — the playtest found the instant
+    /// halving too strict: "usually the camera would snap back smoother and
+    /// after 5 seconds" — in third person only, and never on a
+    /// `toward_look` seat.
     ///
     /// 0x5aeaf6 skips both halvings for a vehicle's driver when the
     /// controlling connection is not `isFirstPerson` (0x526d60, `mCameraPos`
@@ -699,16 +724,36 @@ impl Controls {
             return;
         };
         if look == SeatLook::StrafeDriver {
-            // The mouse turns this head directly; the ease-back runs on
-            // the frames it does not.
+            // The mouse turns this head directly; the hold and the ease-back
+            // run on the frames it does not.
             let moved = std::mem::take(&mut self.look_turned);
-            if !seconds.is_finite() || moved || !self.driver_free_looks_a_full_turn() {
+            if moved {
+                // The mouse turned the head: the hold starts over from
+                // wherever it left the look.
+                self.look_hold = 0.0;
+                self.look_hold_from = None;
                 return;
             }
-            let seconds = seconds.clamped(0.0, 1.0);
-            let keep = 0.5f32.powf(seconds / DRIVER_LOOK_RETURN_TICK);
-            self.free_yaw = wrap(self.free_yaw * keep);
-            self.head_pitch = self.driver_head.advance(seconds, true);
+            if !seconds.is_finite() || !self.driver_free_looks_a_full_turn() {
+                return;
+            }
+            self.look_hold += seconds.clamped(0.0, 1.0);
+            if self.look_hold <= DRIVER_LOOK_HOLD_SECONDS {
+                // Held: the turned look stays where the mouse left it.
+                return;
+            }
+            // The hold ran out: ease the look home smoothly over a second,
+            // from wherever it stood when the hold expired — the short way
+            // round the circle, pitch included.
+            let (from_yaw, from_pitch) = *self
+                .look_hold_from
+                .get_or_insert((self.free_yaw, self.head_pitch));
+            let t = ((self.look_hold - DRIVER_LOOK_HOLD_SECONDS) / DRIVER_LOOK_RETURN_SECONDS)
+                .clamped(0.0, 1.0);
+            let smooth = t * t * (3.0 - 2.0 * t);
+            self.free_yaw = wrap(from_yaw + wrap(-from_yaw) * smooth);
+            self.head_pitch = from_pitch * (1.0 - smooth);
+            self.driver_head = HeadTicks::at(self.head_pitch);
             return;
         }
         if !seconds.is_finite() {
@@ -818,6 +863,36 @@ impl Controls {
     pub fn orbit_lag(&self) -> glam::Vec3 {
         self.orbit_trail
             .map_or(glam::Vec3::ZERO, |(trailed, position)| trailed - position)
+    }
+    /// Trail a chase camera's heading behind the driven vehicle's heading
+    /// and place by `lag` seconds over the last `seconds`; `None` off a
+    /// driver's seat or on an orbiting camera, which trails its pivot
+    /// instead ([`Self::trail_orbit`]). A jump of over 20 units (a
+    /// respawn, a teleport) catches up at once.
+    pub fn trail_chase(&mut self, heading: Option<(f32, glam::Vec3)>, lag: f32, seconds: f32) {
+        let Some((yaw, position)) =
+            heading.filter(|(yaw, position)| yaw.is_finite() && position.is_finite())
+        else {
+            self.chase_trail = None;
+            return;
+        };
+        let trailed = match self.chase_trail {
+            Some((trailed, last))
+                if lag > 0.0
+                    && seconds.is_finite()
+                    && last.distance_squared(position) < 20.0 * 20.0 =>
+            {
+                let keep = (-seconds.clamped(0.0, 0.25) / lag).exp();
+                yaw + wrap(trailed - yaw) * keep
+            }
+            _ => yaw,
+        };
+        self.chase_trail = Some((trailed, position));
+    }
+    /// The chase camera's trailed heading yaw this frame, or `None`: the
+    /// camera rides the vehicle's heading rigidly.
+    pub fn chase_heading(&self) -> Option<f32> {
+        self.chase_trail.map(|(trailed, _)| trailed)
     }
     /// The first-person view's rotation while riding (looking down -Z, up
     /// +Y): the ride's frame turned by the head.
@@ -2901,9 +2976,11 @@ mod tests {
         assert_eq!(c.driver_head_yaw(), Some(c.movement().head_yaw));
     }
     /// A strafe driver in third person looks the whole circle round: the
-    /// turn wraps past v20's half-turn clamp, the ease-back waits on the
-    /// frames the mouse moves, and at rest it halves per tick and settles
-    /// behind the nose, pitch included.
+    /// turn wraps past v20's half-turn clamp, and the turned look is held
+    /// where the mouse left it for five seconds after the mouse rests, then
+    /// eased home smoothly over a second, pitch included — the playtest
+    /// found the instant halving too strict ("usually the camera would snap
+    /// back smoother and after 5 seconds").
     #[test]
     fn a_third_person_strafe_driver_looks_a_full_circle_and_it_eases_back() {
         let mut c = seated(SeatLook::StrafeDriver);
@@ -2918,16 +2995,78 @@ mod tests {
         // A second lap keeps accumulating round the circle.
         mouse(&mut c, 3.5, -0.2);
         assert!(close(c.movement().head_yaw, 7.0 - 2.0 * PI));
-        // The frame the mouse moves, the ease-back waits.
-        c.advance_head(DRIVER_LOOK_RETURN_TICK);
+        // The frame the mouse moves, the hold starts over.
+        c.advance_head(0.25);
         assert!(close(c.movement().head_yaw, 7.0 - 2.0 * PI));
-        // At rest it halves per tick...
-        c.advance_head(DRIVER_LOOK_RETURN_TICK);
-        assert!(close(c.movement().head_yaw, (7.0 - 2.0 * PI) / 2.0));
-        // ...and settles behind the nose, pitch too.
-        c.advance_head(1.0);
+        // At rest the turned look is held where it was, five seconds...
+        let held_pitch = c.body_pitch();
+        for _ in 0..5 {
+            c.advance_head(1.0);
+        }
+        assert!(close(c.movement().head_yaw, 7.0 - 2.0 * PI), "held");
+        assert!(close(c.body_pitch(), held_pitch), "pitch held too");
+        // ...then eased home: halfway through the second, halfway home.
+        c.advance_head(DRIVER_LOOK_RETURN_SECONDS / 2.0);
+        assert!(
+            close(c.movement().head_yaw, (7.0 - 2.0 * PI) * 0.5),
+            "halfway eased"
+        );
+        assert!(close(c.body_pitch(), held_pitch * 0.5), "pitch too");
+        // ...and a second later it is ahead of the nose, pitch included.
+        c.advance_head(DRIVER_LOOK_RETURN_SECONDS / 2.0);
         assert!(c.movement().head_yaw.abs() < 1e-3, "back ahead");
         assert!(c.body_pitch().abs() < 1e-3, "pitch too");
+        // The mouse turning it again starts the hold over from wherever
+        // it left the look.
+        mouse(&mut c, 1.0, 0.0);
+        c.advance_head(DRIVER_LOOK_HOLD_SECONDS);
+        assert!(close(c.movement().head_yaw, 1.0), "held again");
+    }
+    /// A chase camera's heading trails the vehicle's (`VehicleCamera::lag`):
+    /// it closes on the vehicle by `(-dt / lag).exp()` a frame, takes the
+    /// short way round the circle, and a jump of over 20 units — a
+    /// respawn, a teleport — catches up at once. Off a driver's seat there
+    /// is no trail and the camera rides the vehicle's heading rigidly.
+    #[test]
+    fn the_chase_heading_trails_the_vehicle_and_catches_up_over_jumps() {
+        let mut c = Controls::default();
+        let dt: f32 = 1.0 / 60.0;
+        let keep = (-dt / 0.2).exp();
+        let trail = |c: &mut Controls, yaw: f32, z: f32| {
+            c.trail_chase(Some((yaw, glam::Vec3::new(0.0, 0.0, z))), 0.2, dt);
+        };
+        // Off a driver's seat or on an orbiting camera: no trail, the
+        // camera rides the vehicle's heading rigidly.
+        c.trail_chase(None, 0.2, dt);
+        assert_eq!(c.chase_heading(), None);
+        // No lag: the heading is the vehicle's, every frame.
+        c.trail_chase(Some((1.0, glam::Vec3::ZERO)), 0.0, dt);
+        assert_eq!(c.chase_heading(), Some(1.0));
+        // With a lag the first frame is the vehicle's, then it closes:
+        // a whole radian of turn is still most of the way there a frame
+        // later, and each frame keeps that share of what remains.
+        c.trail_chase(None, 0.2, dt);
+        trail(&mut c, 0.0, 0.0);
+        assert_eq!(c.chase_heading(), Some(0.0));
+        trail(&mut c, 1.0, 1.0);
+        assert!(close(c.chase_heading().unwrap(), 1.0 - keep));
+        trail(&mut c, 1.0, 2.0);
+        assert!(close(c.chase_heading().unwrap(), 1.0 - keep * keep));
+        trail(&mut c, 1.0, 3.0);
+        assert!(close(c.chase_heading().unwrap(), 1.0 - keep.powi(3)));
+        // The short way round the circle: from 3.0 to -3.0 crosses ±π,
+        // never the long way through zero.
+        c.trail_chase(Some((3.0, glam::Vec3::new(0.0, 0.0, 4.0))), 0.0, dt);
+        trail(&mut c, -3.0, 5.0);
+        let turned = c.chase_heading().unwrap();
+        assert!(turned < -3.0, "{turned}");
+        assert!(close(turned, -3.0 + wrap(6.0) * keep), "{turned}");
+        // A jump of over 20 units catches up at once.
+        trail(&mut c, 0.5, 30.0);
+        assert_eq!(c.chase_heading(), Some(0.5));
+        // A heading that is not finite leaves no trail to draw.
+        c.trail_chase(Some((f32::NAN, glam::Vec3::ZERO)), 0.2, dt);
+        assert_eq!(c.chase_heading(), None);
     }
     /// A `toward_look` seat holds the view's direction in the world
     /// (`hold_world_look`): an ease-back would fight it, so the seat keeps

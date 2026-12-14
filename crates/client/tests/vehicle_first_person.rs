@@ -391,6 +391,7 @@ fn check_passenger_own_camera(
         center,
         &tank.camera,
         None,
+        None,
         1.0,
         |_, _| Ok(None),
     )?;

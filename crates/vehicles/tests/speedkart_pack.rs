@@ -123,6 +123,79 @@ fn the_shipped_speedkart_karts_keep_their_tuned_handling() {
     }
 }
 
+/// Every shipped kart skids instead of stopping when the pedal brakes
+/// it above 10 m/s: the pack's third native addition. The lock alone
+/// stopped the kart in 0.34 s from 31.8 m/s — "the brake
+/// feels way too intense ... it should just cause the wheels to start
+/// skidding, not stop the speedkart immediately basically carry the
+/// inertia and momentum" — and a first cap of 1.5 stretched the stop
+/// to 0.87 s without settling it, the next round finding "the breaks
+/// feel too intense ... the brakes or deceleration shouldnt stop the
+/// car immediately". The cap lets the pedal's braking pull with at
+/// most 0.5 of a wheel's load above the floor instead of the tyre's
+/// whole 6.67 circle: measured on the harness, the stop stretches to
+/// 2.28 s still carrying 25.7 m/s half a second in, the wheels winding
+/// down to their lock inside the quarter second (the squeal and the
+/// streaks ride spin 0), 171.3° of yaw steered through the skid, and
+/// the floor lifting the cap near a stop so the kart settles crisply.
+/// Below 10 m/s — and for every brake but the pedal's, the reversed
+/// throttle's crisp stop included — v20 bit for bit (see
+/// speedkart_traction.rs).
+#[test]
+fn the_shipped_speedkart_karts_skid_rather_than_stop_above_their_speed() {
+    let pack = bri_vehicles::Pack::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../content/speedkart-pack/speedkart-karts/assets/vehicles.json"
+    ))
+    .expect("the speedkart karts pack loads");
+    for d in &pack.definitions {
+        let skid = d.brake_skid.as_ref().unwrap_or_else(|| {
+            panic!(
+                "{} stops the kart in a yard again - playtesting asked \
+                 for the pedal's wheels to skid and carry its momentum \
+                 above their speed",
+                d.id
+            )
+        });
+        assert_eq!(
+            skid.min_speed, 10.,
+            "{}'s skid floor no longer matches the tuning",
+            d.id
+        );
+        assert_eq!(
+            skid.friction, 0.5,
+            "{}'s skid friction no longer matches the tuning",
+            d.id
+        );
+    }
+}
+
+/// Every shipped kart's chase camera trails its heading
+/// (`camera.lag` 0.2 s): the dynamic camera the playtest asked for —
+/// "more dynamic like a chase cam sort of so it follows the speedkart
+/// but doesn't fall behind and stuff like GTA IV." The camera's
+/// heading closes on the vehicle's by the frame's share a frame
+/// instead of riding it rigidly, so through a turn the boom swings
+/// round the kart and catches up while its distance never changes;
+/// 0 follows the vehicle exactly, the rigid chase the stock
+/// vehicles carry.
+#[test]
+fn the_shipped_speedkart_karts_chase_cameras_trail_their_heading() {
+    let pack = bri_vehicles::Pack::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../content/speedkart-pack/speedkart-karts/assets/vehicles.json"
+    ))
+    .expect("the speedkart karts pack loads");
+    for d in &pack.definitions {
+        assert_eq!(
+            d.camera.lag, 0.2,
+            "{}'s camera no longer trails its heading - the playtest \
+             asked for a chase cam that follows the kart like GTA IV's",
+            d.id
+        );
+    }
+}
+
 /// Every shipped kart shows its skids, the drift presentation the
 /// playtest asked for: the pack's squeal loops at the kart while a tyre
 /// slides, the base game's own tyre emitter fires at each sliding

@@ -503,6 +503,16 @@ impl App {
                         orbit.map_or(0.0, |o| o.lag),
                         game_elapsed.as_secs_f32(),
                     );
+                    // A driver's chase camera trails the vehicle's heading
+                    // by `camera.lag`; an orbiting camera trails its pivot
+                    // instead, and every other seat rides rigidly.
+                    let chase = matches!(role, SeatRole::StrafeDriver | SeatRole::MouseDriver)
+                        && orbit.is_none();
+                    self.controls.trail_chase(
+                        chase.then(|| (forward.x.atan2(-forward.z), frame.position)),
+                        if chase { d.camera.lag } else { 0. },
+                        game_elapsed.as_secs_f32(),
+                    );
                     Some((
                         role,
                         forward.x.atan2(-forward.z),
@@ -515,6 +525,7 @@ impl App {
                 });
                 if riding.is_none() {
                     self.controls.trail_orbit(None, 0.0, 0.0);
+                    self.controls.trail_chase(None, 0.0, 0.0);
                     // A passenger on another player (no control object)
                     // turns on its seat like one on a vehicle.
                     let seat = ride.filter(|r| !r.steers).and_then(|r| {

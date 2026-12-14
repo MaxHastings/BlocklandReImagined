@@ -2759,6 +2759,7 @@ mod tests {
                                 centre,
                                 &d.camera,
                                 None,
+                                None,
                                 1.,
                                 |_, _| Ok(None),
                             )?;
@@ -2773,6 +2774,7 @@ mod tests {
                                 raw_rotation,
                                 centre,
                                 &d.camera,
+                                None,
                                 None,
                                 1.,
                                 |_, _| Ok(None),

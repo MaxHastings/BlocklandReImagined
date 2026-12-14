@@ -611,6 +611,7 @@ pub fn lower(
         downforce: 0.,
         brake_assist: 0.,
         drift: None,
+        brake_skid: None,
         surface_grip: None,
         drive: None,
         max_speed: number(b, "maxWheelSpeed", number(b, "maxForwardSpeed", 20.)),

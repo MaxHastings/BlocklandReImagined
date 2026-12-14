@@ -243,6 +243,14 @@ pub(super) fn update(
     // circles alone below, never the springs, so a winged kart pins
     // itself down without its ride height turning stiff.
     let downforce = d.downforce * b.linvel().length_squared() / wheels.len().max(1) as f32;
+    // `brake_skid`'s cap for the pedal's wheels above its speed:
+    // `None` for every other brake — the engine's, and a reversed
+    // throttle's crisp stop — and at every speed at or below the floor,
+    // where a locked wheel is what settles the vehicle.
+    let skid = d
+        .brake_skid
+        .as_ref()
+        .filter(|skid| drive.brake_pedal && b.linvel().length() > skid.min_speed);
     // `drift`: braking at speed trades grip for a slide. V20's brakes
     // stop the kart far before a slide can build, and a turn entered at
     // speed grips instead of drifting — the playtest's karts "can't
@@ -347,6 +355,26 @@ pub(super) fn update(
             let dx = xv - relax_rate(t.lateral_relaxation, tire.spin, dt) * tire.lateral;
             tire.lateral += dx * dt;
             let mut fx = -(t.lateral_force * tire.lateral + t.lateral_damping * dx);
+            // `brake_skid`: above the skid's speed, a wheel the pedal
+            // brakes pulls with at most the skid's own friction of its
+            // load instead of the tyre's whole circle: the kart skids on
+            // carrying its momentum — the wheel winding down to the lock
+            // the squeal and the streaks read — and the steering's share
+            // of the circle untouched, the cap applied before the circle
+            // sees the force so a skidding kart still steers. The stretch
+            // scales with the force, as the circle's does, so the cap
+            // lifting near a stop finds no blown-out stretch to grab
+            // with. Below the floor the lock settles the stop crisply,
+            // and no other brake reaches here — the engine's never, and
+            // a reversed throttle never sets the pedal.
+            if let Some(skid) = skid.filter(|_| fy * rolling < 0.) {
+                let cap = (load.max(0.) + downforce) * surface.share * skid.friction;
+                if fy.abs() > cap {
+                    let k = cap / fy.abs();
+                    fy *= k;
+                    tire.longitudinal *= k;
+                }
+            }
             // `surface.share`: what the ground under the wheel is worth
             // (`Definition::surface_grip`) — ice worth 0.3 slides where
             // tarmac holds. A share of 1 — no row, or a kind the row

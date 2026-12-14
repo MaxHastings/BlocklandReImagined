@@ -441,6 +441,35 @@ impl Drift {
                 .is_none_or(|brake| brake.is_finite() && (0.05..=1.).contains(&brake))
     }
 }
+/// The pedal's skid ([`Definition::brake_skid`]): what a wheel the
+/// brake pedal brakes pulls with above `min_speed`, instead of the
+/// tyre's whole friction circle — the wheel winds down to its lock as
+/// ever, but the kart skids on carrying its momentum.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrakeSkid {
+    /// The ground speed (units per second) the cap waits for. Below
+    /// it the pedal holds the tyre's whole circle, so a kart settling
+    /// to a stop still stops crisply — the locked wheel is what lets
+    /// the tyre's damper settle the vehicle near a stop.
+    pub min_speed: f32,
+    /// The friction the braking force along the tyre is capped at, in
+    /// the tyre's own friction units: a wheel the pedal brakes above
+    /// `min_speed` pulls with at most this much of its load, so the
+    /// pedal's braking skids on carrying the kart's momentum instead
+    /// of stopping it in a yard. The wheel winds down to its lock as
+    /// ever — the squeal and the streaks ride spin 0 — and the tyre's
+    /// lateral grip is untouched, so a skidding kart still steers.
+    pub friction: f32,
+}
+impl BrakeSkid {
+    pub fn valid(&self) -> bool {
+        self.min_speed.is_finite()
+            && self.min_speed >= 0.
+            && self.friction.is_finite()
+            && (0. ..=10.).contains(&self.friction)
+    }
+}
 
 /// Halo's seat acceleration overlays for a body: three additive clips (front
 /// to back, left to right, up and down; the middle key is the pose with no
@@ -777,9 +806,16 @@ pub struct VehicleCamera {
     pub offset: f32,
     /// `cameraTilt`: the view looks down this many radians.
     pub tilt: f32,
-    /// `cameraLag`/`cameraDecay`: stock Torque's trailing camera. Blockland's
-    /// `Vehicle::getCameraTransform` (0x56cc10) never reads them.
+    /// `cameraLag`: how far the chase camera's heading trails the vehicle's,
+    /// seconds — through a turn the camera swings round the kart and catches
+    /// up, at a boom distance that never changes, so it follows the kart
+    /// like a weight on a spring without ever falling behind. 0 follows the
+    /// vehicle exactly, v20's rigid chase. An intentional deviation: stock
+    /// Torque's trailing camera, which Blockland's `Vehicle::getCameraTransform`
+    /// (0x56cc10) never read.
     pub lag: f32,
+    /// `cameraDecay`: stock Torque's trailing camera damping, still never
+    /// read — the heading trail's catch-up rate is `lag` alone.
     pub decay: f32,
     /// The driver's third-person camera orbits the vehicle with the mouse
     /// instead of sitting level behind it. Not a v20 mode. Left out, v20's
@@ -941,6 +977,17 @@ pub struct Definition {
     /// every speed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<Drift>,
+    /// Pedal skid ([`BrakeSkid`]): above `min_speed`, a wheel the brake
+    /// pedal brakes pulls with `friction` of its load instead of the
+    /// tyre's whole friction circle — the kart skids on carrying its
+    /// momentum instead of the pedal stopping it in a yard. The wheel
+    /// still winds down to its lock (the squeal and the streaks ride
+    /// it), the tyre's lateral grip is untouched so the skidding kart
+    /// still steers, and the reversed throttle's brake — whose crisp
+    /// stop turns a kart around — never skids. Left out, the pedal
+    /// stops on the tyre's whole circle, v20's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brake_skid: Option<BrakeSkid>,
     /// Surface grip: what the ground under a wheel is worth as a share of
     /// the tyre's friction, by the surface kind a map names (`default`,
     /// `terrain`, `brick` and up to 64 of the map's own — the vocabulary
@@ -2023,6 +2070,10 @@ impl Pack {
             ensure!(
                 d.drift.as_ref().is_none_or(|drift| drift.valid()),
                 "invalid drift: finite min_speed of 0 or more and grip from 0.05 to 1"
+            );
+            ensure!(
+                d.brake_skid.as_ref().is_none_or(|skid| skid.valid()),
+                "invalid brake skid: finite min_speed of 0 or more and friction from 0 to 10"
             );
             ensure!(
                 d.surface_grip.as_ref().is_none_or(|row| {
