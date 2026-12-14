@@ -2779,6 +2779,106 @@ mod shovers {
         );
         Ok(())
     }
+
+    /// A lethal ram must roll on through like a harmless one. The kill
+    /// lands inside the intent before the bowl-over, so the corpse
+    /// cannot be tumbled away: left in the lane it is an immovable box
+    /// the kart trades wall-stops with until its momentum is gone, and
+    /// both bodies chatter against each other. The dead are launched
+    /// where the tumble would have carried the living, and the kart
+    /// rolls through.
+    #[test]
+    fn a_lethal_ram_rolls_on_through_where_the_tumble_would_have_cleared() -> anyhow::Result<()> {
+        let f = &Fixture::synthetic();
+        let (mut s, driver, victim) = ram_setup(f, |d| {
+            kart_rules(d, 3.0);
+            // Lethal at any speed past the gate, so the kill always
+            // lands before the bowl-over.
+            d.runover_damage = 100.;
+        })?;
+        let mut sequence = 0;
+        // The ram as `ram` drives it, until the victim dies.
+        let mut killed = false;
+        for _ in 0..120 * 9 {
+            sequence += 1;
+            s.movement(
+                driver,
+                sequence,
+                MoveInput {
+                    forward: 1.0,
+                    ..Default::default()
+                },
+            )?;
+            sequence += 1;
+            s.movement(
+                victim,
+                sequence,
+                MoveInput {
+                    forward: 1.0,
+                    yaw: std::f32::consts::PI,
+                    ..Default::default()
+                },
+            )?;
+            s.step()?;
+            if !s.is_alive(victim) {
+                killed = true;
+                break;
+            }
+        }
+        assert!(killed, "the ram is lethal at this damage scale");
+        let pose = s.vehicle_poses().into_iter().next().expect("the jeep");
+        let at_kill = Vec3::from(pose.position);
+        let speed_at_kill = Vec3::from(pose.velocity).length();
+        assert!(
+            speed_at_kill > 5.0,
+            "the ram lands at speed: {}",
+            speed_at_kill
+        );
+        // A wall-stick grinds the momentum out of the kart within a
+        // tenth of a second; a roll-through keeps it.
+        for _ in 0..12 {
+            sequence += 1;
+            s.movement(
+                driver,
+                sequence,
+                MoveInput {
+                    forward: 1.0,
+                    ..Default::default()
+                },
+            )?;
+            s.step()?;
+        }
+        let pose = s.vehicle_poses().into_iter().next().expect("the jeep");
+        let speed_after = Vec3::from(pose.velocity).length();
+        assert!(
+            speed_after > speed_at_kill * 0.5,
+            "the kart keeps its momentum through the kill: {} of {}",
+            speed_after,
+            speed_at_kill
+        );
+        // ... and rolls on through where the corpse lies.
+        for _ in 0..108 {
+            sequence += 1;
+            s.movement(
+                driver,
+                sequence,
+                MoveInput {
+                    forward: 1.0,
+                    ..Default::default()
+                },
+            )?;
+            s.step()?;
+        }
+        let pose = s.vehicle_poses().into_iter().next().expect("the jeep");
+        let after = Vec3::from(pose.position);
+        assert!(
+            after.distance(at_kill) > 8.0,
+            "the kart rolls on through where the corpse lies: {} to {}",
+            at_kill,
+            after
+        );
+        Ok(())
+    }
 }
 
 /// `WheeledVehicleData::onCollision`: a player its builder does not trust
