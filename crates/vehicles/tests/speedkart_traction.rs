@@ -1,0 +1,862 @@
+//! Speedkart traction and collision repros, for the report that karts
+//! "slide on the ground like they don't have traction, it seems to
+//! especially happen on ramps", and that "in network games sometimes
+//! karts can drive into each other".
+//!
+//! The kart's numbers are copied from the shipped pack
+//! (`content/speedkart-pack/speedkart-karts/assets/vehicles.json`, which
+//! is gitignored, so the tests embed them instead of loading it) onto the
+//! synthetic car's hull and seats: same mass, tyres, springs, engine and
+//! steering, so every measurement below is the shipped handling's. The
+//! two native additions ride along — rebound damping on every spring,
+//! 450, below its compression damping (the crease and climb tests are
+//! why), and brakes on reversed throttle (the reverse-turn test is why).
+//! Each test prints its numbers; the asserts are loose bounds that a
+//! fix must keep, not a verdict on the feel.
+#![allow(unused_macros)]
+use bri_vehicles::schema::{Tire, Wheel};
+use bri_vehicles::testing;
+use bri_vehicles::*;
+use glam::{Quat, Vec3};
+use rapier3d::prelude::*;
+
+const KART: &str = testing::CAR;
+
+/// The synthetic car retuned to the shipped SpeedKart 64's numbers.
+fn speedkart() -> Pack {
+    testing::pack_with(|d| {
+        if d.id != KART {
+            return;
+        }
+        d.mass = 200.;
+        d.friction = 0.6;
+        d.restitution = 0.6;
+        d.max_speed = 45.;
+        d.reverse_speed = 20.;
+        d.engine_force = 3200.;
+        d.brake_force = 3200.;
+        d.engine_brake = 700.;
+        d.drag = 4.5;
+        d.angular_drag = 0.;
+        d.pitch_force = -1000.;
+        d.yaw_force = 600.;
+        d.roll_force = 900.;
+        d.max_steering = 0.6;
+        d.strafe_steering = true;
+        // The pack's second native addition: reversed throttle brakes
+        // instead of pushing on (see the reverse-turn test).
+        d.throttle_brakes = true;
+        d.steering.strafe_rate = 0.08;
+        d.steering.auto_return = true;
+        d.steering.auto_return_rate = 1.0;
+        d.steering.auto_return_max_speed = 10.0;
+        d.steering.strafe_roll = true;
+        d.inertia_box = [3.0349827, 1.721524, 4.5425215];
+        d.mass_center = [0., 0.3, 0.3];
+        d.energy.maximum = 100.;
+        d.energy.minimum_jet = 30.;
+        d.energy.drain_per_32ms = 2.;
+        d.energy.recharge_per_32ms = 0.;
+        d.energy.jet_force = 3000.;
+        d.wheels = vec![
+            kart_wheel([-1.1104, 0.4042, -0.8556], 1., false),
+            kart_wheel([1.1056, 0.4045, -0.8551], 1., false),
+            kart_wheel([-1.1119, 0.4046, 1.4063], 0., true),
+            kart_wheel([1.1054, 0.4047, 1.4063], 0., true),
+        ];
+    })
+}
+
+/// The pack's wheel: hub mount at `position`, the pack's tyre, spring
+/// and suspension numbers, its outer face pointing away from the chassis.
+fn kart_wheel(position: [f32; 3], steering: f32, powered: bool) -> Wheel {
+    let outward = if position[0] < 0. { 1. } else { -1. };
+    Wheel {
+        position,
+        radius: 0.542,
+        rest_length: 0.35,
+        spring: 4000.,
+        damping: 900.,
+        anti_sway: 3.,
+        // One of the pack's two native additions: the springs' rebound
+        // soaks a ramp-base crease without launching the kart, held
+        // below the compression damping because the rebound phase
+        // subtracts load while the springs extend, and at 900 that
+        // collapsed them to the bumps under climb load (see the crease
+        // and climb tests).
+        rebound_damping: 450.,
+        tire: Tire {
+            static_friction: 5.,
+            kinetic_friction: 5.,
+            lateral_force: 6000.,
+            lateral_damping: 500.,
+            lateral_relaxation: 0.3,
+            longitudinal_force: 5000.,
+            longitudinal_damping: 2000.,
+            longitudinal_relaxation: 0.1,
+            lateral_grip: 1.,
+        },
+        steering,
+        linear_steering: false,
+        powered,
+        model: "test/tire.dts".into(),
+        model_rotation: Quat::from_rotation_y(outward * std::f32::consts::FRAC_PI_2).to_array(),
+    }
+}
+
+/// A flat world: ground plane with its top at `y = 0`.
+fn flat() -> PhysicsWorld {
+    let mut w = bri_physics::new_world();
+    w.insert(
+        RigidBodyBuilder::fixed().translation(Vec3::new(0., -0.5, 0.)),
+        ColliderBuilder::cuboid(4000., 0.5, 4000.),
+    );
+    w
+}
+
+/// A ground plane tilted `slope` radians, rising towards -Z (the way a
+/// kart faces and drives), its surface passing through the origin.
+fn slope(slope: f32) -> PhysicsWorld {
+    let tilt = Quat::from_rotation_x(slope);
+    let mut w = bri_physics::new_world();
+    w.insert(
+        RigidBodyBuilder::fixed().pose(Pose::from_parts(tilt * Vec3::new(0., -0.5, 0.), tilt)),
+        ColliderBuilder::cuboid(2000., 0.5, 2000.),
+    );
+    w
+}
+
+/// Flat ground whose top meets a `slope` ramp's face at the origin, the
+/// ramp rising towards -Z for `run` metres along its face: a crease at
+/// `z = 0` exactly where a kart driving -Z crosses from flat onto ramp.
+fn ramp(slope: f32, run: f32) -> PhysicsWorld {
+    let tilt = Quat::from_rotation_x(slope);
+    let mut w = flat();
+    w.insert(
+        RigidBodyBuilder::fixed().pose(Pose::from_parts(
+            tilt * Vec3::new(0., -0.5, -run / 2.),
+            tilt,
+        )),
+        ColliderBuilder::cuboid(20., 0.5, run / 2.),
+    );
+    w
+}
+
+fn ride(
+    v: &mut VehiclesWorld,
+    w: &mut PhysicsWorld,
+    id: VehicleId,
+    owner: OwnerId,
+    occ: OccupantId,
+    at: Vec3,
+    rot: Quat,
+) {
+    v.spawn(
+        w,
+        Spawn {
+            scale: 1.,
+            id,
+            owner,
+            definition: KART.into(),
+            transform: Transform {
+                position: at.to_array(),
+                rotation: rot.to_array(),
+            },
+            spawn_id: None,
+            respawn_ticks: None,
+        },
+    )
+    .unwrap();
+    w.detect_collisions(&(), &());
+    let seat = v.seat_position(w, id, 0).unwrap();
+    v.mount(
+        w,
+        id,
+        0,
+        Occupant {
+            id: occ,
+            owner,
+            body: [1.25, 2.65],
+        },
+        seat,
+    )
+    .unwrap();
+}
+
+fn drive(v: &mut VehiclesWorld, owner: OwnerId, occ: OccupantId, c: Controls) {
+    v.set_controls(owner, occ, c).unwrap();
+}
+
+fn step(v: &mut VehiclesWorld, w: &mut PhysicsWorld) -> Vec<VehicleSnapshot> {
+    v.pre_step(w, &[]).unwrap();
+    w.step();
+    v.post_step(w).unwrap();
+    v.snapshot(w).vehicles
+}
+
+fn seconds(s: f32) -> usize {
+    (s * 120.).round() as usize
+}
+
+/// Full throttle, no steering, the driver's strafe and auto-return
+/// prefs off so nothing but the tyres decides the line.
+fn throttle() -> Controls {
+    Controls {
+        throttle: 1.,
+        strafe_steering_off: true,
+        auto_return_off: true,
+        ..Default::default()
+    }
+}
+
+fn heading(t: &Transform) -> f32 {
+    let f = Quat::from_array(t.rotation) * Vec3::NEG_Z;
+    f.x.atan2(-f.z)
+}
+
+/// A kart settles onto `world` aligned with the surface (or level, when
+/// `aligned` is false), then `secs` pass with the driver's hands off.
+fn settle(v: &mut VehiclesWorld, w: &mut PhysicsWorld, secs: f32) {
+    drive(v, OwnerId(10), OccupantId(20), Controls::default());
+    for _ in 0..seconds(secs) {
+        step(v, w);
+    }
+}
+
+#[test]
+fn a_kart_parked_on_a_steep_slope_stays_put() {
+    // 20 degrees: tan 20 = 0.36 against a tyre mu of 5, a gripped kart
+    // has no business sliding. If it does, the report's "no traction on
+    // ramps" is real and measurable at rest.
+    let a = 20f32.to_radians();
+    let tilt = Quat::from_rotation_x(a);
+    let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), slope(a));
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.6, 0.),
+        tilt,
+    );
+    settle(&mut v, &mut w, 2.);
+    let start = Vec3::from(step(&mut v, &mut w)[0].transform.position);
+    settle(&mut v, &mut w, 3.);
+    let end = Vec3::from(step(&mut v, &mut w)[0].transform.position);
+    let slide = end - start;
+    eprintln!("20° parked 3 s: slid {slide:?} ({} m)", slide.length());
+    assert!(
+        slide.length() < 0.25,
+        "a gripped kart slid {} m",
+        slide.length()
+    );
+}
+
+#[test]
+fn a_kart_climbs_a_ramp_straight_at_full_throttle() {
+    // 15 degrees under full throttle, no steering: the kart should
+    // climb and hold its heading. Sideways drift mid-climb is traction
+    // giving out on the ramp.
+    let a = 15f32.to_radians();
+    let tilt = Quat::from_rotation_x(a);
+    let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), slope(a));
+    // On the surface at z = 6, the plane's height there: y = -z tan a.
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., -6. * a.tan() + 0.6, 6.),
+        tilt,
+    );
+    settle(&mut v, &mut w, 1.5);
+    let start = step(&mut v, &mut w)[0].transform.clone();
+    let mut air_ticks = 0;
+    let mut min_contacts = 4;
+    for _ in 0..seconds(1.5) {
+        drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+        let s = step(&mut v, &mut w).remove(0);
+        let down = s.wheel_contact.iter().filter(|c| **c).count();
+        min_contacts = min_contacts.min(down);
+        if down == 0 {
+            air_ticks += 1;
+        }
+    }
+    let end = step(&mut v, &mut w).remove(0);
+    let travelled = Vec3::from(end.transform.position) - Vec3::from(start.position);
+    eprintln!(
+        "15° climb 1.5 s: travelled {travelled:?}, min wheels down {min_contacts}, \
+         all-air ticks {air_ticks}, heading off by {}",
+        heading(&end.transform) - heading(&start)
+    );
+    assert!(travelled.z < -3., "the kart barely climbed: {travelled:?}");
+    assert!(
+        travelled.x.abs() < 1.,
+        "the kart drifted sideways: {travelled:?}"
+    );
+}
+
+#[test]
+fn a_kart_crossing_a_ramp_base_keeps_its_wheels_down() {
+    // The report pins the sliding on ramps. Here is the ramp's cruelest
+    // spot: flat ground meeting a 20 degree face at a crease. Full
+    // throttle across it, per tick: how many wheels stay down, what the
+    // crease costs in speed, and whether the kart is thrown sideways.
+    //
+    // This is the test the rebound tuning exists for. Torque's damper
+    // has no rebound phase, so the crease bottomed the springs out and
+    // the stored launch threw the kart 46 ticks fully airborne, then
+    // pogo-sticked it back up the ramp gaining speed at every landing
+    // (10.5 -> 17.7 m/s, pitch stuck above the slope). With the pack's
+    // rebound damping the same run keeps two wheels down through the
+    // whole crease and climbs smoothly.
+    let a = 20f32.to_radians();
+    let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), ramp(a, 14.));
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 6.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 2.);
+    let start = step(&mut v, &mut w)[0].transform.clone();
+    let mut speed_before = None;
+    let mut air_ticks = 0;
+    let mut min_contacts = 4;
+    let mut crease_speed = None;
+    let mut ticks_at_crease = 0;
+    let mut timeline_at = 0;
+    let mut heading_at_crease = None;
+    let mut last_heading = None;
+    for _ in 0..seconds(2.) {
+        drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+        let s = step(&mut v, &mut w).remove(0);
+        let down = s.wheel_contact.iter().filter(|c| **c).count();
+        min_contacts = min_contacts.min(down);
+        if down == 0 {
+            air_ticks += 1;
+        }
+        let speed = Vec3::from(s.velocity).length();
+        let z = s.transform.position[2];
+        if speed_before.is_none() && z < 1. {
+            speed_before = Some(speed);
+        }
+        // The ticks within half a metre of the crease, either side.
+        if z.abs() < 0.5 {
+            ticks_at_crease += 1;
+            if crease_speed.is_none() {
+                crease_speed = Some(speed);
+                heading_at_crease = Some(heading(&s.transform));
+            }
+        }
+        // A per-tick timeline from half a metre before the crease.
+        if z < 0.5 && timeline_at < 100 {
+            timeline_at += 1;
+            let f = Quat::from_array(s.transform.rotation) * Vec3::NEG_Z;
+            let pitch = f.y.asin().to_degrees();
+            let p = Vec3::from(s.transform.position);
+            eprintln!(
+                "t{timeline_at:03} z={z:6.2} y={y:5.2} down={down} v={speed:5.1} \
+                 pitch={pitch:5.1} vy={vy:5.1} hdg={hdg:6.1}",
+                y = p.y,
+                vy = Vec3::from(s.velocity).y,
+                hdg = heading(&s.transform).to_degrees(),
+            );
+        }
+        last_heading = Some(heading(&s.transform));
+    }
+    if let (Some(h0), Some(h1)) = (heading_at_crease, last_heading) {
+        eprintln!(
+            "heading at crease {:.1}°, after the run {:.1}°",
+            h0.to_degrees(),
+            h1.to_degrees()
+        );
+    }
+    let end = step(&mut v, &mut w).remove(0);
+    let travelled = Vec3::from(end.transform.position) - Vec3::from(start.position);
+    eprintln!(
+        "flat into 20° crease, full throttle 2 s: before {speed_before:?} m/s, \
+         in the crease {crease_speed:?} m/s over {ticks_at_crease} ticks, \
+         min wheels down {min_contacts}, all-air ticks {air_ticks}, \
+         travelled {travelled:?}"
+    );
+    assert!(
+        travelled.z < -4.,
+        "the kart never made it up the ramp: {travelled:?}"
+    );
+    assert!(
+        travelled.x.abs() < 1.5,
+        "the crease threw it sideways: {travelled:?}"
+    );
+    assert!(
+        air_ticks < 12,
+        "the crease threw it airborne {air_ticks} ticks (the rebound tuning lost?)"
+    );
+    assert!(
+        min_contacts >= 2,
+        "the crease lifted it to only {min_contacts} wheels down"
+    );
+}
+
+#[test]
+fn a_sideways_shove_on_flat_ground_is_killed_quickly() {
+    // The kart faces -Z and is shoved straight sideways at 8 m/s. Four
+    // tyres of lateral damping (500 each) on 200 kg should kill that in
+    // a fraction of a second; a kart that keeps skating is the "slides
+    // a lot" feel on flat ground too.
+    let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), flat());
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 0.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    v.set_velocity(&mut w, VehicleId(1), [8., 0., 0.]).unwrap();
+    let mut residuals = vec![];
+    for i in 1..=4 {
+        for _ in 0..30 {
+            drive(&mut v, OwnerId(10), OccupantId(20), Controls::default());
+            step(&mut v, &mut w);
+        }
+        let s = step(&mut v, &mut w).remove(0);
+        residuals.push((i as f32 * 0.25, Vec3::from(s.velocity).x));
+    }
+    eprintln!("sideways 8 m/s, lateral speed left: {residuals:?}");
+    let after = residuals.last().unwrap().1;
+    assert!(
+        after.abs() < 1.,
+        "the kart is still skating sideways: {after:?} m/s"
+    );
+}
+
+#[test]
+fn a_kart_parked_across_a_slope_holds_its_line() {
+    // The parked test above aligns the kart with the fall line, so the
+    // tyres hold gravity along their longest spring. Here the kart is
+    // parked facing *across* the slope instead: gravity pulls along the
+    // lateral tyre spring, and each wheel's ray runs across the surface.
+    // If a kart facing across a ramp slides, the report's "no traction
+    // on ramps" is in the statics, not only in the creases.
+    let a = 20f32.to_radians();
+    let tilt = Quat::from_rotation_x(a);
+    let across = tilt * Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), slope(a));
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.6, 0.),
+        across,
+    );
+    settle(&mut v, &mut w, 2.);
+    let start = Vec3::from(step(&mut v, &mut w)[0].transform.position);
+    settle(&mut v, &mut w, 3.);
+    let end = Vec3::from(step(&mut v, &mut w)[0].transform.position);
+    let slide = end - start;
+    eprintln!(
+        "20° parked across the slope 3 s: slid {slide:?} ({} m)",
+        slide.length()
+    );
+    assert!(
+        slide.length() < 0.25,
+        "a gripped kart slid {} m across the slope",
+        slide.length()
+    );
+}
+
+#[test]
+fn a_kart_cornering_on_a_ramp_keeps_grip() {
+    // The report's scenario: a kart at ramp speed, the driver turns in.
+    // A gripped kart holds a small slip angle through the turn; a kart
+    // whose tyres have run out of load skates instead. The same turn on
+    // the flat is the control, so the ramp's cost is visible.
+    let a = 20f32.to_radians();
+    let tilt = Quat::from_rotation_x(a);
+    for (label, world, rot, y0) in [
+        ("flat", flat(), Quat::IDENTITY, 0.6),
+        ("20° ramp", slope(a), tilt, -6. * a.tan() + 0.6),
+    ] {
+        let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), world);
+        ride(
+            &mut v,
+            &mut w,
+            VehicleId(1),
+            OwnerId(10),
+            OccupantId(20),
+            Vec3::new(0., y0, 6.),
+            rot,
+        );
+        settle(&mut v, &mut w, 1.5);
+        let n = rot * Vec3::Y;
+        let mut max_slip = 0f32;
+        let mut min_contacts = 4;
+        let mut air_ticks = 0;
+        let mut speed_at_turn = None;
+        for i in 0..seconds(2.2) {
+            // v20's default steering: the strafe keys turn the kart (its
+            // `strafe_steering`), leaning it into the turn.
+            let mut c = Controls {
+                throttle: 1.,
+                strafe_steering_off: false,
+                auto_return_off: true,
+                ..Default::default()
+            };
+            if i >= seconds(1.) {
+                c.strafe = 1.;
+            }
+            drive(&mut v, OwnerId(10), OccupantId(20), c);
+            let s = step(&mut v, &mut w).remove(0);
+            let down = s.wheel_contact.iter().filter(|c| **c).count();
+            min_contacts = min_contacts.min(down);
+            if down == 0 {
+                air_ticks += 1;
+            }
+            let vel = Vec3::from(s.velocity);
+            if i + 1 == seconds(1.) {
+                speed_at_turn = Some(vel.length());
+            }
+            if i >= seconds(1.) && vel.length() > 1. {
+                // The slip angle: the velocity's line on the surface
+                // against the kart's nose, both projected onto it.
+                let in_plane = vel - n * vel.dot(n);
+                let f = Quat::from_array(s.transform.rotation) * Vec3::NEG_Z;
+                let nose = (f - n * f.dot(n)).normalize();
+                max_slip = max_slip.max(in_plane.normalize().angle_between(nose).to_degrees());
+            }
+        }
+        let s = step(&mut v, &mut w).remove(0);
+        let travelled = Vec3::from(s.transform.position) - Vec3::new(0., y0, 6.);
+        eprintln!(
+            "{label}: into the turn at {:.1} m/s, max slip {:.1}°, min wheels down \
+             {min_contacts}, all-air ticks {air_ticks}, travelled {travelled:?}",
+            speed_at_turn.unwrap_or_default(),
+            max_slip
+        );
+        assert!(
+            max_slip < 60.,
+            "{label}: the kart skated at {max_slip:.1}° of slip through the turn"
+        );
+        assert!(
+            air_ticks < 60,
+            "{label}: {air_ticks} ticks with no wheel down through the turn"
+        );
+    }
+}
+
+#[test]
+fn a_kart_crossing_a_ramp_seam_keeps_grip() {
+    // Blockland ramps are bricks, not one smooth slab: every seam is a
+    // small step the kart crosses at speed. Here the ramp's face drops
+    // 6 cm where two slabs meet — the milder mismatch, a step *down* the
+    // face, which lightens the front axle mid-climb. Crossing it should
+    // cost speed and maybe a hop, not a slide.
+    let a = 20f32.to_radians();
+    let tilt = Quat::from_rotation_x(a);
+    let drop = 0.06;
+    let mut w = flat();
+    // The ramp face from the crease (z = 0) back to z = -7 along it.
+    w.insert(
+        RigidBodyBuilder::fixed().pose(Pose::from_parts(tilt * Vec3::new(0., -0.5, -3.5), tilt)),
+        ColliderBuilder::cuboid(20., 0.5, 3.5),
+    );
+    // The same face `drop` lower along its normal, z = -7 back to -14:
+    // a step down at the seam.
+    w.insert(
+        RigidBodyBuilder::fixed().pose(Pose::from_parts(
+            tilt * Vec3::new(0., -0.5 - drop, -10.5),
+            tilt,
+        )),
+        ColliderBuilder::cuboid(20., 0.5, 3.5),
+    );
+    let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), w);
+    // Already on the face below the seam, so the crease launch cannot
+    // drown it out: the kart builds its speed from rest with the wheels
+    // turning, and crosses the seam rolling at ~10 m/s.
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5 * a.tan() + 0.55, -0.5),
+        tilt,
+    );
+    settle(&mut v, &mut w, 1.);
+    // The seam's world z: the face point 7 along it from the crease.
+    let seam_z = (tilt * Vec3::new(0., 0., -7.)).z;
+    let mut seam_air = 0;
+    let mut min_contacts = 4;
+    let mut before = None;
+    let mut after = None;
+    for _ in 0..seconds(2.) {
+        drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+        let s = step(&mut v, &mut w).remove(0);
+        let z = s.transform.position[2];
+        let down = s.wheel_contact.iter().filter(|c| **c).count();
+        let speed = Vec3::from(s.velocity).length();
+        min_contacts = min_contacts.min(down);
+        if (z - seam_z).abs() < 0.6 {
+            if down == 0 {
+                seam_air += 1;
+            }
+            if (z - seam_z).abs() > 0.4 && before.is_none() && speed > 1. {
+                before = Some(speed);
+            }
+        }
+        if before.is_some() && z < seam_z - 0.8 && after.is_none() {
+            after = Some(speed);
+        }
+        if z < seam_z - 2.5 {
+            break;
+        }
+    }
+    eprintln!(
+        "6 cm seam drop, climbed from rest: {:.1} m/s in, {:.1} m/s out, seam air \
+         ticks {seam_air}, min wheels down {min_contacts}",
+        before.unwrap_or_default(),
+        after.unwrap_or_default(),
+    );
+    assert!(
+        after.unwrap_or_default() > 0.6 * before.unwrap_or_default(),
+        "the seam stopped the kart: {:?} -> {:?}",
+        before,
+        after
+    );
+    assert!(
+        seam_air < 24,
+        "the seam threw it airborne: {seam_air} ticks"
+    );
+}
+
+#[test]
+fn two_karts_driven_into_each_other_collide_rather_than_pass_through() {
+    // Host authority: both karts are dynamic bodies in the one world,
+    // so Rapier resolves kart-into-kart hits itself. Drive one into the
+    // other head-on; they must not end up inside each other. (What a
+    // *client* predicts against a remote kart is a different question —
+    // the client's world has no collider for it at all.)
+    let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), flat());
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 8.),
+        Quat::IDENTITY,
+    );
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(2),
+        OwnerId(11),
+        OccupantId(21),
+        Vec3::new(0., 0.5, 2.),
+        Quat::from_rotation_y(std::f32::consts::PI),
+    );
+    let at = |v: &VehiclesWorld, w: &PhysicsWorld, id: VehicleId| {
+        v.snapshot(w)
+            .vehicles
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap()
+    };
+    let mut min_gap = f32::MAX;
+    for _ in 0..seconds(2.) {
+        drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+        drive(&mut v, OwnerId(11), OccupantId(21), Controls::default());
+        let s = step(&mut v, &mut w);
+        let (a, b) = (
+            s.iter().find(|s| s.id == VehicleId(1)).unwrap(),
+            s.iter().find(|s| s.id == VehicleId(2)).unwrap(),
+        );
+        let gap = (Vec3::from(a.transform.position) - Vec3::from(b.transform.position)).length();
+        min_gap = min_gap.min(gap);
+    }
+    let (s1, s2) = (at(&v, &w, VehicleId(1)), at(&v, &w, VehicleId(2)));
+    let (p1, p2) = (
+        Vec3::from(s1.transform.position),
+        Vec3::from(s2.transform.position),
+    );
+    let v1 = Vec3::from(s1.velocity);
+    let v2 = Vec3::from(s2.velocity);
+    eprintln!(
+        "head-on at full throttle: closest {min_gap:?} m, ended {p1:?} vs {p2:?}, speeds {:?} / {:?}",
+        v1.length(),
+        v2.length()
+    );
+    assert!(
+        min_gap > 2.,
+        "the karts ended up {min_gap:?} m apart — they passed through"
+    );
+    assert!(
+        (p2 - p1).length() > 2.,
+        "the karts never separated after the hit"
+    );
+}
+
+#[test]
+fn a_kart_reversing_into_a_held_turn_stops_rather_than_plowing_on() {
+    // The report after the crease fix: karts "sometimes slide without
+    // grip when reversing and steering to turn around". From speed, pull
+    // the throttle back and hold the strafe turn. V20's reversed engine
+    // does next to nothing against the roll, and the free-rolling fronts
+    // keep pushing: the kart plows forward for half a second (~2.5 m)
+    // while the held steer yaws it the wrong way (+12.9° of heading on a
+    // - turn), until the loaded rear tyre's friction circle saturates and
+    // lets go — 72 wheel-ticks of slip, its stretch blown out to -58
+    // against the other rear's -10. That's the slide. With the pack's
+    // throttle_brakes, braking against the roll stops the kart in ~0.25 s
+    // and turns it where the driver points it instead (+1.7° wrong way,
+    // 23 slipping wheel-ticks, -27.8° of heading at 1.5 s).
+    let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), flat());
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 0.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    // Half a second of full throttle: the kart is at speed when the
+    // driver pulls back and holds the turn.
+    for _ in 0..seconds(0.5) {
+        drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+        step(&mut v, &mut w);
+    }
+    let start = step(&mut v, &mut w).remove(0);
+    let start_fwd =
+        Vec3::from(start.velocity).dot(Quat::from_array(start.transform.rotation) * Vec3::NEG_Z);
+    let start_pos = Vec3::from(start.transform.position);
+    let start_hdg = heading(&start.transform).to_degrees();
+    let c = Controls {
+        throttle: -1.,
+        strafe: 1.,
+        ..Default::default()
+    };
+    let mut slip_ticks = 0;
+    let mut wrong_way = 0.;
+    let mut plowed = 0.;
+    let mut stopped_at = None;
+    for tick in 0..seconds(1.5) {
+        drive(&mut v, OwnerId(10), OccupantId(20), c);
+        let s = step(&mut v, &mut w).remove(0);
+        slip_ticks += s.wheel_tire.iter().filter(|t| t.slipping).count() as u32;
+        let q = Quat::from_array(s.transform.rotation);
+        let fwd = Vec3::from(s.velocity).dot(q * Vec3::NEG_Z);
+        wrong_way = wrong_way.max(heading(&s.transform).to_degrees() - start_hdg);
+        // The kart faces -Z: forward plow is its z going below the start.
+        plowed = plowed.max(start_pos.z - Vec3::from(s.transform.position).z);
+        if stopped_at.is_none() && fwd < 0. {
+            stopped_at = Some(tick as f32 / 120.);
+        }
+    }
+    let end = step(&mut v, &mut w).remove(0);
+    let end_hdg = heading(&end.transform).to_degrees() - start_hdg;
+    let total = seconds(1.5) * 4;
+    let stopped = stopped_at.unwrap_or(seconds(1.5) as f32 / 120.);
+    eprintln!(
+        "reverse + held turn from {start_fwd:.1} m/s: reversing after {stopped:.2} s, \
+         plowed {plowed:.2} m forward, yawed {wrong_way:.1}° the wrong way, \
+         {slip_ticks}/{total} slipping wheel-ticks, heading {end_hdg:.1}° at 1.5 s"
+    );
+    assert!(
+        start_fwd > 4.,
+        "the maneuver never started at speed: {start_fwd:.1} m/s"
+    );
+    assert!(
+        stopped < 0.4,
+        "the kart plowed on for {stopped:.2} s before the brakes took hold"
+    );
+    assert!(plowed < 1.5, "the kart plowed {plowed:.2} m forward");
+    assert!(
+        wrong_way < 5.,
+        "the held steer yawed it {wrong_way:.1}° the wrong way"
+    );
+    assert!(
+        slip_ticks < 45,
+        "the tyres let go for {slip_ticks} of {total} wheel-ticks"
+    );
+    assert!(
+        end_hdg < -15.,
+        "the kart barely turned around: {end_hdg:.1}° at 1.5 s"
+    );
+}
+
+#[test]
+fn a_kart_climbing_a_steep_face_keeps_its_suspension_off_the_bumps() {
+    // The report after the crease fix: going up ramps the suspension
+    // felt too weak, the kart unable to keep itself lifted, and steep
+    // but climbable faces and loops turned hard to drive. The rebound
+    // was the cause: the rebound phase subtracts wheel load while the
+    // springs extend, which is constant under acceleration and
+    // climbing. At the compression damping's 900 that subtraction
+    // out-pushed the springs, collapsing every one to full bottom-out
+    // during the run-up: dead suspension with no travel, and the
+    // steering tyres unloading until their friction circle let go. The
+    // pack's 450 soaks the crease (test above) and keeps the travel:
+    // full throttle up a 25 degree face, the grounded front springs in
+    // the last two seconds average well off the bumps and bottom out
+    // only in the flat-to-face transition.
+    let a = 25f32.to_radians();
+    let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), ramp(a, 90.));
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 8.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    let mut front_ext = 0f64;
+    let mut front_ticks = 0u32;
+    let mut bottomed = 0u32;
+    let mut crossed = false;
+    for tick in 0..seconds(4.) {
+        drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+        let s = step(&mut v, &mut w).remove(0);
+        let p = Vec3::from(s.transform.position);
+        if p.z < 0. {
+            crossed = true;
+        }
+        if crossed && p.z < 0.5 && tick >= seconds(2.) {
+            for (i, (c, e)) in s.wheel_contact.iter().zip(&s.wheel_suspension).enumerate() {
+                if !*c || i >= 2 {
+                    continue;
+                }
+                front_ticks += 1;
+                front_ext += *e as f64;
+                bottomed += (*e < 0.01) as u32;
+            }
+        }
+    }
+    let avg = front_ext / front_ticks.max(1) as f64;
+    let bottomed_pct = bottomed as f64 / front_ticks.max(1) as f64 * 100.;
+    eprintln!(
+        "25° face, full throttle: the front springs average {avg:.3} m of their \
+         0.35 m rest, bottomed out {bottomed_pct:.0}% of grounded ticks"
+    );
+    assert!(
+        avg > 0.2,
+        "the springs collapsed to {avg:.3} m — the rebound is killing the travel"
+    );
+    assert!(
+        bottomed_pct < 50.,
+        "the front springs bottomed out {bottomed_pct:.0}% of the climb"
+    );
+}
