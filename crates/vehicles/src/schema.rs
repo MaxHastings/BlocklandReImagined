@@ -1048,10 +1048,11 @@ pub struct Definition {
     /// names case-insensitively; a name may paint several parts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lens_materials: Option<LensMaterials>,
-    /// Tyres that skid: dust or smoke at each grounded wheel and a squeal
-    /// while it slides across or spins along the ground. Cosmetic: each
-    /// client derives the slide from the vehicle's presented motion.
-    /// v20's vehicles have none.
+    /// Tyres that skid: dust or smoke at each grounded wheel, a squeal
+    /// while it slides across or spins along the ground, and dark marks
+    /// streaked on the ground beneath them. Cosmetic: each client derives
+    /// the slide from the vehicle's presented motion. v20's vehicles have
+    /// none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skid: Option<Skid>,
     /// Effects and sounds a slipping tyre makes by the surface it is on.
@@ -1289,6 +1290,10 @@ pub struct Skid {
     /// The slide at which the squeal is at its loudest.
     #[serde(default = "Skid::default_full_slip")]
     pub full_slip: f32,
+    /// Dark marks the sliding tyres streak on the ground beneath them.
+    /// None: no marks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streaks: Option<Streaks>,
 }
 impl Skid {
     fn default_min_slip() -> f32 {
@@ -1306,8 +1311,8 @@ impl Skid {
         ensure!(
             name(&self.emitter)
                 && name(&self.sound)
-                && (self.emitter.is_some() || self.sound.is_some()),
-            "skid names an emitter or a sound"
+                && (self.emitter.is_some() || self.sound.is_some() || self.streaks.is_some()),
+            "skid names an emitter, a sound or streaks"
         );
         ensure!(
             self.min_slip.is_finite()
@@ -1317,6 +1322,9 @@ impl Skid {
                 && self.full_slip <= 200.0,
             "skid min_slip must be 0.1 to 100, below full_slip (at most 200)"
         );
+        if let Some(streaks) = &self.streaks {
+            streaks.validate()?;
+        }
         Ok(())
     }
     /// How hard a tyre sliding at `slip` units per second skids, 0 (below
@@ -1331,6 +1339,64 @@ impl Skid {
             1.0,
         )
         .max(0.05)
+    }
+}
+
+/// The ground marks [`Skid`]'s sliding tyres streak: a dark disc stamped
+/// under each sliding wheel once it has slid `spacing` units past the
+/// wheel's last mark. Like the marks projectiles leave on bricks, they
+/// fade and give way to newer ones as the client's marks fill up.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Streaks {
+    /// Units of slide between one mark and the next under a wheel. It
+    /// stays under `size`, so successive marks overlap into one streak
+    /// rather than the row of dots playtesting found.
+    #[serde(default = "Streaks::default_spacing")]
+    pub spacing: f32,
+    /// A mark's diameter, in units.
+    #[serde(default = "Streaks::default_size")]
+    pub size: f32,
+    /// A mark's tint, RGBA: dark like rubber on tarmac.
+    #[serde(default = "Streaks::default_color")]
+    pub color: [f32; 4],
+    /// Seconds a mark lives before it starts to fade.
+    #[serde(default = "Streaks::default_seconds")]
+    pub seconds: f32,
+}
+impl Streaks {
+    fn default_spacing() -> f32 {
+        0.2
+    }
+    fn default_size() -> f32 {
+        0.45
+    }
+    fn default_color() -> [f32; 4] {
+        [0.06, 0.06, 0.06, 0.6]
+    }
+    fn default_seconds() -> f32 {
+        5.0
+    }
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.spacing.is_finite() && (0.05..=10.0).contains(&self.spacing),
+            "skid streaks spacing must be 0.05 to 10"
+        );
+        ensure!(
+            self.size.is_finite() && (0.02..=12.0).contains(&self.size),
+            "skid streaks size must be 0.02 to 12"
+        );
+        ensure!(
+            self.color
+                .iter()
+                .all(|c| c.is_finite() && (0.0..=1.0).contains(c)),
+            "skid streaks color components must be 0 to 1"
+        );
+        ensure!(
+            self.seconds.is_finite() && (0.5..=600.0).contains(&self.seconds),
+            "skid streaks seconds must be 0.5 to 600"
+        );
+        Ok(())
     }
 }
 
@@ -2263,6 +2329,51 @@ mod tests {
         assert_eq!(engine.at(100.0, 10.0), (1.0, 2.0));
         let (volume, pitch) = engine.at(4.0, 10.0);
         assert!((volume - 0.5).abs() < 1e-5 && (pitch - 1.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn skid_streaks_default_to_rubber_and_reject_out_of_range() {
+        let skid = |json: serde_json::Value| -> Skid { serde_json::from_value(json).unwrap() };
+        // Streaks alone are a skid; its marks default to rubber on tarmac.
+        let quiet = skid(serde_json::json!({ "streaks": {} }));
+        quiet.validate().unwrap();
+        let streaks = quiet.streaks.as_ref().unwrap();
+        assert_eq!(
+            (streaks.spacing, streaks.size, streaks.seconds),
+            (0.2, 0.45, 5.0)
+        );
+        assert_eq!(streaks.color, [0.06, 0.06, 0.06, 0.6]);
+        // A skid with none of emitter, sound or streaks names nothing.
+        assert!(
+            skid(serde_json::json!({ "min_slip": 3.0 }))
+                .validate()
+                .is_err()
+        );
+        // The marks' ranges match the discs they stamp.
+        for bad in [
+            serde_json::json!({ "streaks": { "spacing": 0.0 } }),
+            serde_json::json!({ "streaks": { "spacing": 11.0 } }),
+            serde_json::json!({ "streaks": { "size": 0.01 } }),
+            serde_json::json!({ "streaks": { "size": 13.0 } }),
+            serde_json::json!({ "streaks": { "color": [0.0, 0.0, 0.0, 1.5] } }),
+            serde_json::json!({ "streaks": { "seconds": 0.4 } }),
+            serde_json::json!({ "streaks": { "seconds": 601.0 } }),
+        ] {
+            assert!(skid(bad.clone()).validate().is_err(), "{bad}");
+        }
+        // An unknown field is refused at parse.
+        assert!(
+            serde_json::from_value::<Skid>(serde_json::json!({ "streaks": { "width": 1.0 } }))
+                .is_err()
+        );
+        // An authored mark rides through whole.
+        let authored = skid(serde_json::json!({ "sound": "a:b", "streaks": {
+            "spacing": 0.75, "size": 0.4, "color": [0.1, 0.1, 0.12, 0.5], "seconds": 8.0
+        } }));
+        authored.validate().unwrap();
+        let streaks = authored.streaks.as_ref().unwrap();
+        assert_eq!(streaks.spacing, 0.75);
+        assert_eq!(streaks.seconds, 8.0);
     }
     use super::*;
     #[test]

@@ -389,8 +389,11 @@ pub fn engine_loops(
 
 /// The squeal of vehicle `info`'s sliding tyres this frame, if its
 /// definition has a skid sound and a wheel skids
-/// ([`crate::actor_effects::tire_skids`]): louder and a little higher the
-/// harder it slides.
+/// ([`crate::actor_effects::tire_skids`]): louder the harder it slides,
+/// its pitch riding the slide too — a light skid rumbles low, a hard
+/// one screams high. The volume rides 15% under the slide's raw
+/// strength: the playtest asked for the squeal quieter at the same
+/// slide, and the pitch curve stays untouched.
 pub fn skid_loop(
     d: &bri_vehicles::Definition,
     info: &bri_sim::session::VehicleInfo,
@@ -404,10 +407,14 @@ pub fn skid_loop(
     (strength > 0.0).then(|| EngineLoop {
         sound: sound.clone(),
         position: frame.position.to_array(),
-        volume: strength,
-        pitch: 0.9 + 0.2 * strength,
+        volume: SKID_VOLUME * strength,
+        pitch: 0.75 + 0.5 * strength,
     })
 }
+
+/// The squeal's share of the slide's raw strength: the playtest heard
+/// the skid at full strength and asked for it 15% quieter.
+const SKID_VOLUME: f32 = 0.85;
 
 /// The world's music bricks (a resolved `sound`), kept in step with each
 /// replica revision from what changed in it (`Bricks::diff` skips the
@@ -2733,8 +2740,16 @@ mod tests {
         assert!((hardest - 0.5).abs() < 1e-4, "{hardest}");
         let squeal = skid_loop(&d, &info, &drift).unwrap();
         assert_eq!(squeal.sound, "car:squeal");
+        // Half a slide (4.5 of the 9-unit slip ramp) rides mid-pitch;
+        // the pitch rides the slide: low for a light skid, high for a
+        // hard one. The volume rides 15% under the slide's raw
+        // strength: half a slide is 0.425, a full one 0.85.
+        assert!((squeal.pitch - 1.0).abs() < 1e-4, "{}", squeal.pitch);
+        assert!((squeal.volume - 0.425).abs() < 1e-4, "{}", squeal.volume);
         let hard = skid_loop(&d, &info, &frame(glam::Vec3::new(30.0, 0.0, 0.0), true)).unwrap();
-        assert!(hard.volume > squeal.volume && hard.pitch > squeal.pitch);
+        assert!(hard.volume > squeal.volume, "{}", hard.volume);
+        assert!((hard.volume - 0.85).abs() < 1e-4, "{}", hard.volume);
+        assert!((hard.pitch - 1.25).abs() < 1e-4, "{}", hard.pitch);
         let airborne = frame(glam::Vec3::new(30.0, 0.0, 0.0), false);
         assert!(
             crate::actor_effects::tire_skids(1, &d, &airborne)

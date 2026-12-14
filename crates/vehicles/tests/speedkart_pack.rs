@@ -111,3 +111,60 @@ fn the_shipped_speedkart_karts_keep_their_tuned_handling() {
         );
     }
 }
+
+/// Every shipped kart shows its skids, the drift presentation the
+/// playtest asked for: the pack's squeal loops at the kart while a tyre
+/// slides, a pack-authored skid puff - the base game's chunk-tyred tyre
+/// dust at smaller sizes, where the playtest found the tyre emitter's
+/// puffs read as smoke - kicks up at each sliding wheel's contact, and
+/// dark streaks mark the ground beneath, their marks overlapping into
+/// one streak rather than a row of dots (see the provenance notes in
+/// package.json). All of it stays cosmetic: every client derives the
+/// slide from the vehicle's presented motion, with nothing riding on
+/// the wire.
+#[test]
+fn the_shipped_speedkart_karts_show_their_skids() {
+    let pack = bri_vehicles::Pack::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../content/speedkart-pack/speedkart-karts/assets/vehicles.json"
+    ))
+    .expect("the speedkart karts pack loads");
+    for d in &pack.definitions {
+        let skid = d
+            .skid
+            .as_ref()
+            .unwrap_or_else(|| panic!("{} does not skid at all", d.id));
+        assert_eq!(
+            skid.sound.as_deref(),
+            Some("speedkart-karts:speedkartskidsound"),
+            "{} no longer squeals with the pack's skid sound",
+            d.id
+        );
+        assert_eq!(
+            skid.emitter.as_deref(),
+            Some("speedkart-karts:emitter/skidpuff"),
+            "{} no longer puffs at its sliding tyres",
+            d.id
+        );
+        assert!(
+            d.effects
+                .emitters
+                .iter()
+                .any(|e| Some(e.id.as_str()) == skid.emitter.as_deref()),
+            "{}'s skid emitter is no longer one of its own effects",
+            d.id
+        );
+        assert!(
+            skid.streaks.is_some(),
+            "{} no longer streaks the ground beneath it",
+            d.id
+        );
+        let streaks = skid.streaks.as_ref().unwrap();
+        assert!(
+            streaks.spacing < streaks.size,
+            "{}'s streak marks no longer overlap into one streak",
+            d.id
+        );
+        skid.validate().expect("the kart's skid validates");
+    }
+}

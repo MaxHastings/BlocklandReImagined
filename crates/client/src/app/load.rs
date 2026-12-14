@@ -310,6 +310,7 @@ impl App {
                 footsteps: Default::default(),
                 clip_sounds: Default::default(),
                 wheel_contacts: Default::default(),
+                skid_marks: Default::default(),
                 body_flashes: Default::default(),
                 body_shells: Default::default(),
                 tutorial_targets,

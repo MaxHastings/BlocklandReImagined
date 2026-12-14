@@ -1951,6 +1951,8 @@ impl App {
                     ))
                 })
                 .collect();
+            // Slipping tyres streak dark marks on the ground beneath them.
+            self.fx.skid_marks.update(&drawn, &mut self.fx.decals);
             for burst in self
                 .fx
                 .wheel_contacts

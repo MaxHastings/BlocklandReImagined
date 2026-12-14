@@ -177,13 +177,28 @@ pub fn tire_sprays(
         .collect()
 }
 
+/// How hard wheel `wheel` of `d` skids right now, 0 when the tyre grips:
+/// the vehicle's presented velocity across the wheel's steered axle, run
+/// through the skid's `strength`. Every client derives it the same way
+/// from the presented motion, so the smoke, the squeal and the streaks
+/// all see the same slide with nothing on the wire.
+pub fn skid_strength(
+    d: &bri_vehicles::Definition,
+    frame: &crate::vehicles::VehicleFrame,
+    wheel: usize,
+) -> f32 {
+    let w = &d.wheels[wheel];
+    let axle = frame.rotation * Quat::from_rotation_y(-w.steer_angle(frame.steering)) * Vec3::X;
+    d.skid
+        .as_ref()
+        .map_or(0.0, |skid| skid.strength(frame.velocity.dot(axle).abs()))
+}
+
 /// A vehicle's sliding tyres this frame (`Definition::skid`): a spray at
 /// each grounded wheel whose contact slides sideways faster than
 /// `min_slip`, run harder the harder it slides, and the hardest slide of
-/// any wheel (0 when none skids) for the squeal. The slide is the vehicle's
-/// presented velocity across the wheel's steered axle, so every client
-/// sees the same skids with nothing on the wire. A skid's `wheel` counts on
-/// from the vehicle's wheels, so it runs beside the wheel's own spray.
+/// any wheel (0 when none skids) for the squeal. A skid's `wheel` counts
+/// on from the vehicle's wheels, so it runs beside the wheel's own spray.
 pub fn tire_skids(
     vehicle: u64,
     d: &bri_vehicles::Definition,
@@ -198,8 +213,7 @@ pub fn tire_skids(
         if !frame.wheel_contact.get(i).copied().unwrap_or(false) {
             continue;
         }
-        let axle = frame.rotation * Quat::from_rotation_y(-w.steer_angle(frame.steering)) * Vec3::X;
-        let strength = skid.strength(frame.velocity.dot(axle).abs());
+        let strength = skid_strength(d, frame, i);
         if strength <= 0.0 {
             continue;
         }
