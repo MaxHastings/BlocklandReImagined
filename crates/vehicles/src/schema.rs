@@ -1574,6 +1574,17 @@ pub struct EngineSound {
     /// (a pitch range that fades in and out as the engine revs).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub curve: Vec<[f32; 3]>,
+    /// Simulated gears for the engine sound. `1` (the default) plays the
+    /// loop straight from idle to full pitch as speed rises. More than one
+    /// makes the client track an effective RPM per vehicle: RPM climbs with
+    /// speed, hits redline, shifts up (pitch drops), and climbs again — a
+    /// transmission feel from the same looping sound. Purely presentational
+    /// on the client; nothing rides on the wire.
+    #[serde(default = "default_gears")]
+    pub gears: usize,
+}
+fn default_gears() -> usize {
+    1
 }
 impl EngineSound {
     fn default_idle_pitch() -> f32 {
@@ -1642,6 +1653,10 @@ impl EngineSound {
             self.full_speed
                 .is_none_or(|s| s.is_finite() && s > 0. && s <= 10_000.),
             "engine_sound full_speed must be above 0"
+        );
+        ensure!(
+            self.gears >= 1 && self.gears <= 16,
+            "engine_sound gears must be from 1 to 16"
         );
         ensure!(
             self.curve.len() <= 64
