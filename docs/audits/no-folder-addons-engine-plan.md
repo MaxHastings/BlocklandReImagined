@@ -2222,3 +2222,40 @@ Items while the 19 pure-image scenery packs move to Environment.
   "Weapons & Items". Passes.
 - All 19 existing `add_ons` unit tests still pass; `cargo fmt --check`
   and clippy `-D warnings` clean.
+
+## SpeedKart move-back verified; the bot probe adapted to the restructured layout (2026-12-15)
+
+The SpeedKart pack moved back into `content/addons/speedkart-pack/`
+(`gamemode_speedkart` content+server, `server_servermusic`,
+`speedkart-karts`, and `brick_demianscbfix`, restored there as the rules
+pack's missing dependency). The registry lost all five entries in the
+sweep: re-added from the pre-removal backup, whose dirs already match the
+new location. `bot_shark` + `bot_shark-rules` were installed but off, and
+SpeedKart rules hard-require them (an unmet dep excludes the whole rules
+pack); they were on before the sweep, so they were enabled again.
+Registry: 128 on / 8 off, no missing dirs, no orphans.
+
+### Verification
+
+- `bri-client --check content`: exit 0 — 14 maps / 721 brick definitions /
+  35-of-35 save pictures / 14 maps validated / 95 fallbacks. The one
+  remaining problem is the Demian pack's own import report (a repeated
+  datablock finding); its 270 bricks are in the catalog and no track
+  references the two bricks the reader refused.
+- `bri-vehicles`: `speedkart_pack` 12/12 and `speedkart_traction` pass
+  against the new location unchanged.
+- `crates/sim/tests/bot_probe.rs` (written pre-restructure) adapted:
+  - The `map_bundle` role no longer exists. A test-side `map_providers`
+    mirror of the host's builds `MapCatalog::without_base`, and the legacy
+    `v20/add-ons/map_slate/slate.mis` id canonicalises through it to the
+    `map_slate` Add-On's own directory.
+  - The `vehicles` role is optional now: the dedicated host falls back to
+    an empty base pack, and the test mirrors that.
+  - Bot kinds are read from every `bots` file a manifest declares
+    (`bri_net::content_identity::bot_providers`' rule), not just
+    `assets/bots.json`: Blockhead carries a second file for its hole bot.
+    Reading only the first is why green-hills spawned 1 bot from 22 holes.
+  - Two hardcoded pack paths gained their `addons/` prefix.
+- `bot_probe`: 7 passed / 0 failed / 1 ignored (`race_drivers` needs
+  `BRI_SPEEDKART_CONTENT` with the Red Raceway host preview). `cargo fmt`
+  and clippy clean. The `bri-sim/bot_probe` CI skip stays (content-bound).
