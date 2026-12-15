@@ -14,7 +14,7 @@ const DRIVE_FLOOR_COS: f32 = 0.85;
 enum Sweep {
     Clear,
     Climb,
-    Touchdown(f32),
+    Touchdown(Vec3),
 }
 /// What each unit of the walk to an opportunity takes off its utility.
 const TRAVEL_COST: f32 = 0.002;
@@ -1647,32 +1647,38 @@ impl Session {
                 stop_at_penetration: false,
                 ..Default::default()
             };
-            let delta = direction * reach;
-            let Some((_, hit)) = query.cast_shape(&pose, delta, shape, options) else {
-                return true;
-            };
-            // A horizontal sweep into a launch ramp sees its face as a
-            // wall. Continue the remainder tangent to the supporting slope.
-            if let Sweep::Touchdown(y) = sweep {
-                // A low chassis may touch the deck with its rear hull
-                // before its centre reaches the predicted wheel height.
-                return delta.y < 0.
-                    && hit.normal1.y >= DRIVE_FLOOR_COS
-                    && (hit.witness1.y - y).abs() <= crate::nav::HINT_BAND;
-            }
-            if !matches!(sweep, Sweep::Climb) || hit.normal1.y < DRIVE_FLOOR_COS {
-                return false;
-            }
+            let mut delta = direction * reach;
             let mut contact = pose;
-            // Start the tangent sweep just clear of the same face. At
-            // exact contact even a coplanar seam can look like a wall.
-            contact.translation += delta * hit.time_of_impact + Vec3::Y * 0.01;
-            let rest = delta * (1. - hit.time_of_impact);
-            let rise = -rest.dot(hit.normal1) / hit.normal1.y;
-            rise > 0.
-                && query
-                    .cast_shape(&contact, rest + Vec3::Y * rise, shape, options)
-                    .is_none()
+            // Follow consecutive ramp faces only when they turn the sweep
+            // farther uphill. A steep face or an exhausted budget blocks it.
+            for _ in 0..4 {
+                let Some((handle, hit)) = query.cast_shape(&contact, delta, shape, options) else {
+                    return true;
+                };
+                if let Sweep::Touchdown(landing) = sweep {
+                    // A nose can meet an incline above the centre's predicted
+                    // height. Test the actual plane, never a moving obstacle.
+                    let physics = &self.simulation.physics;
+                    return delta.y < 0.
+                        && hit.normal1.y >= DRIVE_FLOOR_COS
+                        && (hit.witness1 - landing).dot(hit.normal1).abs()
+                            <= crate::nav::HINT_BAND
+                        && physics.colliders[handle]
+                            .parent()
+                            .is_none_or(|body| physics.bodies[body].is_fixed());
+                }
+                if !matches!(sweep, Sweep::Climb) || hit.normal1.y < DRIVE_FLOOR_COS {
+                    return false;
+                }
+                contact.translation += delta * hit.time_of_impact + Vec3::Y * 0.01;
+                delta *= 1. - hit.time_of_impact;
+                let rise = -delta.dot(hit.normal1) / hit.normal1.y;
+                if rise <= 0. {
+                    return false;
+                }
+                delta.y += rise;
+            }
+            false
         };
         let colliders = world.colliders_of(&self.simulation.physics, v.id);
         !colliders.is_empty()
@@ -2288,12 +2294,18 @@ impl Session {
             // Half its width is added: met at a slant, an edge is reached
             // by a front corner before the middle of the nose.
             let rolling = hull_forward * response_sign;
-            let ahead = self.bot_vehicle_edge(&v, at + rolling * (stopping + radius), rolling)
-                && !(travel_sign > 0.
-                    && response_sign > 0.
-                    && jump.is_some_and(|(lip, end)| self.can_land(bot, &v, lip, end, stopping)));
+            let drop = self.bot_vehicle_edge(&v, at + rolling * (stopping + radius), rolling);
+            let crossing = drop
+                && travel_sign > 0.
+                && response_sign > 0.
+                && jump.is_some_and(|(lip, end)| self.can_land(bot, &v, lip, end, stopping));
+            // A new objective can identify a safe crossing one tick after
+            // the previous leg detected a drop. Only a live, verified path
+            // across that drop can release a stop already in progress.
             let brain = self.bots.brains.get_mut(&bot).unwrap();
-            let edge = ahead || brain.edge_stop && speed > STOPPED_SPEED;
+            let braking = brain.edge_stop && speed > STOPPED_SPEED;
+            let grounded = v.wheel_contact.iter().any(|c| *c);
+            let edge = (drop && !crossing) || (braking && !(grounded && crossing));
             brain.edge_stop = edge && speed > STOPPED_SPEED;
             if edge {
                 if looks {

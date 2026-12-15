@@ -14,19 +14,22 @@ const X: f32 = -40.;
 #[derive(Clone, Copy)]
 pub enum Jump {
     Ramp(f32),
+    Short(f32),
+    Catch(f32),
     Drop(f32),
 }
 
 impl Jump {
     pub fn gap(self) -> f32 {
         match self {
-            Self::Ramp(gap) | Self::Drop(gap) => gap,
+            Self::Ramp(gap) | Self::Short(gap) | Self::Catch(gap) | Self::Drop(gap) => gap,
         }
     }
 
     fn approach(self) -> f32 {
         match self {
-            Self::Ramp(_) => 8.,
+            Self::Ramp(_) | Self::Catch(_) => 8.,
+            Self::Short(_) => 10.,
             Self::Drop(_) => 12.,
         }
     }
@@ -37,14 +40,20 @@ impl Jump {
 }
 
 /// Install the vehicle pack and mode before joining, then load these bricks
-/// together. The launch lip stays at Y=12, Z=0 for both approaches.
-/// The landing starts at Y=8, Z=-gap.
+/// together. The launch lip stays at Y=12, Z=0 on each approach.
+/// The receiving road starts at Z=-gap and levels out at Y=8.
 pub fn course(kind: &str, jump: Jump) -> (Arena, Vec<Brick>) {
     let gap = jump.gap();
     assert!(gap.is_finite() && gap > 0.);
-    let deck = definition(DECK, [48, 160], 5, Special::None, true);
-    let mut ramp = definition(RAMP, [48, 32], 25, Special::None, true);
-    // The top meets the approach flush at Y=8 (ramp) or Y=12 (flat).
+    let run = if matches!(jump, Jump::Short(_)) {
+        4
+    } else {
+        16
+    };
+    let deck = definition(DECK, [48, 192], 5, Special::None, true);
+    let mut ramp = definition(RAMP, [48, run * 2], 25, Special::None, true);
+    let run = run as f32;
+    // The top meets the approach flush, including the four-unit ramp.
     let hull = bri_content::testing::cuboid(
         Vec3::ZERO,
         ramp.mesh.half_size(),
@@ -73,11 +82,18 @@ pub fn course(kind: &str, jump: Jump) -> (Arena, Vec<Brick>) {
     let arena = Arena::with_definitions(vec![deck, ramp], &[], &[], &[kind]);
     let mut bay = spawner(kind, Vec3::new(X, jump.approach() + 0.1, 88.));
     bay.colliding = false;
-    let bricks = vec![
-        brick(DECK, Vec3::new(X, jump.approach() - 0.5, 56.)),
-        brick(RAMP, Vec3::new(X, 9.5, 8.)),
-        brick(DECK, Vec3::new(X, 7.5, -gap - 40.)),
+    let mut bricks = vec![
+        brick(DECK, Vec3::new(X, jump.approach() - 0.5, run + 48.)),
+        brick(RAMP, Vec3::new(X, 9.5, run * 0.5)),
         bay,
     ];
+    let mut start = -gap;
+    if matches!(jump, Jump::Catch(_)) {
+        // Reuse the incline four units lower. The approaching wheels
+        // touch this surface before the road levels out.
+        bricks.push(brick(RAMP, Vec3::new(X, 5.5, start - run * 0.5)));
+        start -= run;
+    }
+    bricks.push(brick(DECK, Vec3::new(X, 7.5, start - 48.)));
     (arena, bricks)
 }

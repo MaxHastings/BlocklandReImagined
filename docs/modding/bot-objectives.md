@@ -203,12 +203,22 @@ fn bot_objectives(p) {
   pace. All drivers use the same handling limits for a given vehicle.
 - For a straight jump, set `launch: [x, y, z]` at the actual lip. The
   approach can be an uphill ramp or a level road ending above a lower
-  deck. On a level approach all three ground probes must agree that the
-  road ends there. Place `at` on the flat receiving road with room to land
-  and stop. Line the driver up before the approach. A last-minute turn or
-  a lip in the middle of a road can cause the driver to brake. The driver
-  checks live support, speed and clearance. The objective supplies no
-  launch speed, vehicle transform, steering input or force.
+  deck. The driver checks the incline across the wheelbase. For a level
+  takeoff all three ground probes must agree that the road ends there.
+  Wide roads can accommodate parallel drivers. The engine checks each
+  driver's actual lane, including the projected sideways travel.
+- Place `at` on the receiving road, with room to land and stop. A shallow
+  incline can lead to that point. The driver follows connected ground
+  back from `at` to the predicted landing and checks wheel support,
+  liquid and full hull clearance. Keep the direction close enough to
+  the landing to trace that road within 64 half-lengths of the vehicle.
+  Give another direction after a bend. A single straight jump cannot
+  describe a banked hairpin or an inverted loop.
+- Advance the progress counter when handing off between consecutive
+  jumps. A driver already braking for a drop can proceed while grounded
+  if the next direction identifies a safe crossing. Give drivers a
+  straight run-up. A last-minute turn can still leave too little speed.
+  No objective supplies a launch speed, steering input, transform or force.
 
 See [the headless race](../../crates/chaos/tests/bot_racing.rs) for
 a small mode and [its raised course](../../crates/chaos/tests/support/ramp.rs)

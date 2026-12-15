@@ -19,6 +19,41 @@ fn flight(speed: f32, grade: f32, drop: f32, gravity: f32) -> Option<(f32, f32)>
     (discriminant > 0. && gravity > 0.).then(|| (run, (up + discriminant.sqrt()) / gravity))
 }
 
+/// Walk back along the connected receiving road until it meets the
+/// descending arc. A hole or a step in the road ends the search. Interpolate
+/// the crossing within the last half-chassis interval.
+fn touchdown(
+    length: f32,
+    end_y: f32,
+    step: f32,
+    height: impl Fn(f32) -> f32,
+    surface: impl Fn(f32, f32) -> Option<f32>,
+) -> Option<(f32, f32)> {
+    let mut level = surface(length, end_y)?;
+    let mut below = level - height(length);
+    if (level - end_y).abs() > crate::nav::HINT_BAND || below <= 0. {
+        return None;
+    }
+    for i in 1..=64 {
+        let s = length - i as f32 * step;
+        if s <= 0. {
+            break;
+        }
+        let y = surface(s, level)?;
+        if (y - level).abs() > step {
+            return None;
+        }
+        let above = height(s) - y;
+        if above >= 0. {
+            let mix = above / (above + below);
+            return Some((s + step * mix, y + (level - y) * mix));
+        }
+        below = -above;
+        level = y;
+    }
+    None
+}
+
 impl Session {
     /// Pace the run-up before the ordinary edge stop commits the driver
     /// to a full halt. One sample suffices for easing off. Only can_land
@@ -88,11 +123,14 @@ impl Session {
         {
             return false;
         }
-        // The nose and the actual direction of travel must both meet the lip.
+        // The indicated line can share a wide road with parallel drivers.
+        // Check the actual lane, including any sideways travel. Keep both
+        // the nose and the predicted crossing within one body length.
         let way = flat(velocity) / speed;
         let origin = at + way * distance;
-        if flat(origin - lip).length() > side.length()
-            || flat(at + heading * (distance / ahead) - lip).length() > side.length()
+        let offset = flat(origin - lip);
+        if offset.length() > size.z
+            || flat(at + heading * (distance / ahead) - lip).length() > size.z
         {
             return false;
         }
@@ -112,7 +150,8 @@ impl Session {
         // lip too, or a missing approach could be mistaken for that gap.
         let before = distance - size.z;
         if before > 0.
-            && (before > half * 64. || self.bot_vehicle_edge(v, at + forward * before, forward))
+            && ((way * before).length() > half * 64.
+                || self.bot_vehicle_edge(v, at + way * before, way))
         {
             return false;
         }
@@ -136,13 +175,28 @@ impl Session {
                 .filter(|(_, normal)| normal.y >= DRIVE_FLOOR_COS)
                 .map(|(hit, n)| (p.y + size.y - hit, grade_or_level(-n.dot(way) / n.y)))
         };
+        // The axles set the incline. A short ramp may carry both axles
+        // before it carries the overhangs. Still sweep the complete hull.
+        let (front, rear) = d
+            .wheels
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), w| {
+                (a.min(w.position[2]), b.max(w.position[2]))
+            });
+        let wheelbase = if rear > front {
+            (rear - front) * v.scale
+        } else {
+            size.z
+        };
         let mut grade: Option<f32> = None;
         for offset in [-side, Vec3::ZERO, side] {
             let top = Vec3::new(origin.x, lip.y, origin.z) + offset;
             let near = top - way * (half * 0.25);
-            let (Some((high, rise)), Some((low, rear_rise))) =
-                (floor(near), floor(near - way * size.z))
-            else {
+            let Some((high, rise)) = floor(near) else {
+                return false;
+            };
+            let span = if rise > 0. { wheelbase } else { size.z };
+            let Some((low, rear_rise)) = floor(near - way * span) else {
                 return false;
             };
             // A flat takeoff must end here. A missing stretch farther
@@ -158,7 +212,7 @@ impl Session {
             }
             if rise < 0.
                 || grade.is_some_and(|g| (g == 0.) != (rise == 0.))
-                || (high - low - rise * size.z).abs() > crate::nav::HINT_BAND
+                || (high - low - rise * span).abs() > crate::nav::HINT_BAND
                 || (high + rise * half * 0.25 - lip.y).abs() > crate::nav::HINT_BAND
             {
                 return false;
@@ -166,38 +220,85 @@ impl Session {
             grade = Some(grade.map_or(rise, |g| g.min(rise)));
         }
         let grade = grade.unwrap();
-        // Use observed speed projected along the incline. Bound the
-        // touchdown between a damped estimate and free flight.
+        // Follow the receiving road back from the destination. Looking
+        // only at its final elevation misses sloping catch ramps. The
+        // first intersection from that end is the descending crossing.
+        let length = flat(end - lip).length();
+        let run = speed / (1. + grade * grade).sqrt();
+        let up = run * grade;
         let g = d.gravity();
-        let Some((run, t)) = flight(speed, grade, lip.y - end.y, g) else {
+        let height = |s: f32| lip.y + s * grade - 0.5 * g * (s / run).powi(2);
+        let on_road = |s: f32, y: f32| {
+            let p = origin + way * s;
+            Vec3::new(p.x, y, p.z)
+        };
+        let Some((far, deck)) = touchdown(length, end.y, half, height, |s, y| {
+            floor(on_road(s, y)).map(|(h, _)| h)
+        }) else {
             return false;
         };
-        let up = run * grade;
-        let far = run * t;
+        let t = far / run;
         let short = far / (1. + d.drag / d.mass.max(0.01) * t);
-        if !(short > half && far + stopping + half < flat(end - lip).length()) {
+        if !(short > half && far + stopping + half < length) {
             return false;
         }
-        if (way - forward).length() * far > side.length() {
+        let drift = (way - forward) * far;
+        if (offset + drift).length() > size.z {
             return false;
         }
-        let start = short - half;
-        let span = far + stopping + half - start;
+        // The overhang can still be above the gap as the leading wheels
+        // touch. Check centre and sides from the earliest touchdown and
+        // sweep the full hull along the grade through the stop.
+        let span = far + stopping + half - short;
         let samples = (span / half).ceil() as usize;
         if samples == 0 || samples > 64 {
             return false;
         }
+        // A short ramp's tangent may be far below the actual approach.
+        let support = floor(at).map_or(lip.y - distance * grade, |(h, _)| h);
+        let clearance = (at.y - support).clamp(0., size.y);
+        let mut ground_y = deck;
+        let mut previous = None;
+        let rotation = glam::Quat::from_array(v.transform.rotation);
         for i in 0..=samples {
-            let centre = origin + way * (start + span * i as f32 / samples as f32);
-            for offset in [-side, Vec3::ZERO, side] {
-                let p = Vec3::new(centre.x, end.y, centre.z) + offset;
-                if !floor(p).is_some_and(|(h, _)| (h - end.y).abs() <= crate::nav::HINT_BAND) {
+            let s = short + span * i as f32 / samples as f32;
+            let centre = on_road(s, ground_y);
+            let Some((y, _)) = floor(centre) else {
+                return false;
+            };
+            if sim.liquid_at(on_road(s, y).to_array(), size.y).is_some()
+                || (y - ground_y).abs() > half
+                || [-side, side].into_iter().any(|offset| {
+                    !floor(centre + offset)
+                        .is_some_and(|(h, _)| (h - y).abs() <= crate::nav::HINT_BAND)
+                })
+            {
+                return false;
+            }
+            let now = on_road(s, y + clearance);
+            if let Some(from) = previous {
+                let delta: Vec3 = now - from;
+                let normal = delta.cross(side).normalize();
+                if normal.y < DRIVE_FLOOR_COS
+                    || !self.bot_hull_clear(
+                        bot,
+                        v,
+                        (
+                            from - at,
+                            glam::Quat::from_rotation_arc(rotation * Vec3::Y, normal),
+                        ),
+                        delta,
+                        1.,
+                        Sweep::Clear,
+                    )
+                {
                     return false;
                 }
             }
+            ground_y = y;
+            previous = Some(now);
         }
         // Sweep the instantiated hull across short chords of the arc.
-        let clearance = (at.y - (lip.y - distance * grade)).max(0.);
         let point = |s: f32| {
             let p = origin + way * (run * s);
             Vec3::new(p.x, lip.y + clearance + up * s - 0.5 * g * s * s, p.z)
@@ -215,8 +316,8 @@ impl Session {
                 (from - at, glam::Quat::IDENTITY),
                 to - from,
                 1.,
-                if (to - origin).dot(forward) >= start {
-                    Sweep::Touchdown(end.y)
+                if (to - origin).dot(forward) >= short - half {
+                    Sweep::Touchdown(on_road(far, deck))
                 } else {
                     Sweep::Clear
                 },
@@ -224,21 +325,6 @@ impl Session {
                 return false;
             }
         }
-        // A supported deck can still contain a parked car or a barrier.
-        // Sweep level from the earliest plausible touchdown through the stop.
-        let touchdown = origin + way * short;
-        let level = glam::Quat::from_rotation_arc(
-            glam::Quat::from_array(v.transform.rotation) * Vec3::Y,
-            Vec3::Y,
-        );
-        let parked = Vec3::new(touchdown.x, end.y + clearance, touchdown.z);
-        self.bot_hull_clear(
-            bot,
-            v,
-            (parked - at, level),
-            way,
-            far - short + stopping,
-            Sweep::Clear,
-        )
+        true
     }
 }
