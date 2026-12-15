@@ -139,8 +139,10 @@ impl App {
             self.content.maps.extend(worlds);
         }
         self.ui.apply(UiUpdate::Maps(self.content.maps.clone()));
-        self.ui
-            .apply(UiUpdate::GameModes(crate::packages::modes(server.as_ref())));
+        self.ui.apply(UiUpdate::GameModes(crate::packages::modes(
+            server.as_ref(),
+            &self.content.paths.maps,
+        )));
         self.addons.package_catalog = client;
         self.addons.server_packages = server;
         self.addons.client_code = crate::client_code::ClientCode::load(root, set);
@@ -307,8 +309,10 @@ impl App {
             self.start_old_saves();
         }
         self.ui.apply(UiUpdate::Maps(self.content.maps.clone()));
-        self.ui
-            .apply(UiUpdate::GameModes(crate::packages::modes(server.as_ref())));
+        self.ui.apply(UiUpdate::GameModes(crate::packages::modes(
+            server.as_ref(),
+            &self.content.paths.maps,
+        )));
         self.ui
             .apply(UiUpdate::Datablocks(self.content.datablocks.clone()));
         self.addons.package_catalog = client;

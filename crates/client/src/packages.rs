@@ -67,8 +67,22 @@ fn show(value: Option<&serde_json::Value>) -> String {
     }
 }
 pub use bri_net::host_setup::{Hosted, hosted};
+/// The map a mode names, as the catalog knows it. A mode may name a
+/// vanilla map by its v20 mission id; hosting resolves those, so the mode
+/// list resolves them the same way - Start Game matches map rows by the
+/// catalog's id, and an unresolved row would grey out the mode's own map
+/// and leave another selected. An id outside the catalog (a package
+/// world's own) passes through unchanged.
+fn mode_map(map: Option<&String>, maps: &bri_sim::map_catalog::MapCatalog) -> Option<String> {
+    map.and_then(|map| maps.canonical_id(map))
+        .map(str::to_owned)
+        .or_else(|| map.cloned())
+}
 /// Start Game's game modes: every mode an enabled Add-On declares.
-pub fn modes(server: Option<&Arc<Catalog>>) -> Vec<bri_ui::api::GameModeInfo> {
+pub fn modes(
+    server: Option<&Arc<Catalog>>,
+    maps: &bri_sim::map_catalog::MapCatalog,
+) -> Vec<bri_ui::api::GameModeInfo> {
     let Some(server) = server else {
         return Vec::new();
     };
@@ -78,7 +92,7 @@ pub fn modes(server: Option<&Arc<Catalog>>) -> Vec<bri_ui::api::GameModeInfo> {
             id: id.clone(),
             name: m.name.clone(),
             description: m.description.clone(),
-            map: m.map.clone(),
+            map: mode_map(m.map.as_ref(), maps),
             // What hosting the mode would run, so the Add-Ons screen can
             // show those rows on and locked while the mode is chosen.
             add_ons: server.mode_add_ons(id),
@@ -556,6 +570,7 @@ impl PackageModels {
 mod tests {
     use super::*;
     use bri_package::packages::{PackageEntry, PackageSet, Side};
+    use bri_sim::map_catalog::{MapCatalog, MapProvider};
 
     fn catalog() -> Catalog {
         load(false)
@@ -603,7 +618,7 @@ mod tests {
     fn hosting_runs_the_chosen_mode_or_the_plain_base_game() {
         let server = Arc::new(load(true));
         let strata = "stresslab-world:world/strata";
-        let infos = modes(Some(&server));
+        let infos = modes(Some(&server), &MapCatalog::default());
         assert_eq!(infos.len(), 1);
         assert_eq!(
             (infos[0].name.as_str(), infos[0].map.as_deref()),
@@ -633,6 +648,41 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(off.contains("not turned on in Add-Ons"), "{off}");
+    }
+
+    #[test]
+    fn a_modes_vanilla_map_resolves_to_its_catalog_id() {
+        // Speedkart names Slate by its v20 mission id; Start Game matches
+        // map rows by the catalog's id, so the mode list resolves it the
+        // way hosting does instead of greying out every row.
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join("bundle.json"),
+            r#"{"schema_version": 1, "maps": [{"id": "map_slate:map/map_slate", "name": "Slate"}]}"#,
+        )
+        .unwrap();
+        let maps = MapCatalog::without_base(&[MapProvider {
+            package: "map_slate".into(),
+            id: "map_slate:map/map_slate".into(),
+            bundle: temp.path().join("bundle.json"),
+        }])
+        .unwrap();
+        let owned = |map: &str| map.to_string();
+        assert_eq!(
+            mode_map(Some(&owned("v20/add-ons/map_slate/slate.mis")), &maps).as_deref(),
+            Some("map_slate:map/map_slate")
+        );
+        // The catalog's own id matches as-is.
+        assert_eq!(
+            mode_map(Some(&owned("map_slate:map/map_slate")), &maps).as_deref(),
+            Some("map_slate:map/map_slate")
+        );
+        // An id outside the catalog passes through unchanged.
+        assert_eq!(
+            mode_map(Some(&owned("speedkart:world/descent")), &maps).as_deref(),
+            Some("speedkart:world/descent")
+        );
+        assert_eq!(mode_map(None, &maps), None);
     }
 
     #[test]

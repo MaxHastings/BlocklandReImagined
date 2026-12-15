@@ -140,6 +140,7 @@ impl App {
         ui.core.music_tracks = content.music.iter().map(|(_, name)| name.clone()).collect();
         ui.apply(UiUpdate::GameModes(crate::packages::modes(
             server_packages.as_ref(),
+            &content.paths.maps,
         )));
         let menu_backgrounds =
             crate::menu_backgrounds::Backgrounds::new(&content.ui_pack, state_dir);
