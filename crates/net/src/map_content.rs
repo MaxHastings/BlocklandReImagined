@@ -304,8 +304,7 @@ pub fn blank_world(
             m.id.eq_ignore_ascii_case(name)
                 || short(&m.id) == wanted
                 || m.name.to_ascii_lowercase().replace(['_', ' '], "") == wanted
-                || m
-                    .package
+                || m.package
                     .as_deref()
                     .is_some_and(|package| package.strip_prefix("map_") == Some(wanted.as_str()))
         })
@@ -394,22 +393,29 @@ mod tests {
             let world = blank_world(&maps, ui_palette(&ui)?, wanted)?;
             assert_eq!(world.map_id, "map_slopes:map/map_slopes");
         }
-        // A map in the bundle that does not load natively is not offered.
-        let unknown = blank_world(&maps, vec![[1.0; 4]], "moon")
+        // Every map the catalog holds is offered, the base bundle's
+        // included: Moon starts a world like the rest.
+        let moon = blank_world(&maps, vec![[1.0; 4]], "Moon")?;
+        assert_eq!(moon.map_id, "v20/add-ons/map_moon/moon.mis");
+        // A name no map answers to is refused, listing what is offered.
+        let unknown = blank_world(&maps, vec![[1.0; 4]], "nowhere")
             .unwrap_err()
             .to_string();
         assert!(
-            unknown.contains("slate, slatedesert, tutorial"),
+            unknown.contains("map_bedroom, map_slopes, moon, slate, slatedesert, tutorial"),
             "{unknown}"
         );
         Ok(())
     }
 
     #[test]
-    fn change_map_offers_the_loadable_maps_but_the_tutorial() -> Result<()> {
+    fn change_map_offers_every_listed_map_but_the_tutorial() -> Result<()> {
         let (_dir, maps, _ui) = fixture()?;
         let listed: Vec<_> = change_map_list(&maps).into_iter().map(|m| m.name).collect();
-        assert_eq!(listed, ["Slate", "Slate Desert", "Bedroom", "The Slopes"]);
+        assert_eq!(
+            listed,
+            ["Slate", "Slate Desert", "Moon", "Bedroom", "The Slopes"]
+        );
         Ok(())
     }
 }

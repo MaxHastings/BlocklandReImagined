@@ -2318,8 +2318,11 @@ mod tests {
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         for (id, from) in [
             ("bot_blockhead", "bot_blockhead"),
-            ("playground-stomper", "playground/playground-stomper"),
-            ("playground-fizzer", "playground/playground-fizzer"),
+            (
+                "playground-stomper",
+                "playground/playground-stomper/content",
+            ),
+            ("playground-fizzer", "playground/playground-fizzer/content"),
         ] {
             let to = root.join("add-ons").join(id);
             for file in [
