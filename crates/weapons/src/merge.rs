@@ -7,20 +7,23 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The directory a sound's `file` is relative to, as [`resource_root`].
-pub fn sound_root(root: &Path, sound: &SoundDef) -> PathBuf {
+/// `content_root` is the content directory every merged package's stamped
+/// `dir` is relative to; `root` is the base pack's own directory.
+pub fn sound_root(content_root: &Path, root: &Path, sound: &SoundDef) -> PathBuf {
     match &sound.package {
-        Some(dir) => root.parent().unwrap_or(root).join(dir),
+        Some(dir) => content_root.join(dir),
         None => root.to_path_buf(),
     }
 }
 
 /// The directory a resource's `native_file` is relative to: its package's,
-/// when the pack was merged, else the pack's own `root`. Base packages sit
-/// directly under the content root, so a package directory resolves beside
-/// `root`.
-pub fn resource_root(root: &Path, resource: &Resource) -> PathBuf {
+/// when the pack was merged, else the pack's own `root`. A merged package's
+/// stamped `dir` is relative to the content root (`content_root`), which is
+/// not beside the base pack: the base packs sit under `base/`, so resolving
+/// a package directory against `root`'s parent would land one level too low.
+pub fn resource_root(content_root: &Path, root: &Path, resource: &Resource) -> PathBuf {
     match &resource.package {
-        Some(dir) => root.parent().unwrap_or(root).join(dir),
+        Some(dir) => content_root.join(dir),
         None => root.to_path_buf(),
     }
 }

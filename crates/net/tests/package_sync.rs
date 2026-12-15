@@ -1512,7 +1512,9 @@ fn downloaded_newduplicator_controls_resolve_the_actual_server_companion() -> Re
     let root = std::env::var_os("BRI_CONTENT")
         .map(std::path::PathBuf::from)
         .context("set BRI_CONTENT to generated content")?;
-    let dir = root.join("addons/tool_newduplicator");
+    // The Add-On is co-located: its content package sits in the folder's
+    // `content/` component, named by the addon.json beside it.
+    let dir = root.join("addons/tool_newduplicator/content");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("package.json"))?)?;
     ensure!(
@@ -1538,7 +1540,7 @@ fn downloaded_newduplicator_controls_resolve_the_actual_server_companion() -> Re
             id: "tool_newduplicator".into(),
             version: "1.0.0".into(),
             side: Side::Shared,
-            dir: "addons/tool_newduplicator".into(),
+            dir: "addons/tool_newduplicator/content".into(),
             role: None,
         },
     )];

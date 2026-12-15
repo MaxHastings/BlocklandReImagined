@@ -130,7 +130,15 @@ impl SoundLookup for PreparedSounds {
     }
 }
 impl PreparedSounds {
-    pub(crate) fn load(bank: Arc<SoundBank>, pack: &bri_weapons::Pack, root: &Path) -> Self {
+    /// `content_root` is the content directory the merged packages' stamped
+    /// `dir`s are relative to; `root` is the base weapons pack's own
+    /// directory.
+    pub(crate) fn load(
+        bank: Arc<SoundBank>,
+        content_root: &Path,
+        pack: &bri_weapons::Pack,
+        root: &Path,
+    ) -> Self {
         let mut prepared = Self {
             bank: bank.clone(),
             section_audio: pack.effects.brick_debris_audio.is_some(),
@@ -147,7 +155,7 @@ impl PreparedSounds {
         };
         for (profile, def) in &pack.sounds {
             if def.variants.is_empty() {
-                prepared.load_clip(profile, def, root);
+                prepared.load_clip(profile, def, content_root, root);
             }
         }
         for (profile, def) in &pack.sounds {
@@ -177,12 +185,18 @@ impl PreparedSounds {
                 prepared.failed.remove(profile);
                 prepared.variants.insert(profile.clone(), choices);
             } else if !def.variants.is_empty() {
-                prepared.load_clip(profile, def, root);
+                prepared.load_clip(profile, def, content_root, root);
             }
         }
         prepared
     }
-    fn load_clip(&mut self, profile: &str, def: &bri_weapons::SoundDef, root: &Path) {
+    fn load_clip(
+        &mut self,
+        profile: &str,
+        def: &bri_weapons::SoundDef,
+        content_root: &Path,
+        root: &Path,
+    ) {
         let (near, far) = PACK_SOUND_RANGE;
         // The game's own file, played from the bank's copy.
         let stock = def.stock.then(|| {
@@ -191,7 +205,7 @@ impl PreparedSounds {
                 .map(|clip| SoundAsset::world(profile, clip.clone(), near, far))
                 .ok_or_else(|| format!("the game has no sound {}", def.file))
         });
-        let dir = bri_weapons::sound_root(root, def);
+        let dir = bri_weapons::sound_root(content_root, root, def);
         // A music track marked `stream_only` whose file is not on disk:
         // the host streams it when a rule asks, so remember what to fetch
         // instead of failing the sound here. A track whose file is here
@@ -1505,12 +1519,18 @@ impl ClientAudio {
                 .is_ok_and(|asset| asset.playback.looping),
         }
     }
-    /// Decode the sounds `pack` ships (Add-On weapons), each read from
-    /// beside its own `weapons.json` under `root` (the base weapons
-    /// folder). A sound that fails to load is a warning, never an error:
-    /// its weapon plays silently.
-    pub fn set_pack_sounds(&mut self, pack: &bri_weapons::Pack, root: &Path) {
-        self.install_pack_sounds(PreparedSounds::load(self.sound_bank(), pack, root));
+    /// Decode the sounds `pack` ships (Add-On weapons): each from the
+    /// directory of the package that declares it — an Add-On's from
+    /// `content_root` joined with its stamped `dir`, the base game's from
+    /// `root` (the base weapons folder). A sound that fails to load is a
+    /// warning, never an error: its weapon plays silently.
+    pub fn set_pack_sounds(&mut self, content_root: &Path, pack: &bri_weapons::Pack, root: &Path) {
+        self.install_pack_sounds(PreparedSounds::load(
+            self.sound_bank(),
+            content_root,
+            pack,
+            root,
+        ));
     }
     pub(crate) fn sound_bank(&self) -> Arc<SoundBank> {
         self.runtime.bank().clone()
@@ -2299,9 +2319,10 @@ mod tests {
         let fx = Pack::synthetic()?;
         let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
         let scratch = crate::testing::ScratchDir::new("client-audio-stream")?;
-        // The base weapons folder, with the sound's package beside it as
-        // the merged pack names it: `<root>/../pack/content/assets`, where
-        // a file this client holds would be.
+        // The base weapons folder and the content root, with the sound's
+        // package under it as the merged pack names it:
+        // `<content_root>/pack/content/assets`, where a file this client
+        // holds would be.
         let root = scratch.path().join("weapons");
         let held = scratch.path().join("pack/content/assets");
         std::fs::create_dir_all(&root)?;
@@ -2339,7 +2360,7 @@ mod tests {
         // loudly, instead of failing mid-play.
         pack.sounds
             .insert("pack:nope-tune".into(), def("stream/music/nope.wav"));
-        audio.set_pack_sounds(&pack, &root);
+        audio.set_pack_sounds(&scratch.path(), &pack, &root);
         assert!(audio.stream_spec("pack:held-tune").is_none());
         assert!(audio.has_sound("pack:held-tune"));
         let spec = audio
@@ -2445,7 +2466,7 @@ mod tests {
                 seconds: None,
             },
         );
-        audio.set_pack_sounds(&pack, &root);
+        audio.set_pack_sounds(&scratch.path(), &pack, &root);
         let spec = audio
             .stream_spec("pack:racing-tune")
             .expect("the missing track streams")
@@ -2553,7 +2574,7 @@ mod tests {
                 "sustain":{"loop_start_seconds":0.1,"attack_seconds":0.05,"release_seconds":0.15}
             }))?,
         );
-        audio.set_pack_sounds(&pack, &fx.root);
+        audio.set_pack_sounds(&fx.root, &pack, &fx.root);
         assert!(audio.warnings.is_empty(), "{:?}", audio.warnings);
         let wanted = BTreeMap::from([(1, (profile.into(), [0., 0., -2.], true))]);
         for _ in 0..60 {
@@ -3553,7 +3574,7 @@ mod tests {
             "addon:sound/gone".into(),
             def("base/data/sound/missing.wav"),
         );
-        audio.set_pack_sounds(&pack, &fx.root);
+        audio.set_pack_sounds(&fx.root, &pack, &fx.root);
         let (asset, volume) = &audio.pack_sounds[boom];
         assert_eq!(*volume, 0.5);
         assert_eq!(
@@ -3695,7 +3716,7 @@ mod tests {
         let mut pack: bri_weapons::Pack = serde_json::from_value(value)?;
         pack.validate()?;
         let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
-        audio.set_pack_sounds(&pack, dir.path());
+        audio.set_pack_sounds(dir.path(), &pack, dir.path());
         let a = audio.pack_sounds["a"].0.clone();
         let b = audio.pack_sounds["b"].0.clone();
         let choices = &audio.pack_sound_variants["hit"];
@@ -3740,7 +3761,7 @@ mod tests {
         );
         let mut missing = pack.clone();
         missing.sounds.get_mut("b").unwrap().file = "missing.wav".into();
-        audio.set_pack_sounds(&missing, dir.path());
+        audio.set_pack_sounds(dir.path(), &missing, dir.path());
         assert!(audio.has_sound("hit"));
         assert_eq!(audio.pack_sound_variants["hit"].len(), 1);
         assert!(Arc::ptr_eq(
@@ -3749,7 +3770,7 @@ mod tests {
         ));
         assert!(audio.pack_sound_failures.contains_key("b"));
         pack.sounds.get_mut("hit").unwrap().variants.clear();
-        audio.set_pack_sounds(&pack, dir.path());
+        audio.set_pack_sounds(dir.path(), &pack, dir.path());
         assert!(!audio.pack_sound_variants.contains_key("hit"));
         assert!((audio.pack_asset("hit").unwrap().1 - 0.5).abs() < 1e-6);
         Ok(())
@@ -3798,7 +3819,7 @@ mod tests {
         let heard = |distance: f32| -> Result<f32> {
             let mut audio =
                 ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
-            audio.set_pack_sounds(&pack, dir.path());
+            audio.set_pack_sounds(dir.path(), &pack, dir.path());
             assert!(audio.warnings.is_empty(), "{:?}", audio.warnings);
             audio.profile(blast, Placement::World([0.0, 0.0, -distance]));
             audio.tick(0.2, Listener::default());
@@ -3902,7 +3923,7 @@ mod tests {
                         "spatial":{"reference_distance":reference,"max_distance":maximum}}
                 }
             }))?;
-            audio.set_pack_sounds(&pack, source.path());
+            audio.set_pack_sounds(source.path(), &pack, source.path());
             assert!(
                 audio.pack_sound_failures.is_empty(),
                 "{:?}",
@@ -3968,7 +3989,7 @@ mod tests {
                 "test:inside":{"file":crate::testing::audio::TONE_PATH,"stock":true,"looping":true,"music":true,"environment":"interior"}
             }
         }))?;
-        audio.set_pack_sounds(&pack, &fx.root);
+        audio.set_pack_sounds(&fx.root, &pack, &fx.root);
         let measure =
             |audio: &mut ClientAudio, track: &str, exposure: crate::sound_carry::Exposure, room| {
                 audio.play_ambient(&bri_sim::session::AmbientPlay {
@@ -4042,7 +4063,7 @@ mod tests {
                 "test:neutral": {"file":crate::testing::audio::TONE_PATH,"stock":true,"looping":true}
             }
         }))?;
-        audio.set_pack_sounds(&pack, &fx.root);
+        audio.set_pack_sounds(&fx.root, &pack, &fx.root);
         assert_eq!(
             audio.pack_sounds["test:exterior"]
                 .0
@@ -4111,7 +4132,9 @@ mod recorded_brick_tests {
             &mut Settings::default(),
             OutputKind::Offline,
         )?;
-        audio.set_pack_sounds(&pack, &root);
+        // A single loaded pack carries no package stamps: its own directory
+        // serves as both roots.
+        audio.set_pack_sounds(&root, &pack, &root);
         assert!(
             audio.pack_sound_failures.is_empty(),
             "{:?}",

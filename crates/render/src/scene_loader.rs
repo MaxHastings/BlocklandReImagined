@@ -623,7 +623,9 @@ fn load_bundle_unscoped(root: &Path, map_id: &str, legacy: bool) -> Result<MapSc
     if let Some(environment) = sky {
         let environment: bri_content::environment::Environment =
             serde_json::from_value(environment.clone())?;
-        crate::environment_choices::append_sky(&root, &mut out, &environment)?;
+        // A map bundle's own sky is never packaged; its pictures sit in
+        // the bundle beside it.
+        crate::environment_choices::append_sky(&root, None, &mut out, &environment)?;
     } else {
         out.omissions
             .push("Native environment binding missing: authored sky/cloud/fog not rendered".into());

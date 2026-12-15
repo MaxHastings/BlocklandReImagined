@@ -56,8 +56,17 @@ fn step(v: &mut VehiclesWorld, w: &mut PhysicsWorld, n: usize, water: Option<f32
 #[ignore = "requires generated v20 content"]
 fn native_catalog_assets_and_authored_values() {
     let p = common::content_pack();
-    p.verify_assets(common::content_dir()).unwrap();
-    assert_eq!(p.definitions.len(), 11);
+    // The merged pack stamps every asset with its package's dir; each
+    // part's own `vehicles.json` verifies its assets against its folder.
+    for (_key, dir) in common::content_parts() {
+        Pack::load(dir.join("vehicles.json"))
+            .unwrap()
+            .verify_assets(dir)
+            .unwrap();
+    }
+    // Eleven native vehicles plus the `steel-ball` Add-On's own: the
+    // merged catalog is every provider's, not the base pack's alone.
+    assert_eq!(p.definitions.len(), 12);
     assert_eq!(p.animation_aliases.len(), 39);
     let jeep = p
         .definitions

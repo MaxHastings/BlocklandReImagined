@@ -205,7 +205,7 @@ impl Session {
             "The tutorial must be installed before players join"
         );
         ensure!(
-            self.simulation.state().map_id == crate::tutorial::MAP_ID,
+            crate::tutorial::is_map(&self.simulation.state().map_id),
             "The tutorial rules belong to the Tutorial map"
         );
         // Every lesson starts empty-handed; tools come from the item bricks.

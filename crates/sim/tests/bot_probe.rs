@@ -30,6 +30,15 @@ fn content_root() -> PathBuf {
         .join("content")
 }
 
+/// The SpeedKart research pack: gitignored, out of the default content
+/// while its V21 import is unfinished.
+fn speedkart_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(".research")
+        .join("speedkart-pack")
+}
+
 /// The brick definitions a dedicated host builds for this content root.
 fn definitions() -> Definitions {
     let root = content_root();
@@ -60,14 +69,40 @@ fn definitions() -> Definitions {
 /// v20's vehicles merged with the mode's karts, as a host merges them.
 fn vehicle_pack() -> bri_vehicles::Pack {
     let root = content_root();
-    let base = bri_vehicles::Pack::load(
-        bri_package::testing::pack_dir(&root, "vehicles").join("vehicles.json"),
-    )
-    .unwrap_or_else(|e| panic!("v20 vehicles: {e:#}"));
+    let set = PackageSet::load_root(&root).unwrap_or_else(|e| panic!("content packages: {e:#}"));
+    // The hollowed base vehicles stub was removed 2026-12-15: the base is
+    // absent unless a package fills the role, and the Add-Ons provide the
+    // vehicles, collected as `weapon_pack` collects theirs.
+    let base = match set.role("vehicles") {
+        Ok(entry) => {
+            let dir = bri_package::packages::package_dir(&root, entry)
+                .unwrap_or_else(|e| panic!("vehicles package: {e:#}"));
+            let file = dir.join("vehicles.json");
+            Some(
+                bri_vehicles::Pack::load(&file)
+                    .unwrap_or_else(|e| panic!("{file:?}: {e:#}")),
+            )
+        }
+        Err(_) => None,
+    };
+    let mut parts = Vec::new();
+    for p in set.packages.iter().filter(|p| p.role.is_none()) {
+        let Ok(dir) = bri_package::packages::package_dir(&root, p) else {
+            continue;
+        };
+        let file = dir.join("assets/vehicles.json");
+        if !file.is_file() {
+            continue;
+        }
+        let part = bri_vehicles::Pack::load(&file)
+            .unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
+        parts.push((format!("{}/assets", p.dir), part));
+    }
     let karts =
-        bri_vehicles::Pack::load(root.join("speedkart-pack/speedkart-karts/assets/vehicles.json"))
+        bri_vehicles::Pack::load(speedkart_root().join("speedkart-karts/assets/vehicles.json"))
             .unwrap_or_else(|e| panic!("speedkart karts: {e:#}"));
-    let (pack, problems) = base.merge(vec![("speedkart-karts".into(), karts)]);
+    parts.push(("speedkart-karts".into(), karts));
+    let (pack, problems) = base.unwrap_or_else(bri_vehicles::Pack::empty).merge(parts);
     assert!(problems.is_empty(), "{problems:?}");
     pack
 }
@@ -368,6 +403,7 @@ fn audit(track: &str, min_movers: usize, watch_ticks: u32, sample_ticks: u32) {
 // before the rotation began. The typed line goes through on_chat, as a
 // client sends it; whoever pressed must see their own announcement.
 #[test]
+#[ignore = "speedkart pack lives in .research until its V21 import is finished"]
 fn nexttrack_announces_the_changer() {
     let mut s = session_with_track("descent");
     let p = s
@@ -437,8 +473,8 @@ fn track_places_every_brick(track: &str) {
     // The load reassigns ids, so match by definition and position instead:
     // every brick the file declares must stand where the save put it.
     let value: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(content_root().join(format!(
-            "speedkart-pack/gamemode_speedkart/server/assets/tracks/{track}.world.json"
+        &std::fs::read(speedkart_root().join(format!(
+            "gamemode_speedkart/server/assets/tracks/{track}.world.json"
         )))
         .unwrap(),
     )
@@ -490,12 +526,14 @@ fn track_places_every_brick(track: &str) {
 // V21's Descent save declares 13815 bricks (its Linecount); the check above
 // proves all of them stand where the save put them.
 #[test]
+#[ignore = "speedkart pack lives in .research until its V21 import is finished"]
 fn descent_load_bricks() {
     track_places_every_brick("descent");
 }
 // Every track, in order: each session carries its own physics world, and the
 // tracks' brick counts keep that memory worth respecting (one at a time).
 #[test]
+#[ignore = "speedkart pack lives in .research until its V21 import is finished"]
 fn all_tracks_place_every_brick() {
     for track in [
         "descent",
@@ -517,8 +555,7 @@ fn all_tracks_place_every_brick() {
 #[test]
 fn descent_load_pipeline_probe() {
     use bri_world::build::SavedBuild;
-    let path = content_root()
-        .join("speedkart-pack/gamemode_speedkart/server/assets/tracks/descent.world.json");
+    let path = speedkart_root().join("gamemode_speedkart/server/assets/tracks/descent.world.json");
     let world: World = serde_json::from_slice(&std::fs::read(path).unwrap()).expect("descent save");
     let build =
         SavedBuild::capture(&world, false, true).unwrap_or_else(|e| panic!("capture: {e:#}"));
@@ -543,6 +580,7 @@ fn descent_load_pipeline_probe() {
 }
 
 #[test]
+#[ignore = "speedkart pack lives in .research until its V21 import is finished"]
 fn speedkart_track_bots_audit() {
     // One track at a time, in order: each session carries its own physics
     // world, and the tracks' brick counts keep that memory worth respecting.
@@ -557,6 +595,7 @@ fn speedkart_track_bots_audit() {
 // fountain and horizontal sharks launch off their own pad's onBotTouch
 // SetVelocity row; a powered-off statue stays put.
 #[test]
+#[ignore = "speedkart pack lives in .research until its V21 import is finished"]
 fn hydro_shark_detail() {
     let mut s = session_with_track("hydro-plant");
     let p = s
@@ -675,6 +714,7 @@ fn hydro_shark_detail() {
 // column must see height in at least two separate stretches - one launch
 // that never repeats is not the fountain.
 #[test]
+#[ignore = "speedkart pack lives in .research until its V21 import is finished"]
 fn hydro_shark_fountain() {
     let mut s = session_with_track("hydro-plant");
     // A real hosted game resolves a bot trigger's Client slot through its

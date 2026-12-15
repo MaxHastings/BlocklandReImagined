@@ -151,6 +151,7 @@ pub fn brick_water(brick: &Placed, definition: &Definition) -> Option<bri_conten
     let image = || bri_content::environment::Image {
         file: "brick-water".into(),
         source: String::new(),
+        package: None,
         sha256: "0".repeat(64),
         width: 1,
         height: 1,

@@ -1034,7 +1034,7 @@ mod spawn_tests {
             )?);
             session.set_bot_kinds(
                 crate::bot_kind::BotPack::from_json(include_bytes!(
-                    "../../../../../packages/blockhead_bot/assets/bots.json"
+                    "../../../../../packages/bot_blockhead/assets/bots.json"
                 ))?
                 .bots,
             )?;

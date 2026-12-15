@@ -4,7 +4,7 @@
 //! karts can drive into each other".
 //!
 //! The kart's numbers are copied from the shipped pack
-//! (`content/speedkart-pack/speedkart-karts/assets/vehicles.json`, which
+//! (`.research/speedkart-pack/speedkart-karts/assets/vehicles.json`, which
 //! is gitignored, so the tests embed them instead of loading it) onto the
 //! synthetic car's hull and seats: same mass, tyres, springs, engine and
 //! steering, so every measurement below is the shipped handling's. The

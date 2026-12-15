@@ -254,10 +254,35 @@ mod tests {
         let effects: Library = serde_json::from_slice(&std::fs::read(
             bri_package::testing::pack_dir(&root.join("content"), "effects").join("effects.json"),
         )?)?;
-        let materials: Bundle = serde_json::from_slice(&std::fs::read(
+        let mut materials: Bundle = serde_json::from_slice(&std::fs::read(
             bri_package::testing::pack_dir(&root.join("content"), "brick_materials")
                 .join("brick-materials.json"),
         )?)?;
+        // The C4 move (2026-12-15) took the stock prints out of the base
+        // `brick-materials.json` into the Add-On folders: merge each
+        // provider's `assets/prints.json`, as the client's loader does.
+        let packages = bri_package::packages::PackageSet::load_root(&root.join("content"))?;
+        let mut found = Vec::new();
+        for p in packages.packages.iter().filter(|p| p.role.is_none()) {
+            let Ok(dir) = bri_package::packages::package_dir(&root.join("content"), p) else {
+                continue;
+            };
+            let file = dir.join("assets/prints.json");
+            if file.is_file() {
+                found.push((format!("{}/assets", p.dir), file));
+            }
+        }
+        let mut packs = Vec::new();
+        for (key, file) in &found {
+            let pack: bri_content::brick_materials::PrintPack =
+                serde_json::from_slice(&std::fs::read(file)?)?;
+            packs.push((key.as_str(), pack));
+        }
+        let (merged, notes) = materials.with_print_packs(packs);
+        for note in &notes {
+            eprintln!("print merge: {note}");
+        }
+        materials = merged;
         let definitions = Definitions::load(
             &catalog_dir,
             &bri_package::testing::pack_dir(&root.join("content"), "geometry"),
@@ -401,7 +426,7 @@ mod tests {
                 tools.lights.len(),
                 tools.emitters.len()
             ),
-            (77, 7, 13, 102)
+            (99, 7, 13, 102)
         );
         let default = installs_and_plants_the_default_print(native_inputs()?)?;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -409,7 +434,7 @@ mod tests {
         std::fs::write(
             root.join("artifacts/native-dedicated-content/tool-catalog.json"),
             serde_json::to_vec_pretty(
-                &serde_json::json!({"schema_version":1,"passed":true,"prints":77,"printable_definitions":7,"lights":13,"emitters":102,"planted_default_print":default,"missing_default_rejected":true,"runtime_legacy_dependencies":false}),
+                &serde_json::json!({"schema_version":1,"passed":true,"prints":99,"printable_definitions":7,"lights":13,"emitters":102,"planted_default_print":default,"missing_default_rejected":true,"runtime_legacy_dependencies":false}),
             )?,
         )?;
         Ok(())

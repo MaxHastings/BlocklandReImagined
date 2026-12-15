@@ -263,6 +263,20 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
                         queue.push_back(dependency.clone());
                     }
                 }
+                // A companion (an Add-On's host rules) is part of it: the
+                // game turns it on and off with the Add-On, reports its
+                // problems as the Add-On's, and its commands are what the
+                // Add-On's binds and weapons send to, so the check loads it
+                // beside it. One the Add-On names but nothing beside it
+                // carries is simply missing, and said so.
+                for companion in &manifest.companions {
+                    if siblings.contains_key(companion)
+                        && !queue.contains(companion)
+                        && !found.iter().any(|(m, _)| m.id == *companion)
+                    {
+                        queue.push_back(companion.clone());
+                    }
+                }
                 found.push((manifest, dir));
             }
             Err(mut problems) => {
@@ -401,8 +415,10 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
         // the game cannot decode loads with the Add-On but plays silence.
         // (A `stock` sound is the installed game's copy, not the Add-On's.)
         for (profile, def) in pack.sounds.iter().filter(|(_, d)| !d.stock) {
+            // A checked package is never merged, so no sound carries a
+            // package stamp: its own directory serves as both roots.
             let loaded =
-                bri_package::path::inside(&bri_weapons::sound_root(&assets, def), &def.file)
+                bri_package::path::inside(&bri_weapons::sound_root(&assets, &assets, def), &def.file)
                     .and_then(|path| {
                         if def.music {
                             bri_audio::bank::SoundAsset::music_file(profile, &path)

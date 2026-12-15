@@ -4,7 +4,7 @@
 mod geometry;
 mod support;
 use anyhow::{Context, Result, ensure};
-use bri_client::vehicles::{ClientVehicles, VehicleAssets};
+use bri_client::vehicles::ClientVehicles;
 use bri_fx_runtime::{
     BlendMode, EffectsPack, FrameEffects, Manifest, ParticleInstance, gpu::EffectsRenderer,
     pack::TextureImage,
@@ -59,7 +59,7 @@ fn native_mixed_shading_scene() -> Result<()> {
 fn mixed_scene(avatar: AvatarFixture, car: VehicleFixture) -> Result<()> {
     let gpu = gpu::turn()?;
     let out = avatar.out("sky-shading-mixed")?;
-    let mut assets = VehicleAssets::load(&car.dir)?;
+    let mut assets = car.assets()?;
     let wheels = assets.definition(&car.car).context("car")?.wheels.len();
     let infos = BTreeMap::from([(
         1,

@@ -399,6 +399,27 @@ impl App {
             &map,
             game_mode.as_deref(),
         )?;
+        // A mode's own map or a package world's environment may still
+        // name a vanilla map by its v20 mission id; the loaders, the save
+        // and the protocol know it by the catalog's id. Ids outside the
+        // catalog (a package world's own) pass through unchanged.
+        let hosted = bri_net::host_setup::Hosted {
+            map: self
+                .content
+                .paths
+                .maps
+                .canonical_id(&hosted.map)
+                .map(str::to_owned)
+                .unwrap_or_else(|| hosted.map.clone()),
+            base_map: self
+                .content
+                .paths
+                .maps
+                .canonical_id(&hosted.base_map)
+                .map(str::to_owned)
+                .unwrap_or_else(|| hosted.base_map.clone()),
+            ..hosted
+        };
         let map = hosted.map.clone();
         ensure!(
             self.content.maps.iter().any(|m| m.id == map),

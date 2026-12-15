@@ -1761,7 +1761,7 @@ fn a_mini_games_rules_add_rest_arm_and_take_away_their_own_bots() {
     let mut g = Game::new();
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -1926,7 +1926,7 @@ fn a_rules_bots_long_name_is_cut_to_the_limit_not_refused() {
     let mut g = Game::new();
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,
@@ -1970,7 +1970,7 @@ fn a_bot_that_cannot_join_is_told_and_the_rest_of_the_fill_joins() {
     let mut g = Game::new();
     g.s.set_bot_kinds(
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))
         .unwrap()
         .bots,

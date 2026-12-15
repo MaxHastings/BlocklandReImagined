@@ -81,7 +81,7 @@ fn add_on(id: &str) -> (PathBuf, Side) {
             packages().join("playground/playground-fizzer-rules"),
             Side::Server,
         ),
-        "blockhead_bot" => (packages().join("blockhead_bot"), Side::Shared),
+        "bot_blockhead" => (packages().join("bot_blockhead"), Side::Shared),
         "sample-commando" | "sample-trooper" | "sample-wall-kick" => {
             (packages().join("samples").join(id), Side::Server)
         }
@@ -113,7 +113,7 @@ const MODE: [&str; 14] = [
     "sample-trooper",
     "playground-rifle",
     "playground-buggy",
-    "blockhead_bot",
+    "bot_blockhead",
     "playground-stomper",
     "playground-stomper-look",
     "playground-stomper-rules",

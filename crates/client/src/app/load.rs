@@ -84,8 +84,13 @@ impl App {
         content_problems
             .extend(weapon_shells.set_casings(&content.weapons.pack, |m| world_items.has_model(m)));
         let mut avatar_assets = crate::avatar::AvatarAssets::load(&content.paths.avatar)?;
-        avatar_assets.load_horse(&content.paths.vehicles)?;
+        avatar_assets.load_horse(
+            &content.vehicles,
+            &content.paths.root,
+            content.paths.vehicles.as_deref(),
+        )?;
         let ((), more) = crate::add_on_health::collecting(|| {
+            avatar_assets.load_addon_textures(&content.paths.root, &content.paths.packages);
             avatar_assets.load_bodies(&content.paths.root, &content.paths.packages)
         });
         content_problems.extend(more);
@@ -97,7 +102,11 @@ impl App {
         let weather = crate::weather::ClientWeather::load(&content.paths.weather, &mut saved)?;
         let graphics = crate::graphics::Graphics::from_settings(&saved);
         let mut audio = crate::audio::ClientAudio::load(&content.paths.audio, &mut saved, output)?;
-        audio.set_pack_sounds(&content.weapons.pack, &content.paths.weapons);
+        audio.set_pack_sounds(
+            &content.paths.root,
+            &content.weapons.pack,
+            &content.paths.weapons,
+        );
         let mut brick_debris = crate::brick_debris::BrickDebris::new();
         brick_debris.set_audio_policy(content.weapons.pack.effects.brick_debris_audio.as_ref());
         let voice = crate::voice::VoiceClient::new(&saved)?;

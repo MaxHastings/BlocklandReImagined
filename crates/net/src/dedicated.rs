@@ -119,7 +119,7 @@ fn load_packages_in(
     let audio_dir = role("audio")?;
     let weapons_dir = role("weapons")?;
     let item_presentation_dir = role("item_presentation")?;
-    let vehicles_dir = role("vehicles")?;
+    let vehicles_dir = role("vehicles").ok();
     let events_dir = role("events")?;
     // Hash before loading simulation so missing/corrupt packages fail before a
     // socket is opened or server state is written.
@@ -138,8 +138,13 @@ fn load_packages_in(
         part.verify_assets(&abs)?;
         vehicle_parts.push((dir, part));
     }
-    let (vehicle_pack, vehicle_notes) =
-        bri_vehicles::Pack::load(vehicles_dir.join("vehicles.json"))?.merge(vehicle_parts);
+    // The hollowed base vehicles stub was removed 2026-12-15: with no
+    // package filling the role, the host's pack is the Add-Ons' merged.
+    let vehicle_base = match vehicles_dir {
+        Some(dir) => bri_vehicles::Pack::load(dir.join("vehicles.json"))?,
+        None => bri_vehicles::Pack::empty(),
+    };
+    let (vehicle_pack, vehicle_notes) = vehicle_base.merge(vehicle_parts);
     vehicle_pack.validate()?;
     let brick_extras = content_identity::brick_catalog_providers(content_root, packages)?;
     // Add-On bricks are named, printed and wrenched like base ones.
@@ -562,9 +567,14 @@ mod tests {
     /// in a game the client hosts: it lists the maps and loads one.
     #[test]
     fn a_dedicated_server_changes_maps() -> Result<()> {
-        use bri_sim::map::LOADABLE_MAPS;
         let scratch = bri_content::testing::ScratchDir::new("dedicated-change-map")?;
-        let (slate, bedroom) = (LOADABLE_MAPS[3], LOADABLE_MAPS[0]);
+        // The synthetic root names its rooms by the v20 mission ids saves
+        // and rules still use. bri_net cannot see the client's test list,
+        // so the two ids this test needs are literals here.
+        let (slate, bedroom) = (
+            "v20/add-ons/map_slate/slate.mis",
+            "v20/add-ons/map_bedroom/bedroom.mis",
+        );
         crate::testing::write_root(scratch.path(), &[slate, bedroom])?;
         let set = PackageSet::load_root(scratch.path())?;
         let world = crate::map_content::blank_world(

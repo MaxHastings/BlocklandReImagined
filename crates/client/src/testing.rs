@@ -675,3 +675,21 @@ macro_rules! synthetic_and_content {
 }
 #[cfg(test)]
 pub(crate) use synthetic_and_content;
+
+/// The vehicles a content root provides, as `ContentPaths::resolve`
+/// collects them: the base pack's directory when a package fills the
+/// `vehicles` role — `None` since the 2026-12-15 removal of the hollowed
+/// base stub, the vehicles living in Add-On folders — and every Add-On
+/// directory holding `assets/vehicles.json`, in `packages.json` order.
+pub fn vehicle_parts(
+    root: &std::path::Path,
+) -> anyhow::Result<(Option<std::path::PathBuf>, Vec<(String, std::path::PathBuf)>)> {
+    let packages = bri_package::packages::PackageSet::load_root(root)?;
+    let base = packages
+        .role("vehicles")
+        .ok()
+        .map(|package| bri_package::packages::package_dir(root, package))
+        .transpose()?;
+    let extras = bri_net::content_identity::kind_providers(root, &packages, "vehicles.json")?;
+    Ok((base, extras))
+}

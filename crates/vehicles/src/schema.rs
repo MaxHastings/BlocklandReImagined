@@ -1868,7 +1868,10 @@ impl Pack {
         );
         let mut pack: Self = serde_json::from_slice(&std::fs::read(path)?)?;
         pack.validate()?;
-        pack.attach_muzzle_tracks(path.parent().unwrap_or(Path::new(".")))?;
+        // A pack loaded from disk is never merged, so no asset carries a
+        // package stamp: its own directory serves as both roots.
+        let dir = path.parent().unwrap_or(Path::new("."));
+        pack.attach_muzzle_tracks(dir, dir)?;
         Ok(pack)
     }
     pub fn validate(&self) -> Result<()> {

@@ -260,7 +260,7 @@ fn painting_a_spawn_brick_recolors_its_live_vehicle(f: &Fixture) -> anyhow::Resu
 /// The Blockhead Bot sample package's bot kinds.
 fn bots() -> Vec<bri_sim::bot_kind::BotKind> {
     bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-        "../../../packages/blockhead_bot/assets/bots.json"
+        "../../../packages/bot_blockhead/assets/bots.json"
     ))
     .unwrap()
     .bots

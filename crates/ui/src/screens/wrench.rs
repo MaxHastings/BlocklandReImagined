@@ -5783,7 +5783,7 @@ mod tests {
         }
         let Some(output) = output else { return };
         std::fs::write(output.join("verification.json"), serde_json::to_vec_pretty(&serde_json::json!({
-            "schema_version":1, "pack":"content/ui-pack-004", "viewport":[640,480],
+            "schema_version":1, "pack":"content/base/client/ui", "viewport":[640,480],
             "screens":["Normal","Sound","VehicleSpawn","Events"], "no_missing_textures":true,
             "scope":"bounded offscreen dialog check; host actions and interactive play remain separate"
         })).unwrap()).unwrap();

@@ -37,7 +37,7 @@ fn foliage(
         ));
     }
     let map = f.open_map.0.clone();
-    let room = bri_content::testing::map_bundle::rooms_for(bri_client::content::LOADABLE_MAPS)
+    let room = bri_content::testing::map_bundle::rooms_for(&bri_client::testing::content_root::V20_MAP_IDS)
         .into_iter()
         .find(|r| r.id == map)
         .expect("the open map is a fixture room");

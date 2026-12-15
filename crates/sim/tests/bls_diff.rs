@@ -48,8 +48,9 @@ fn bls_vs_world_json() {
     let root = content_root();
     let save =
         std::env::var("SK_BLS").unwrap_or_else(|_| panic!("set SK_BLS to the original .bls"));
+    // The kart pack lives in .research until its V21 import is finished.
     let world_file = std::env::var("SK_WORLD").unwrap_or_else(|_| {
-        "speedkart-pack/gamemode_speedkart/assets/tracks/descent.world.json".into()
+        "../.research/speedkart-pack/gamemode_speedkart/assets/tracks/descent.world.json".into()
     });
 
     let catalog = catalog(&root);

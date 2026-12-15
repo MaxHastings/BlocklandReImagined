@@ -959,7 +959,12 @@ impl PreparedPackages {
         let parts = parts?;
         let (avatar_assets, more) = crate::add_on_health::collecting(|| -> Result<_> {
             let mut assets = crate::avatar::AvatarAssets::load(&content.paths.avatar)?;
-            assets.load_horse(&content.paths.vehicles)?;
+            assets.load_horse(
+                &content.vehicles,
+                &content.paths.root,
+                content.paths.vehicles.as_deref(),
+            )?;
+            assets.load_addon_textures(&content.paths.root, &content.paths.packages);
             assets.load_bodies(&content.paths.root, &content.paths.packages);
             Ok(Arc::new(assets))
         });
@@ -976,8 +981,12 @@ impl PreparedPackages {
                 .extend(crate::packages::world_maps(catalog, &content.maps));
         }
         let code = crate::client_code::ClientCode::load(root, set);
-        let sounds =
-            crate::audio::PreparedSounds::load(bank, &content.weapons.pack, &content.paths.weapons);
+        let sounds = crate::audio::PreparedSounds::load(
+            bank,
+            &content.paths.root,
+            &content.weapons.pack,
+            &content.paths.weapons,
+        );
         let mut health_problems = problems.clone();
         health_problems.extend(
             left_out
@@ -1066,7 +1075,13 @@ mod tests {
         }
     }
     fn rename_map(app: &App, name: &str) -> Result<()> {
-        let path = app.content.paths.map_bundle.join("bundle.json");
+        let bundle = app
+            .content
+            .paths
+            .map_bundle
+            .as_ref()
+            .context("The test content has no base map bundle")?;
+        let path = bundle.join("bundle.json");
         let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
         data["maps"][0]["name"] = name.into();
         std::fs::write(path, serde_json::to_vec(&data)?)?;

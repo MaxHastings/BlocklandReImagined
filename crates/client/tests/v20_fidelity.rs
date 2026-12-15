@@ -32,7 +32,13 @@ fn every_stock_cue_resolves_to_a_sound_or_effect() -> Result<()> {
         &mut bri_ui::api::Settings::default(),
         OutputKind::Offline,
     )?;
-    audio.set_pack_sounds(&weapons, &content("weapons"));
+    // A single loaded pack carries no package stamps: its own directory
+    // serves as both roots.
+    audio.set_pack_sounds(
+        &content("weapons"),
+        &weapons,
+        &content("weapons"),
+    );
     let mut gaps = Vec::new();
     let mut sound = |owner: &str, name: &str| {
         if !name.is_empty() && !audio.has_sound(name) {
@@ -56,7 +62,19 @@ fn every_stock_cue_resolves_to_a_sound_or_effect() -> Result<()> {
     for e in weapons.explosions.values() {
         sound(&e.name, &e.sound);
     }
-    let vehicles = bri_vehicles::Pack::load(content("vehicles").join("vehicles.json"))?;
+    // The merged catalog: the base pack when one fills the role, then
+    // every Add-On's (the hollowed base stub was removed 2026-12-15).
+    let content_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+    let (base, extras) = bri_client::testing::vehicle_parts(&content_root)?;
+    let vehicles = match base {
+        Some(dir) => bri_vehicles::Pack::load(dir.join("vehicles.json"))?,
+        None => bri_vehicles::Pack::empty(),
+    };
+    let mut parts = Vec::new();
+    for (dir, abs) in &extras {
+        parts.push((dir.clone(), bri_vehicles::Pack::load(abs.join("vehicles.json"))?));
+    }
+    let (vehicles, _problems) = vehicles.merge(parts);
     for d in &vehicles.definitions {
         if let Some(w) = &d.weapon {
             sound(&d.id, &w.sound);

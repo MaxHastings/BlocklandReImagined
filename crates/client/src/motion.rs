@@ -1645,20 +1645,51 @@ mod tests {
     }
     /// The pack `definition` is in: a plane's is the stand-in plane's
     /// (crates/vehicles/tests/fixtures), in place of the bundled Stunt Plane
-    /// no checkout holds.
+    /// no checkout holds. The native vehicles pack is the base role pack
+    /// merged with every Add-On folder providing `vehicles.json` — the
+    /// 2026-12-14 extraction moved the reference families (the horse armor
+    /// among them) out of base, and the client draws the merged view.
     fn pack_for(definition: &str) -> Option<bri_vehicles::Pack> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let path = if definition.starts_with("test_plane:") {
-            root.join("crates/vehicles/tests/fixtures/stand-in-plane/assets/vehicles.json")
-        } else {
-            if !root.join("content").is_dir() {
-                return None;
+        if definition.starts_with("test_plane:") {
+            let path =
+                root.join("crates/vehicles/tests/fixtures/stand-in-plane/assets/vehicles.json");
+            return Some(
+                bri_vehicles::Pack::load(&path)
+                    .unwrap_or_else(|e| panic!("{}: {e:#}", path.display())),
+            );
+        }
+        let content = root.join("content");
+        if !content.is_dir() {
+            return None;
+        }
+        let mut set = bri_package::packages::PackageSet::load_root(&content)
+            .unwrap_or_else(|e| panic!("content packages: {e:#}"));
+        // Tolerate listed-but-missing Add-On folders (the pre-existing
+        // `brick_demianscbfix` drift), as `load_leaving_out_broken` does.
+        set.packages.retain(|p| content.join(&p.dir).is_dir());
+        // The hollowed base vehicles stub was removed 2026-12-15: with no
+        // package filling the role, the merged view is the Add-Ons' alone.
+        let pack = match set.role("vehicles") {
+            Ok(entry) => {
+                let dir = bri_package::packages::package_dir(&content, entry)
+                    .unwrap_or_else(|e| panic!("vehicles package: {e:#}"));
+                let path = dir.join("vehicles.json");
+                bri_vehicles::Pack::load(&path)
+                    .unwrap_or_else(|e| panic!("{}: {e:#}", path.display()))
             }
-            bri_package::testing::pack_dir(&root.join("content"), "vehicles").join("vehicles.json")
+            Err(_) => bri_vehicles::Pack::empty(),
         };
-        Some(
-            bri_vehicles::Pack::load(&path).unwrap_or_else(|e| panic!("{}: {e:#}", path.display())),
-        )
+        let extras = bri_net::content_identity::kind_providers(&content, &set, "vehicles.json")
+            .unwrap_or_else(|e| panic!("vehicle providers: {e:#}"));
+        let mut parts = Vec::new();
+        for (dir, abs) in &extras {
+            let json = abs.join("vehicles.json");
+            let part = bri_vehicles::Pack::load(&json)
+                .unwrap_or_else(|e| panic!("{}: {e:#}", json.display()));
+            parts.push((dir.clone(), part));
+        }
+        Some(pack.merge(parts).0)
     }
     #[test]
     fn ordinary_mounted_portal_prediction_keeps_the_drawn_centre_and_look_together() -> Result<()> {

@@ -672,16 +672,37 @@ fn main() -> Result<()> {
     let mesh_ms = ms(t.elapsed());
 
     let map_id = match std::env::var("BRI_MAP") {
-        Ok(wanted) => bri_client::content::LOADABLE_MAPS
-            .iter()
-            .filter(|id| id.contains(wanted.as_str()))
-            .min_by_key(|id| id.len())
-            .with_context(|| format!("No loadable map matches {wanted:?}"))?
-            .to_string(),
+        Ok(wanted) => {
+            // The shortest listed id containing what was asked for:
+            // "slate" picks Slate, not Slate Desert or Halloween Slate.
+            // Listed ids are the Add-On folders' now; a legacy v20 id
+            // names a map the catalog still resolves.
+            let mut matches: Vec<&str> = paths
+                .maps
+                .listed()
+                .map(|m| m.id.as_str())
+                .filter(|id| id.contains(wanted.as_str()))
+                .collect();
+            matches.sort_by_key(|id| id.len());
+            match matches.first() {
+                Some(id) => (*id).to_string(),
+                None if paths.maps.contains(&wanted) => wanted,
+                None => anyhow::bail!("No installed map matches {wanted:?}"),
+            }
+        }
         Err(_) => entry.map_id.clone(),
     };
+    // A saved world may name its map by the legacy v20 id; the catalog
+    // knows both names, and the bundle beside the map's root answers to
+    // the catalog's own.
+    let map_id = paths
+        .maps
+        .canonical_id(&map_id)
+        .with_context(|| format!("Map {map_id} is not installed"))?
+        .to_string();
     println!("Drawing on {map_id}");
-    let map = load_map_bundle(&paths.map_bundle, &map_id)?;
+    let map_root = paths.maps.root(&map_id)?;
+    let map = load_map_bundle(map_root, &map_id)?;
     let mut scene = map.scene;
     // BRI_PIXELS explains texels from the scene as the bake sees it, before
     // the leak cleanup and the Dynamic lightmaps change its images.
@@ -1350,7 +1371,7 @@ fn main() -> Result<()> {
         )?);
     }
     if modes.iter().any(|(m, _)| *m == 3) {
-        let modern = load_map_bundle_dynamic(&paths.map_bundle, &map_id)?;
+        let modern = load_map_bundle_dynamic(map_root, &map_id)?;
         let lights = modern
             .modern_lights
             .clone()

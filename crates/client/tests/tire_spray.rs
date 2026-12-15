@@ -36,13 +36,26 @@ impl Fixture {
             ("MagicCarpetVehicle", None),
             ("HorseArmor", None),
         ];
+        // The merged catalog: the base pack when one fills the role, then
+        // every Add-On's (the hollowed base stub was removed 2026-12-15).
+        let content = root.join("content");
+        let (base, extras) = bri_client::testing::vehicle_parts(&content)?;
+        let pack = match base {
+            Some(dir) => bri_vehicles::Pack::load(dir.join("vehicles.json"))?,
+            None => bri_vehicles::Pack::empty(),
+        };
+        let mut parts = Vec::new();
+        for (dir, abs) in &extras {
+            parts.push((dir.clone(), bri_vehicles::Pack::load(abs.join("vehicles.json"))?));
+        }
+        let (pack, problems) = pack.merge(parts);
+        for problem in &problems {
+            eprintln!("vehicle merge: {problem}");
+        }
         Ok(Self {
-            pack: bri_vehicles::Pack::load(
-                bri_package::testing::pack_dir(&root.join("content"), "vehicles")
-                    .join("vehicles.json"),
-            )?,
+            pack,
             effects: EffectsPack::load(bri_package::testing::pack_dir(
-                &root.join("content"),
+                &content,
                 "effects_runtime",
             ))?,
             expected: expected
