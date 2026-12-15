@@ -1729,9 +1729,10 @@ pub struct GpuInstances {
     /// Per instance, or empty when no lens glows: `[headlamp, taillamp]` 0 to 1.
     lens_glows: Vec<[f32; 2]>,
     capacity: usize,
-    /// Unique to these contents: a new value at creation and at every
-    /// change, so a shadow layer can tell them apart without rereading them.
-    revision: u64,
+    /// Depth passes share the same opaque runs, including across fades.
+    opaque: Vec<Range<u32>>,
+    /// Color, ambient light and lamp glow never change depth.
+    depth_revision: u64,
 }
 impl GpuInstances {
     pub fn new(device: &wgpu::Device, capacity: usize) -> Result<Self> {
@@ -1759,7 +1760,8 @@ impl GpuInstances {
             lights: Vec::new(),
             lens_glows: Vec::new(),
             capacity,
-            revision: next_unique(),
+            depth_revision: next_unique(),
+            opaque: Vec::new(),
         })
     }
     pub fn len(&self) -> usize {
@@ -1876,11 +1878,39 @@ impl GpuInstances {
                 .collect();
             queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&records));
         }
-        self.transforms = transforms.to_vec();
-        self.clips = clips.to_vec();
-        self.lights = lights.to_vec();
-        self.lens_glows = lens_glows.to_vec();
-        self.revision = next_unique();
+        let membership_changed = self.transforms.len() != transforms.len()
+            || self
+                .transforms
+                .iter()
+                .zip(transforms)
+                .any(|(a, b)| (a.tint[3] == 1.) != (b.tint[3] == 1.));
+        if membership_changed {
+            self.opaque.clear();
+            for (i, t) in transforms.iter().enumerate() {
+                if t.tint[3] == 1. {
+                    let i = i as u32;
+                    if let Some(run) = self.opaque.last_mut().filter(|r| r.end == i) {
+                        run.end += 1;
+                    } else {
+                        self.opaque.push(i..i + 1);
+                    }
+                }
+            }
+        }
+        if membership_changed
+            || self.clips != clips
+            || self
+                .transforms
+                .iter()
+                .zip(transforms)
+                .any(|(a, b)| a.transform != b.transform)
+        {
+            self.depth_revision = next_unique();
+        }
+        transforms.clone_into(&mut self.transforms);
+        clips.clone_into(&mut self.clips);
+        lights.clone_into(&mut self.lights);
+        lens_glows.clone_into(&mut self.lens_glows);
         Ok(true)
     }
     /// The transforms the last update wrote: where the instances draw.
@@ -2392,7 +2422,7 @@ pub fn translucent_order(eye: Vec3, draws: &[(Vec3, Option<f32>)]) -> Vec<usize>
 /// from.
 #[derive(Default)]
 struct TargetExtra {
-    footprint: Option<Footprints>,
+    limit_to_casters: bool,
     scissor: Option<[u32; 4]>,
     blit: Option<usize>,
     /// A whole sun layer (its index) and what it is drawn from: skipped
@@ -2534,9 +2564,7 @@ fn fresh_revision() -> Arc<std::sync::atomic::AtomicU64> {
 /// body's included), its batches, and each instance set's revision (its
 /// transforms, tints and clip planes). Equal signatures draw equal depth
 /// under equal matrices.
-/// One scene's identity as far as the shadow layers care: which geometry
-/// and images it holds. Batches change only with `hide_indices`, which the
-/// counts here catch too.
+/// Geometry, masked textures and visibility all advance the scene revision.
 fn scene_identity(scene: &GpuScene, hash: &mut impl std::hash::Hasher) {
     use std::hash::Hash;
     scene.unique.hash(hash);
@@ -2552,6 +2580,16 @@ fn scene_identity(scene: &GpuScene, hash: &mut impl std::hash::Hasher) {
     )
         .hash(hash);
 }
+fn depth_key(scene: &GpuScene, instances: Option<&GpuInstances>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    scene_identity(scene, &mut hash);
+    if let Some(instances) = instances {
+        instances.depth_revision.hash(&mut hash);
+    }
+    hash.finish()
+}
+
 pub(crate) fn casters_signature(casters: ShadowCasters<'_>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -2562,7 +2600,7 @@ pub(crate) fn casters_signature(casters: ShadowCasters<'_>) -> u64 {
     casters.instances.len().hash(&mut hash);
     for (s, instances) in casters.instances {
         scene_identity(s, &mut hash);
-        instances.revision.hash(&mut hash);
+        instances.depth_revision.hash(&mut hash);
     }
     hash.finish()
 }
@@ -2815,6 +2853,26 @@ fn camera_group(
 pub struct ShadowCasters<'a> {
     pub scenes: &'a [&'a GpuScene],
     pub instances: &'a [(&'a GpuScene, &'a GpuInstances)],
+}
+
+impl<'a> ShadowCasters<'a> {
+    /// Sky, sun and lamps see exactly the same opaque instances. A faded
+    /// copy splits the run so it cannot write to any depth layer.
+    fn depth_draws(
+        self,
+        identity: &'a wgpu::Buffer,
+    ) -> impl Iterator<Item = (&'a GpuScene, &'a wgpu::Buffer, Range<u32>, bool)> {
+        self.scenes
+            .iter()
+            .map(move |&scene| (scene, identity, 0..1, false))
+            .chain(self.instances.iter().flat_map(|&(scene, instances)| {
+                instances
+                    .opaque
+                    .iter()
+                    .cloned()
+                    .map(move |range| (scene, &instances.buffer, range, instances.clipped()))
+            }))
+    }
 }
 
 /// Where a moving caster changes a shadow this frame
@@ -5309,45 +5367,26 @@ impl SceneRenderer {
         geometry: ShadowCasters<'_>,
         moving: ShadowCasters<'_>,
     ) {
-        use std::hash::{Hash, Hasher};
         let Some(v) = self.views.get(view).filter(|v| v.sky_on) else {
             return;
         };
         let Some(queue) = self.queue.borrow().clone() else {
             return;
         };
-        let mut key = Vec::new();
         let bounds = world_bounds(geometry);
-        let signature = |scene: &GpuScene| {
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            (std::ptr::from_ref(scene) as usize).hash(&mut hash);
-            scene
-                .sky_revision
-                .load(std::sync::atomic::Ordering::Relaxed)
-                .hash(&mut hash);
-            for b in &scene.batches {
-                b.indices.hash(&mut hash);
-            }
-            hash.finish()
-        };
-        for scene in geometry.scenes {
-            key.push(signature(scene));
-        }
-        for (scene, instances) in geometry.instances {
-            let mut hash = std::collections::hash_map::DefaultHasher::new();
-            signature(scene).hash(&mut hash);
-            for t in &instances.transforms {
-                for f in t.transform.to_cols_array().into_iter().chain(t.tint) {
-                    f.to_bits().hash(&mut hash);
-                }
-            }
-            for clip in &instances.clips {
-                for f in clip {
-                    f.to_bits().hash(&mut hash);
-                }
-            }
-            key.push(hash.finish());
-        }
+        // SkyExposure sorts these keys. Submission order alone must never
+        // restart a pending nine-direction rebuild.
+        let key = geometry
+            .scenes
+            .iter()
+            .map(|s| depth_key(s, None))
+            .chain(
+                geometry
+                    .instances
+                    .iter()
+                    .map(|(s, i)| depth_key(s, Some(i))),
+            )
+            .collect();
         // One direction of a new field a frame, into the pending maps; the
         // field changes only once all nine are drawn.
         let mut changed = false;
@@ -5435,28 +5474,10 @@ impl SceneRenderer {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &sky.group, &[offset]);
-            let mut items: Vec<(&GpuScene, &wgpu::Buffer, Range<u32>, bool)> = geometry
-                .scenes
-                .iter()
-                .map(|scene| (*scene, &self.identity_instance, 0..1, false))
-                .collect();
-            for (scene, instances) in geometry.instances {
-                for (j, _) in instances
-                    .transforms
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| t.tint[3] == 1.0)
-                {
-                    items.push((
-                        scene,
-                        &instances.buffer,
-                        j as u32..j as u32 + 1,
-                        instances.clipped(),
-                    ));
-                }
-            }
             let mut bound = Bound::default();
-            for (scene, instance_buffer, range, cut) in items {
+            for (scene, instance_buffer, range, cut) in
+                geometry.depth_draws(&self.identity_instance)
+            {
                 if scene.vertex_count == 0
                     || scene.index_count == 0
                     || scene.bounds.is_some_and(|b| !aabb_visible(&planes, b))
@@ -5745,15 +5766,8 @@ impl SceneRenderer {
                     (layer, hash.finish())
                 });
                 extras.push(TargetExtra {
-                    footprint: if group == 1 {
-                        Footprints::of(
-                            cascade.view_projection,
-                            sun_casters,
-                            self.shadows.resolution(),
-                        )
-                    } else {
-                        None
-                    },
+                    limit_to_casters: group == 1
+                        && (!casters.scenes.is_empty() || !casters.instances.is_empty()),
                     scissor: None,
                     blit: from_kept.then_some(index),
                     keep,
@@ -5818,35 +5832,7 @@ impl SceneRenderer {
         // The map's identity this frame: its scenes' geometry and the
         // terrain instances' placement (the lamps' map faces, the Dynamic
         // light cubes and the far map layer are drawn from it once).
-        let map_key: Vec<usize> = if map_drawn && player {
-            map.scenes
-                .iter()
-                .flat_map(|s| {
-                    use std::hash::{Hash, Hasher};
-                    let mut hash = std::collections::hash_map::DefaultHasher::new();
-                    for batch in &s.batches {
-                        batch.indices.hash(&mut hash);
-                    }
-                    [
-                        std::ptr::from_ref::<GpuScene>(*s) as usize,
-                        hash.finish() as usize,
-                    ]
-                })
-                .chain(map.instances.iter().map(|(scene, instances)| {
-                    use std::hash::{Hash, Hasher};
-                    let mut hash = std::collections::hash_map::DefaultHasher::new();
-                    (std::ptr::from_ref(*scene) as usize).hash(&mut hash);
-                    for transform in &instances.transforms {
-                        for v in transform.transform.to_cols_array() {
-                            v.to_bits().hash(&mut hash);
-                        }
-                    }
-                    hash.finish() as usize
-                }))
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let map_key = (map_drawn && player).then_some(map_signature as usize);
         // The virtualized far layer: a world-anchored grid of cells, each
         // resident cell one page - a 256^2 tile of the far layer packed by
         // the tile machinery (`crate::far_tiles`). A receiver's page is a
@@ -5866,7 +5852,6 @@ impl SceneRenderer {
             && let Some(queue) = self.queue.borrow().as_ref()
             && let Some(settings) = self.shadows.settings
         {
-            use std::hash::{Hash, Hasher};
             // What the pages want, and what stands over each wanted cell.
             // Static content wants fine cells at priority 0 (the chunks and
             // the map's own scenes; unbounded extent-less scenes cast
@@ -5973,14 +5958,6 @@ impl SceneRenderer {
             // instances' placement when instanced. A scene in both the
             // casters and the map folds once, by its unique id.
             let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
-            let identity = |scene: &GpuScene, instances: Option<&GpuInstances>| {
-                let mut hash = std::collections::hash_map::DefaultHasher::new();
-                scene_identity(scene, &mut hash);
-                if let Some(instances) = instances {
-                    instances.revision.hash(&mut hash);
-                }
-                hash.finish()
-            };
             for scene in casters.scenes.iter().chain(map.scenes.iter()).copied() {
                 if !seen.insert(scene.unique) {
                     continue;
@@ -5988,7 +5965,7 @@ impl SceneRenderer {
                 if let Some(extent) = union_bounds(scene.bounds, scene.shadow_extent) {
                     // Statics want fine near the eye, coarse everywhere:
                     // distant statics keep casting on the coarse tier.
-                    contribute(extent, identity(scene, None), 3, true);
+                    contribute(extent, depth_key(scene, None), 3, true);
                 }
             }
             // The terrain ground: each instance's transformed extent (the
@@ -6012,7 +5989,7 @@ impl SceneRenderer {
                 // revision - bumped whenever the eye moves the selection -
                 // would dirty every ground cell and redraw identical pages
                 // as the player walks.
-                let version = identity(scene, None);
+                let version = depth_key(scene, None);
                 for transform in &instances.transforms {
                     let (min, max) = extent;
                     let mut lo = Vec3::splat(f32::INFINITY);
@@ -6185,7 +6162,7 @@ impl SceneRenderer {
             // The lamps' map faces: drawn once per lamp slot while the map
             // stays, with only its surfaces (as the map layer), so they tell
             // whether a lamp's light reaches a point past the map's own walls.
-            let stale_map = self.shadows.stale_map_faces(&map_key);
+            let stale_map = self.shadows.stale_map_faces(map_key.as_slice());
             // The Dynamic mode's light cubes: the view of the map's surfaces from
             // every recovered map light. Same-projector geometry refreshes keep
             // their previous runtime results available until replacement faces draw.
@@ -6195,9 +6172,11 @@ impl SceneRenderer {
                 .iter()
                 .map(|l| Some((l.position, l.outer)))
                 .collect();
-            let (stale_cubes, cubes_ready) =
-                self.shadows
-                    .stale_cube_faces(&map_key, &cube_lights, CUBE_FACES_PER_FRAME);
+            let (stale_cubes, cubes_ready) = self.shadows.stale_cube_faces(
+                map_key.as_slice(),
+                &cube_lights,
+                CUBE_FACES_PER_FRAME,
+            );
             if let Some(queue) = self.queue.borrow().as_ref() {
                 for &(light, face, matrix) in &stale_cubes {
                     self.shadows.set_cube_matrix(queue, light, face, matrix);
@@ -6346,7 +6325,6 @@ impl SceneRenderer {
                 // occluder layer draws only the static scenes over some
                 // caster, inside the casters' rectangle.
                 let extra = extras.get(target);
-                let footprint = extra.and_then(|e| e.footprint.as_ref());
                 if let Some((layer, key)) = extra.and_then(|e| e.keep) {
                     let mut kept_layers = self.shadows.kept_layers.borrow_mut();
                     if kept_layers.get(&layer) == Some(&key) {
@@ -6357,6 +6335,14 @@ impl SceneRenderer {
                     }
                     kept_layers.insert(layer, key);
                 }
+                // Computing footprints projects every caster. Kept layers
+                // and empty occluder sets need none of that work.
+                let footprints = if extra.is_some_and(|e| e.limit_to_casters) {
+                    Footprints::of(matrix, sun_casters, self.shadows.resolution())
+                } else {
+                    None
+                };
+                let footprint = footprints.as_ref();
                 // Kept faces share layers with other kept faces: never clear
                 // a whole layer under them. A view already cleared this frame
                 // keeps its content - a later target on the same layer (the
@@ -6416,25 +6402,6 @@ impl SceneRenderer {
                 // binds skipped.
                 // Instances cut by a clip plane draw opaque batches through
                 // the cut pipeline; the rest stay depth only.
-                let mut items: Vec<(&GpuScene, &wgpu::Buffer, Range<u32>, bool)> = Vec::new();
-                for &scene in casters.scenes {
-                    items.push((scene, &self.identity_instance, 0..1, false));
-                }
-                for &(scene, instances) in casters.instances {
-                    // Fading copies stop casting once they turn translucent.
-                    let solid = instances.transforms.iter().all(|t| t.tint[3] == 1.);
-                    let cut = instances.clipped();
-                    if !instances.is_empty() && solid {
-                        items.push((scene, &instances.buffer, 0..instances.len() as u32, cut));
-                    } else {
-                        for (i, transform) in instances.transforms.iter().enumerate() {
-                            if transform.tint[3] == 1. {
-                                let range = i as u32..i as u32 + 1;
-                                items.push((scene, &instances.buffer, range, cut));
-                            }
-                        }
-                    }
-                }
                 let mut bound = Bound::default();
                 let mut draws = 0;
                 // Opaque runs of pooled chunks, drawn per block with one
@@ -6444,7 +6411,7 @@ impl SceneRenderer {
                     &wgpu::Buffer,
                     wgpu::util::DrawIndexedIndirectArgs,
                 )> = Vec::new();
-                for (scene, buffer, range, cut) in items {
+                for (scene, buffer, range, cut) in casters.depth_draws(&self.identity_instance) {
                     // A pose can hide every object (the spear's `fire`
                     // sequence while it is thrown); wgpu panics on slicing
                     // the empty buffers.
@@ -6457,7 +6424,10 @@ impl SceneRenderer {
                     {
                         continue;
                     }
-                    let indirect = scene.slot.is_some() && range == (0..1) && !cut;
+                    let indirect = scene.slot.is_some()
+                        && buffer == &self.identity_instance
+                        && range == (0..1)
+                        && !cut;
                     // Adjacent opaque batches (a chunk's coalesced materials)
                     // share one draw; masked batches bind their material.
                     let mut run: Option<Range<u32>> = None;
@@ -6887,7 +6857,7 @@ impl SceneRenderer {
             if instances.is_empty() {
                 continue;
             }
-            let all_opaque = instances.transforms.iter().all(|t| t.tint[3] == 1.);
+            let all_opaque = matches!(instances.opaque.as_slice(), [run] if run.start == 0 && run.end == instances.len() as u32);
             // Opaque instance ranges already use one cheap draw: do not split
             // them or rebuild/upload geometry. Blended placements are sorted
             // separately, so reject offscreen ones before building those draws.
@@ -6963,6 +6933,11 @@ impl SceneRenderer {
                 }
             }
         }
+        order.retain(|d| {
+            d.scene.vertex_count != 0
+                && d.scene.index_count != 0
+                && (!mask_only || (d.blend == 0 && !d.scene.material_modes[d.batch.material].2))
+        });
         order.sort_by(|a, b| {
             let sky_a = a.scene.material_modes[a.batch.material].2;
             let sky_b = b.scene.material_modes[b.batch.material].2;
@@ -7007,11 +6982,6 @@ impl SceneRenderer {
                 .into_iter()
                 .filter_map(|i| translucent[i].take()),
         );
-        order.retain(|d| {
-            d.scene.vertex_count != 0
-                && d.scene.index_count != 0
-                && (!mask_only || (d.blend == 0 && !d.scene.material_modes[d.batch.material].2))
-        });
         // Preserve the completed global transparency order, then combine only
         // adjacent ascending instance ranges of the exact same draw. Faded
         // scatter can otherwise submit thousands of identical one-instance

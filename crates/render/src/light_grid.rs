@@ -63,7 +63,11 @@ impl UploadedLights {
                         && light.color.iter().all(|v| *v >= 0.),
                     "Invalid point light"
                 );
-                grid = grid || self.lights[index].position_radius != light.position_radius;
+                grid = grid
+                    || self
+                        .lights
+                        .get(index)
+                        .is_none_or(|old| old.position_radius != light.position_radius);
             }
             self.lights.clear();
             self.lights.extend_from_slice(lights);
