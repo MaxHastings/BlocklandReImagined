@@ -696,6 +696,9 @@ struct Brain {
     sweep: Option<claims::Harmed>,
     /// Its chassis is braking to rest for a drop ahead (`bot_seated_input`).
     edge_stop: bool,
+    /// Side committed to for the current overtake.
+    traffic_pass: Option<interactions::Pass>,
+    run_up: Option<interactions::RunUp>,
     /// The jet leg of its route it is flying, if any.
     jet_leg: Option<crate::route::JetLeg>,
     /// Where its feet last stood on something: where a walk it got nowhere
@@ -935,6 +938,8 @@ impl Brain {
             hull: None,
             sweep: None,
             edge_stop: false,
+            traffic_pass: None,
+            run_up: None,
             jet_leg: None,
             footing: home,
             leap_leg: None,
@@ -1900,6 +1905,8 @@ impl Session {
             brain.hull = None;
             brain.sweep = None;
             brain.edge_stop = false;
+            brain.traffic_pass = None;
+            brain.run_up = None;
             brain.vehicle_headway.clear();
             brain.fire_down = false;
             brain.objective_tool = false;
@@ -2852,6 +2859,8 @@ impl Session {
             brain.hull = None;
             brain.sweep = None;
             brain.edge_stop = false;
+            brain.traffic_pass = None;
+            brain.run_up = None;
             brain.vehicle_headway.clear();
             brain.mount_anchor = None;
         }

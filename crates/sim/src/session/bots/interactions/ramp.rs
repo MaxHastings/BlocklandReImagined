@@ -55,6 +55,12 @@ fn touchdown(
 }
 
 impl Session {
+    pub(super) fn approach_grade(&self, lip: Vec3, axis: Vec3, length: f32) -> Option<f32> {
+        let probe = lip - axis * length + Vec3::Y * length;
+        self.world_ray(probe, Vec3::NEG_Y, 2. * length)
+            .map(|depth| grade_or_level(depth / length - 1.))
+    }
+
     /// Pace the run-up before the ordinary edge stop commits the driver
     /// to a full halt. One sample suffices for easing off. Only can_land
     /// can admit a crossing, with both wheel paths and the hull checked.
@@ -74,11 +80,9 @@ impl Session {
         if (lip - at).dot(axis) <= 0. || length <= 0. {
             return false;
         }
-        let probe = lip - axis * length + Vec3::Y * length;
-        let Some(depth) = self.world_ray(probe, Vec3::NEG_Y, 2. * length) else {
+        let Some(grade) = self.approach_grade(lip, axis, length) else {
             return false;
         };
-        let grade = grade_or_level(depth / length - 1.);
         // Allow a full chassis for the nose and the next control tick.
         grade >= 0.
             && flight(speed, grade, lip.y - end.y, gravity)
@@ -224,7 +228,11 @@ impl Session {
         // only at its final elevation misses sloping catch ramps. The
         // first intersection from that end is the descending crossing.
         let length = flat(end - lip).length();
-        let run = speed / (1. + grade * grade).sqrt();
+        // A chassis already climbing carries some of its speed vertically.
+        // Projecting only its flat speed onto the slope a second time
+        // predicts an increasingly short jump as the front wheels rise.
+        let climbing = velocity.y.clamp(0., speed * grade);
+        let run = speed.hypot(climbing) / (1. + grade * grade).sqrt();
         let up = run * grade;
         let g = d.gravity();
         let height = |s: f32| lip.y + s * grade - 0.5 * g * (s / run).powi(2);

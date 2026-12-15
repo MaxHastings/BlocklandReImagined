@@ -41,11 +41,15 @@ pub(super) enum Task {
         seat: u8,
         launch: Option<[u32; 3]>,
         exit: Option<[u32; 3]>,
+        lookahead: Box<[[u32; 3]]>,
+        next_launch: Option<[u32; 3]>,
         completion: CounterBinding,
         baseline: i64,
     },
     Guard,
 }
+
+type DriveAssignment = (u64, u8, [u32; 3], Option<[u32; 3]>, i64);
 
 /// One offer as one bot found it, valid while the bot's life, game, round
 /// and team stand and the Add-On's state allows it.
@@ -170,6 +174,20 @@ impl PlaceStamp {
     pub(super) fn refreshable(&self) -> bool {
         !matches!(self.task, Task::Work(_))
     }
+    /// The physical assignment, independent of ranking, braking hints
+    /// and traffic. A new destination, takeoff or progress can retry.
+    pub(super) fn drive_assignment(&self) -> Option<DriveAssignment> {
+        match self.task {
+            Task::Drive {
+                vehicle,
+                seat,
+                launch,
+                baseline,
+                ..
+            } => Some((vehicle, seat, self.at, launch, baseline)),
+            _ => None,
+        }
+    }
     pub(super) fn drives(&self) -> bool {
         matches!(self.task, Task::Drive { .. })
     }
@@ -258,6 +276,8 @@ impl Action {
             seat,
             launch,
             exit,
+            ref lookahead,
+            next_launch,
             ..
         } = self.stamp.task
         {
@@ -265,6 +285,10 @@ impl Action {
                 view.drive = Some((vehicle, seat));
                 view.exit = exit.map(|at| Vec3::from(at.map(f32::from_bits)));
                 view.launch = launch.map(|at| Vec3::from(at.map(f32::from_bits)));
+                view.next_launch = next_launch.map(|at| Vec3::from(at.map(f32::from_bits)));
+                for (slot, point) in view.lookahead.iter_mut().zip(lookahead) {
+                    *slot = Some(Vec3::from(point.map(f32::from_bits)));
+                }
                 view.waiting = session
                     .vehicles
                     .powered_down
@@ -530,6 +554,12 @@ impl Session {
                     seat,
                     exit: goal.exit.map(|at| at.map(f32::to_bits)),
                     launch: goal.launch.map(|at| at.map(f32::to_bits)),
+                    next_launch: goal.next_launch.map(|at| at.map(f32::to_bits)),
+                    lookahead: goal
+                        .lookahead
+                        .into_iter()
+                        .map(|at| at.map(f32::to_bits))
+                        .collect(),
                     completion: goal.completion,
                     baseline: offer.baseline,
                 },

@@ -481,7 +481,10 @@ impl Session {
         for candidate in desireds {
             if let Completion::Place(stamp) = &candidate.completion {
                 for grounded in self.append_place_actions(bot, stamp, &mut facts, budget)? {
-                    if failed.iter().any(|f| f.action_id == grounded.model.id) {
+                    if failed
+                        .iter()
+                        .any(|f| f.matches(&grounded.model.id, &grounded.cause))
+                    {
                         continue;
                     }
                     if grounded_actions.len() >= ACTIONS {

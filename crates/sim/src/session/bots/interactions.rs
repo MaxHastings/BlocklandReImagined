@@ -2,10 +2,16 @@
 //! still chooses, paths and aims; this module discovers object capabilities
 //! and translates the chosen action into ordinary player controls.
 mod ramp;
+mod recovery;
+mod road;
+pub(super) use road::RunUp;
+mod traffic;
 use super::*;
 use bri_vehicles::{Family, VehicleId, VehicleSnapshot};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude::*;
+use recovery::{VEHICLE_GIVE_UP, VEHICLE_STALLED, backing_up};
+pub(super) use traffic::Pass;
 
 const DISCOVER: f32 = 24.0;
 const DRIVE_FLOOR_COS: f32 = 0.85;
@@ -2066,6 +2072,8 @@ impl Session {
         let brain = self.bots.brains.get_mut(&bot).unwrap();
         if brain.vehicle_since.is_none_or(|(id, _)| id != vehicle) {
             brain.vehicle_since = Some((vehicle, tick));
+            brain.traffic_pass = None;
+            brain.run_up = None;
             brain.vehicle_headway.clear();
         }
         if let Some(handling) = handling.filter(|_| role.controls) {
@@ -2156,25 +2164,69 @@ impl Session {
                     }
                 })
                 .or(strike);
-            let error = toward.map_or(0.0, |d| wrap(yaw_to(d) - hull));
-            // Pure pursuit that knows how tightly this chassis turns, as
-            // measured (`reach::Handling`): a point inside its turning
-            // circle is backed out of, never circled (`route::gear`). A
-            // chassis that made no headway backs straight up for a while.
-            let yaw_rate = -v.angular_velocity[1];
-            let brain = self.bots.brains.get_mut(&bot).unwrap();
-            let turn = handling.tightest;
             // A consistent tradeoff: sprinters carry more speed on the
             // straight, technical drivers brake later for the same bend.
             // Neither gets extra grip or a different launch requirement.
             let style = if road.is_some() && jump.is_none() {
                 super::cadence::spread(bot, super::cadence::salt::DRIVING, 0, -1., 1.)
-                    * brain.kind.surprise.strength
+                    * self.bots.brains[&bot].kind.surprise.strength
             } else {
                 0.
             };
+            let upcoming = road.and_then(|(_, exit)| objective?.next_launch.map(|lip| (lip, exit)));
+            let estimate = jump.or(upcoming).and_then(|(lip, end)| {
+                let axis = flat(end - lip).try_normalize()?;
+                let remaining = (lip - at).dot(axis);
+                if remaining <= 0. {
+                    return None;
+                }
+                let plan = self.bots.brains[&bot]
+                    .run_up
+                    .filter(|p| {
+                        p.lip == lip && p.end == end && tick.saturating_sub(p.measured) < 30
+                    })
+                    .unwrap_or_else(|| RunUp {
+                        lip,
+                        end,
+                        measured: tick,
+                        target: self.launch_pace(lip, end, length, d.gravity(), &handling),
+                    });
+                Some((plan, remaining))
+            });
+            self.bots.brains.get_mut(&bot).unwrap().run_up = estimate.map(|(plan, _)| plan);
+            let approach = estimate.and_then(|(plan, remaining)| {
+                let target = plan.target?;
+                // Already have the speed when braking for an edge would
+                // have to start. The live crossing still needs permission.
+                Some(handling.entry_speed(target, remaining - handling.stopping(target) - length))
+            });
+            let (toward, traffic_limit, pass) = self.bot_traffic(
+                bot,
+                &v,
+                toward,
+                road.filter(|_| jump.is_none() && upcoming.is_none()),
+                &handling,
+                style,
+            );
+            self.bots.brains.get_mut(&bot).unwrap().traffic_pass = pass;
+            let error = toward.map_or(0.0, |d| wrap(yaw_to(d) - hull));
+            // Pure pursuit that knows how tightly this chassis turns, as
+            // measured (`reach::Handling`): a point inside its turning
+            // circle is backed out of, never circled (`route::gear`). A
+            // chassis that made no headway backs straight up for a while.
+            // An ally coming for a seat is waited for as long as its claim
+            // lives: while it keeps closing on the seat (`claims`).
+            let waiting = course
+                && objective.is_some_and(|view| view.waiting)
+                && self.vehicles.powered_down.contains(&v.id)
+                || self.bot_assembling_crew(bot, tick)
+                    && self.bot_coming_aboard(bot, vehicle, tick);
+            let yaw_rate = -v.angular_velocity[1];
+            let brain = self.bots.brains.get_mut(&bot).unwrap();
+            let turn = handling.tightest;
             let cruise = (
-                d.max_speed * (crate::route::CRUISE + style * 0.1),
+                (d.max_speed * (crate::route::CRUISE + style * 0.1))
+                    .max(approach.unwrap_or_default()),
                 d.reverse_speed * crate::route::CRUISE,
             );
             // One reversing rule (`route::gear`): the kind's policy says
@@ -2203,7 +2255,14 @@ impl Session {
                 None => crate::route::Gear::Forward,
             };
             brain.drive_gear = gear;
-            let (travel_sign, heading_error) = gear.steer(error);
+            let stuck = brain.drive_idle_ticks(at, toward, waiting, tick);
+            // Select the retreat before checking the path and publishing
+            // the sweep, so both follow the direction actually requested.
+            let recovering = backing_up(stuck);
+            let (mut travel_sign, heading_error) = gear.steer(error);
+            if recovering {
+                travel_sign = -travel_sign;
+            }
             let hull_forward = flat(glam::Quat::from_array(v.transform.rotation) * Vec3::NEG_Z)
                 .normalize_or_zero();
             let signed_speed = flat(Vec3::from(v.velocity)).dot(hull_forward);
@@ -2235,23 +2294,17 @@ impl Session {
             }
             input.pitch = 0.0;
             input.right = 0.0;
-            // An ally coming for a seat is waited for as long as its claim
-            // lives: while it keeps closing on the seat (`claims`).
-            let waiting = course
-                && objective.is_some_and(|view| view.waiting)
-                && self.vehicles.powered_down.contains(&v.id)
-                || self.bot_assembling_crew(bot, tick)
-                    && self.bot_coming_aboard(bot, vehicle, tick);
             // Where it rolls before it can stop (`Handling::stopping`),
             // along the arc it is turning on now: a hull in the way, or an
             // ally on foot, is braked for.
-            let travel = hull_forward * travel_sign;
+            // Through a gear change, the sweep still follows momentum.
+            let travel = hull_forward * response_sign;
             let curvature = (v.angular_velocity[1] / speed.max(f32::EPSILON))
                 .clamp(-1.0 / handling.tightest, 1.0 / handling.tightest);
             let radius = (d.bounds_max[0] - d.bounds_min[0]) * v.scale * 0.5;
             // How far its end leads its middle the way it rolls (-z is the
             // nose): allies are kept clear of that end, not of its middle.
-            let nose = if travel_sign > 0.0 {
+            let nose = if response_sign > 0.0 {
                 -d.bounds_min[2]
             } else {
                 d.bounds_max[2]
@@ -2261,11 +2314,15 @@ impl Session {
                 &v,
                 travel,
                 curvature,
-                stopping,
+                if recovering {
+                    stopping.max(ALLY_ROOM)
+                } else {
+                    stopping
+                },
                 (
                     nose + stopping + ALLY_ROOM,
                     radius,
-                    (jump.is_some() || road.is_some()) && travel_sign > 0.,
+                    !recovering && (jump.is_some() || road.is_some()) && response_sign > 0.,
                 ),
             );
             // A chassis that runs people over is a blow on its way: where
@@ -2293,9 +2350,9 @@ impl Session {
             // shrinks as it slows, and letting off then rolls it on over.
             // Half its width is added: met at a slant, an edge is reached
             // by a front corner before the middle of the nose.
-            let rolling = hull_forward * response_sign;
-            let drop = self.bot_vehicle_edge(&v, at + rolling * (stopping + radius), rolling);
+            let drop = self.bot_vehicle_edge(&v, at + travel * (stopping + radius), travel);
             let crossing = drop
+                && !recovering
                 && travel_sign > 0.
                 && response_sign > 0.
                 && jump.is_some_and(|(lip, end)| self.can_land(bot, &v, lip, end, stopping));
@@ -2307,7 +2364,7 @@ impl Session {
             let grounded = v.wheel_contact.iter().any(|c| *c);
             let edge = (drop && !crossing) || (braking && !(grounded && crossing));
             brain.edge_stop = edge && speed > STOPPED_SPEED;
-            if edge {
+            if edge || recovering {
                 if looks {
                     input.head_yaw = 0.0;
                 } else {
@@ -2346,23 +2403,19 @@ impl Session {
             let gap = carried.map(|(_, enemy, _)| flat(enemy - at).length() - standoff);
             let mut corner_speed =
                 crate::route::pace(&handling, &drive, gear, heading_error, distance).max(2.0);
-            if let Some((point, exit)) = road {
-                // Approximate a bend by a circular arc with a chord just
-                // over two car lengths. The sharper the change of direction
-                // the smaller its radius. Reserve the measured difference
-                // in braking distance before turning in.
-                let approach = flat(point - at);
-                let bend = flat(exit - point)
-                    .normalize_or_zero()
-                    .dot(approach.normalize_or_zero());
-                let radius = length * 2.25 / (2. * (1. - bend)).max(0.001).sqrt();
-                let limit = handling
-                    .arc_speed(radius)
-                    .min(handling.stopping_speed(radius))
-                    .max(handling.stopping_speed(turn));
-                let entry = (approach.length() - length * (2. + style)).max(0.);
-                corner_speed =
-                    corner_speed.min(handling.stopping_speed(entry + handling.stopping(limit)));
+            if travel_sign > 0. {
+                corner_speed = corner_speed.min(traffic_limit);
+            }
+            if let (Some((point, exit)), Some(view)) = (road, objective) {
+                corner_speed = corner_speed.min(road::bend_limit(
+                    &handling,
+                    length,
+                    style,
+                    at,
+                    point,
+                    exit,
+                    &view.lookahead,
+                ));
             }
             // It stops where its route ends, not at each point it steers
             // by; a chassis that runs its quarry over is the blow, and is
@@ -2385,7 +2438,15 @@ impl Session {
                     })
                 || speed > corner_speed.min(arrival_speed)
                 || gap.is_some_and(|g| g <= 0.0) && travel_sign > 0.0;
-            input.forward = if toward.is_none() || hazard || waiting || brake {
+            input.forward = if hazard || waiting {
+                0.0
+            } else if recovering {
+                if grounded && signed_speed * travel_sign >= -STOPPED_SPEED {
+                    0.5 * travel_sign
+                } else {
+                    0.0
+                }
+            } else if toward.is_none() || brake || travel_sign > 0. && traffic_limit <= 0. {
                 0.0
             } else {
                 travel_sign
@@ -2412,67 +2473,6 @@ impl Session {
                 input.forward = 0.0;
                 input.jump = true;
             }
-            // Crew claims are bounded independently of steering. A stuck
-            // chassis also gives up instead of permanently holding a seat.
-            let brain = self.bots.brains.get_mut(&bot).unwrap();
-            let pursuing = brain.memory.is_some()
-                || matches!(
-                    behaviour,
-                    Behaviour::Return | Behaviour::Objective | Behaviour::Explore
-                );
-            // Headway is getting somewhere: a chassis rocking back and
-            // forth against what blocks it keeps moving but goes nowhere.
-            // Braking for an impassable route is also no headway; throttle
-            // and contact impulses alone cannot renew a task.
-            if waiting || !pursuing {
-                brain.vehicle_headway.mark(at, tick);
-            } else {
-                let goal = brain
-                    .goal
-                    .map(|g| g.point(brain.home))
-                    .or_else(|| toward.map(|delta| at + delta));
-                brain.vehicle_headway.note(at, tick, |mark, at| {
-                    // Backing away to recover, or being pushed sideways,
-                    // does not renew a blocked journey by itself.
-                    goal.is_some_and(|goal| {
-                        flat(goal - at).length() + VEHICLE_PROGRESS <= flat(goal - mark).length()
-                    })
-                });
-            }
-            let stuck = brain.vehicle_headway.idle(tick);
-            // It backs up from what holds it up ahead (an ally, a hull, a
-            // drop) where the way behind is clear of each.
-            let rear = if travel_sign > 0.0 {
-                d.bounds_max[2]
-            } else {
-                -d.bounds_min[2]
-            } * v.scale;
-            let behind_clear = backing_up(stuck)
-                && !self.bot_vehicle_path_blocked(
-                    bot,
-                    &v,
-                    -travel,
-                    0.0,
-                    ALLY_ROOM,
-                    (rear + ALLY_ROOM, radius, false),
-                )
-                && !self.bot_vehicle_edge(&v, at - travel * radius, -travel);
-            if behind_clear {
-                // This is opposite the requested travel, whose rear we just
-                // checked, rather than unconditionally reverse transmission.
-                // Straighten the wheels and stop forward momentum first.
-                input.forward = if signed_speed * travel_sign > STOPPED_SPEED {
-                    0.0
-                } else {
-                    -0.5 * travel_sign
-                };
-                input.jump = input.forward == 0.0;
-                if looks {
-                    input.head_yaw = 0.0;
-                } else {
-                    input.yaw = wrap(previous - v.mouse_steering[0].clamp(-0.04, 0.04));
-                }
-            }
             let brain = self.bots.brains.get_mut(&bot).unwrap();
             if stuck >= VEHICLE_STALLED && stuck.is_multiple_of(120) {
                 brain.plan.clear();
@@ -2485,15 +2485,13 @@ impl Session {
                 self.bots.reports.tell(Report::Stalled(bot));
             }
             if stuck >= VEHICLE_GIVE_UP {
-                brain.next_interaction = tick + GIVE_UP_TICKS;
-                brain.vehicle_headway.restart(tick);
-                self.bot_leave_seat(bot, Leave::Stalled);
+                self.give_up_drive(bot, tick, course);
                 input = MoveInput {
                     yaw: self.bots.brains[&bot].yaw,
+                    jump: self.mounted(bot) == Some((vehicle, seat)),
                     ..Default::default()
                 };
-            }
-            if leave && speed < 3.0 {
+            } else if leave && speed < 3.0 {
                 let brain = self.bots.brains.get_mut(&bot).unwrap();
                 brain.next_interaction = tick + GIVE_UP_TICKS;
                 brain.plan.clear();
@@ -2513,7 +2511,7 @@ impl Session {
                     obstacle,
                     edge,
                     waiting,
-                    recovering: backing_up(stuck),
+                    recovering,
                     idle_ticks: stuck,
                 });
             }
@@ -2685,22 +2683,11 @@ impl Session {
 const ROUTE_DROP_SLACK: f32 = 0.5;
 /// Slower than this a chassis is at rest: a stop for a drop is over.
 const STOPPED_SPEED: f32 = 0.5;
-/// How far a driven chassis must get from where it last made headway for
-/// that to count as headway again.
-const VEHICLE_PROGRESS: f32 = 3.0;
 /// Room a driver leaves an ally on foot beyond where it would stop.
 const ALLY_ROOM: f32 = 2.0;
 /// The most a driver's predicted path turns between two of the hull
 /// checks swept along it, radians.
 const ARC_STEP: f32 = std::f32::consts::FRAC_PI_8;
-/// Ticks without headway after which a driven chassis backs straight up for
-/// a second, and plans again every second.
-const VEHICLE_STALLED: u64 = 360;
-fn backing_up(stuck: u64) -> bool {
-    stuck > VEHICLE_STALLED && stuck < VEHICLE_STALLED + 120
-}
-/// Ticks without headway after which the driver gets out.
-const VEHICLE_GIVE_UP: u64 = 720;
 
 #[cfg(test)]
 mod passage_tests {

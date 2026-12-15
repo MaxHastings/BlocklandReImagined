@@ -357,6 +357,8 @@ pub(super) struct View {
     pub drive: Option<(u64, u8)>,
     pub launch: Option<Vec3>,
     pub exit: Option<Vec3>,
+    pub next_launch: Option<Vec3>,
+    pub lookahead: [Option<Vec3>; bri_package_runtime::bot_objectives::MAX_ROAD_PREVIEW],
     pub move_while_waiting: bool,
     pub enemy: Option<OwnerId>,
     pub enemy_evidence: Option<Knowledge>,
@@ -397,6 +399,8 @@ impl View {
             drive: None,
             launch: None,
             exit: None,
+            next_launch: None,
+            lookahead: Default::default(),
             move_while_waiting: false,
             enemy: None,
             enemy_evidence: None,
@@ -608,9 +612,20 @@ struct FailedAction {
     round: u64,
     team: Option<bri_minigames::TeamId>,
 }
+impl FailedAction {
+    fn matches(&self, id: &str, cause: &Cause) -> bool {
+        // A mode can reuse an offer id for another vehicle or road leg.
+        // Only the same assignment inherits a failed drive.
+        let assignment = |origin: &Cause| match origin {
+            Cause::Place(place) => place.drive_assignment(),
+            _ => None,
+        };
+        self.action_id == id && assignment(&self.cause) == assignment(cause)
+    }
+}
 impl PartialEq for FailedAction {
     fn eq(&self, other: &Self) -> bool {
-        self.action_id == other.action_id
+        self.matches(&other.action_id, &other.cause)
     }
 }
 /// Steps it remembers failing, at most.

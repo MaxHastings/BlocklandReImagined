@@ -27,6 +27,7 @@ fn cmd_mark(host, known) {
     set("marked",known);
     if known { add_player(get("driver"), "section", 1); }
 }
+fn cmd_approach(host) { set("preview", true); }
 fn cmd_go(host) {
     set_vehicle_power(get("car"), true);
     set("live", true);
@@ -36,9 +37,16 @@ fn bot_objectives(p) {
     let car = get("car");
     if !player(p).bot || car < 0 || get_player(p, "finished") { return []; }
     if get("jump") {
+        if get("preview") && get_player(p,"section") == 0 {
+            return [#{kind:"drive", id:"road", vehicle:car,
+                at:[-40.0,12.0,24.0], exit:[-40.0,8.0,-52.0], next_launch:[-40.0,12.0,0.0],
+                completion:#{scope:"player", key:"section"}}];
+        }
         let leg = #{kind:"drive", id:"straight", vehicle:car,
             at:[-40.0,8.0,-52.0],
             completion:#{scope:"player", key:"section"}};
+        // Raising the priority after a dismount must not erase a failed assignment.
+        if get("live") && !player(p).mounted { leg.weight = 2.0; }
         if get("marked") { leg.launch = [get("lip_x"),12.0,0.0]; }
         if get("through") { leg.exit = [-35.0,8.0,-58.0]; }
         return [leg];
@@ -50,6 +58,10 @@ fn bot_objectives(p) {
     if get("through") && i+1 < road().len() {
         let next = road()[i+1];
         offer.exit = [next[0], 0.0, next[1]];
+        if i+2 < road().len() {
+            let bend = road()[i+2];
+            offer.lookahead = [[bend[0], 0.0, bend[1]]];
+        }
     }
     [offer]
 }
@@ -67,7 +79,12 @@ fn on_tick() {
             add_player(p.id, "section", 1);
             continue;
         }
-        if get("jump") { continue; }
+        if get("jump") {
+            if get("preview") && p.z < 30.0 && get_player(p.id,"section") == 0 {
+                add_player(p.id,"section",1);
+            }
+            continue;
+        }
         let i = get_player(p.id, "section");
         let point = road()[i];
         let x = p.x - point[0];
@@ -108,8 +125,8 @@ fn grid(
         "road-test",
         &["minigame", "player", "physics", "bots"],
         json!({"bot_objectives":true, "on_object":true, "tick_interval":4,
-            "commands":[{"name":"grid","args":["int","bool"]},{"name":"go"},{"name":"mark","args":["bool"]}],
-            "state":{"global":{"lip_x":{"default":lip_x},"marked":{"default":true},"through":{"default":through},"jump":{"default":false},"driver":{"default":-1},"car":{"default":-1},"live":{"default":false}},
+            "commands":[{"name":"grid","args":["int","bool"]},{"name":"go"},{"name":"approach"},{"name":"mark","args":["bool"]}],
+            "state":{"global":{"lip_x":{"default":lip_x},"preview":{"default":false},"marked":{"default":true},"through":{"default":through},"jump":{"default":false},"driver":{"default":-1},"car":{"default":-1},"live":{"default":false}},
                 "player":{"section":{"default":0},"finished":{"default":false}}}}),
         MODE,
     );
@@ -320,6 +337,112 @@ fn a_newly_marked_crossing_can_release_an_edge_stop_while_still_moving() {
         }
     }
     panic!("driver missed a newly marked crossing, marked={marked}");
+}
+
+#[test]
+fn a_stalled_delivery_does_not_immediately_claim_the_same_seat() {
+    let (mut arena, host, bot, _) = grid(
+        bri_vehicles::testing::CAR,
+        None,
+        Some(Drop(42.)),
+        false,
+        false,
+    );
+    for _ in 0..2400 {
+        arena.step(1);
+        if arena.s.bot_seat_leaves().contains_key("stalled") {
+            break;
+        }
+    }
+    assert_eq!(arena.s.bot_seat_leaves().get("stalled"), Some(&1));
+    for _ in 0..180 {
+        arena.step(1);
+        assert_eq!(arena.s.mounted(bot), None, "reboarded a failed drive");
+    }
+    // The same job id can offer a different route before the original
+    // cooldown expires. Withdraw the launch and allow normal navigation.
+    arena.command(
+        host,
+        Command::Package(PackageCommand {
+            package: "road-test".into(),
+            command: "mark".into(),
+            args: vec![PackageArg::Bool(false)],
+        }),
+    );
+    for _ in 0..150 {
+        arena.step(1);
+        if arena
+            .s
+            .bot_thoughts()
+            .iter()
+            .any(|t| t.bot == bot && t.objective_detail.is_some())
+        {
+            return;
+        }
+    }
+    panic!(
+        "changed route was still excluded: {:?}",
+        arena.s.bot_thoughts()
+    );
+}
+
+#[test]
+fn plans_a_long_gap_before_the_last_road_direction() {
+    preview_approach(false);
+    preview_approach(true);
+}
+
+fn preview_approach(blocked: bool) {
+    let (mut arena, host, bot, car) = grid(
+        bri_vehicles::testing::CAR,
+        None,
+        Some(Drop(12.)),
+        blocked,
+        true,
+    );
+    arena.command(
+        host,
+        Command::Package(PackageCommand {
+            package: "road-test".into(),
+            command: "approach".into(),
+            args: vec![],
+        }),
+    );
+    let mut airborne = false;
+    let mut braked = false;
+    for _ in 0..2400 {
+        arena.step(1);
+        let pose = arena
+            .s
+            .vehicle_poses()
+            .into_iter()
+            .find(|v| v.id == car)
+            .unwrap();
+        let [_, y, z] = pose.position;
+        let contact = pose.wheel_contact.iter().any(|c| *c);
+        assert_eq!(arena.s.mounted(bot), Some((car, 0)), "left at {z}, {y}");
+        assert!(y > 7., "missed at {z}, {y}");
+        if blocked {
+            assert!(z > 0., "drove off a blocked approach at {z}");
+            braked |= arena
+                .s
+                .bot_thoughts()
+                .iter()
+                .any(|t| t.bot == bot && t.driving.as_ref().is_some_and(|d| d.edge && d.brake));
+            if braked && Vec3::from(pose.velocity).length() < 0.5 {
+                return;
+            }
+            continue;
+        }
+        airborne |= z < 0. && z > -12. && !contact;
+        if airborne && contact && z < -12. {
+            return;
+        }
+    }
+    panic!(
+        "approach unresolved, blocked={blocked}, {:?}",
+        arena.s.bot_thoughts()
+    );
 }
 
 #[test]

@@ -196,11 +196,31 @@ fn bot_objectives(p) {
   the bend. Use only on a clear stretch of road. Leave it out to let the
   driver find a path to a destination and brake on arrival. Each offer
   still needs its own observed progress before the next one takes over.
+- Use optional `lookahead` for up to three more points in order **after**
+  `exit`. The driver works back from the bends using the measured braking
+  distances of this vehicle. A preview can slow the approach. It never
+  skips a direction or earns progress. For example, use
+  `at:[10,0,0], exit:[18,0,0], lookahead:[[18,0,10],[30,0,10]]`
+  to show a pair of close turns before the driver reaches the first.
+- When the leg from `at` to `exit` crosses a gap, set `next_launch` to
+  that leg's takeoff. Set `launch` on the actual crossing offer once the
+  mode observes progress. The preview helps the driver plan a run-up.
+  It cannot authorize crossing the edge. Both preview fields require an
+  `exit`. See [drafting directions from a recording](drive-route.md).
 - On these continuous stretches, the bot's existing surprise strength
   controls how much drivers vary. Faster cruisers brake earlier for bends.
   Others cruise more slowly and brake later. The variation is stable per
   bot and drops out on declared jumps. Zero strength gives the common
   pace. All drivers use the same handling limits for a given vehicle.
+  Following distance and willingness to pass also vary with driving style.
+  Drivers can pass slower moving vehicles on a clear, level straight with
+  room for a supported lane change and a return before the next direction.
+  The driver checks nearby traffic, dry ground and collision clearance.
+  Passing is disabled on jump approaches.
+- A blocked driver can back up when the rear is clear. If it abandons a
+  stalled drive, the planner briefly excludes that same assignment. A
+  new destination, takeoff, vehicle or progress can prompt a fresh attempt.
+  Changing only the offer weight or advisory preview cannot reset a stall.
 - For a straight jump, set `launch: [x, y, z]` at the actual lip. The
   approach can be an uphill ramp or a level road ending above a lower
   deck. The driver checks the incline across the wheelbase. For a level
