@@ -66,8 +66,8 @@ pub struct Drive {
     pub id: String,
     pub vehicle: u64,
     pub at: [f32; 3],
-    /// On a straight jump, the upper edge of its ramp. The destination is
-    /// on the receiving deck, beyond the landing and braking distance.
+    /// On a straight jump, the edge of a ramp or a level road above
+    /// a lower deck. Allow room at the destination to land and stop.
     #[serde(default)]
     pub launch: Option<[f32; 3]>,
     /// The next point on a road through `at`. The driver may carry speed

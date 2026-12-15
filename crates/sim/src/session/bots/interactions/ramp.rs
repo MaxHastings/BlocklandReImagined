@@ -1,7 +1,15 @@
-//! A straight ramp is an optional road connection. Only the live powered
+//! A straight jump is an optional road connection. Only the live powered
 //! approach can justify crossing a drop. The ordinary path, obstacle and
 //! ally checks still apply, and no impulse or pose is supplied here.
 use super::*;
+
+// Coplanar convex faces can return slightly different ray normals.
+// Treat a height change below one part in a thousand as level.
+const LEVEL_GRADE: f32 = 0.001;
+
+fn grade_or_level(grade: f32) -> f32 {
+    if grade.abs() < LEVEL_GRADE { 0. } else { grade }
+}
 
 /// Horizontal travel to the receiving height, at the measured incline.
 fn flight(speed: f32, grade: f32, drop: f32, gravity: f32) -> Option<(f32, f32)> {
@@ -35,9 +43,9 @@ impl Session {
         let Some(depth) = self.world_ray(probe, Vec3::NEG_Y, 2. * length) else {
             return false;
         };
-        let grade = depth / length - 1.;
+        let grade = grade_or_level(depth / length - 1.);
         // Allow a full chassis for the nose and the next control tick.
-        grade > 0.
+        grade >= 0.
             && flight(speed, grade, lip.y - end.y, gravity)
                 .is_some_and(|(run, t)| run * t + stopping + length >= road.length())
     }
@@ -108,8 +116,9 @@ impl Session {
         {
             return false;
         }
-        // The projected wheel tracks must share a real uphill surface.
-        // Two flat steps at different heights cannot substitute for it.
+        // Require one continuous takeoff across the vehicle. A level
+        // road can carry momentum to a lower deck, but a curb or a mix
+        // of sloped and flat wheel paths cannot stand in for a ramp.
         let sim = &self.simulation;
         let terrain = |o, d, r| sim.terrain_ray(o, d, r);
         let ground = Ground {
@@ -125,24 +134,38 @@ impl Session {
             ground
                 .ray(p + Vec3::Y * size.y, Vec3::NEG_Y, size.y * 2. + size.z)
                 .filter(|(_, normal)| normal.y >= DRIVE_FLOOR_COS)
-                .map(|(hit, n)| (p.y + size.y - hit, -n.dot(way) / n.y))
+                .map(|(hit, n)| (p.y + size.y - hit, grade_or_level(-n.dot(way) / n.y)))
         };
-        let mut grade = 1.0f32;
+        let mut grade: Option<f32> = None;
         for offset in [-side, Vec3::ZERO, side] {
             let top = Vec3::new(origin.x, lip.y, origin.z) + offset;
             let near = top - way * (half * 0.25);
-            let (Some((high, rise)), Some((low, _))) = (floor(near), floor(near - way * size.z))
+            let (Some((high, rise)), Some((low, rear_rise))) =
+                (floor(near), floor(near - way * size.z))
             else {
                 return false;
             };
-            if rise <= 0.
+            // A flat takeoff must end here. A missing stretch farther
+            // along a continuous road is a different, undeclared gap.
+            if rise == 0.
+                && (rear_rise != 0.
+                    || (high - low).abs() > size.z * LEVEL_GRADE
+                    || lip.y <= end.y
+                    || floor(top + way * (half * 0.25))
+                        .is_some_and(|(h, _)| h >= high - crate::nav::HINT_BAND))
+            {
+                return false;
+            }
+            if rise < 0.
+                || grade.is_some_and(|g| (g == 0.) != (rise == 0.))
                 || (high - low - rise * size.z).abs() > crate::nav::HINT_BAND
                 || (high + rise * half * 0.25 - lip.y).abs() > crate::nav::HINT_BAND
             {
                 return false;
             }
-            grade = grade.min(rise);
+            grade = Some(grade.map_or(rise, |g| g.min(rise)));
         }
+        let grade = grade.unwrap();
         // Use observed speed projected along the incline. Bound the
         // touchdown between a damped estimate and free flight.
         let g = d.gravity();

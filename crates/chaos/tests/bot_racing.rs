@@ -7,6 +7,7 @@ mod ramp;
 use bri_sim::session::{Command, PackageArg, PackageCommand};
 use gauntlet::{Arena, spawner};
 use glam::Vec3;
+use ramp::Jump::{self, Drop, Ramp};
 use serde_json::json;
 
 const MODE: &str = r#"
@@ -74,12 +75,12 @@ fn on_tick() {
 fn grid(
     kind: &str,
     pack: Option<bri_vehicles::Pack>,
-    gap: Option<f32>,
+    jump: Option<Jump>,
     blocked: bool,
     through: bool,
 ) -> (Arena, u64, u64) {
-    let (mut arena, mut bricks) = if let Some(gap) = gap {
-        ramp::course(kind, gap)
+    let (mut arena, mut bricks) = if let Some(jump) = jump {
+        ramp::course(kind, jump)
     } else {
         let mut bay = spawner(kind, Vec3::new(0., 0.1, 88.));
         bay.colliding = false;
@@ -117,11 +118,7 @@ fn grid(
     arena.step(20);
     arena
         .s
-        .set_spawn_points(vec![if gap.is_some() {
-            ramp::DRIVER
-        } else {
-            Vec3::new(-7., 0.05, 88.)
-        }])
+        .set_spawn_points(vec![jump.map_or(Vec3::new(-7., 0.05, 88.), Jump::driver)])
         .unwrap();
     let car = arena
         .s
@@ -141,7 +138,10 @@ fn grid(
         owner,
         cmd(
             "grid",
-            vec![PackageArg::Int(car as i64), PackageArg::Bool(gap.is_some())],
+            vec![
+                PackageArg::Int(car as i64),
+                PackageArg::Bool(jump.is_some()),
+            ],
         ),
     );
     arena.step(2);
@@ -176,14 +176,14 @@ fn grid(
     (arena, bot, car)
 }
 
-fn race(kind: &str, pack: Option<bri_vehicles::Pack>, gap: Option<f32>, through: bool) {
-    let (mut arena, bot, car) = grid(kind, pack, gap, false, through);
+fn race(kind: &str, pack: Option<bri_vehicles::Pack>, jump: Option<Jump>, through: bool) {
+    let (mut arena, bot, car) = grid(kind, pack, jump, false, through);
     let mut bends = [false; 2];
     let (mut approach, mut airborne, mut landed) = (false, false, false);
     for tick in 0..7200 {
         arena.step(1);
         let p = arena.feet(bot).unwrap();
-        if let Some(gap) = gap {
+        if let Some(jump) = jump {
             let pose = arena
                 .s
                 .vehicle_poses()
@@ -193,8 +193,8 @@ fn race(kind: &str, pack: Option<bri_vehicles::Pack>, gap: Option<f32>, through:
             let contact = pose.wheel_contact.iter().any(|v| *v);
             let [_, y, z] = pose.position;
             approach |= contact && z > 0.;
-            airborne |= approach && !contact && z < 0. && z > -gap;
-            landed |= airborne && contact && z < -gap && y >= 8.;
+            airborne |= approach && !contact && z < 0. && z > -jump.gap();
+            landed |= airborne && contact && z < -jump.gap() && y >= 8.;
         }
         assert_eq!(
             arena.s.mounted(bot),
@@ -206,9 +206,9 @@ fn race(kind: &str, pack: Option<bri_vehicles::Pack>, gap: Option<f32>, through:
         if arena.s.vitals()[&bot].score == 1 {
             assert_eq!(
                 arena.s.package_value("road-test", bot, "section"),
-                Some(json!(if gap.is_some() { 1 } else { 3 }))
+                Some(json!(if jump.is_some() { 1 } else { 3 }))
             );
-            if gap.is_some() {
+            if jump.is_some() {
                 assert!(landed);
             } else {
                 assert_eq!(bends, [true, true]);
@@ -238,21 +238,21 @@ fn a_driver_boards_waits_for_power_and_races_to_a_single_finish() {
 }
 #[test]
 fn a_driver_brakes_when_the_same_ramp_cannot_reach_the_far_side() {
-    stop_before_launch(bri_vehicles::testing::CAR, None, 42., false);
+    stop_before_launch(bri_vehicles::testing::CAR, None, Ramp(42.), false);
 }
 #[test]
 fn a_parked_car_blocks_a_jump_that_otherwise_lands() {
-    stop_before_launch(bri_vehicles::testing::CAR, None, 8., true);
+    stop_before_launch(bri_vehicles::testing::CAR, None, Ramp(8.), true);
 }
-fn stop_before_launch(kind: &str, pack: Option<bri_vehicles::Pack>, gap: f32, blocked: bool) {
-    let (mut arena, bot, car) = grid(kind, pack, Some(gap), blocked, false);
+fn stop_before_launch(kind: &str, pack: Option<bri_vehicles::Pack>, jump: Jump, blocked: bool) {
+    let (mut arena, bot, car) = grid(kind, pack, Some(jump), blocked, false);
     if blocked {
         assert!(
             arena
                 .s
                 .vehicle_poses()
                 .iter()
-                .any(|v| v.id != car && v.position[2] < -gap)
+                .any(|v| v.id != car && v.position[2] < -jump.gap())
         );
     }
     let mut braked = false;
@@ -283,8 +283,16 @@ fn stop_before_launch(kind: &str, pack: Option<bri_vehicles::Pack>, gap: f32, bl
 }
 #[test]
 fn a_driver_jumps_a_gap_and_reaches_the_finish() {
-    race(bri_vehicles::testing::CAR, None, Some(8.), false);
-    race(bri_vehicles::testing::CAR, None, Some(8.), true);
+    race(bri_vehicles::testing::CAR, None, Some(Ramp(8.)), false);
+    race(bri_vehicles::testing::CAR, None, Some(Ramp(8.)), true);
+}
+
+#[test]
+fn a_level_takeoff_still_needs_a_reachable_clear_landing_below() {
+    let car = bri_vehicles::testing::CAR;
+    race(car, None, Some(Drop(8.)), true);
+    stop_before_launch(car, None, Drop(42.), false);
+    stop_before_launch(car, None, Drop(8.), true);
 }
 
 const KART: &str = "speedkart-karts:vehicle/speedkartvehicle";
@@ -303,8 +311,10 @@ fn external_kart_on_the_same_course() {
 #[test]
 #[ignore = "requires BRI_KART_VEHICLES pointing at a local converted SpeedKart vehicles.json"]
 fn external_kart_across_a_gap() {
-    race(KART, kart_pack(), Some(8.), false);
-    race(KART, kart_pack(), Some(8.), true);
-    stop_before_launch(KART, kart_pack(), 42., false);
-    stop_before_launch(KART, kart_pack(), 8., true);
+    race(KART, kart_pack(), Some(Ramp(8.)), false);
+    for launch in [Ramp, Drop] {
+        race(KART, kart_pack(), Some(launch(8.)), true);
+        stop_before_launch(KART, kart_pack(), launch(42.), false);
+        stop_before_launch(KART, kart_pack(), launch(8.), true);
+    }
 }

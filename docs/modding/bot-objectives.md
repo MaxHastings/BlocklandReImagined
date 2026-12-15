@@ -201,12 +201,14 @@ fn bot_objectives(p) {
   Others cruise more slowly and brake later. The variation is stable per
   bot and drops out on declared jumps. Zero strength gives the common
   pace. All drivers use the same handling limits for a given vehicle.
-- For a straight ramp, an optional `launch: [x, y, z]` locates the lip
-  of the rising surface. Place `at` on the flat receiving road with room
-  to land and stop. Present this leg on an aligned approach. The driver
-  checks the live surface and its speed. It can refuse a jump. No
-  launch speed, vehicle transform, steering input or force is supplied
-  by the objective.
+- For a straight jump, set `launch: [x, y, z]` at the actual lip. The
+  approach can be an uphill ramp or a level road ending above a lower
+  deck. On a level approach all three ground probes must agree that the
+  road ends there. Place `at` on the flat receiving road with room to land
+  and stop. Line the driver up before the approach. A last-minute turn or
+  a lip in the middle of a road can cause the driver to brake. The driver
+  checks live support, speed and clearance. The objective supplies no
+  launch speed, vehicle transform, steering input or force.
 
 See [the headless race](../../crates/chaos/tests/bot_racing.rs) for
 a small mode and [its raised course](../../crates/chaos/tests/support/ramp.rs)
