@@ -62,16 +62,21 @@ checkout's target directory.
 
 ```sh
 cargo fmt --check -p bri-motor -p bri-render -p bri-sim
+cargo fmt --check -p bri-chaos -p bri-render
 cargo clippy -j 3 -p bri-motor -p bri-render -p bri-sim --all-targets -- -D warnings
+cargo clippy -j 3 -p bri-chaos --test bot_navigation_spike -- -D warnings
+cargo clippy -j 3 -p bri-render --tests -- -D warnings
+cargo test -j 3 -p bri-chaos --lib
 cargo test -j 3 --no-fail-fast -p bri-sim -p bri-motor -p bri-render --lib --test round_body --test nav_invalidation --test map_movers --test prediction --test npc_profiles --test movement_controller
 cargo test -j 3 --no-fail-fast -p bri-chaos --test bot_team --test bot_work_counts --test bot_navigation_spike --test bot_objectives -- --test-threads=2
 cargo test -j 3 -p bri-render --test pcss_sun_shadows -- --test-threads=1 --nocapture
 cargo test -j 3 --lib --no-fail-fast -p bri-render --test unified_lighting --test night_far_map_edge --test distant_shadow_reach --test lighting_environment --test shader_validation --test shadow_occluders --test point_light_cone --test dynamic_lighting --test modern_lighting --test map_lighting -- --test-threads=1
 cargo test -p bri-render --test lighting_environment -- --test-threads=1
+cargo test -j 3 -p bri-render --no-fail-fast --test lighting_environment --test point_light_cone -- --test-threads=1
 ```
 
 The combined unit and integration run passed 723 tests with seven existing
-ignores. All 24 direct bot consumer tests passed. The mixed-axis fixture
+ignores. All 25 direct bot consumer tests passed. The mixed-axis fixture
 initially tried a nonzero placement key, which the map validator rejected.
 It now moves from placement to key one and tests the path to key two.
 The first lint run caught an ordinary clamp where this repository requires
@@ -88,8 +93,23 @@ passed. The three PCSS cases passed. At 50 degrees on the Unified ramp the
 transition widened from 8 to 35 pixels with a lit-side minimum and mean
 of 142. The 12-unit caster's midpoint remained at zero in both modes.
 
-Across the final scoped runs, 609 motor and simulation tests, 24 bot
-consumer tests and 155 renderer tests passed. The 155 include 115 library
+The [gate test](../../crates/chaos/tests/bot_navigation_spike.rs) runs
+ordinary session ticks. The first attempt expected a complete approach
+within 120 ticks. Diagnostics showed a growing frontier at that point and a
+complete route after about 150 ticks. The fixture now waits for the actual
+waypoint across the doorway within five simulated seconds. The gate closes
+mid-approach. The bot reconsiders before physical contact, stays on the near
+side, crosses when the gate reopens and earns the region's 17 points.
+
+The retained-renderer checks cover cancelling an unfinished sky update,
+publishing the replacement after nine directions, single-frame refresh and
+moving cover. Both scene paths also reuse one renderer through unchanged
+light frames, cone and colour edits, removal, restoration and movement
+beyond range. GPU readbacks verify the resulting illumination.
+
+Across the final scoped runs, 609 motor and simulation tests, 25 bot
+consumer tests, one chaos library test and 155 renderer tests passed.
+The 155 include 115 library
 tests and 40 integration cases, counting the corrected environment run
 once. Nine pre-existing ignored cases were outside this run. Formatting,
 Clippy with warnings denied and the diff whitespace check passed. These

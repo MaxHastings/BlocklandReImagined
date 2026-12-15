@@ -556,8 +556,6 @@ fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<(
     let target = color_target(&device, format, 128, 128);
     for mode in [1.0, 3.0] {
         let mut renderer = SceneRenderer::new(&device, format);
-        // A change (the roof) must show the same frame here.
-        renderer.sky_exposure_budget(9);
         let floor = renderer.upload(
             &device,
             &queue,
@@ -573,7 +571,11 @@ fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<(
         camera.sun_color = [0.; 4];
         camera.sky_bands = [[[0.2, 0.5, 0.9, 1.0]; 8]; 16];
         let mut moving = GpuInstances::new(&device, 1)?;
-        let mut frame = |soft: bool, covered: bool, moving: &GpuInstances| -> Result<Vec<u8>> {
+        let mut frame = |renderer: &mut SceneRenderer,
+                         soft: bool,
+                         covered: bool,
+                         moving: &GpuInstances|
+         -> Result<Vec<u8>> {
             camera.set_sky_ambient(soft);
             renderer.update_camera(&queue, &camera);
             let persistent = if covered {
@@ -607,8 +609,8 @@ fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<(
             read_back(&device, &queue, encoder, &target)
         };
         let centre = |p: &[u8]| p[(64 * 128 + 64) * 4..(64 * 128 + 64) * 4 + 3].to_vec();
-        let original = frame(false, false, &moving)?;
-        let open = frame(true, false, &moving)?;
+        let original = frame(&mut renderer, false, false, &moving)?;
+        let open = frame(&mut renderer, true, false, &moving)?;
         assert!(
             centre(&open)[0] + 20 < centre(&original)[0],
             "open sky tints the floor"
@@ -617,19 +619,55 @@ fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<(
             open.iter().zip(&original).all(|(a, b)| a <= b),
             "nothing brightens"
         );
+        // The normal budget refreshes one direction per frame. Cancel
+        // halfway through a roof build, then build it again. Neither the
+        // unfinished field nor the cancelled work may leak into the view.
+        for _ in 0..4 {
+            assert_eq!(
+                frame(&mut renderer, true, true, &moving)?,
+                open,
+                "partial field"
+            );
+        }
         assert_eq!(
-            centre(&frame(true, true, &moving)?),
+            frame(&mut renderer, true, false, &moving)?,
+            open,
+            "cancelled roof"
+        );
+        for _ in 0..8 {
+            assert_eq!(
+                frame(&mut renderer, true, true, &moving)?,
+                open,
+                "pending roof"
+            );
+        }
+        assert_eq!(
+            centre(&frame(&mut renderer, true, true, &moving)?),
             centre(&original),
             "roof preserves indoor ambient"
         );
+        for _ in 0..8 {
+            assert_eq!(
+                centre(&frame(&mut renderer, true, false, &moving)?),
+                centre(&original),
+                "pending removal"
+            );
+        }
         assert_eq!(
-            frame(true, false, &moving)?,
+            frame(&mut renderer, true, false, &moving)?,
             open,
-            "removing a build refreshes exposure"
+            "complete removal"
         );
+        // At the full budget an edit still takes effect in one frame.
+        renderer.sky_exposure_budget(9);
+        assert_eq!(
+            centre(&frame(&mut renderer, true, true, &moving)?),
+            centre(&original)
+        );
+        assert_eq!(frame(&mut renderer, true, false, &moving)?, open);
         moving.update(&queue, &[SceneTransform::default()])?;
         assert_eq!(
-            centre(&frame(true, false, &moving)?),
+            centre(&frame(&mut renderer, true, false, &moving)?),
             centre(&original),
             "moving roof blocks sky"
         );
@@ -641,13 +679,13 @@ fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<(
             }],
         )?;
         assert_eq!(
-            frame(true, false, &moving)?,
+            frame(&mut renderer, true, false, &moving)?,
             open,
             "moving away restores exposure"
         );
         moving.update(&queue, &[])?;
         assert_eq!(
-            frame(true, false, &moving)?,
+            frame(&mut renderer, true, false, &moving)?,
             open,
             "removal clears the moving overlay"
         );
