@@ -149,17 +149,21 @@ fn game() -> Result<()> {
         // every map root under `addons/` — the vanilla map folders — must
         // ship lighting parameters covering its map, and any other root
         // that ships them (the base bundle, while a package fills the
-        // `map_bundle` role) must too. A root outside `addons/` that ships
-        // nothing (an extra-pack map) draws with the live sun and ambient,
-        // as `scene_loader::load_map_bundle_dynamic` allows.
+        // `map_bundle` role) must too. The import bundle `addons/extra-pack/`
+        // keeps its exemption wherever it lives: its maps were never authored
+        // with source lights and draw with the live sun and ambient, as
+        // `scene_loader::load_map_bundle_dynamic` allows.
         let vanilla_maps = app.content.paths.root.join("addons");
+        let import_maps = vanilla_maps.join("extra-pack");
         let mut validated = 0;
         for source in app.content.paths.maps.listed() {
             let ships = source
                 .root
                 .join(bri_render::lighting_parameters::FILE)
                 .is_file();
-            if !source.root.starts_with(&vanilla_maps) && !ships {
+            let vanilla = source.root.starts_with(&vanilla_maps)
+                && !source.root.starts_with(&import_maps);
+            if !vanilla && !ships {
                 continue;
             }
             let lighting = bri_render::lighting_parameters::Parameters::read(&source.root)
