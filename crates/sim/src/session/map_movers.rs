@@ -417,12 +417,19 @@ impl Session {
             let target = mover.transform(&state, tick);
             if self.map_movers.placed[index] != Some(target) && !mover.colliders.is_empty() {
                 let blocked = state.moving
+                    && !state.hidden
                     && mover.def.encroach != Encroach::Ignore
                     && self.map_movers.placed[index].is_some()
-                    && mover
-                        .colliders
-                        .clone()
-                        .any(|c| self.simulation.map_collider_meets_player(c, &pose(target)));
+                    && {
+                        let last = self.map_movers.accepted[index];
+                        let from = last.offset(&mover.def, last.since).rotation;
+                        let to = state.offset(&mover.def, tick).rotation;
+                        let end = pose(target);
+                        mover.colliders.clone().any(|c| {
+                            self.simulation
+                                .map_collider_blocks_motion(c, &end, Some((from, to)))
+                        })
+                    };
                 if blocked {
                     // The attempted pose intersects a player. Publishing it as the
                     // stopped state would apply it without the moving check next
@@ -485,6 +492,34 @@ mod tests {
             placement: glam::Mat4::IDENTITY,
             colliders: 1..2,
         }
+    }
+
+    #[test]
+    fn independently_disabled_geometry_does_not_hold_a_visible_mover() {
+        let mut s = Session::new(
+            Simulation::new(
+                bri_world::World::new("Door".into(), "test".into(), vec![[1.0; 4]]),
+                Definitions::default(),
+                vec![
+                    ColliderBuilder::cuboid(10.0, 0.5, 10.0).translation(Vector::Y * -0.5),
+                    ColliderBuilder::compound(vec![(
+                        Pose::translation(1.5, 3.0, 0.0),
+                        SharedShape::cuboid(1.5, 3.0, 0.1),
+                    )]),
+                ],
+            )
+            .unwrap(),
+        );
+        s.set_map_movers(vec![door()]).unwrap();
+        s.join("Stander".into(), Vec3::new(1.5, 0.05, 1.5), true)
+            .unwrap();
+        s.step().unwrap();
+        s.simulation.set_map_colliders(1..2, false).unwrap();
+        assert!(s.mover_goto("door", 1, 0.0).unwrap());
+        for _ in 0..4 {
+            s.step().unwrap();
+        }
+        assert_eq!(s.mover_views()[0].key, Some(1));
     }
 
     #[test]
