@@ -88,6 +88,25 @@ they also carry active synthetic tests unrelated to content names. `base-package
 lists a `base/map-bundle-017` row whose directory exists nowhere — flagged,
 not invented (see the status note above).
 
+Also (2026-12-15): the type tree was slimmed further, same day. The effects
+source library merged into the runtime pack — `content/base/effects/library`
+(21 files) moved to `content/base/effects/runtime/source` (checksum-verified
+move; `library/` removed empty), with the `v20-effects` role's `dir` updated
+in `crates/package/base-packages.json` and `content/packages.json`;
+`bri-fx-import`'s usage text, its README and `ui_runtime_probe`'s literal
+path now read `runtime/source`. `content/base/data` was folded away:
+`data/audio` → `base/audio` and `data/events` → `base/events`, the
+`v20-audio`/`v20-events` `dir` strings updated in both lists, and the
+audio `client_integration` example's default pack path plus the audio/
+audio-import/events doc examples retargeted. The audio manifests'
+`pack_id` still reads `data/audio` as a diagnostic label — it is not a
+resolution path (`SoundBank::load` resolves clips relative to its pack
+directory argument), and the bytes are untouched. `base/` now holds seven
+parents and `effects/` four (`runtime` — which carries `source/` inside it —
+`weather`, `foliage`, `environments`). Generators need no re-wiring for
+either move: `regenerate_content.py` resolves dirs from `base-packages.json`,
+and `fx-import` takes its library directory as an argument.
+
 The native v20 packs under `content/base/` are generated from an unmodified Blockland
 v20 folder and are never committed. Repository-authored Add-Ons are copied in
 separately. The game ships for Windows x86-64, Apple silicon
@@ -166,12 +185,9 @@ Use `python3` where that names your Python installation.
 | `brick_materials` | brick-materials | `brick_material_bundle` |
 | `avatar` | avatar-pack | `avatar_bundle` (rig) then `avatar_material_bundle` |
 | `effects` | effects-pass | `effect_bundle` |
-| `weapons` | weapons-pack | `bri-weapons-import` |
-| `weapon_debris` | weapon-debris-pack | `bri-weapon-debris-import` |
+| `weapons` | weapons-pack | `bri-weapons-import`, then `docs/research/item-rendering/build_presentation.py` and `bri-weapon-debris-import` into the same pack |
 | `effects_runtime` | effects-runtime-pack | `bri-fx-import` (base) then `bri-weapon-effects-import` |
-| `item_presentation` | item-presentation-pack | `docs/research/item-rendering/build_presentation.py` |
 | `audio` | audio-pack | `bri-audio-import` |
-| `vehicles` | vehicles-pack | `bri-vehicles-import` |
 | `events` | events-pack | `crates/events-import/import_events.py` |
 | `weather` | weather-pack | `bri-weather-import` (reads the map bundle) |
 | `foliage` | foliage-pack | `bri-foliage-import` (reads the map bundle) |
@@ -180,8 +196,8 @@ Use `python3` where that names your Python installation.
 | `environments` | environments | `environment_pack` over the Steam release's `Sky_*`, `Ground_*` and `Water_*` Add-Ons (empty without `--steam`) |
 | `check` | | `bri-client --check content` |
 
-`item_presentation` also reads the UI and avatar packs, and the
-`weapon_debris` and `weapon-effects` importers live outside the workspace with
+The held-item presentation also reads the UI and avatar packs, and the
+weapon-debris and weapon-effects importers live outside the workspace with
 their own `Cargo.lock`, built with `--locked`. Intermediate outputs (the avatar
 rig, the base effects pack, unbound worlds) go to `content/_regeneration/`.
 
@@ -285,9 +301,9 @@ found by convention; they are **not** in `packages/default-addons.json` —
 pinning them is an open product decision (see
 [2026-12-14-reference-family-extraction.md](progress/2026-12-14-reference-family-extraction.md)).
 
-Regeneration does not reproduce that split: the `weapons`, `vehicles` and
-`item_presentation` steps rebuild the pre-split full packs from the v20
-originals (`bri-weapons-import` reads the decompiled CORE script and the
+Regeneration does not reproduce that split: the `weapons` step (its
+held-item presentation merged in) rebuilds the pre-split full pack from the
+v20 originals (`bri-weapons-import` reads the decompiled CORE script and the
 `Add-Ons` zips; a checkout without `.research/v20-dso` cannot run that step
 at all, and the committed shrunk packs stand). Re-running those steps in a
 full checkout would duplicate every family back into base; drop the 26
@@ -400,3 +416,55 @@ binding" diagnostic on a few raw event rows that the shipped pack cleared, and
 the shipped geometry pass also holds conversions of extra add-ons from an older
 secondary install, which the client does not need. The regenerated set passes
 `bri-client --check`.
+
+Also (2026-12-15): `import_saves` no longer emits a `provenance/` directory
+of raw `.source.bls` copies (user decision: the saves are converted and the
+originals live in the v20 tree, so the copies had no point; the existing
+copies were deleted from `content/base/worlds/saves/`). Regeneration now
+reproduces the slim saves pack as-is. `tools/verify_world_conversion.py`
+dropped its provenance-copy assertion with it; the report-sha-vs-original
+check is unchanged. See the audits doc for the deleted files' record.
+
+Also (2026-12-15): `tutorial_pack` likewise stopped emitting a
+`provenance/target-setup.source.txt` copy (user decision, same rationale as
+the saves provenance above; the report's `target_setup_sha256` record is
+unchanged). The tutorial pack on disk was slimmed to match.
+
+Also (2026-12-15): the tutorial recipe is now 3 — `tutorial_pack` writes
+schema-3 packs with logical texture file names and a `texture_sha256`
+checksum map instead of hash-named files (recipe 2→3). The weapons recipe
+is now 4: after `bri-weapons-import` and the presentation merge,
+`flatten_weapon_resources` repoints the importer's hash-named resources at
+byte-identical readable twins, drops the hashed copies, and refreshes
+`presentation.json`'s `weapons_sha256` pin, so a regenerated pack matches
+the flattened tree.
+
+Also (2026-12-15): the weapon-debris pack merged into the weapons pack, and
+the dead `vehicles` step left. The debris folder's contents moved flat into
+`content/base/weapons/` (user decision: the `.glb` under `models/`, with
+their `.source.json` provenance sidecars beside them after a follow-up move
+to keep the pack root clean, the `.png` under `textures/`, the debris
+manifest `pack.json` at the pack root), `content/base/debris/` was
+removed, and the `v20-weapon-debris` entry left both package lists —
+`base-packages.json` now has 16 packages. The client resolves the
+`weapon_debris` role with a fallback to the weapons directory (the pattern
+`item_presentation` already used), and the test-side debris fixtures follow
+the same fallback. Regeneration folds `bri-weapon-debris-import` into the
+`weapons` step, run last so its `pack.json` pins the final `weapons.json`
+hash; the weapons recipe is now 5. The `vehicles` step went with the
+hollowed base stub (committed earlier the same day): no package fills that
+role, the runtime merges the Add-Ons' `assets/vehicles.json`, and the
+`worlds`/`tutorial` steps no longer list it upstream. Nothing reads the two
+debris `.source.json` sidecars (the loader reads `pack.json` and the files
+it lists).
+
+Also (2026-12-15): the tutorial pack sorts its assets into subfolders — the
+four target `.glb` under `models/`, the eight target textures under
+`textures/` (user decision, mirroring the weapons pack). The pack index
+(`tutorial.json`, schema 3) records the new pack-relative paths, and the
+index validation accepts either form: a shape or texture value is a bare
+name (what regeneration writes) or the same name under `models/` or
+`textures/`, with `..`, separators and dotfiles still rejected. The import
+report (`report.json`) keeps its flat import-time record — nothing reads it
+at runtime — so a regenerated tutorial stays flat and valid beside the
+sorted one.

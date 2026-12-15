@@ -746,8 +746,9 @@ fn main() -> Result<()> {
         ui.update(0);
         render(&ui, "load", &mut renderer, &mut report)?;
         key(&mut ui, Key::Escape);
-        let effects: serde_json::Value =
-            serde_json::from_slice(&std::fs::read("content/base/effects/library/effects.json")?)?;
+        let effects: serde_json::Value = serde_json::from_slice(&std::fs::read(
+            "content/base/effects/runtime/source/effects.json",
+        )?)?;
         let mut menus = DatablockMenus::new();
         for (class, field) in [
             ("FxLightData", "lights"),

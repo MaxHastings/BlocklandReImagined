@@ -119,7 +119,7 @@ fn sounds_merge_with_their_package_and_bad_states_are_refused() {
     assert_eq!(
         sound_root(
             Path::new("/content"),
-            Path::new("/content/base/weapons/pack"),
+            Path::new("/content/base/weapons"),
             shot
         ),
         Path::new("/content/sample-commando-rifle/assets")

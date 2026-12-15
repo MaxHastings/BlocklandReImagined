@@ -469,7 +469,7 @@ fn froth_follows_the_surface_and_bubbles_follow_a_splash() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires generated effects/runtime and weapons/pack; CPU only"]
+#[ignore = "requires generated effects/runtime and weapons; CPU only"]
 fn original_emote_pain_burn_and_vehicle_images_resolve() -> Result<()> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     let pack = EffectsPack::load(bri_package::testing::pack_dir(&root, "effects_runtime"))?;

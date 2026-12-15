@@ -51,6 +51,40 @@ pub fn load_set(
     }
 }
 
+/// Turn `ids` on for the game being hosted without touching the saved
+/// lists: every installed Add-On they name that `set` does not list yet,
+/// appended after the list's own, sides following their manifests. The
+/// Tutorial's lessons hand out content from Add-Ons a player may have
+/// turned off (`bri_sim::tutorial::REQUIRED_ADD_ONS`); a lesson whose
+/// Add-On stays off would soft-lock the walkthrough, and a game mode's
+/// Add-Ons run the same way while the mode is chosen. An id the library
+/// does not hold is reported, not forced — a host cannot turn on what is
+/// not installed.
+pub fn forced_rows(
+    set: &mut bri_package::packages::PackageSet,
+    root: &Path,
+    ids: &[&str],
+) -> Result<Vec<String>> {
+    let library = bri_package::library::Library::scan(root)?;
+    let mut added = Vec::new();
+    let mut missing = Vec::new();
+    for id in ids {
+        if set.packages.iter().any(|p| p.id == *id) {
+            continue;
+        }
+        match library.get(id) {
+            Some(entry) => added.push(entry.package.clone()),
+            None => missing.push((*id).to_string()),
+        }
+    }
+    if !added.is_empty() {
+        set.packages.extend(added);
+        bri_package::library::follow_manifest_sides(root, set);
+        bri_package::library::follow_companions(root, set);
+    }
+    Ok(missing)
+}
+
 fn rgba(c: [f32; 4]) -> [u8; 4] {
     c.map(|v| (v.clamped(0.0, 1.0) * 255.0).round() as u8)
 }
@@ -683,6 +717,65 @@ mod tests {
             Some("speedkart:world/descent")
         );
         assert_eq!(mode_map(None, &maps), None);
+    }
+
+    #[test]
+    fn forced_rows_append_installed_add_ons_and_report_what_is_missing() {
+        // A host forces the Tutorial's Add-Ons on for one game without
+        // touching the saved lists: an installed Add-On joins the set even
+        // when it is off, an unlisted one is discovered, an uninstalled id
+        // is reported instead of forced.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let addon = |dir: &str, id: &str| {
+            let path = root.join(dir);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(
+                path.join("package.json"),
+                serde_json::json!({
+                    "schema_version": 1, "id": id, "version": "1.0.0", "api": 1,
+                    "name": format!("The {id}"), "license": "CC0-1.0",
+                    "provenance": { "source": "original" },
+                    "dependencies": {}, "capabilities": [],
+                    "provides": [{ "kind": "weapons", "id": format!("{id}:weapons/main"), "file": "x.json" }],
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        addon("addons/alpha", "alpha");
+        addon("addons/gamma", "gamma");
+        addon("addons/beta", "beta");
+        std::fs::write(
+            root.join("packages.json"),
+            serde_json::json!({"schema_version": 1, "packages": [
+                {"id": "alpha", "version": "1.0.0", "side": "shared", "dir": "addons/alpha"},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("packages-disabled.json"),
+            serde_json::json!({"schema_version": 1, "packages": [
+                {"id": "gamma", "version": "1.0.0", "side": "shared", "dir": "addons/gamma"},
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut set = PackageSet::load_root(root).unwrap();
+        let missing = forced_rows(&mut set, root, &["beta", "gamma", "delta"]).unwrap();
+        let ids: Vec<&str> = set.packages.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["alpha", "beta", "gamma"]);
+        assert_eq!(missing, ["delta"]);
+        // The appended rows' sides follow their manifests, like listed rows'.
+        assert_eq!(
+            set.packages.iter().find(|p| p.id == "beta").map(|p| p.side),
+            Some(Side::Shared)
+        );
+        // Forcing again changes nothing: no duplicate, no new missing.
+        let again = forced_rows(&mut set, root, &["beta", "gamma"]).unwrap();
+        assert!(again.is_empty());
+        assert_eq!(set.packages.len(), 3);
     }
 
     #[test]

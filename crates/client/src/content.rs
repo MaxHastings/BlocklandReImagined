@@ -353,6 +353,15 @@ impl ContentPaths {
             missing.join(", ")
         );
         let role = |role: &str| packages.role_dir(&root, role);
+        let weapons = role("weapons")?;
+        // The item-presentation pack was merged into the weapons pack: when its
+        // role is absent, presentation.json and its models/textures share the
+        // weapons directory.
+        let item_presentation = role("item_presentation").unwrap_or_else(|_| weapons.clone());
+        // The weapon-debris pack was merged into the weapons pack: when its
+        // role is absent, pack.json and its shell models/textures
+        // share the weapons directory.
+        let weapon_debris = role("weapon_debris").unwrap_or_else(|_| weapons.clone());
         Ok(Self {
             map_bundle: role("map_bundle").ok(),
             maps: bri_net::map_content::catalog(&root, packages)?,
@@ -367,9 +376,9 @@ impl ContentPaths {
             audio: role("audio")?,
             weather: role("weather")?,
             foliage: role("foliage")?,
-            weapons: role("weapons")?,
-            item_presentation: role("item_presentation")?,
-            weapon_debris: role("weapon_debris")?,
+            weapons,
+            item_presentation,
+            weapon_debris,
             vehicles: role("vehicles").ok(),
             events: role("events")?,
             tutorial: role("tutorial")?,

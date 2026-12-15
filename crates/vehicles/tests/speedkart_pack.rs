@@ -5,7 +5,7 @@
 fn the_shipped_speedkart_karts_load_with_their_v21_controls() {
     let pack = bri_vehicles::Pack::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.research/speedkart-pack/speedkart-karts/assets/vehicles.json"
+        "/../../content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json"
     ))
     .expect("the speedkart karts pack loads");
     assert_eq!(pack.definitions.len(), 15);
@@ -33,7 +33,7 @@ fn the_shipped_speedkart_karts_load_with_their_v21_controls() {
 fn the_shipped_speedkart_karts_springs_resist_rebound() {
     let pack = bri_vehicles::Pack::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.research/speedkart-pack/speedkart-karts/assets/vehicles.json"
+        "/../../content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json"
     ))
     .expect("the speedkart karts pack loads");
     for d in &pack.definitions {
@@ -61,7 +61,7 @@ fn the_shipped_speedkart_karts_springs_resist_rebound() {
 fn the_shipped_speedkart_karts_brake_on_reversed_throttle() {
     let pack = bri_vehicles::Pack::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.research/speedkart-pack/speedkart-karts/assets/vehicles.json"
+        "/../../content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json"
     ))
     .expect("the speedkart karts pack loads");
     for d in &pack.definitions {
@@ -101,7 +101,7 @@ fn the_shipped_speedkart_karts_brake_on_reversed_throttle() {
 fn the_shipped_speedkart_karts_keep_their_tuned_handling() {
     let pack = bri_vehicles::Pack::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.research/speedkart-pack/speedkart-karts/assets/vehicles.json"
+        "/../../content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json"
     ))
     .expect("the speedkart karts pack loads");
     for d in &pack.definitions {
@@ -150,7 +150,7 @@ fn the_shipped_speedkart_karts_keep_their_tuned_handling() {
 fn the_shipped_speedkart_karts_skid_rather_than_stop_above_their_speed() {
     let pack = bri_vehicles::Pack::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.research/speedkart-pack/speedkart-karts/assets/vehicles.json"
+        "/../../content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json"
     ))
     .expect("the speedkart karts pack loads");
     for d in &pack.definitions {
@@ -192,7 +192,7 @@ fn the_shipped_speedkart_karts_skid_rather_than_stop_above_their_speed() {
 fn the_shipped_speedkart_karts_lock_their_wheels_up_progressively() {
     let pack = bri_vehicles::Pack::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.research/speedkart-pack/speedkart-karts/assets/vehicles.json"
+        "/../../content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json"
     ))
     .expect("the speedkart karts pack loads");
     for d in &pack.definitions {
@@ -227,7 +227,7 @@ fn the_shipped_speedkart_karts_lock_their_wheels_up_progressively() {
 fn the_shipped_speedkart_karts_decelerate_on_a_straight_reversed_throttle() {
     let pack = bri_vehicles::Pack::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.research/speedkart-pack/speedkart-karts/assets/vehicles.json"
+        "/../../content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json"
     ))
     .expect("the speedkart karts pack loads");
     for d in &pack.definitions {
@@ -255,7 +255,7 @@ fn the_shipped_speedkart_karts_decelerate_on_a_straight_reversed_throttle() {
 fn the_shipped_speedkart_karts_chase_cameras_trail_their_heading() {
     let pack = bri_vehicles::Pack::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.research/speedkart-pack/speedkart-karts/assets/vehicles.json"
+        "/../../content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json"
     ))
     .expect("the speedkart karts pack loads");
     for d in &pack.definitions {
@@ -286,7 +286,7 @@ fn the_shipped_speedkart_karts_chase_cameras_trail_their_heading() {
 fn the_shipped_speedkart_karts_show_their_skids() {
     let pack = bri_vehicles::Pack::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.research/speedkart-pack/speedkart-karts/assets/vehicles.json"
+        "/../../content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json"
     ))
     .expect("the speedkart karts pack loads");
     for d in &pack.definitions {
@@ -364,7 +364,7 @@ fn the_shipped_speedkart_karts_show_their_skids() {
 fn the_shipped_speedkart_karts_drift_when_they_brake_at_speed() {
     let pack = bri_vehicles::Pack::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.research/speedkart-pack/speedkart-karts/assets/vehicles.json"
+        "/../../content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json"
     ))
     .expect("the speedkart karts pack loads");
     for d in &pack.definitions {
@@ -406,7 +406,7 @@ fn the_shipped_speedkart_karts_drift_when_they_brake_at_speed() {
 fn the_shipped_speedkart_karts_hang_on_a_lighter_gravity() {
     let pack = bri_vehicles::Pack::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.research/speedkart-pack/speedkart-karts/assets/vehicles.json"
+        "/../../content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json"
     ))
     .expect("the speedkart karts pack loads");
     for d in &pack.definitions {
@@ -438,7 +438,7 @@ fn the_shipped_speedkart_karts_hang_on_a_lighter_gravity() {
 fn the_shipped_speedkart_karts_keep_their_tyre_dust_on_the_slide() {
     let pack = bri_vehicles::Pack::load(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../.research/speedkart-pack/speedkart-karts/assets/vehicles.json"
+        "/../../content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json"
     ))
     .expect("the speedkart karts pack loads");
     for d in &pack.definitions {

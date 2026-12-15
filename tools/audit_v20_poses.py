@@ -116,8 +116,8 @@ def main():
     ap.add_argument('--v20', required=True, type=pathlib.Path)
     ap.add_argument('--content', required=True, type=pathlib.Path)
     ap.add_argument('--core', type=pathlib.Path, default=CORE)
-    ap.add_argument('--weapons', default='base/weapons/pack')
-    ap.add_argument('--presentation', default='base/weapons/items')
+    ap.add_argument('--weapons', default='base/weapons')
+    ap.add_argument('--presentation', default='base/weapons')
     args = ap.parse_args()
 
     raw = {}

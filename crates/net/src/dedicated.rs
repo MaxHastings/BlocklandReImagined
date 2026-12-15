@@ -118,7 +118,8 @@ fn load_packages_in(
     let avatar_dir = role("avatar")?;
     let audio_dir = role("audio")?;
     let weapons_dir = role("weapons")?;
-    let item_presentation_dir = role("item_presentation")?;
+    // Merged pack: item presentation shares the weapons directory when its role is absent.
+    let item_presentation_dir = role("item_presentation").unwrap_or_else(|_| weapons_dir.clone());
     let vehicles_dir = role("vehicles").ok();
     let events_dir = role("events")?;
     // Hash before loading simulation so missing/corrupt packages fail before a

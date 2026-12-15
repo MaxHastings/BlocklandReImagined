@@ -9,10 +9,12 @@ use bri_client::{audio::ClientAudio, weapon_effects::WeaponEffects};
 use std::{path::Path, sync::Arc};
 
 fn content(role: &str) -> std::path::PathBuf {
-    bri_package::testing::pack_dir(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-        role,
-    )
+    bri_package::testing::pack_dir(&content_root(), role)
+}
+
+/// The live content root: Add-On-stored audio clips resolve against it.
+fn content_root() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")
 }
 
 #[test]
@@ -24,11 +26,18 @@ fn every_stock_cue_resolves_to_a_sound_or_effect() -> Result<()> {
     let effects = bri_fx_runtime::EffectsPack::load(content("effects_runtime"))?;
     let mut fx = WeaponEffects::new(effects, weapons.clone(), Default::default())?;
     fx.set_palette(&[[1.0, 0.0, 0.0, 1.0]]);
-    let bank = SoundBank::load(content("audio"), &BankOptions::default())?;
+    let bank = SoundBank::load(
+        content("audio"),
+        &BankOptions {
+            content_root: Some(content_root()),
+            ..Default::default()
+        },
+    )?;
     // Native package sounds (including weighted tool swings) are decoded by
     // the same adapter as gameplay, then fall back to the legacy sound bank.
-    let mut audio = ClientAudio::load(
+    let mut audio = ClientAudio::load_with_root(
         &content("audio"),
+        Some(&content_root()),
         &mut bri_ui::api::Settings::default(),
         OutputKind::Offline,
     )?;
@@ -145,7 +154,13 @@ fn cue_sounds_keep_their_v20_descriptions() -> Result<()> {
     // Profile, then its AudioDescription: 3D reference and max distance
     // (None is 2D) and volume. The brick sounds are client profiles on
     // AudioClientClose3d (allClientScripts.cs:143).
-    let bank = SoundBank::load(content("audio"), &BankOptions::default())?;
+    let bank = SoundBank::load(
+        content("audio"),
+        &BankOptions {
+            content_root: Some(content_root()),
+            ..Default::default()
+        },
+    )?;
     for (profile, spatial, gain) in [
         ("BrickBreak", Some((10.0, 60.0)), 1.0),
         ("BrickPlant", Some((10.0, 60.0)), 1.0),
