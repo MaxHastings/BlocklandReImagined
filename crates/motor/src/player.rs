@@ -2724,7 +2724,8 @@ impl Player {
         }
         let run_cos = t.slope_degrees.to_radians().cos();
         let jump_cos = t.jump_surface_degrees.to_radians().cos();
-        let contact = torque::find_contact(&soup, feet, half, run_cos, jump_cos);
+        let round = t.body == Body::Cylinder;
+        let contact = torque::body_contact(&soup, feet, half, round, run_cos, jump_cos);
         // Per-tick epsilons of the 32 ms Torque tick, at this motor's rate.
         let torque_ticks = dt / TORQUE_TICK;
         let mut velocity = previous;
@@ -3044,7 +3045,7 @@ impl Player {
             &soup,
             &torque::Mover {
                 half_width: half,
-                round: t.body == Body::Cylinder,
+                round,
                 height,
                 run_cos,
                 jump_cos,
@@ -3085,7 +3086,7 @@ impl Player {
         // Standing on a run surface after the move (v20's run-surface contact),
         // and not still closing on it: a fall that stops within the contact
         // slab of a floor lands (and impacts) on the next tick's sweep.
-        let end_contact = torque::find_contact(&soup, moved.feet, half, run_cos, jump_cos);
+        let end_contact = torque::body_contact(&soup, moved.feet, half, round, run_cos, jump_cos);
         self.state.grounded = end_contact.run
             && end_contact
                 .normal

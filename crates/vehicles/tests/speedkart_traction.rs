@@ -309,6 +309,43 @@ fn settle(v: &mut VehiclesWorld, w: &mut PhysicsWorld, secs: f32) {
     }
 }
 
+// A single plate above a solid road, like a painted road tile. Sweep
+// the entry phase because only a small part of the tilted rear wheel ray
+// intersects the vertical face as the front wheels climb onto the plate.
+#[test]
+fn a_plate_edge_cannot_launch_a_kart() {
+    for phase in 0..16 {
+        let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), flat());
+        w.insert(
+            RigidBodyBuilder::fixed().translation(Vec3::new(0., 0.1, -8.)),
+            ColliderBuilder::cuboid(8., 0.1, 8.),
+        );
+        ride(
+            &mut v,
+            &mut w,
+            VehicleId(1),
+            OwnerId(10),
+            OccupantId(20),
+            Vec3::new(0., 0.6, 20. + phase as f32 * 0.01),
+            Quat::IDENTITY,
+        );
+        settle(&mut v, &mut w, 1.);
+
+        let mut high = 0.0f32;
+        let mut z = 0.;
+        for _ in 0..seconds(5.) {
+            drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+            let kart = &step(&mut v, &mut w)[0];
+            high = high.max(kart.transform.position[1]);
+            z = kart.transform.position[2];
+            if z < -10. {
+                break;
+            }
+        }
+        assert!(z < -3. && high < 2., "phase {phase}: z={z}, height={high}");
+    }
+}
+
 #[test]
 fn a_kart_parked_on_a_steep_slope_stays_put() {
     // 20 degrees: tan 20 = 0.36 against a tyre mu of 5, a gripped kart

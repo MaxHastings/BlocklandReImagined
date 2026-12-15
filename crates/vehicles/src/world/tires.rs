@@ -394,11 +394,12 @@ pub(super) fn update(
             // through a climb as though the strut were extending,
             // unloading the strut exactly where the face needs the
             // push — the catch on sharp brick geometry a rebound soak
-            // was never meant to carry. A ray grazing the surface
-            // (`n·up` near zero) has no sane plane rate and falls back
-            // to the body's reading.
+            // was never meant to carry. A tilted ray can hit the side of
+            // a road plate. Past 60 degrees to the strut a plane would
+            // amplify the normal velocity more than twofold, diverging at
+            // grazing incidence. Use the mount's rate on these faces.
             let through = surface.normal.dot(up);
-            let closing = if through > 0.05 {
+            let closing = if through >= 0.5 {
                 -(surface.normal.dot(velocity)) / through
             } else {
                 -up.dot(velocity)

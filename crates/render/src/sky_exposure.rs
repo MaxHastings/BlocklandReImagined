@@ -303,7 +303,15 @@ impl SkyExposure {
             matrices: matrices.map(|m| m.to_cols_array()),
             directions: directions.map(|d| [d.x, d.y, d.z, 0.0]),
             centre: [centre.x, centre.y, centre.z, RADIUS],
-            params: [SIZE as f32, span * 2.0 / SIZE as f32, 1.0, 0.0],
+            // The projection scales each lateral axis by 1/span and
+            // depth by 1/(reach+span). Precombine the conversion from
+            // projected normal to depth per texel for sky_ambient.wgsl.
+            params: [
+                SIZE as f32,
+                span * 2.0 / SIZE as f32,
+                1.0,
+                span * (2.0 * span / SIZE as f32) / (reach + span),
+            ],
         };
         (matrices, receiver)
     }

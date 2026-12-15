@@ -1648,8 +1648,8 @@ impl ShadowMaps {
     /// the latched sun stepped, at most
     /// [`crate::far_tiles::FAR_REDRAW_BUDGET`] nearest first otherwise -
     /// fits each redrawn page to its cell, writes its
-    /// matrix to the page's own caster slot, and rewrites the receiver's
-    /// page table wholesale from every drawn page. Returns the pages to
+    /// matrix to the page's own caster slot, and refreshes the receiver's
+    /// page table when the drawn entries change. Returns the pages to
     /// draw this frame; a page mid-queue keeps answering lookups under the
     /// matrix its depth was rendered with until its redraw lands.
     pub fn plan_far_pages(
@@ -1664,6 +1664,7 @@ impl ShadowMaps {
             return Vec::new();
         };
         let mut tiles = self.far_tiles.borrow_mut();
+        let previous = tiles.drawn().count();
         tiles.assign(eye, wanted);
         let due = tiles.due(
             eye,
@@ -1671,6 +1672,13 @@ impl ShadowMaps {
             cell_version,
             crate::far_tiles::FAR_REDRAW_BUDGET,
         );
+        // Assignment only removes drawn entries. Only mark_drawn below
+        // can add or replace one. With neither event, both GPU tables
+        // still match. The per-view uniform is refreshed every frame.
+        if due.is_empty() && tiles.drawn().count() == previous {
+            self.set_far_params(queue, previous);
+            return Vec::new();
+        }
         let mut draws = Vec::with_capacity(due.len());
         for &(slot, cell) in &due {
             let (matrix, texel) = far_page_fit(cell, y_range(cell), self.far_sun);

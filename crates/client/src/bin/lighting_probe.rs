@@ -206,7 +206,7 @@ fn brick_lights(
         .map(|l| bri_render::scene::PointLight {
             position_radius: l.position.extend(l.radius).to_array(),
             color: l.color.extend(0.0).to_array(),
-            ..Default::default()
+            cone: l.cone,
         })
         .collect();
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
@@ -470,7 +470,13 @@ impl Pass {
         chunks: &[SceneData],
         palette: &SceneData,
     ) -> Result<Pass> {
-        let mut renderer = SceneRenderer::with_settings(device, format, samples, settings, false);
+        let mut renderer = SceneRenderer::with_settings(
+            device,
+            format,
+            samples,
+            settings,
+            SceneRenderer::prefer_lighting_specialization(device),
+        );
         if let Some(lights) = lights {
             renderer.set_dynamic_lights(device, queue, lights)?;
         }
@@ -1025,14 +1031,14 @@ fn main() -> Result<()> {
         }
     }
 
-    let brick_lights = if std::env::var("BRI_BRICK_LIGHTS").is_ok_and(|v| v == "1")
-        || std::env::var("BRI_TERMS").is_ok_and(|v| v == "1")
-    {
+    let draw_brick_lights = std::env::var("BRI_BRICK_LIGHTS").is_ok_and(|v| v == "1");
+    let report_terms = std::env::var("BRI_TERMS").is_ok_and(|v| v == "1");
+    let brick_lights = if draw_brick_lights || report_terms {
         brick_lights(&paths.effects_runtime, public.clone(), &meshes)?
     } else {
         vec![]
     };
-    if std::env::var("BRI_TERMS").is_ok_and(|v| v == "1") {
+    if report_terms {
         light_terms(
             &world,
             &meshes,
@@ -1499,6 +1505,18 @@ fn main() -> Result<()> {
         let bricks_cast = brick_shadows || mode == 3;
         let mut views_out = serde_json::Map::new();
         for (name, eye, look) in &views {
+            if draw_brick_lights {
+                // The diagnostic snapshot is shared across views. Select the
+                // nearest lights for this eye before drawing its variants.
+                let mut lights = brick_lights.clone();
+                lights.sort_by_cached_key(|light| {
+                    Vec3::from_slice(&light.position_radius)
+                        .distance_squared(*eye)
+                        .to_bits()
+                });
+                lights.truncate(bri_render::scene::MAX_POINT_LIGHTS);
+                renderer.update_lights(&queue, &lights)?;
+            }
             for t in terrain.iter_mut() {
                 t.update(&device, &queue, &[*eye], 4000.0)?;
             }

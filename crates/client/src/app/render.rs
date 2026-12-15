@@ -1811,7 +1811,8 @@ impl App {
         shared_draws.extend(self.fx.beams.draws());
         shared_draws.extend(self.fx.decals.draws());
         shared_draws.extend(self.fx.tutorial_targets.draws());
-        shared_draws.extend(self.fx.map_movers.draws());
+        let mover_draws = self.fx.map_movers.draws();
+        shared_draws.extend(mover_draws.iter().copied());
         shared_draws.extend(self.fx.map_scatter.draws());
         if let Some((scene, instances)) = &self.gpu.shell_gpu
             && self.fx.weapon_shells.active_count() > 0
@@ -1876,6 +1877,11 @@ impl App {
             models.extend(avatar_draws.iter().map(|(_, draw)| *draw));
             models.extend(crate::vehicles::ClientVehicles::draws(&self.vehicle_assets));
             models.extend(mount_draws.iter().copied());
+            // The same visible, interpolated poses drive every moving
+            // shadow and sky pass. Hidden doors never enter the static map.
+            if effective.lighting != 0 {
+                models.extend(mover_draws);
+            }
             if let Some((scene, instances)) = &self.gpu.shell_gpu
                 && self.fx.weapon_shells.active_count() > 0
             {
