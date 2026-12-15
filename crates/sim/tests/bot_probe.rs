@@ -14,6 +14,7 @@ use bri_package_runtime::{Catalog, Store};
 use bri_sim::{
     bot_kind::{BotKind, BotPack},
     definitions::Definitions,
+    map_catalog::{MapCatalog, MapProvider},
     player::MoveInput,
     session::{PackageSave, Session},
     simulation::Simulation,
@@ -88,13 +89,17 @@ fn definitions() -> Definitions {
 /// v20's vehicles merged with the mode's karts, as a host merges them.
 fn vehicle_pack() -> bri_vehicles::Pack {
     let root = content_root();
-    let base = bri_vehicles::Pack::load(
-        bri_package::testing::pack_dir(&root, "vehicles").join("vehicles.json"),
+    // The restructured content root has no `vehicles` role; the dedicated
+    // host treats it as optional and starts from an empty base pack.
+    let base = match PackageSet::load_root(&root).and_then(|set| set.role_dir(&root, "vehicles")) {
+        Ok(dir) => bri_vehicles::Pack::load(dir.join("vehicles.json"))
+            .unwrap_or_else(|e| panic!("v20 vehicles: {e:#}")),
+        Err(_) => bri_vehicles::Pack::empty(),
+    };
+    let karts = bri_vehicles::Pack::load(
+        root.join("addons/speedkart-pack/speedkart-karts/assets/vehicles.json"),
     )
-    .unwrap_or_else(|e| panic!("v20 vehicles: {e:#}"));
-    let karts =
-        bri_vehicles::Pack::load(root.join("speedkart-pack/speedkart-karts/assets/vehicles.json"))
-            .unwrap_or_else(|e| panic!("speedkart karts: {e:#}"));
+    .unwrap_or_else(|e| panic!("speedkart karts: {e:#}"));
     let (pack, problems) = base.merge(vec![("speedkart-karts".into(), karts)]);
     assert!(problems.is_empty(), "{problems:?}");
     pack
@@ -147,7 +152,10 @@ fn weapon_pack() -> bri_weapons::Pack {
 }
 
 /// Every enabled Add-On's bot kinds, as the dedicated host collects them:
-/// each package's `assets/bots.json`, a later id replacing an earlier one.
+/// each Add-On's declared `bots` files (the host's `bot_providers` reads the
+/// manifest's provisions; `assets/bots.json` when it declares none —
+/// Blockhead carries a second file for its hole bot), a later id replacing an
+/// earlier one.
 fn bot_kinds(root: &Path) -> Vec<BotKind> {
     let set = PackageSet::load_root(root).unwrap_or_else(|e| panic!("content packages: {e:#}"));
     let mut by_id: BTreeMap<String, BotKind> = BTreeMap::new();
@@ -155,18 +163,70 @@ fn bot_kinds(root: &Path) -> Vec<BotKind> {
         let Ok(dir) = bri_package::packages::package_dir(root, p) else {
             continue;
         };
-        let file = dir.join("assets/bots.json");
-        if !file.is_file() {
-            continue;
+        let mut files: Vec<String> = std::fs::read(dir.join("package.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .map(|manifest| {
+                manifest["provides"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|p| p["kind"] == "bots")
+                    .filter_map(|p| p["file"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if files.is_empty() && dir.join("assets/bots.json").is_file() {
+            files.push("assets/bots.json".to_owned());
         }
-        let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("{file:?}: {e}"));
-        let pack: BotPack =
-            BotPack::from_json(&bytes).unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
-        for kind in pack.bots {
-            by_id.insert(kind.id.clone(), kind);
+        for file in files {
+            let path = dir.join(&file);
+            if !path.is_file() {
+                continue;
+            }
+            let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+            let pack: BotPack =
+                BotPack::from_json(&bytes).unwrap_or_else(|e| panic!("{path:?}: {e:#}"));
+            for kind in pack.bots {
+                by_id.insert(kind.id.clone(), kind);
+            }
         }
     }
     by_id.into_values().collect()
+}
+
+/// The content root's map providers, the way `bri_net::map_content::catalog`
+/// builds them: every roleless package's `map` provisions.
+fn map_providers(root: &Path, set: &PackageSet) -> Vec<MapProvider> {
+    let mut out = Vec::new();
+    for p in set.packages.iter().filter(|p| p.role.is_none()) {
+        let Ok(dir) = bri_package::packages::package_dir(root, p) else {
+            continue;
+        };
+        let Ok(bytes) = std::fs::read(dir.join("package.json")) else {
+            continue;
+        };
+        let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            continue;
+        };
+        for provided in manifest["provides"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["kind"] == "map")
+        {
+            let (Some(id), Some(file)) = (provided["id"].as_str(), provided["file"].as_str())
+            else {
+                continue;
+            };
+            out.push(MapProvider {
+                package: p.id.clone(),
+                id: id.to_owned(),
+                bundle: dir.join(file),
+            });
+        }
+    }
+    out
 }
 
 /// The mode's server on its own content, with its `track` global seeded so it
@@ -195,9 +255,13 @@ fn session_with_track(track: &str) -> Session {
         world: None,
     };
 
+    // Slate is an Add-On map after the content restructure: no `map_bundle`
+    // role remains, and the catalog resolves the legacy v20 mission id to
+    // the map_slate Add-On's own directory.
     const SLATE: &str = "v20/add-ons/map_slate/slate.mis";
-    let native =
-        bri_sim::map::NativeMap::load(&set.role_dir(&root, "map_bundle").unwrap(), SLATE).unwrap();
+    let maps = MapCatalog::without_base(&map_providers(&root, &set)).expect("map catalog");
+    let slate = maps.canonical_id(SLATE).expect("slate in map catalog");
+    let native = bri_sim::map::NativeMap::load(maps.root(slate).unwrap(), slate).unwrap();
     let anchors = native.spawn_anchors().unwrap();
     let mut sim = Simulation::new(
         World::new(track.into(), SLATE.into(), vec![[1.0; 4], [0.0; 4]]),
@@ -488,7 +552,7 @@ fn track_places_every_brick(track: &str) {
     // every brick the file declares must stand where the save put it.
     let value: serde_json::Value = serde_json::from_slice(
         &std::fs::read(content_root().join(format!(
-            "speedkart-pack/gamemode_speedkart/server/assets/tracks/{track}.world.json"
+            "addons/speedkart-pack/gamemode_speedkart/server/assets/tracks/{track}.world.json"
         )))
         .unwrap(),
     )
@@ -560,7 +624,7 @@ fn all_tracks_place_every_brick() {
 fn descent_load_pipeline_probe() {
     use bri_world::build::SavedBuild;
     let path = content_root()
-        .join("speedkart-pack/gamemode_speedkart/server/assets/tracks/descent.world.json");
+        .join("addons/speedkart-pack/gamemode_speedkart/server/assets/tracks/descent.world.json");
     let world: World = serde_json::from_slice(&std::fs::read(path).unwrap()).expect("descent save");
     let build =
         SavedBuild::capture(&world, false, true).unwrap_or_else(|e| panic!("capture: {e:#}"));
