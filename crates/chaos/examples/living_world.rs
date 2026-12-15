@@ -85,7 +85,7 @@ fn setup(bots: usize, bricks: usize) -> Result<Session> {
     s.set_vehicle_pack(
         fixture::synthetic_vehicles()?.0,
         bri_sim::bot_kind::BotPack::from_json(include_bytes!(
-            "../../../packages/blockhead_bot/assets/bots.json"
+            "../../../packages/bot_blockhead/assets/bots.json"
         ))?
         .bots,
     )?;
