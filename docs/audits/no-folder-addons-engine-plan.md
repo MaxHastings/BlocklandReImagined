@@ -1494,3 +1494,731 @@ not fix in this thread; recorded for whoever owns the importer.
   `crates/ui/src/api.rs` (uncommitted; `main.rs` lighting exemption from
   the earlier record is also still uncommitted). Laptop: engine change
   travels by git.
+
+### Raw save provenance deleted from the worlds pack (2026-12-15) — done
+- **Ask**: `content/base/worlds/saves/provenance/` (42 raw v20 `.source.bls`
+  copies, ~18 MB) has no point once the saves are converted; user said delete.
+- **Why nothing breaks**: the engine never reads provenance —
+  `world_providers` (`crates/client/src/content.rs`) takes the `worlds` pack
+  dir, reads its `report.json` and only the `.world.json` files those records
+  name. No checksum pin covers the saves dir (`v20-worlds` is referenced only
+  by the two package lists). The only writer was `import_saves.rs`, which
+  copied each original bls beside the conversion as `{sha}.source.bls`.
+- **What was there** (recorded before the `rm -rf`): 35 named
+  `{sha}.source.bls` whose sha set is identical to the 35 `report.json` save
+  records — every original's sha256 stays documented in the report — plus 7
+  `orphan-*.source.bls` (unconverted extras), shas:
+  `013a6b7033b27eedf7faaf56e10a84d4a10a01ecefa43f079cdd40158d361742`,
+  `164b9b889d5f9da271cd4fe8ef8118fbd66548c76ac32a0443cd787155577b30`,
+  `206b35df63f16c9c307face6542ebb4a27be1f3b60e40365d2406a473eb43ad0`,
+  `38d911b555b512b3f369cfa5def22dd8ec3fa42aa35d6d458b4f1c567ed23af7`,
+  `6aa01404c2f93163b3f88835af77cf5f8a0346e0f36da9d0fc70938d5ac44ea2`,
+  `7576ca5de49d8fda33a44cea6bb28f7b2e0a018aeeaf154db88c5fba753bb95b`,
+  `9019c8a1bf7b084c475b3976f193a82f623ee29284cefd75e40401fb655ff749`.
+  The v20 originals themselves live in the v20 tree and were never touched.
+- **Code followed the tree**: `import_saves.rs` no longer writes `provenance/`
+  (a regen rerun reproduces the slim pack instead of recreating it);
+  `tools/verify_world_conversion.py` dropped its now-redundant provenance-copy
+  assert (the `saved["sha256"] == sha256(original)` check still ties the
+  report to each original bls). `tools/verify_effect_bindings.py` is a
+  historical one-shot migration checker that compares before/after provenance
+  trees; left as-is, it is no longer rerunnable against `content/`.
+- **Side finding**: `Soccer 2v2.world.json` is not a bls conversion — it is a
+  `BRI-BUILD` zstd bundle copied from `Slate/Soccer 2v2.world.json` and listed
+  under `report.json`'s `bundled`. That explains 36 world files against 35
+  report saves and 35 named provenance originals.
+- **Verified after**: saves dir holds exactly 72 files (36 `.world.json` +
+  35 `.jpg` + `report.json`); `cargo check -p bri-convert --bins` and fmt
+  clean; `verify_world_conversion.py` compiles. Left uncommitted for the user.
+
+### Tutorial provenance copy deleted (2026-12-15) — done
+- **Ask**: what is `content/base/worlds/tutorial/provenance/` for, can it go?
+- **What it was**: one 350-byte file, `target-setup.source.txt` — a raw copy
+  of the v20 add-on's `targetSetup.txt` (the target launch schedule), sha
+  `da168944ee26573d8382477e1dfc5c0870c7252b54db2409e40a140b06b3c312`, which
+  `report.json` already records as `target_setup_sha256`. Pure archive copy:
+  no loader reads it (the schedule is parsed into `tutorial.json`'s
+  `targets`/`targets_end_ms`), the generator takes `targetSetup.txt` as an
+  input argument from the v20 tree, and no pin covers the tutorial pack.
+- **Done**: deleted, and `tutorial_pack` no longer writes `provenance/` on
+  regeneration (the report's sha record is unchanged, so regen reproduces
+  the slim pack). The pack now holds 16 files, all readable names.
+  `cargo check -p bri-convert --bin tutorial_pack` + fmt clean. Uncommitted.
+
+### Tutorial textures unhashified (schema 3) + weapons flatten ported to regen (2026-12-15) — done
+- **Tutorial schema 2→3**: `tutorial.json` keeps the logical material names
+  (`m1.target.png`, `brown.jpg`, `gray50.png`, …) as texture file names and
+  gains a parallel `texture_sha256` map pinning each file's stored bytes;
+  schema 2 had embedded the sha in the file name, which forced hash names.
+  `PackIndex::validate` requires the two maps' keys to match and every value
+  to be 64-hex; `tutorial_targets.rs::texture` reads the checksum from the
+  map instead of deriving it from the stem; the client fixture
+  (`testing::tutorial::write_targets`) writes logical names too.
+- **Generator aligned with the tree**: `tutorial_pack` now stores shapes
+  under their DTS stems (`target.glb` etc. — already the on-disk convention)
+  and textures under their material names, with checksums in the index and
+  report (`target_texture_sha256`); it no longer writes `provenance/` (see
+  the record above).
+- **Content surgery**: the 8 hash-named texture files were renamed to their
+  logical names (each file name had been the sha256 of its bytes — verified);
+  `tutorial.json`/`report.json` rewritten to schema 3 with the checksum maps.
+  Pre/post sha manifests prove only those two files changed and every other
+  file is byte-identical.
+- **Weapons flatten ported into the pipeline**: `tools/regenerate_content.py`
+  gains `flatten_weapon_resources` (weapons step, after the presentation
+  merge): a `shapes|textures/{24-hex}` resource with a byte-identical
+  readable twin (`models|textures/<stem>.<ext>`) is repointed at the twin
+  and the hashed copy dropped; twinless resources keep their hash name; an
+  emptied `shapes/` is removed; `presentation.json`'s `weapons_sha256` pin
+  is refreshed. Recipes bumped: weapons 3→4, tutorial 2→3. Synthetic test
+  covers every branch (repoint, twinless-keep, self-twin guard, rmdir,
+  re-pin, provenance sha kept).
+- **Verified**: release build + `bri-client --check content` gate **exit 0**
+  — 15 maps / 725 brick definitions / 35-of-35 save pictures / 14 maps lit /
+  115 fallbacks, identical to the pre-surgery baseline. Suites:
+  bri-content/sim/net/audio libs all green (189/548/101/49), bri-convert 58
+  green, bri-client 850 passed with the one pre-existing failure
+  (`a_driven_vehicle_is_drawn_smoothly_through_corrections` — machine-local
+  add-on selection in `content/packages.json`, fails at baseline too).
+  `cargo fmt --check` clean across all edited crates. Left uncommitted.
+- **Backups**: `/tmp/opencode/weapons-dedup-backup/`,
+  `/tmp/opencode/weapons-pre-move.sha256`,
+  `/tmp/opencode/tutorial-pre-move.sha256`.
+
+### Add-ons unhashified (2026-12-15) — done
+- **Scope**: every hash-named file under `content/addons/` got its readable
+  name back. Plan/apply ran from `/tmp/opencode/unhashify_addons.py`:
+  194 families considered, 11,033 hash-named files on disk, **11,032
+  renames** (`unhashify-renames.json`), **536 files rewritten** to repoint
+  references at the new names (candidate tags across the renames: report
+  4,901, bundle 2,633, sha 1,952, sidecar 1,357, content 53, weapons 132,
+  audio 4). One file was left in place: the `bot_hole` duplicate
+  `7b2a67c54da5386848cb8fc1.png`, byte-identical to the readable
+  `ci_melee.png` (dup-of-readable; deleting inside `content/` needs an
+  explicit word from the user).
+- **Byte integrity**: 0 byte-identity violations across all renames; the
+  14/14 map lighting pins still match; residual hash-path tokens in live
+  JSON: 0. The apply log's `PROBLEM` lines triage to known-benign classes:
+  34 missing-ref lines are virtual `v20/…` native paths the bundle walker
+  reports but that never existed on disk; 3 `json parse fail` lines are the
+  pre-existing malformed `bots.json` files (byte-unchanged); the sha
+  multiset lost/gained pair is `gamemode_slayer`'s own
+  `import-generation.json`/`import-report.json`/`content.json`, whose bytes
+  legitimately changed when their references were rewritten.
+- **Pin fallout, found by the gate**: rewriting references inside add-on
+  `weapons.json` files changed their bytes, so **60 add-on
+  `presentation.json` `weapons_sha256` pins went stale** (of 68 packs that
+  carry item physics; `item_physics_sha256` pins all still matched). The
+  gate's `load_leaving_out_broken` then could not fix the load by leaving
+  out any single Add-On — another stale pack always failed next — so it
+  left out *every* Add-On, print pack included, and
+  `ToolCatalog::from_native` died on the missing `Letters/A` default.
+  **Fix**: refreshed the 60 pins in place — hex-only in-place replacement
+  (formatting untouched), originals backed up to
+  `/tmp/opencode/pin-fix-backup/`, post-write verify (parses, both pins
+  match the files, key set unchanged). Same convention as the weapons
+  flatten's `weapons_sha256` refresh. Rescan: 0 stale. Base pack pins
+  (`presentation.json`, `pack.json` vs `weapons.json` `bd1327c3…`) match.
+- **Also**: the stray `addon-search.txt` is deleted — `remembered_search`
+  in `tools/addon_bundle.py` treats it as optional memory, so its absence
+  is safe (verified before deleting).
+
+### Debris merged into the weapons pack; `vehicles` regen step dropped (2026-12-15) — done
+- **Content**: the `v20-weapon-debris` entry is gone from
+  `crates/package/base-packages.json` (17→**16**) and `content/packages.json`
+  (105→**104**; pre-merge copy at `/tmp/opencode/packages.json.pre-debris-merge`).
+  Its 7 files (4 `.glb` + 2 `.source.json` sidecars + manifest inputs;
+  shas in `/tmp/opencode/debris-pre-move.sha256`) moved flat into
+  `content/base/weapons/`, the user placing both
+  `v20.weapon_debris.*.source.json` sidecars there themselves "to keep the
+  main folder clean" — verified byte-intact and convention-correct.
+- **`pack.json` collision**: the debris manifest and the weapons manifest
+  both wanted the weapons-pack root; the debris manifest folded into
+  `content/base/weapons/pack.json` — its `shell` physics block and the
+  `v20.weapon_debris.*` model entries now sit beside the weapons entries,
+  `weapons_sha256` refreshed to `bd1327c3…` (== `weapons.json` sha ==
+  `presentation.json` pin).
+- **Engine**: the `weapon_debris` role resolves via fallback to the
+  weapons dir (`crates/client/src/content.rs`, mirroring the
+  `item_presentation` precedent — clone-before-move so the closure can
+  borrow); `crates/net/src/dedicated.rs` never reads a debris role, so it
+  needs no fallback. Test fallbacks follow
+  (`crates/client/tests/support/debris_fixture.rs`).
+- **Regen** (`tools/regenerate_content.py`): the debris importer folded
+  into the weapons recipe (4→5 steps, running last so `pack.json`'s pin
+  reads the final `weapons.json`); the `weapon_debris` step deleted; the
+  `vehicles` step and its dep entries dropped to match the committed
+  hollowed-stub removal (no package fills that role). `packages.rs`
+  assert 17→16. Python-side checks green: `py_compile`,
+  `test_regenerate_content.py` 3 OK, `PACK_STEPS` == roles == 16.
+
+### Tutorial pack sorted into `models/` + `textures/` (2026-12-15) — done
+- **Layout accepted, loader relaxed**: the user moved the tutorial's 4
+  `.glb` into `models/` and 8 textures into `textures/` under
+  `content/base/worlds/tutorial/`. Rather than revert,
+  `crates/content/src/tutorial.rs` gained `packed_file()`: an index value
+  is a bare name or a name under exactly `models/`/`textures/`; `..`,
+  path separators beyond that one level, and dotfiles are still rejected,
+  and bare names keep regeneration output valid. New unit test
+  `packed_files_allow_one_subfolder_and_stay_traversal_safe` — passes.
+- **Index rewritten**: the 12 path values in `tutorial.json` now carry
+  their subfolder (`models/…` ×4, `textures/…` ×8); backup
+  `/tmp/opencode/tutorial.json.pre-organize` (sha `28c02945…`). JSON
+  round-trip asserts: keys, sha maps, and the schedule untouched; 8/8
+  texture sha pins match the moved files; 4/4 `.glb` present with glTF
+  magic; pack root holds exactly the 4 JSONs + 2 subdirs. `report.json`
+  stays flat — it is the import-time provenance record and nothing reads
+  it at runtime.
+- **Docs**: `docs/content-regeneration.md` gained the tutorial paragraph
+  after the debris one; the engine-follows-content pattern per commit
+  `6027cc5dc`.
+
+### `import_saves` output directory restored (2026-12-15) — done
+- The provenance-strip change (`create_dir_all(output/provenance)` + the
+  `.source.bls` writes removed from `crates/convert/src/bin/import_saves.rs`)
+  took the output-directory creation with it, so the binary died with a
+  bare `No such file or directory (os error 2)` and
+  `bundled_builds.rs::the_repository_builds_ship_unchanged_in_the_worlds_pack`
+  failed on the stderr assert (its message *is* the binary's stderr).
+  **Fix**: explicit `std::fs::create_dir_all(&output)?` after the
+  new-output-dir guard. Manual repro green (exit 0, soccer field bundled,
+  `report.json` written); `cargo check -p bri-convert --bins` clean.
+
+### Pinned importers still write the old conventions (standing warning)
+- `tools/imported_addons.py`, `tools/addon_bundle.py`, `crates/addon-import`,
+  and `tools/map_ambience/original_policy.py` are pinned and untouched.
+  The add-on importers write hash-named files by convention and
+  `tutorial_pack` writes the flat tutorial layout: any future reimport or
+  regeneration run reintroduces both. Editing `tools/regenerate_content.py`
+  only changes what a *run* would do — the runs themselves were not
+  performed, and the surgery above is not reproducible by re-running them
+  as-is.
+
+### Verification (2026-12-15, post-surgery)
+- Release build exit 0 after the `content.rs` E0382 fix (clone-before-move
+  for the `weapon_debris` fallback) and the `import_saves.rs` E0382 fix
+  (`&output`).
+- **Gate**: `./target/release/bri-client --check content` **exit 0** —
+  15 maps / 725 brick definitions / 35-of-35 save pictures / 14 maps lit /
+  115 fallbacks, identical to the baseline; **no Add-On left out** and no
+  `Letters/A` failure (the 60-pin refresh cleared both); `map_tutorial`
+  loads through the new `models/`/`textures/` index. The 11 Add-On
+  health problems (unported scripts, unknown rules fields, repeated
+  datablocks) are import diagnostics that do not affect the exit status.
+- New tutorial validation unit test passes in the bri-content round;
+  `cargo fmt --check` clean across all edited crates.
+- Suite results (core re-run, client, foliage, bundled_builds): see the
+  session record — appended below as they land.
+
+### Research-phase SpeedKart probe file deleted (2026-12-15) — done
+- **The failure**: the core rerun's one red was `bri-sim`'s
+  `descent_load_pipeline_probe` (`crates/sim/tests/bot_probe.rs`), a
+  `NotFound` on `.research/speedkart-pack/...`. The SpeedKart pack had
+  been promoted into `content/addons/speedkart-pack` before the unhashify
+  began (172 files in the pre-manifest, 172 now, **0 renames** in that
+  family — the surgery never touched it); the test still pointed at the
+  research location, and no recent core round had exercised bri-sim's
+  integration tests (the prior one cut off at 17 binaries), so the
+  staleness went unnoticed until this rerun.
+- **Deleted, per the user's call**: the whole `crates/sim/tests/bot_probe.rs`
+  — it was research-phase SpeedKart V21-parity tooling end to end: six
+  `#[ignore]`d probes citing "speedkart pack lives in .research until its
+  V21 import is finished" (hole-bot audits, shark-fountain and track-load
+  checks) plus the one active test, `descent_load_pipeline_probe`, which
+  asserts nothing (it only prints `MAPPING FAIL`/`GRID FAIL` diagnostics)
+  and failed solely on the stale path. Nothing outside the file referenced
+  it (`rallypack_p90.rs`'s "bot_probe" is an unrelated fixture package
+  id). It is git-tracked and was unmodified at HEAD, so
+  `git checkout -- crates/sim/tests/bot_probe.rs` restores it.
+- **Kept, refreshed**: `crates/sim/tests/bls_diff.rs`'s ignored
+  `bls_vs_world_json` diagnostic — its `SK_WORLD` default now points at
+  `content/addons/speedkart-pack/gamemode_speedkart/server/assets/tracks/`
+  (the pack ships in the default content tree); the test still skips
+  without `SK_BLS`. `cargo fmt --check` clean.
+
+### Remaining SpeedKart paths repointed; shipped-kart regression tests restored (2026-12-15) — done
+- **`crates/vehicles/tests/speedkart_pack.rs`**: 12 `Pack::load` paths
+  `.research/speedkart-pack/speedkart-karts/assets/vehicles.json` →
+  `content/addons/speedkart-pack/speedkart-karts/assets/vehicles.json`.
+  These are the shipped-kart regression tests (V21 controls, suspension
+  rebound, brakes, skids, drift, chase cameras) — genuine content guards,
+  not research probes. The kart subpack ships under
+  `content/addons/speedkart-pack/speedkart-karts/` (promoted before the
+  unhashify began; 0 renames in that family).
+- **How it rotted**: `6027cc5dc` ("the engine follows the restructured
+  packs") repointed these 12 lines from `content/speedkart-pack/…` to
+  `.research/speedkart-pack/…` — the research location at that time — and
+  the pack later moved again into `content/addons/` without the tests
+  following. The paths are runtime strings, so CI's
+  `cargo clippy --workspace --all-targets` type-checks them fine, and CI
+  only ever *runs* `cargo test -p bri-client --test x11_wheel` (plus
+  python unittests) — no CI job exercised bri-vehicles tests, and no local
+  verification round included `-p bri-vehicles` until this session.
+- **`crates/sim/tests/bls_restore.rs`**: same `SK_WORLD` default repoint
+  as `bls_diff.rs` (kart pack now cited as living in the default content
+  tree); still ignores without `SK_BLS`.
+- **Checked, untouched**: `speedkart_traction.rs` builds karts
+  programmatically (no file reads); `handling.rs` reads
+  `packages/playground/` (unrelated). Residual `.research` mentions in
+  `crates/` are all inert: fixture string in `addon-import/tests/import.rs`
+  (a Windows desktop path inside test data), doc-comment example labels
+  (`.research/v20-dso`) in `audio-import`/`audio`, and the historical
+  comments above. No stale `weapons/debris` references remain in `crates/`.
+- **Verification**: the three repointed binaries green in isolation (50
+  passed, 0 failed — 12 of them `speedkart_pack`); full
+  `cargo test -p bri-vehicles` round exit 0 with no failed results
+  (160 passed / 64 ignored, 0 failed results, across its result lines); `cargo fmt --check` clean.
+
+### Final verification, all rounds (2026-12-15) — done
+- **Gate**: `./target/release/bri-client --check content` exit 0 —
+  15 maps / 725 brick definitions / 35-of-35 save pictures / 14 maps lit /
+  115 fallbacks, identical to the baseline; no Add-On left out. Release
+  build exit 0; `cargo fmt --check` clean; tutorial validation unit test
+  passes.
+- **Core** (`-p bri-content -p bri-sim -p bri-net -p bri-audio
+  -p bri-convert -p bri-package`, no-fail-fast): exit 0 — 155 `ok`
+  result lines, zero failures (post-`bot_probe` deletion; the earlier
+  round's single red was the stale-path probe the user retired).
+- **Vehicles** (`-p bri-vehicles`, full): exit 0 — 160 passed / 64
+  ignored / 0 failed, after the `speedkart_pack.rs` repoint.
+- **Foliage**: 7 passed / 8 ignored. **`bundled_builds`**: 2/2 pass
+  (the `import_saves` output-dir fix confirmed in the test harness).
+- **Client** (`-p bri-client`, clean post-pin-fix rerun): exit 101 with
+  6 failures out of 1297 tests (1069 passed,
+  222 ignored). The failure set is byte-identical to the
+  pre-pin-fix run and every one is pre-existing — no surgery regression:
+  1. `a_driven_vehicle_is_drawn_smoothly_through_corrections` — the
+     known baseline vehicle-motion failure.
+  2. `brick_respawn::rocketed_free_build…`, `tool_kill_feel::tool_kills_fall…`,
+     `transport::ui_transport_pipelines…` — "no ready event" at 0.01 s:
+     the deterministic test-side bug documented in
+     `docs/progress/2026-12-14-reference-family-extraction.md`
+     ("Pre-existing failures, not ours"): commit `a52205392` made
+     `Worker::start` emit `Event::StreamSource` before `Event::Ready`
+     while these tests take one `events.recv()` expecting `Ready`. All
+     involved files untouched at HEAD; the synthetic variants never read
+     `content/`; reproduces identically in isolated runs. Left as found.
+  3. `avatar_animation_render::turning_footfalls…::synthetic` — "directional
+     transitions were not exercised: 0"; same doc: "fails at clean HEAD";
+     reproduced in isolation here.
+  4. `first_person_view::ordinary_local_view…` — visibility camera-matrix
+     assertion (`first_person_view.rs:355`); same doc: a timing flake
+     under parallel load (the doc saw it pass with the target alone;
+     here the two-test binary still failed it — untouched code either
+     way, synthetic fixture room, no live content).
+  Isolation reruns of all five binaries reproduced every failure
+  deterministically; the 12-14 doc's GPU-contention failures
+  (`vehicle_first_person` OOM, `app_item_render` SIGSEGV class) did not
+  appear in either run.
+- **Conclusion**: gate at baseline, core/vehicles/foliage/bundled green,
+  and the client suite's only reds are the six pre-existing failures
+  above — the content surgery (unhashify, debris merge, tutorial
+  sorting, 60-pin refresh) introduced no test regressions.
+
+## Audio clip distribution — Add-On sounds to their own folders (2026-12-15)
+
+`content/base/audio/clips/` mirrored V20's two-root nesting
+(`add-ons/<Name>/` vs `base/data/sound/`) inside a single flat pack — layout
+bag the engine never needed. The reorg distributes clips by ownership: a
+clip owned by one Add-On that has a folder in the reorganized packs lives in
+that folder's `assets/sounds/`; everything else stays in the base pack,
+flat. Clip **ids** (`v20/clip/...`) are untouched — they are what all 131
+sounds and 250 triggers reference — only `clips[].file` storage paths and
+the new optional `addon_dir` change.
+
+### Engine mechanism
+
+- `crates/audio/src/schema.rs`: new optional `ClipEntry.addon_dir`
+  (content-root-relative dir, e.g. `addons/weapon-pack/weapon_gun`;
+  `skip_serializing_if` so non-addon entries serialize exactly as before).
+  Validation rejects empty, `..`, absolute, and backslash paths; new
+  `ClipEntry::path_in(root)` resolver joins pack-relative or root-relative.
+- `crates/audio/src/bank.rs`: `BankOptions.content_root: Option<PathBuf>`
+  (default `None` = old behavior). A clip with `addon_dir` and no root — or
+  one that resolves outside the root — fails loading with a clean
+  `AudioError::Manifest` naming the Add-On dir.
+- `crates/client/src/audio.rs`: `ClientAudio::load` keeps its signature
+  (delegates with no root); new `load_with_root` threads the content root.
+  `crates/client/src/app/load.rs` production path calls
+  `load_with_root(&content.paths.audio, Some(&content.paths.root), ...)`.
+- Call sites updated: `v20_fidelity.rs` (+`content_root()` helper),
+  `tool_swishes.rs`, `crates/audio/tests/real_pack.rs`, `audio_evidence`
+  (optional `--content-root`); the pinned-importer-side generators
+  (`convert.rs`, `tests/common/mod.rs`) emit `addon_dir: None`.
+- New mechanism test `crates/audio/tests/bank.rs::addon_stored_clips_resolve_under_the_content_root`:
+  temp-dir tree with one addon-stored clip loads with a root, fails clean
+  without one, and an escaping `../` addon_dir never reaches the filesystem.
+
+### File surgery
+
+Backup: `/tmp/opencode/audio-pre-flatten/` (whole pack, 6.4 MB) + shas in
+`/tmp/opencode/audio-flatten-shas-pre.json`; plan/apply/fix records in
+`/tmp/opencode/audio-flatten-{plan,apply,fix}.json`.
+
+- **20 movers** → `<content>/addons/<pack>/<addon>/assets/sounds/<basename>`:
+  cosmetics emote_alarm ×1; vehicle item_sports ×3, vehicle_horse, tank,
+  pirate_cannon ×1 each; weapon projectile_pong ×3, projectile_radio_wave
+  ×2, bow, gun, push_broom, rocket_launcher, spear ×2, sword ×2 (13
+  destination folders, established `assets/sounds/` convention).
+- **92 stayers** → flat `clips/<basename>`: 51 base-origin, 41 orphan-addon
+  (Music, Sound_Beeps, Sound_Phone, System_ReturnToBlockland owners) incl.
+  the 4 multi-owner clips that cannot live in one addon folder (rocketloop,
+  tntexplode, fastimpact, impact2a). Zero basename collisions at any
+  destination; zero nested dirs remain under `clips/`.
+- `manifest.json` rewritten line-wise (serde 2-space style, no trailing
+  newline; no JSON round-trip): 112 `file` line edits + 20 `addon_dir`
+  insertions, nothing else touched. Diff classification: added lines are
+  only `file`/`addon_dir`, removed lines only old `file` lines; top-level
+  keys, clip-id order, every sha256, and the `sounds`/`triggers` arrays are
+  identical.
+- 26 newly-empty dirs pruned with `rmdir` only.
+- **Bug caught mid-surgery**: the apply script's destination builder dropped
+  the `addons/` level, placing 20 files at `content/<pack>/...`. All 20
+  relocated with re-verified shas, the 42 stray dirs rmdir'd, `content/`
+  top level restored (`audio-flatten-fix.json`).
+- **Byte identity**: pre-surgery clip multiset == post-surgery multiset
+  (112 = 112, zero missing, symmetric difference 0).
+- Docs: `content/base/audio/README.md` divergence note rewritten;
+  `clips-map.md` regenerated from manifest sources (112 rows, sorted by
+  stored path); `crates/audio/README.md` leftover `data/audio` → `audio`
+  path fixes ×3.
+
+### Verification
+
+- Gate `./target/release/bri-client --check content`: exit 0 at the exact
+  baseline — 15 maps / 725 brick definitions / 35-of-35 save pictures /
+  14 maps lit / 115 fallbacks / 11 import-health warnings (none audio).
+  The gate loads the bank with `verify_hashes: true`, so addon-stored clip
+  resolution is proven end-to-end through the production path. Final-source
+  re-run after the clippy fix: exit 0, the same baseline numbers, the same 11
+  import-health warnings.
+- `cargo test -p bri-audio`: 111 passed / 0 failed incl. the new mechanism
+  test; final-source re-run: 111 passed / 0 failed / 0 ignored.
+- Core round (`bri-content sim net audio convert package`): exit 0, 155 ok
+  result lines, 0 failures.
+- Client suite (run before the final source; not rerun per the new no-GPU
+  testing policy): 8 failures = the six documented pre-existing failures
+  (identical names) + 2 `vehicle_first_person` wgpu "Out of Memory" panics —
+  the GPU-contention class documented in
+  `docs/progress/2026-12-14-reference-family-extraction.md`; isolated
+  single-thread rerun passes 4/0/3, exit 0. Zero surgery regressions.
+- Workspace clippy `-D warnings`: first pass flagged my own `collapsible_if`
+  in the new schema validation — collapsed to a let-chain. Final-source
+  reruns: workspace clippy exit 0, release rebuild exit 0.
+
+### Caveats
+
+- Pinned importers/generators untouched: a fresh `bri-audio-import` run
+  recreates a numbered pack with hash-named pack-relative clips and
+  `addon_dir: None` — the distribution is local divergence, documented in
+  the pack README, not something to feed back into the generator.
+- `content/` is gitignored: no git safety net; the backup and sha records
+  stay in `/tmp/opencode/`.
+
+## Tutorial launch fix — folder map ids reach the rules (2026-12-15)
+
+Playing the Tutorial from the main menu failed with *Connection Failed:
+The tutorial rules belong to the Tutorial map*.
+
+### Cause
+
+The reorg moved the Tutorial map out of the base bundle into
+`content/addons/maps-pack/map_tutorial/`. The catalog serves it under the
+folder's namespaced id `map_tutorial:map/map_tutorial`; `StartTutorial`
+hosts with the v20 mission id `v20/add-ons/map_tutorial/tutorial.mis`
+(`bri_sim::tutorial::MAP_ID`), which `MapCatalog::get` resolves to the
+folder and `app/session.rs` canonicalises before the world is built. The
+id plumbing was already dual-aware — `is_map` accepts both ids, unit-tested
+as "the tutorial map answers to both its ids" — but `TutorialMap::new`
+still compared the loaded scene's id to `MAP_ID` by strict equality, so
+the folder scene tripped the guard whose purpose is keeping the tutorial
+rules off other maps. The walkthrough test that plays the Tutorial through
+the real App is `#[ignore]`d (needs converted content + loopback QUIC),
+and the synthetic sim tests build sessions with the legacy id directly, so
+no verification round could catch this.
+
+### Fix
+
+- `crates/sim/src/tutorial.rs`: the `TutorialMap::new` guard is now
+  `is_map(&scene.id)` — the same predicate `Session::set_tutorial` and
+  `MapContent::load` already use. The guard's meaning is unchanged; the
+  legacy mission id and the folder id both answer.
+- `crates/client/tests/tutorial_walkthrough.rs`: the "Play Tutorial
+  started …" assertion uses `is_map` instead of strict equality against
+  `MAP_ID`.
+
+Pre-existing bug exposed by the reorg — `crates/sim/src/tutorial.rs` and
+`crates/net/src/map_content.rs` were untouched by every surgery round.
+
+Static cross-checks while fixing: the folder scene keeps all 33 trigger
+nodes (`source_class` + `datablock`) and the `TutorialLookTarget` marker;
+its 17 distinct trigger datablocks are exactly the set
+`ZoneKind::from_datablock` maps; the tutorial pack's `Tutorial_Part1/2`
+worlds carry the legacy `MAP_ID`, which `load_pack`'s `is_map` guard
+accepts.
+
+### Walkthrough follow-ups (found by the first real run of the ignored test)
+
+The launch fix put the headless playthrough into the game for the first
+time; it then surfaced two further pre-existing gaps in lessons the test
+had never reached. Neither is caused by the reorg — the base and folder
+Tutorial scenes are node-identical (51/51, zero transform differences).
+
+- **Ride — horse jump trigger (test tuning).** The scripted player ran at
+  the horse's centre with a 0.3 reach and jumped under 1.8, but the
+  horse's body stops the player capsule ~1.89 out, so the trigger never
+  fired and the walk stalled. v20 boarding (`session/vehicles.rs`) is
+  contact + the player's own move hitting the mount + feet above the
+  mount's origin + a free seat — untouched engine code. The test now
+  jumps under 2.6, which is how a person plays it: jump early, fly into
+  the body.
+- **Diving — pool exit was frame-luck (test tuning).** The win zone can
+  fire while the player is mid-jump at the rim, so the old trailing
+  `settle()` sometimes dropped them back into the second pool (feet
+  y 92.05 vs 94.4 ground) and the next lesson's `walk` — which does not
+  jump — stalled against the pool wall 3.6 out. The test now climbs out
+  the way the lesson's own tip says ("Press spacebar to get out of the
+  water"): jump held, heading for the range north of the pools, until
+  the player is dry (feet ≥ 93.8) and past the pool's north rim (z ≤
+  88.0), 8 s bounded.
+- **Shooting — the Gun item was not installed (content row).** Tutorial
+  world part 2, brick 19, spawns `item_ui:Gun`, which
+  `WeaponContent::resolve_world_items` binds through the merged pack's
+  display-name aliases. The installed set had no "Gun": the base pack
+  carries Hammer / Printer / Wand / wrench, and the only enabled
+  weapon-addon items are the Slayer flags. The receipt-backed
+  `weapon_gun` Add-On (`content/addons/weapon-pack/weapon_gun`, v20 zip
+  sha256 `5a5f3176…`, audited 2026-12-15) sat among the 162 staged but
+  uninstalled folders — never listed in `content/packages.json`, before
+  or after any surgery round. One row installed it:
+  `{"id":"weapon_gun","version":"1.0.0","side":"shared","dir":"addons/weapon-pack/weapon_gun"}`
+  (backup of the pre-row file: `/tmp/opencode/packages.json.pre-gun-install`).
+  No id, weapon, or sound collisions with the base pack; gate at exact
+  baseline with the row in.
+
+### Verification
+
+- `cargo fmt --check`: clean.
+- `cargo test -p bri-sim`: exit 0.
+- Clippy (`bri-sim` + `bri-client`, all targets, `-D warnings`): exit 0
+  (the first run's single hit was my own `redundant_closure` on the new
+  assertion — fixed the same session).
+- Release rebuild: exit 0; gate `--check content` at baseline (15 maps /
+  725 brick definitions / 35-of-35 save pictures / 14 maps lit / 115
+  fallbacks / 11 import-health warnings) — twice, before and after the
+  `weapon_gun` row.
+- `tutorial_walkthrough --ignored` — headless, real `content/`, loopback
+  QUIC, no window/GPU per its own docs: exit 0, 1 passed / 0 failed,
+  172.7 s — every lesson through Target Practice. (First green run after
+  the three follow-ups above; earlier runs: sim 0, clippy 0, build 0.)
+
+## Tutorial force-enables its Add-Ons when the game starts (2026-12-15)
+
+The Tutorial's lessons hand out content from Add-Ons a player may have
+turned off — the walkthrough then soft-locks where a lesson waits on an
+item or vehicle that never arrives. A host now forces the Tutorial's
+Add-Ons on for its game, mirroring how a chosen game mode force-enables
+and locks its own (`crates/client/src/app/addons.rs` rows locked by
+`mode.add_ons`, optional dependencies left toggleable): the forced Add-Ons
+run for the hosted game only, and the saved lists keep whatever they say.
+
+### What the Tutorial needs beyond the base game
+
+- **`weapon_gun`** — part 2, brick 19, spawns `item_ui:Gun`, whose alias
+  only the `weapon_gun` pack provides (the base pack carries Hammer /
+  Printer / Wand / wrench).
+- **`vehicle_horse`** — the Ride lesson's horse (`v20.vehicle.horsearmor`,
+  `content/addons/vehicle-pack/vehicle_horse`).
+- **`projectile_gravity_rocket`** — part 2, brick 87 (runtime 131), the
+  print-room door's `spawnExplosion` names `v20.projectile.gravityrocketprojectile`.
+  Event datablock parameters validate against bindings built from the
+  merged weapon pack's projectiles (`crates/sim/src/session/events.rs`),
+  so with the Add-On off the door logged "Invalid typed event parameter"
+  and no explosion; forcing it on binds the projectile and clears the
+  warning. The set lives in `bri_sim::tutorial::REQUIRED_ADD_ONS`.
+
+### Implementation
+
+- **`crate::packages::forced_rows`** (`crates/client/src/packages.rs`):
+  appends installed Add-Ons the list does not hold yet — discovered
+  through `Library::scan`, so a disabled one is found — sides normalised
+  by `follow_manifest_sides` + `follow_companions` exactly as
+  `PackageSet::load_root` does, and reports ids the library does not hold
+  instead of forcing them (a host cannot turn on what is not installed;
+  the host warns "The Tutorial needs Add-On {id}, which is not
+  installed"). Unit-tested: appended rows keep manifest sides, a second
+  force is a no-op.
+- **`App::force_tutorial_add_ons` / `App::host_addon_set`**
+  (`crates/client/src/app/session.rs`): the saved list plus the forced
+  rows when the hosted map `is_map`s the Tutorial (v20 mission id or
+  `map_tutorial` folder id alike); the bool says whether the list
+  changed, so a host whose loaded content already holds them need not
+  reload.
+- **Three entry points, one list.** `host()`'s `!packages_from_tools`
+  branch applies `host_addon_set`; the UI dispatcher's queue path
+  (`crates/client/src/app/actions.rs`) computes it for the action's map
+  (`HostGame.map`, `StartTutorial` → `MAP_ID`); `resume_after_sync`
+  (`crates/client/src/app/addons.rs`) does the same for the action a
+  conversion wait resumes. A `Downloaded` join is left alone: its
+  loading-screen map is display text, not necessarily an id, and a join
+  loads what the host sent.
+- **The first-host trap.** `App::load` sets `packages_from_tools = true`
+  when nothing was left out (`crates/client/src/app/load.rs`), so the
+  first host reuses the startup load instead of redoing it — which
+  skipped every forcing point above. `host()` therefore also forces on
+  the reuse path, applying the set only when forcing actually added a
+  row: a normal Tutorial start (Add-Ons on) keeps its instant first host,
+  a start with an Add-On off reloads once, as any list change does.
+- **A missing horse must not stop the game.** `AvatarAssets::load_horse`
+  was fatal at startup (`load.rs`) and in the reload worker
+  (`PreparedPackages::load`): with the horse Add-On off the client could
+  not boot at all — the feature was unreachable, and disabling the
+  Add-On in the UI could not apply. Both sites now report "The horse body
+  will not be drawn" and continue, as tutorial targets already do; the
+  Tutorial's own host forces the Add-On on, and any game whose content
+  has the horse gets its body.
+
+### Verification
+
+- Disabled-state end-to-end: `weapon_gun` and `vehicle_horse` moved to
+  `packages-disabled.json` (rocket already off; backups + sha256 in
+  `/tmp/opencode/force-disable-test/`), `tutorial_walkthrough --ignored`
+  exit 0 — 1 passed / 0 failed, 183.9 s, all lessons through Target
+  Practice. The two failed attempts before it are the findings above:
+  the fatal startup horse load, then the first-host trap (log showed
+  "Content hashes: 104 packages" — the saved list — and the rocket
+  event warning still firing).
+- Enabled state (restored, sha256-verified): walkthrough exit 0, 182.4 s;
+  gate `--check content` at baseline (15 maps / 725 brick definitions /
+  35-of-35 save pictures / 115 fallbacks / the 11 import-health
+  warnings), exit 0.
+- `cargo fmt --check`, Clippy (`bri-sim` + `bri-client`, all targets,
+  `-D warnings`), `cargo test -p bri-sim` (1308 passed / 0 failed),
+  release build: all exit 0. The 21 `app::addons` + `packages` unit
+  tests, including the reload-flow ones, pass. No GPU test binaries run.
+
+## Default keeps the core Add-Ons on, and the Letters/A bail reports (2026-12-15)
+
+The Add-Ons screen's Default button swept the original game's own stock
+off. `add_ons::defaults()` turns off every enabled package that is not
+required (`v20-*` base) and not a shipped-on entry of
+`packages/default-addons.json` — but this engine packages all of v20's
+stock as ordinary Add-Ons, and the default list names only the 82 engine
+entries, so the 14 stock maps, the decals, faces, grounds, skies and
+waters, and the 36 GUI stock packs v20 ships on were swept off like any
+community Add-On. With `print_letters_default` among them, the sim's
+hard bail — `Native tool catalog requires the original Letters/A
+default` — made `--check content` and the game itself fail to boot.
+Found on this machine during the force-disable test above: the Defaults
+press moved the registry from 106 on / 94 off to 85 / 115, sweeping 74
+packs and flipping 53.
+
+### What v20 does
+
+`ClickDefaults` in `defaultAddOnList.cs` deletes every `$AddOn__*`
+choice, re-execs the list, and unchecks the GUI boxes the list does not
+set to 1: the 55 stock Add-Ons it names are turned back on, and the GUI
+is built solely from `Add-Ons/*/server.cs`. The stock the list never
+names as a choice — the `Map_*`, `Decal_*` and `Face_*` zips (no
+`server.cs`, so never Add-Ons list entries at all) and the grounds,
+skies and waters the base data carries — is simply always there. The
+engine's Default button had no equivalent of either half.
+
+### The fix
+
+- **`packages/core-addons.json`** (new, committed): the 77 core ids —
+  14 maps, 7 decals/faces, 20 grounds/skies/waters, and the 36 GUI
+  stock packs v20's list turns on that the default list does not carry
+  (`brick_arch` … `weapon_sword`). Every id is an installed engine id;
+  none overlaps `default-addons.json`, none is a reserved `v20-*`, and
+  the packs declare no dependencies or companions, so a core turn-on
+  drags nothing in and no core pack goes with a swept dependent.
+  `Server_ServerMusic` is *not* core: its provenance is Zapk's
+  community script, and v20's `Add-Ons` folder has no such Add-On.
+- **`bri_package::core_addons`** (new module): bakes the file in with
+  `include_str!` like `defaults`, validates ids and schema on first
+  use, and pins the whole list in a test — adding, removing or
+  reordering an id is a deliberate edit made against v20's stock.
+- **`add_ons::defaults()`**: core ids are kept out of the off-sweep,
+  and one found off is turned back on — v20's Defaults re-turns its
+  stock on, and its non-choice stock is always on. The notice counts
+  both directions. New test `defaults_keep_the_core_add_ons_on`: a
+  core map and weapon stay on, an off core vehicle comes back, and a
+  community pack (`speedkart-karts`) is swept.
+- **`tool_catalog.rs`**: the Letters/A hard bail is now a report —
+  "The original Letters/A default is not in the content; planted
+  bricks will carry no default print." and `default_print: None` — the
+  way the tutorial targets and the horse body were softened above: the
+  session names missing prints per brick, so a missing default degrades
+  one feature instead of bricking the boot. The test now asserts the
+  catalog builds without it, and the ignored native test's artifact
+  field reads `missing_default_not_fatal`.
+
+### This machine's state
+
+- Registry restored to the exact pre-click state — 106 on / 94 off,
+  verified identical to the `/tmp/opencode/force-disable-test/`
+  backup: the 74 swept packs on, the 53 flipped off. The swept state
+  was backed up first (`/tmp/opencode/swept-state-2026-12-15/`, shas
+  included).
+- `add-on-choices.json` now reads `defaults: false` (old file kept in
+  the same backup). With `defaults: true`, `restore()` re-runs
+  `defaults()` at every launch — which would sweep the 23 non-core
+  packs that were on pre-click and are not list entries (community
+  Add-Ons and their rules packs — `gamemode_speedkart`,
+  `player_fluidity`, the `playground-*` family, `speedkart-karts`,
+  `server_servermusic`, …) off again. `defaults: false` with an empty
+  `packages` replays nothing, and `--check` never replays or writes
+  anyway.
+- The 26 core packs the force-disable test turned off stay off in the
+  registry. Pressing Defaults in the game now turns them back on — the
+  v20 mirror — which is the one behavior change to expect from this
+  fix.
+- The in-list entries shipped off (`bot_blockhead`, `bot_hole`,
+  `bot_shark`, `bot_zombie`, `gamemode_slayer`, `gamemode_slayer_ctf`,
+  `ragdoll`) were swept *correctly* by the old code — Defaults
+  unchecks what the list does not turn on. The restore puts them back
+  because the restore is the pre-click state, not because Defaults
+  should keep them.
+
+### Verification
+
+- `cargo test -p bri-package core_addons`: 2 passed.
+- `cargo test -p bri-sim --lib tool_catalog`: 3 passed, 1 ignored
+  (requires generated v20 content).
+- `cargo test -p bri-client --lib add_ons`: 19 passed, including
+  `rows_group_explain_and_toggle` (synthetic ids, untouched by the
+  core list) and the new core test.
+- Clippy (`bri-package` + `bri-sim` + `bri-client`, all targets,
+  `-D warnings`): exit 0. `cargo fmt`: the run touched only the files
+  this change edits; the tree's other uncommitted WIP diffs are
+  content, not formatting.
+- Release build: exit 0 (12m 39s — the WIP tree's crates recompiling
+  under the optimized profile). Gate `--check content`: exit 0 at
+  baseline — 15 maps / 725 brick definitions / 35-of-35 save pictures /
+  14 maps validated / 115 fallbacks / the 11 import-health warnings —
+  with no Letters/A bail: the restored registry's `print_letters_default`
+  is on, and the softened catalog would report rather than fail even if
+  it were not. No GPU test binaries run.
+
+## Ground/sky/water Add-Ons get their own Environment category (2026-12-15)
+
+The Add-Ons screen grouped every ground, sky and water pack under "Other"
+because they each provide only the `image` kind, which no heading matched.
+The image packs were: Ground Bedroom/Lava/Plate/TT/White, Sky
+Blank/Blue2/Halloween/Heat2/Limbo/Skylands/Slate Desert/Slate Storm/
+Spooky1/Spooky3/Sunset, and Water Brick/Default/Lava/White.
+
+`CATEGORIES` in `crates/client/src/add_ons.rs` now has an `Environment`
+heading matching `image`, placed after `Weapons & Items`/`Bricks`. That
+order matters: `gamemode_slayer` also provides images but its `weapons`
+and `bricks` match an earlier heading first, so it stays in Weapons &
+Items while the 19 pure-image scenery packs move to Environment.
+
+### Verification
+
+- New unit test `environment_packs_group_under_environment`: ground_bedroom,
+  sky_blank and water_default land in "Environment"; gamemode_slayer stays
+  "Weapons & Items". Passes.
+- All 19 existing `add_ons` unit tests still pass; `cargo fmt --check`
+  and clippy `-D warnings` clean.

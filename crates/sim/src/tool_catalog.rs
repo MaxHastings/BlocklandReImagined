@@ -1,6 +1,6 @@
 //! Shared native tool bindings for dedicated and local hosts; no UI dependency.
 use crate::session::ToolCatalog;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use bri_content::{brick::Catalog, brick_materials::Bundle, effects::Library};
 use std::collections::BTreeSet;
 
@@ -22,9 +22,19 @@ impl ToolCatalog {
                 brick_print_aspects.insert(brick.id.clone(), aspect.clone());
             }
         }
-        let default = materials
-            .resolve("Letters/A")
-            .context("Native tool catalog requires the original Letters/A default")?;
+        // The stock content carries the original Letters/A default; when
+        // one is missing the catalog says so and carries on without it,
+        // the way a missing tutorial or horse body is reported rather
+        // than fatal: the session names missing prints per brick.
+        let default = match materials.resolve("Letters/A") {
+            Some(print) => Some(print.id.clone()),
+            None => {
+                eprintln!(
+                    "The original Letters/A default is not in the content; planted bricks will carry no default print."
+                );
+                None
+            }
+        };
         Ok(Self {
             foundation_bricks: catalog
                 .bricks
@@ -71,7 +81,7 @@ impl ToolCatalog {
                     (b.id.clone(), name)
                 })
                 .collect(),
-            default_print: Some(default.id.clone()),
+            default_print: default,
             items: BTreeSet::new(),
             sounds: BTreeSet::new(),
             sound_names: std::collections::BTreeMap::new(),
@@ -337,8 +347,9 @@ mod tests {
     }
 
     /// The catalog lists every print, printable brick, named light and
-    /// named emitter; it needs the `Letters/A` default, and a printable
-    /// brick planted from it carries that default.
+    /// named emitter; it takes the `Letters/A` default when the content
+    /// has it, a printable brick planted from it carries that default,
+    /// and content without the default still builds.
     fn installs_and_plants_the_default_print(
         (catalog, effects, materials, definitions): (Catalog, Library, Bundle, Definitions),
     ) -> Result<String> {
@@ -362,9 +373,12 @@ mod tests {
         );
         let default = materials.resolve("Letters/A").unwrap().id.clone();
         assert_eq!(tools.default_print.as_deref(), Some(default.as_str()));
+        // Without the default the catalog still builds: it simply has no
+        // default print, reported on the way in rather than rejected.
         let mut missing = materials.clone();
         missing.prints.retain(|p| p.id != default);
-        assert!(ToolCatalog::from_native(&catalog, &effects, &missing).is_err());
+        let without = ToolCatalog::from_native(&catalog, &effects, &missing).unwrap();
+        assert_eq!(without.default_print, None);
         // A 2x2 printable brick, the stock one on the native content.
         let brick = printable
             .iter()
@@ -434,7 +448,7 @@ mod tests {
         std::fs::write(
             root.join("artifacts/native-dedicated-content/tool-catalog.json"),
             serde_json::to_vec_pretty(
-                &serde_json::json!({"schema_version":1,"passed":true,"prints":99,"printable_definitions":7,"lights":13,"emitters":102,"planted_default_print":default,"missing_default_rejected":true,"runtime_legacy_dependencies":false}),
+                &serde_json::json!({"schema_version":1,"passed":true,"prints":99,"printable_definitions":7,"lights":13,"emitters":102,"planted_default_print":default,"missing_default_not_fatal":true,"runtime_legacy_dependencies":false}),
             )?,
         )?;
         Ok(())
