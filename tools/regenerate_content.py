@@ -43,6 +43,12 @@ BL_DECOMPILED_COMMIT = 'b519133d89ff68768abcfe70ce38c958d6f5bf5b'
 DECOMPILE_PIN = f'dso-sharp {DSO_SHARP_COMMIT}; bl-decompiled {BL_DECOMPILED_COMMIT}; -g blv20 -X'
 
 # Brick add-ons whose literal datablocks join the stock catalog.
+# Since the 2026-12-14 dedup split, Brick_Arch and Brick_V15 live only in
+# content/addons/{brick_arch,brick_v15}: re-running this list verbatim would
+# recreate their base entries and duplicate those folders — drop the two names
+# before regenerating (docs/content-regeneration.md). Brick_Large_Cubes,
+# Brick_Checkpoint, Brick_Teledoor and the five Brick_Halloween root bricks are
+# deliberately base-only; their add-on folders are absent.
 BRICK_ADDONS = ['Brick_Large_Cubes', 'Brick_Arch', 'Brick_V15', 'Brick_Checkpoint',
                 'Brick_Treasure_Chest', 'Brick_Halloween', 'Brick_Teledoor']
 
@@ -53,6 +59,10 @@ KNOWN_GEOMETRY_FAILURES = {'base/data/bricks/rounds/1x1x5spike.blb',
 
 RESEARCH = REPO / '.research'
 DECOMPILED = RESEARCH / 'v20-dso'
+# Absent in checkouts without the decompile step (.research/v20-dso): every
+# step reading it -- including stock_catalog -- cannot run there, so the
+# committed 2026-12-14 catalog state stands until a full regeneration
+# (docs/content-regeneration.md).
 CORE = DECOMPILED / 'server/scripts/allGameScripts-Vanilla.cs'
 DAMAGE_TYPES = DECOMPILED / 'server/scripts/DamageTypes.cs'
 BL_DECOMPILED = RESEARCH / 'bl-decompiled'
@@ -376,7 +386,9 @@ class Pipeline:
     # --- Stamps and planning -------------------------------------------------
 
     def stamp_path(self, key):
-        return self.stamps / f'{self.packs[key]}.json'
+        # The stamp is named by the pack's folder name, so a `base/` prefix
+        # (or any other nesting) keeps the stamp file it already has.
+        return self.stamps / (pathlib.PurePosixPath(self.packs[key]).name + '.json')
 
     def read_stamp(self, key):
         try:
