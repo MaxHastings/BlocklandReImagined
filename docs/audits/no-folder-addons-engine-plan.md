@@ -1341,3 +1341,156 @@ not fix in this thread; recorded for whoever owns the importer.
   nothing tracked touched); no `content/` file modified; gate
   `--check content` exit 0 at baseline — 15 maps / 725 bricks / 35/35 /
   14 lit / health 11 / fallbacks 115.
+
+### content/addons bundled into family folders; import bundles returned to top level (2026-12-15) — done
+- **Situation**: the user moved `extra-pack/` and `speedkart-pack/` under
+  `content/addons/` (~01:45) without updating the registries — 72 rows still
+  carried top-level dir prefixes, and the gate failed with "Content packages
+  missing" (all 72) plus a cascade "Native tool catalog requires the original
+  Letters/A default". The user wanted similar packs gathered into bundle
+  folders instead of a flat "sea of addon files".
+- **Bundles created** — 103 dirs → 10 bundles under `content/addons/`:
+  `default-pack` (5: the enabled system leftovers — brick-destruction-audio,
+  gamemode_slayer(+ctf), ragdoll, voice_chat), `environment-pack` (20
+  sky_/ground_/water_), `maps-pack` (15 map_*), `brick-pack` (14 brick_*),
+  `print-pack` (7 print_*), `cosmetics-pack` (11 face/decal/emote),
+  `weapon-pack` (12 weapon_/projectile_), `vehicle-pack` (10 vehicle_/item_),
+  `bot-pack` (5 bot_*/npc_popculture), `tool-pack` (4 tools + gravity-gun/
+  steel-ball). `extra-pack/` and `speedkart-pack/` remain the user's own
+  bundles.
+- **Registry surgery**: dir fields rewritten line-by-line (compact
+  one-row-per-line format preserved; never re-serialized). The first pass
+  dropped the pack name from nested component dirs (`addons/npc_popculture/
+  content` → `addons/bot-pack/content`); the read-back verification
+  (dir-exists + duplicate-dir asserts) caught it, both registries were
+  restored from the pre-rewrite backup and the mapping re-applied with
+  sample-checked conversions. Final: 202 rows, ids/order/all non-dir fields
+  byte-identical to baseline, every dir exists on disk, no duplicate dirs.
+  93 bundled rows matched the plan line-for-line; the 20 env rows (moved
+  enabled after the 01:26 baseline) verified via the environment-pack row
+  count (20 dirs / 20 rows) plus the disk-existence check on every row.
+- **`tool_grapplerope` stays flat**: unlisted and component-layout (no
+  top-level `package.json`; its manifests sit in `content/`+`server/`).
+  Discovery (`MAX_SCAN_DEPTH = 3`) finds flat manifests at level 2; bundled,
+  they would sit at level 4 and vanish — content loss. All 103 bundled dirs
+  verified to carry registry rows, so discovery depth never gates them. If
+  it is ever bundled too: one row in `packages-disabled.json` (ordinary
+  off-by-default Add-On) makes depth irrelevant — cleaner than raising the
+  constant (engine change while a parallel thread is active in crates/, and
+  it weakens the "don't look inside packages" guard for every drop-in).
+- **Creek lighting rule**: after the dir rewrite the gate failed on
+  map_creek — `crates/client/src/main.rs:150-171` (in via 6027cc5dc)
+  requires every map root under `addons/` to ship `lighting-parameters.json`;
+  roots outside `addons/` that ship nothing (extra-pack maps) draw with the
+  live sun and ambient by design. Creek has no authored lights, and the
+  sidecar schema demands real geometry-validated light descriptors plus the
+  actual `bundle.json` sha256 — faking one would either change the map's
+  look or launder exactly the silent sun/ambient fallback the rule forbids.
+  **User chose option A**: `extra-pack/` and `speedkart-pack/` returned to
+  `content/` top level (72 dir prefixes reverted from backup); the 10 family
+  bundles stay under `addons/`.
+- **Final layout**: `content/` = `addons/` (10 bundles + tool_grapplerope) +
+  `base/` + `extra-pack/` + `speedkart-pack/` + both registries +
+  `_regeneration/`.
+- **Verification**: gate exit 0 at baseline — 15 maps / 725 bricks / 35/35
+  pictures / 14 lit / health 11 (parallel-thread attribution) / fallbacks
+  115. Companion grouping preserved (`bot_hole-rules` →
+  `addons/bot-pack/bot_hole/server`; the same-folder `Beside` logic intact).
+  Choices file unaffected (id-keyed: 156 entries / 84 trues, all 20 env pins
+  still True). Speedkart track env refs (`add-ons/<pack>/<file>.ground`)
+  resolve through the package list by id → registry `dir`
+  (`crates/render/src/environment_choices.rs:78-86`), never a literal
+  `addons/<pack>` filesystem path — dir moves cannot break them (verified in
+  source). The `addons/<id>` joins elsewhere in `add_ons.rs` are
+  `#[cfg(test)]` fixtures; import/drop paths (`IMPORT_DIR`) are unaffected.
+- **Follow-ups (not done)**: `tools/release_credits.py` looks for
+  `content/addons/<id>` flat and would silently miss bundled packs — needs a
+  bundle-aware patch (not pinned). Laptop sync must carry the new `content/`
+  layout. Backups: `/tmp/opencode/addon-bundles-*/` (pre-rewrite registries +
+  plan) and `/tmp/opencode/imports-out-*/` (pre-revert state).
+
+### Import bundles returned under addons/; lighting rule learned the exemption (2026-12-15) — done
+- **Situation**: the user reversed the earlier decision — `extra-pack/` and
+  `speedkart-pack/` went back under `content/addons/` (user's own move,
+  ~01:54). The move briefly left empty directory skeletons at the `content/`
+  top level — zero files, not duplicated data (the data existed exactly
+  once: extra-pack 9,242 files / 209 MB, speedkart-pack 172 files / 213 MB,
+  all five packs the skeletons referenced verified populated on the
+  addons side). The skeletons were gone before any surgery ran (the `rmdir`
+  attempt refused them — not ours; user cleanup or the move tool finishing).
+- **Registry**: 72 rows re-prefixed to `addons/extra-pack/…` /
+  `addons/speedkart-pack/…` (15 enabled + 57 disabled), line surgery,
+  backup `/tmp/opencode/imports-reprefix-20261215-015614/`. Verified: 202
+  rows, ids/order/all non-dir fields intact, every dir on disk, no
+  duplicate dirs.
+- **Engine**: `crates/client/src/main.rs` — map roots under
+  `addons/extra-pack/` keep the live-sun/ambient exemption from the
+  vanilla-map lighting rule wherever they live (comment updated to record
+  why). The 14 repo maps still must ship `lighting-parameters.json`; an
+  extra-pack map that ships a sidecar is still validated. Incremental
+  release rebuild (2m14s; binary 01:57).
+- **Gate**: exit 0 at baseline — 15 maps / 725 bricks / 35/35 pictures /
+  14 lit (Creek exempted) / health 11 (parallel-thread attribution) /
+  fallbacks 115. Creek loads and races under `addons/`.
+- **Final layout**: `content/` = `addons/` (10 family bundles +
+  `extra-pack/` + `speedkart-pack/` + `tool_grapplerope`) + `base/` + both
+  registries + `_regeneration/`.
+- **Dirty tree**: `main.rs` (uncommitted — commits stay with the user) +
+  this doc. Laptop note: `content/` travels by sync; the engine change
+  travels by git.
+
+### Speedkart race start: track path hardcoded the pre-move layout; one-line rhai fix (2026-12-15) — done
+- **Symptom**: racing after the import bundles moved under `addons/` failed:
+  "Add-On gamemode_speedkart-rules: No such save in the host's content:
+  speedkart-pack/gamemode_speedkart/server/assets/tracks/descent.world.json:
+  No such file or directory (os error 2)".
+- **Diagnosis**: no data was missing — all 18 track world files exist under
+  `addons/speedkart-pack/…/server/assets/tracks/` (descent 10.4 MB, mtime
+  01:17, pre-move). The path string is built by `track_file()` in
+  `speedkart.rhai:66` — its own comment says "relative to the content root"
+  — and `LoadWorldSave` (crates/sim/src/session/packages/perform/build.rs:489)
+  joins it onto `world_save_root`, which is the content root
+  (crates/client/src/app/session.rs:607). The string predates the move under
+  `addons/`. `speedkart.rhai` is the only content that calls
+  `load_world_save`; no engine change needed.
+- **Fix**: prepended `addons/` in the one rhai line (content-side; rhai is
+  read at runtime, no rebuild). Verified: diff vs backup is exactly one
+  line; all 18 slugs from the rhai track list resolve to files on disk.
+  Backup: `/tmp/opencode/rhai-trackpath-backup-20261215-020015/`.
+- **Unaffected**: the behaviour.json env refs (`add-ons/<pack>/<file>.ground`)
+  stay id-based through the package list (`environment_choices.rs`) — dir
+  moves cannot break them (verified in source earlier today).
+
+### Start Game showed the wrong map under a mode: mode.map never canonicalized (2026-12-15) — done
+- **Symptom**: with Speedkart selected, the game still loads Slate, but the
+  Start Game screen shows Bedroom selected (and every map row greyed out).
+- **Diagnosis**: pure display bug, latent since the base restructure. The
+  mode's `map` field is `v20/add-ons/map_slate/slate.mis` — the v20 mission
+  id, a supported form (`GameMode.map`: "a base game map id"; the hosting
+  path canonicalizes it via `MapCatalog::canonical_id`,
+  `crates/client/src/app/session.rs`). The catalog's id for Slate is
+  `map_slate:map/map_slate` (from `maps-pack/map_slate/map/bundle.json`).
+  `menus.rs show_game_mode()` matched the raw mode string against the
+  canonical `map_ids`: no match → no row selected (stayed on row 0, Bedroom
+  alphabetically) and `set_disabled_items` greyed out every row since none
+  equalled `fixed_id`. Before the restructure the catalog id *was* the
+  mission id, so the match held.
+- **Fix** (`crates/client/src/packages.rs`): `modes()` now takes
+  `&bri_sim::map_catalog::MapCatalog` and resolves each mode's map through
+  the new `mode_map()` helper — `canonical_id()` with pass-through for ids
+  outside the catalog (package worlds' own), mirroring the host path. Three
+  call sites updated (load.rs, addons.rs ×2). New test
+  `a_modes_vanilla_map_resolves_to_its_catalog_id` (legacy id → catalog id;
+  catalog id, world id, None pass through). `GameModeInfo.map` doc in
+  `crates/ui/src/api.rs` records the resolved-id contract. Side benefit:
+  the mode's "Plays on:" details panel now shows the map's name instead of
+  the raw id.
+- **No content change needed**: the mode file's v20 id stays as authored —
+  a supported form the client now resolves like the host does.
+- **Verification**: `cargo test -p bri-client --lib packages::` 7/7 ok;
+  release rebuild 1m33s; gate exit 0 at baseline — 15 maps / 725 bricks /
+  35/35 pictures / 14 lit / health 11 / fallbacks 115.
+- **Dirty tree adds**: `packages.rs`, `app/load.rs`, `app/addons.rs`,
+  `crates/ui/src/api.rs` (uncommitted; `main.rs` lighting exemption from
+  the earlier record is also still uncommitted). Laptop: engine change
+  travels by git.
