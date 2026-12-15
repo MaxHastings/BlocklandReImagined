@@ -1074,16 +1074,43 @@ impl Session {
         let own = &self.peers[&bot].player;
         let feet = Vec3::from(own.state().feet);
         let (own_min, own_max) = own.world_bounds();
-        let ahead = |p: &super::Peer| {
-            let (other_min, other_max) = p.player.world_bounds();
-            if other_min[1] >= own_max[1] || other_max[1] <= own_min[1] {
-                return false;
+        // Decide who is actually in the way once. Only a nearby body in
+        // the same vertical space can affect passing or following.
+        let mut blocker: Option<(OwnerId, Vec3, bool)> = None;
+        let mut follow: Option<f32> = None;
+        for (&other, peer) in &self.peers {
+            if other == bot || !peer.combat.alive {
+                continue;
             }
-            let at = Vec3::from(p.player.state().feet);
-            let delta = flat(at - feet);
+            let delta = flat(Vec3::from(peer.player.state().feet) - feet);
             let along = delta.dot(desired);
-            let width = (own.tuning().width + p.player.tuning().width) * 0.5;
-            along > 0.0 && along < width + 0.6 && (delta - desired * along).length() < width
+            let width = (own.tuning().width + peer.player.tuning().width) * 0.5;
+            if along <= 0.0 || along >= width + 0.6 || (delta - desired * along).length() >= width {
+                continue;
+            }
+            let (lo, hi) = peer.player.world_bounds();
+            if lo[1] >= own_max[1] || hi[1] <= own_min[1] || self.seated(other) {
+                continue;
+            }
+            let allied = self.bot_allies(bot, other);
+            if allied {
+                let pace = flat(Vec3::from(peer.player.state().velocity)).dot(desired);
+                if pace > 0.5 {
+                    follow = Some(follow.unwrap_or(f32::INFINITY).min(pace));
+                }
+            } else if Some(other) == quarry
+                || goal.is_some_and(|g| {
+                    flat(Vec3::from(peer.player.state().feet) - g).length() < CONTESTED
+                })
+            {
+                continue;
+            }
+            if blocker.is_none_or(|(_, nearest, _)| along < nearest.dot(desired)) {
+                blocker = Some((other, delta, allied));
+            }
+        }
+        let Some((other, delta, allied)) = blocker else {
+            return desired;
         };
         let side = Vec3::new(-desired.z, 0.0, desired.x);
         let waist = Vec3::new(feet.x, (own_min[1] + own_max[1]) * 0.5, feet.z);
@@ -1094,58 +1121,17 @@ impl Session {
             .brains
             .get(&bot)
             .is_some_and(|b| b.kind.team.teamwork > 0.0);
-        let sides = [side, -side].map(|d| {
-            teamwork
-                .then(|| self.world_ray(waist, d, own.tuning().width + 0.6))
-                .flatten()
-        });
-        let no_room = sides.iter().all(Option::is_some);
-        // The pace of an ally ahead going the same way, as a share of its own.
-        let follow = self
-            .peers
-            .iter()
-            .filter(|(o, p)| {
-                no_room
-                    && **o != bot
-                    && p.combat.alive
-                    && !self.seated(**o)
-                    && self.bot_allies(bot, **o)
-                    && ahead(p)
-            })
-            .map(|(_, p)| flat(Vec3::from(p.player.state().velocity)).dot(desired))
-            .filter(|pace| *pace > 0.5)
-            .map(|pace| (pace / own.tuning().forward.max(0.1)).min(1.0))
-            .reduce(f32::min);
-        if let Some(pace) = follow {
-            return desired * pace;
-        }
-        // The nearest body in the way, and how far it stands off to the
-        // left of the line (negative: to the right).
-        let blocker = self
-            .peers
-            .iter()
-            .filter(|(o, p)| {
-                if **o == bot || !p.combat.alive || self.seated(**o) {
-                    return false;
-                }
-                let at = Vec3::from(p.player.state().feet);
-                if !self.bot_allies(bot, **o)
-                    && (Some(**o) == quarry
-                        || goal.is_some_and(|g| flat(at - g).length() < CONTESTED))
-                {
-                    return false;
-                }
-                ahead(p)
-            })
-            .map(|(id, p)| (*id, flat(Vec3::from(p.player.state().feet) - feet)))
-            .min_by(|a, b| a.1.dot(desired).total_cmp(&b.1.dot(desired)));
-        if let Some((other, _)) = blocker
-            && no_room
-            && self.bot_allies(bot, other)
+        if teamwork
+            && (allied || follow.is_some())
+            && let Some(left) = self.world_ray(waist, side, own.tuning().width + 0.6)
+            && let Some(right) = self.world_ray(waist, -side, own.tuning().width + 0.6)
         {
+            if let Some(pace) = follow {
+                return desired * (pace / own.tuning().forward.max(0.1)).min(1.0);
+            }
             let peer = &self.peers[&other];
             let pass_width = own.tuning().width + peer.player.tuning().width;
-            if sides[0].unwrap() + sides[1].unwrap() <= pass_width {
+            if allied && left + right <= pass_width {
                 let at = Vec3::from(peer.player.state().feet);
                 let oncoming = self.bots.brains.get(&other).is_some_and(|brain| {
                     brain
@@ -1164,14 +1150,10 @@ impl Session {
                 };
             }
         }
-        match blocker {
-            // One already off to its left is passed on its right, not
-            // walked across; one dead ahead on its left.
-            Some((_, delta)) if delta.dot(side) > own.tuning().width * 0.1 => {
-                (desired * 0.25 - side).normalize_or_zero()
-            }
-            Some(_) => (desired * 0.25 + side).normalize_or_zero(),
-            None => desired,
+        if delta.dot(side) > own.tuning().width * 0.1 {
+            (desired * 0.25 - side).normalize_or_zero()
+        } else {
+            (desired * 0.25 + side).normalize_or_zero()
         }
     }
 

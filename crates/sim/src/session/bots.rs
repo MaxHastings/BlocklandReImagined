@@ -474,7 +474,7 @@ pub(super) struct Bots {
     /// Who sides with whom, as answered this tick (`sight::bot_allies`):
     /// cleared every tick before the bots step, since every bot asks the
     /// same pairs thousands of times a tick.
-    relations: std::sync::Mutex<rustc_hash::FxHashMap<(OwnerId, OwnerId), bool>>,
+    relations: std::sync::Mutex<rustc_hash::FxHashMap<(OwnerId, OwnerId), sight::Relation>>,
     /// Work counts for tests: relation asks, relations derived from the
     /// live state, and goof look-arounds (`surprise::LOOK_TICKS`).
     relation_asks: std::sync::atomic::AtomicU64,
@@ -492,6 +492,11 @@ pub(super) struct Bots {
     /// Bots ignore allies' planned harm (no "get out of the way"), for
     /// tests that measure what heeding it is worth.
     deaf_to_allies: bool,
+}
+impl Bots {
+    pub(super) fn invalidate_relations(&mut self) {
+        self.relations.get_mut().unwrap().clear();
+    }
 }
 /// A bot that saw an enemy, or was hurt, tells its side where.
 struct Alert {
@@ -607,6 +612,8 @@ struct Brain {
     yaw: f32,
     pitch: f32,
     target: Option<OwnerId>,
+    /// First opponent that could not be checked before the sight budget ran out.
+    resume_scan: Option<OwnerId>,
     /// It found itself out of rounds and has not fired since
     /// (`Report::OutOfAmmo`).
     out_of_ammo: bool,
@@ -805,6 +812,17 @@ impl Leash {
     }
 }
 impl Brain {
+    /// Delayed reports and reactions belong to the same life and game as
+    /// direct observations. Do not let them repopulate a cleared memory.
+    fn forget_evidence(&mut self) {
+        self.objective_threat = None;
+        self.memory = None;
+        self.target = None;
+        self.resume_scan = None;
+        self.perception = perception::State::default();
+        self.evidence_search.clear();
+    }
+
     /// Whether it is kept near a spot: a bot from a brick strolls round
     /// its brick and goes back to it. A rules bot has no spot of its own:
     /// it plays the whole map, as a player does, strolls from wherever it
@@ -877,6 +895,7 @@ impl Brain {
             yaw: 0.0,
             pitch: 0.0,
             target: None,
+            resume_scan: None,
             out_of_ammo: false,
             seen_since: 0,
             error: (0.0, 0.0),
@@ -1133,7 +1152,7 @@ impl Brain {
         // or a stop for its moment.
         match self.idle.take() {
             Some(Idle::To(to)) => {
-                if !matches!(self.goal, Some(Goal::Wander(at)) if flat(at - to).length() < 1.0) {
+                if !matches!(self.goal, Some(Goal::Wander(at)) if at.distance(to) < 1.0) {
                     self.set_goal(Some(Goal::Wander(to)));
                 }
             }
@@ -1145,8 +1164,13 @@ impl Brain {
         }
         // A patrol walks its round: on to the next point once there.
         if let Some(point) = self.patrol_point(feet) {
-            if !matches!(self.goal, Some(Goal::Wander(at)) if flat(at - point).length() < 1.0) {
-                self.set_goal(Some(Goal::Wander(point)));
+            self.set_goal(Some(Goal::Wander(point)));
+            if self.settled
+                && self.path_stop.is_some_and(|(_, stopped)| {
+                    tick.saturating_sub(stopped) >= bri_world::TICKS_PER_SECOND
+                })
+            {
+                self.reset_navigation();
             }
             return;
         }
@@ -1426,6 +1450,13 @@ fn useful_partial_progress(
     end.is_some_and(|end| {
         let before = flat(target - feet).length();
         let after = flat(target - end).length();
+        // Reaching the right column on the wrong floor can mean a long
+        // walk away from the stairs. Keep searching from the same frontier.
+        if after <= crate::nav::ARRIVAL_RADIUS
+            && (target.y - end.y).abs() > crate::nav::ARRIVAL_HEIGHT
+        {
+            return false;
+        }
         (before >= threshold * 2.0 && after >= threshold && before - after >= threshold)
             // A whole body's rise toward another floor is real progress,
             // even when the target remains close in the horizontal plane.
@@ -1529,6 +1560,7 @@ struct Act {
 /// What one bot sees this tick.
 struct Sight {
     target: Option<Seen>,
+    resume: Option<OwnerId>,
 }
 
 impl Session {
@@ -1564,7 +1596,7 @@ impl Session {
             self.sync_bot_minigames()?;
         }
         // Relations are answered afresh each tick (`sight::bot_allies`).
-        self.bots.relations.lock().unwrap().clear();
+        self.bots.invalidate_relations();
         self.bots.objective_candidate = objectives::next_turn(
             self.bots.objective_cursor,
             self.bots
@@ -1773,11 +1805,10 @@ impl Session {
             && brain.evidence_context != context
         {
             brain.evidence_context = context;
-            brain.objective_threat = None;
+            brain.forget_evidence();
+            self.bots.claims.release_owner(bot);
             self.bots.hurt.remove(&bot);
-            brain.memory = None;
-            brain.target = None;
-            brain.evidence_search.clear();
+            self.bots.claims.forget(bot);
         }
     }
     /// A dead bot asks to come back once its wait is up, and starts its
@@ -1816,6 +1847,7 @@ impl Session {
         if self.bots.brains[&bot].auto_respawn && ready {
             // A bot a bite turned comes back as its own kind.
             if let Some(born) = self.bots.brains.get_mut(&bot).and_then(|b| b.born.take()) {
+                self.bots.invalidate_relations();
                 self.bots.brains.get_mut(&bot).unwrap().kind = born.clone();
                 self.embody_bot(bot, &born)?;
             }
@@ -1831,6 +1863,14 @@ impl Session {
                 self.request_respawn(bot)
             };
         }
+        // Respawn has already reset the new body before running spawn hooks.
+        if !self.is_alive(bot) {
+            self.reset_bot_life(bot);
+        }
+        Ok(())
+    }
+
+    pub(super) fn reset_bot_life(&mut self, bot: OwnerId) {
         if let Some(brain) = self.bots.brains.get_mut(&bot) {
             // A new life starts knowing nothing of the old one, and a
             // goal change alone cannot promise that: it only resets
@@ -1844,12 +1884,12 @@ impl Session {
             brain.reset_navigation();
             brain.replans = 0;
             brain.progress.reset();
-            brain.target = None;
-            brain.memory = None;
-            brain.evidence_search.clear();
+            brain.forget_evidence();
             brain.posed = false;
+            brain.spot = None;
+            brain.combat = hand_combat::State::default();
+            brain.native_combat_tick = None;
             brain.objective = objectives::State::default();
-            brain.objective_threat = None;
             self.bots.hurt.remove(&bot);
             brain.dry = 0;
             brain.rehome = !brain.tethered();
@@ -1874,7 +1914,6 @@ impl Session {
                 .filter(|(_, ended)| *ended)
                 .map(|_| (Vec3::NAN, true));
         }
-        Ok(())
     }
     /// The turn a rule holds a held-still bot to (`set_bot_facing`), as
     /// yaw and pitch from its eyes: the same look math as its aim, with no
@@ -2465,25 +2504,46 @@ impl Session {
                 let (bots_navs, brains) = (&mut self.bots.navs, &mut self.bots.brains);
                 let nav = &mut bots_navs[at].1;
                 let brain = brains.get_mut(&bot).unwrap();
-                if let Some(found) = brain.search.as_mut().unwrap().step(nav, &ground, body) {
-                    // A lookahead limit is not proof that the way ends here.
-                    // Short or unproductive partials keep their frontier: the
-                    // real route may first go around a wall or up distant
-                    // stairs. A substantial partial toward a distant goal is
-                    // worth walking now rather than waiting at the start for
-                    // an entire large-map search. A soft limit is not proof
-                    // that the target is unreachable.
-                    let no_headway = matches!(&found, Found::Partial(path)
-                        if path.last().is_none_or(|end| feet.distance(end.feet) <= crate::nav::CELL));
-                    let pursuit = !body.conservative
-                        && matches!(goal, Goal::Chase(_) | Goal::Search(_) | Goal::Objective(_))
-                        && matches!(&found, Found::Partial(path)
-                            if !useful_partial_progress(feet, point,
-                                path.last().map(|way| way.feet), body.width, body.height));
-                    if (no_headway || pursuit) && brain.search.as_mut().unwrap().resume() {
-                        return None;
+                let search = brain.search.as_mut().unwrap();
+                if let Some(mut found) = search.step(nav, &ground, body) {
+                    // Keep the frontier for short or backwards detours. A long
+                    // productive leg is worth walking before the search finishes.
+                    if let Found::Partial(path) = &mut found
+                        && search.can_resume()
+                    {
+                        let pursuit = !body.conservative
+                            && matches!(
+                                goal,
+                                Goal::Chase(_) | Goal::Search(_) | Goal::Objective(_)
+                            );
+                        // Replan a partial climb on its landing, before the
+                        // path crosses the wrong floor beneath the goal.
+                        if pursuit
+                            && let Some(end) = path.last().map(|w| w.feet)
+                            && (point.y - end.y).abs() > crate::nav::ARRIVAL_HEIGHT
+                            && (point.y - feet.y).abs() - (point.y - end.y).abs() >= body.height
+                            && let Some(i) = path
+                                .iter()
+                                .rposition(|w| (w.feet.y - end.y).abs() > crate::nav::HINT_BAND)
+                        {
+                            path.truncate(i + 2);
+                        }
+                        let end = path.last().map(|w| w.feet);
+                        if end.is_none_or(|end| feet.distance(end) <= crate::nav::CELL)
+                            || pursuit
+                                && !useful_partial_progress(
+                                    feet,
+                                    point,
+                                    end,
+                                    body.width,
+                                    body.height,
+                                )
+                        {
+                            search.resume();
+                            return None;
+                        }
                     }
-                    let explored = brain.search.as_ref().map_or(0, Search::explored);
+                    let explored = search.explored();
                     let confinement_radius = 2.0 * PINNED;
                     if brain.kind.weight("respawn") > 0.0
                         && !body.conservative
@@ -2673,7 +2733,15 @@ impl Session {
                 } else {
                     brain.settled = true;
                 }
-                if matches!(brain.goal, Some(Goal::Wander(_) | Goal::Home))
+                // An authored patrol keeps its stopped route until the next
+                // waypoint, a corridor edit, displacement or a later retry.
+                let patrol = matches!(brain.goal, Some(Goal::Wander(_)))
+                    && brain
+                        .intent
+                        .as_ref()
+                        .is_some_and(|h| matches!(h.intent, BotIntent::Patrol { .. }));
+                if !patrol
+                    && matches!(brain.goal, Some(Goal::Wander(_) | Goal::Home))
                     && (!body.conservative || brain.settled)
                 {
                     brain.goal = None;
@@ -2836,15 +2904,13 @@ impl Session {
             leash.at = feet;
         }
         // A swimmer in water: how tall it is, to keep it under.
-        let swim = (self.bots.brains[&bot].kind.moves == Moves::Swim)
-            .then(|| crate::water::body_height(&state, peer.player.tuning()) * state.scale)
-            .filter(|height| {
-                self.simulation
-                    .liquid_at(state.feet, *height)
-                    .is_some_and(|(_, covered)| covered >= SWIM_COVERAGE)
-            });
-        let height = crate::water::body_height(&state, peer.player.tuning()) * state.scale;
-        let wet = self.simulation.liquid_at(state.feet, height).is_some();
+        // The live motor tuning already includes scale and posture.
+        let height = crate::water::body_height(&state, peer.player.tuning());
+        let water = self.simulation.liquid_at(state.feet, height);
+        let swim = (self.bots.brains[&bot].kind.moves == Moves::Swim
+            && water.is_some_and(|(_, covered)| covered >= SWIM_COVERAGE))
+        .then_some(height);
+        let wet = water.is_some();
         if self.bot_kind_rules(bot, wet, state.feet, tick)? {
             return Ok(());
         }
@@ -2871,6 +2937,7 @@ impl Session {
                         ..k
                     })
             });
+        self.bots.brains.get_mut(&bot).unwrap().resume_scan = sight.resume;
         let Hand {
             native,
             native_choice,
@@ -3165,7 +3232,13 @@ impl Session {
             super::admin_players::world_ray(simulation, a, d.normalize_or_zero(), d.length())
                 .is_none()
         };
-        let deficit = self.team_deficit(bot);
+        // Pressure multiplies only objective utility. Avoid walking every
+        // team roster when the bot has no objective to score.
+        let deficit = if objective.is_some() && self.bots.brains[&bot].kind.team.pressure != 0.0 {
+            self.team_deficit(bot)
+        } else {
+            0.0
+        };
         // The target it went after died or left (not merely out of sight).
         let target_gone = self.bots.brains[&bot]
             .choice_was
@@ -4687,6 +4760,8 @@ impl Session {
         let trying = proposals
             .iter()
             .max_by_key(|p| p.walk.is_some().then_some(p.mover))
+            // Deliberate diversions are not failed attempts at the route.
+            .filter(|p| !matches!(p.mover, act::Mover::Goof | act::Mover::Dodge))
             .and_then(|p| p.walk)
             .is_some_and(|walk| walk != Vec3::ZERO);
         let brain = self.bots.brains.get_mut(&bot).unwrap();
@@ -5587,6 +5662,13 @@ mod navigation_body_tests {
                 Vec3::ZERO,
                 goal,
                 Some(Vec3::new(0.0, sign * 0.2, 0.0)),
+                1.25,
+                2.25
+            ));
+            assert!(!useful_partial_progress(
+                Vec3::X * 20.,
+                goal,
+                Some(Vec3::Y * sign * 4.0),
                 1.25,
                 2.25
             ));

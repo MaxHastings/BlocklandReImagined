@@ -51,6 +51,8 @@ const MAX_AVOIDED: usize = 4096;
 const LANDING_RING: i32 = 4;
 /// Horizontal distance within which a grid node completes its search.
 pub(crate) const ARRIVAL_RADIUS: f32 = CELL * 1.5;
+/// A standing goal can be authored above or below its walkable floor.
+pub(crate) const ARRIVAL_HEIGHT: f32 = 2.0;
 /// New ground samples all bots together may take in one tick.
 pub const SAMPLES_PER_TICK: u32 = 96;
 /// Bots the per-tick budgets below serve; more bots bring a budget each
@@ -74,7 +76,7 @@ const STEP_SLACK: f32 = 0.05;
 /// until its stall judge hopped). Higher floors are jumped onto.
 const CRAWL_MARGIN: f32 = 0.1;
 /// Height quantum of a sample's source hint.
-const HINT_BAND: f32 = 0.25;
+pub(crate) const HINT_BAND: f32 = 0.25;
 
 /// What the grid is sampled for: a standing player body and what its motor
 /// can climb, jump and drop.
@@ -742,6 +744,9 @@ const LADDER_END_SLACK: f32 = 1.5;
 /// The detour, in units walked, a route takes to keep the whole body off
 /// what it would brush against (`Floor::snug`).
 const SNUG: f32 = 0.6;
+/// A footprint-only landing is less stable than one with the centre
+/// supported. Keep it available for ledges, on foot and after a leap.
+const OVERHANG: f32 = SNUG * 4.0;
 /// Most grid steps a pulled straight walk passes over at once.
 const PULL_REACH: usize = 16;
 /// How far past touching [`Ground::settle`] pushes a body out of what it
@@ -1927,11 +1932,9 @@ fn sample(ground: &Ground, body: &Body, x: i32, z: i32, from: f32) -> Floors {
                         ground.exposed(body, feet)
                     },
                     spot: (offset(feet.x - px), offset(feet.z - pz)),
-                    snug: if body.conservative {
-                        // The chassis already used its actual width. Preserve
-                        // its clearance/cost policy while fixing pedestrians.
-                        !ground.fits(body, feet, low)
-                    } else {
+                    // Prefer turning room for drivers as well as walkers.
+                    // A tight fit is still a valid route through a doorway.
+                    snug: {
                         let (half, lift, tall) = body.clearance(low);
                         !ground.empty(feet, half + CELL * 0.5, lift, tall)
                     },
@@ -2077,8 +2080,8 @@ pub struct Search {
     costs: Costs,
     /// The floor at the goal a jet leg lands on, once sampled.
     landing: Option<Option<Node>>,
-    /// Columns a takeoff was considered from, and sweeps spent.
-    launches: FxHashSet<(i32, i32)>,
+    /// A failed launch below a roof says nothing about the floor above.
+    launches: FxHashSet<Node>,
     jet_tests: u32,
     /// The body's walking speed, once known: the estimate's unit.
     walk_speed: f32,
@@ -2216,7 +2219,7 @@ impl Search {
         let swum = self.came.get(&node).is_some_and(|c| c.mode == Mode::Swim);
         Vec3::new(d.x, 0.0, d.z).length() <= ARRIVAL_RADIUS
             // Over a swum floor the goal may be anywhere up the water.
-            && (d.y.abs() <= 2.0 || swum && d.y < 0.0)
+            && (d.y.abs() <= ARRIVAL_HEIGHT || swum && d.y < 0.0)
             // Beside someone standing on the goal is as near as it gets.
             || self.landing == Some(Some(node))
     }
@@ -2308,7 +2311,7 @@ impl Search {
         let jets = self.costs.jets.as_ref()?;
         let landing = self.landing.flatten()?;
         let here = *self.came.get(&node)?;
-        if landing == node || here.mode == Mode::Swim || !self.launches.insert((node.x, node.z)) {
+        if self.jet_tests >= MAX_JET_TESTS || landing == node || here.mode == Mode::Swim {
             return None;
         }
         let (from, to) = (node.feet(), landing.feet());
@@ -2317,6 +2320,9 @@ impl Search {
         }
         let apex = to.y + crate::route::JET_CLEARANCE;
         let seconds = jets.flight(from, to)?;
+        if !self.launches.insert(node) {
+            return None;
+        }
         // Straight up, the whole body rises where it lifts off, give or take
         // how near it stands to it. Open sky over its head and its corners
         // up to the crossing height: cheap rays rule out a roofed cell, or
@@ -2335,7 +2341,7 @@ impl Search {
             let at = head + Vec3::new(x, 0.0, z) * half_width;
             ground.ray(at, Vec3::Y, apex - from.y).is_some()
         });
-        if self.jet_tests >= MAX_JET_TESTS || roofed {
+        if roofed {
             return None;
         }
         // Nor into someone standing over it.
@@ -2637,7 +2643,8 @@ impl Search {
                     + seconds * self.veer(to)
                     // Keeps paths off walls, through the middle of doors.
                     + if floor.snug { body.seconds(SNUG) } else { 0.0 }
-                    + if swim { 0.0 } else { body.seconds(SNUG * lateral_exposure(floor.exposed, d)) };
+                    + if swim { 0.0 } else { body.seconds(SNUG * lateral_exposure(floor.exposed, d)) }
+                    + if floor.overhang && !swim { body.seconds(OVERHANG) } else { 0.0 };
                 self.relax(
                     to,
                     Came {
@@ -2667,10 +2674,11 @@ impl Search {
                         // a lower bound.
                         cost: here.cost
                             + (body.motion.stop() + seconds).max(body.seconds(flat_d))
-                            // A footprint-only landing is possible but much
-                            // less stable than landing with its centre over
-                            // the destination. Keep it available for ledges.
-                            + if overhang { body.seconds(SNUG * 4.0) } else { 0.0 },
+                            + if overhang {
+                                body.seconds(OVERHANG)
+                            } else {
+                                0.0
+                            },
                         through: None,
                         crouch: false,
                         mode: Mode::Leap {
