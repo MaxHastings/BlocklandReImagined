@@ -317,8 +317,7 @@ impl App {
             bri_sim::presentation::CueKind::BrickKill { .. }
                 | bri_sim::presentation::CueKind::BrickSectionReady { .. }
                 | bri_sim::presentation::CueKind::BrickSectionRetired { .. }
-        ) && self.fx.brick_kills.len() < bri_sim::presentation::MAX_CUES
-        {
+        ) {
             self.fx.brick_kills.push(cue.clone());
         }
         if matches!(
