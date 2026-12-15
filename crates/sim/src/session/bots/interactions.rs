@@ -583,6 +583,11 @@ impl Session {
                 // vehicle needs someone at its controls before a passenger
                 // has a reason to board it.
                 // For an objective only the controls take it there.
+                // Exploring must not quietly reboard a car the driver just
+                // left at a drop. A new assignment still takes precedence.
+                if want == Want::Explore && self.bots.brains[&bot].objective.spent_run_up(v.id.0) {
+                    return None;
+                }
                 if want == Want::Objective && !role.controls {
                     return None;
                 }
@@ -2191,15 +2196,16 @@ impl Session {
                 if remaining <= 0. {
                     return None;
                 }
-                let plan = self.bots.brains[&bot]
+                let previous = self.bots.brains[&bot]
                     .run_up
-                    .filter(|p| {
-                        p.lip == lip && p.end == end && tick.saturating_sub(p.measured) < 30
-                    })
+                    .filter(|p| p.lip == lip && p.end == end);
+                let plan = previous
+                    .filter(|p| tick.saturating_sub(p.measured) < 30)
                     .unwrap_or_else(|| RunUp {
                         lip,
                         end,
                         measured: tick,
+                        missed_speed: previous.is_some_and(|p| p.missed_speed),
                         target: self.launch_pace(lip, end, length, d.gravity(), &handling),
                     });
                 Some((plan, remaining))
@@ -2448,6 +2454,9 @@ impl Session {
             // Half its width is added: met at a slant, an edge is reached
             // by a front corner before the middle of the nose.
             let drop = self.bot_vehicle_edge(&v, at + travel * (stopping + radius), travel);
+            // The verdict at the lip is recorded for a stalled run-up:
+            // why the edge stop holds or a crossing is admitted.
+            let mut verdict: Option<&'static str> = None;
             let crossing = drop
                 && !recovering
                 && travel_sign > 0.
@@ -2462,15 +2471,28 @@ impl Session {
                             input.forward >= crate::route::DRIVE_THROTTLE
                                 && pace <= corner_speed.min(arrival_speed)
                         });
-                    self.can_land(bot, &v, lip, end, &handling, target)
+                    let (allowed, reason) = self.can_land(bot, &v, lip, end, &handling, target);
+                    verdict = Some(reason);
+                    allowed
                 });
             // A new objective can identify a safe crossing one tick after
             // the previous leg detected a drop. Only a live, verified path
             // across that drop can release a stop already in progress.
             let brain = self.bots.brains.get_mut(&bot).unwrap();
+            // Braking shrinks the lookahead until the lip is out of range.
+            // Remember a failed flight through that stop, but never turn a
+            // blocked landing or a steering error into an exhausted run-up.
+            if let Some(reason) = verdict
+                && reason != "no-speed"
+                && let Some(plan) = brain.run_up.as_mut()
+                && jump == Some((plan.lip, plan.end))
+            {
+                plan.missed_speed = matches!(reason, "no-touchdown" | "short-run-up");
+            }
             let braking = brain.edge_stop && speed > STOPPED_SPEED;
             let edge = (drop && !crossing) || (braking && !(grounded && crossing));
             brain.edge_stop = edge && speed > STOPPED_SPEED;
+            let edge_stop = brain.edge_stop;
             if edge || recovering {
                 if looks {
                     input.head_yaw = 0.0;
@@ -2513,14 +2535,36 @@ impl Session {
             if stuck == VEHICLE_STALLED {
                 self.bots.reports.tell(Report::Stalled(bot));
             }
-            if stuck >= VEHICLE_GIVE_UP {
-                self.give_up_drive(bot, tick, course);
+            // The driver still rolling toward a declared crossing is making
+            // the attempt, not stalled. The give-up waits while the car moves
+            // so a verified crossing completes and an impossible one ends at
+            // rest at the lip, never abandoning a moving car to the drop.
+            let attempt =
+                jump.is_some() && travel_sign > 0. && speed > STOPPED_SPEED && !recovering;
+            let short = verdict == Some("short-run-up");
+            if !attempt && (stuck >= VEHICLE_GIVE_UP || short && stuck >= VEHICLE_STALLED) {
+                let failed_launch = grounded
+                    && !obstacle
+                    && brain
+                        .run_up
+                        .is_some_and(|p| p.missed_speed && jump == Some((p.lip, p.end)));
+                self.give_up_drive(
+                    bot,
+                    tick,
+                    course,
+                    failed_launch.then_some(objectives::SpentRunUp {
+                        vehicle,
+                        at,
+                        length,
+                        revision: self.simulation.state().revision,
+                    }),
+                );
                 input = MoveInput {
                     yaw: self.bots.brains[&bot].yaw,
                     jump: self.mounted(bot) == Some((vehicle, seat)),
                     ..Default::default()
                 };
-            } else if leave && speed < 3.0 {
+            } else if stuck < VEHICLE_GIVE_UP && leave && speed < 3.0 {
                 let brain = self.bots.brains.get_mut(&bot).unwrap();
                 brain.next_interaction = tick + GIVE_UP_TICKS;
                 brain.plan.clear();
@@ -2539,6 +2583,8 @@ impl Session {
                     brake: input.jump,
                     obstacle,
                     edge,
+                    edge_stop,
+                    crossing: verdict,
                     waiting,
                     recovering,
                     idle_ticks: stuck,

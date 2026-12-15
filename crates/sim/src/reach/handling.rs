@@ -127,27 +127,30 @@ impl Handling {
         })
     }
 
+    /// Measured distance from rest. Do not extrapolate past the last sample.
+    pub(crate) fn run_up_distance(&self, target: f32) -> Option<f32> {
+        let mut lower = (0., 0.);
+        for &(speed, distance) in &self.run_up {
+            if speed >= target {
+                let share = (target * target - lower.0 * lower.0)
+                    / (speed * speed - lower.0 * lower.0).max(f32::EPSILON);
+                return Some(lower.1 + share * (distance - lower.1));
+            }
+            lower = (speed, distance);
+        }
+        None
+    }
+
     /// Speed to carry into the remaining straight to reach a requested
     /// speed. Interpolate kinetic energy over distance between measured
     /// points. Above the last sample, start accelerating immediately.
     pub fn entry_speed(&self, target: f32, remaining: f32) -> f32 {
         let target = target.clamp(0., self.top);
-        let mut lower = (0., 0.);
-        let mut run = None;
-        for &(speed, distance) in &self.run_up {
-            if speed >= target {
-                let share = (target * target - lower.0 * lower.0)
-                    / (speed * speed - lower.0 * lower.0).max(f32::EPSILON);
-                run = Some(lower.1 + share * (distance - lower.1));
-                break;
-            }
-            lower = (speed, distance);
-        }
-        let Some(run) = run else {
+        let Some(run) = self.run_up_distance(target) else {
             return target;
         };
         let need = (run - remaining.max(0.)).max(0.);
-        lower = (0., 0.);
+        let mut lower = (0., 0.);
         for &(speed, distance) in &self.run_up {
             if distance >= need {
                 let share = (need - lower.1) / (distance - lower.1).max(f32::EPSILON);

@@ -164,6 +164,12 @@ pub struct BotDriving {
     pub brake: bool,
     pub obstacle: bool,
     pub edge: bool,
+    /// Edge braking is latched until rest or a verified crossing.
+    pub edge_stop: bool,
+    /// Why the declared crossing at the lip was admitted or refused
+    /// (`can_land`); `None` while no crossing is in play. Diagnostic
+    /// evidence for a stalled run-up at an edge.
+    pub crossing: Option<&'static str>,
     pub waiting: bool,
     pub recovering: bool,
     pub idle_ticks: u64,

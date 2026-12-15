@@ -25,7 +25,7 @@ fn cmd_grid(host, vehicle, jump) {
 }
 fn cmd_mark(host, known) {
     set("marked",known);
-    if known { add_player(get("driver"), "section", 1); }
+    if known { for p in bots() { add_player(p.id, "section", 1); } }
 }
 fn cmd_approach(host) { set("preview", true); }
 fn cmd_go(host) {
@@ -545,4 +545,151 @@ fn external_kart_across_a_gap() {
         stop_before_launch(KART, kart_pack(), launch(42.), false);
         stop_before_launch(KART, kart_pack(), launch(8.), true);
     }
+}
+
+#[test]
+fn a_driver_started_short_of_the_run_up_regains_speed_and_crosses() {
+    // Cavern Cross direction 25 stalled racers that reached the lip too
+    // slowly to launch. Started too close to the lip, the driver backs off
+    // to the run-up, completes the crossing mounted, and the lip records
+    // the verdicts: the edge stop holds while the run-up rebuilds, the
+    // crossing is refused short of the lip, then admitted across it.
+    let (mut arena, _, bot, car) = grid(
+        bri_vehicles::testing::CAR,
+        None,
+        Some(Jump::Late { gap: 16., deck: 96 }),
+        false,
+        true,
+    );
+    let mut verdicts: Vec<(bool, bool, Option<&'static str>)> = Vec::new();
+    let mut crossed = None;
+    for tick in 0..3600 {
+        arena.step(1);
+        let pose = arena
+            .s
+            .vehicle_poses()
+            .into_iter()
+            .find(|v| v.id == car)
+            .unwrap();
+        let [_, _, z] = pose.position;
+        let driving = arena
+            .s
+            .bot_thoughts()
+            .into_iter()
+            .find(|t| t.bot == bot)
+            .and_then(|t| t.driving);
+        if let Some(d) = driving
+            && z < 26.
+            && z > -2.
+        {
+            verdicts.push((d.edge, d.edge_stop, d.crossing));
+        }
+        assert_eq!(arena.s.mounted(bot), Some((car, 0)), "left at {tick}: {z}");
+        if arena.s.vitals()[&bot].score == 1 {
+            crossed = Some(tick);
+            break;
+        }
+    }
+    let tick = crossed.unwrap_or_else(|| {
+        panic!(
+            "the backed-off run-up never crossed: {:?}",
+            arena.s.bot_thoughts()
+        )
+    });
+    assert!(tick < 2400, "crossed too late: {tick}");
+    // The edge stop held the driver at the lip while the run-up rebuilt.
+    assert!(
+        verdicts.iter().any(|(edge, stop, _)| *edge && *stop),
+        "no edge stop at the lip: {verdicts:?}"
+    );
+    // The crossing was refused short of the lip and admitted across it.
+    assert!(
+        verdicts
+            .iter()
+            .any(|(_, _, c)| c.is_some() && *c != Some("land")),
+        "the lip never recorded a refusal: {verdicts:?}"
+    );
+    assert!(
+        verdicts.iter().any(|(_, _, c)| *c == Some("land")),
+        "the crossing was never admitted: {verdicts:?}"
+    );
+}
+
+#[test]
+fn a_driver_held_at_an_unreachable_lip_stops_at_the_edge_and_gives_up() {
+    // The same lip with a gap the backed-off run-up cannot reach. The
+    // driver never abandons a moving car to the drop: it brakes to rest
+    // short of the lip, the give-up follows at rest, and the car stays on
+    // the approach instead of sticking below the deck.
+    check_failed_approach(96, false);
+}
+
+#[test]
+fn a_short_rear_deck_is_reported_before_retrying_the_jump() {
+    check_failed_approach(12, true);
+}
+
+fn check_failed_approach(deck: u8, short: bool) {
+    let (mut arena, host, bot, car) = grid(
+        bri_vehicles::testing::CAR,
+        None,
+        Some(Jump::Late { gap: 20., deck }),
+        false,
+        true,
+    );
+    let mut saw_short = false;
+    let mut stalls = 0;
+    for tick in 0..4200 {
+        arena.step(1);
+        if stalls > 0 {
+            assert_eq!(arena.s.mounted(bot), None, "reboarded at {tick}");
+        }
+        if !saw_short {
+            saw_short = arena
+                .s
+                .bot_thoughts()
+                .into_iter()
+                .find(|t| t.bot == bot)
+                .and_then(|t| t.driving)
+                .and_then(|d| d.crossing)
+                == Some("short-run-up");
+        }
+        let pose = arena
+            .s
+            .vehicle_poses()
+            .into_iter()
+            .find(|v| v.id == car)
+            .unwrap();
+        let [_, y, z] = pose.position;
+        assert!(
+            z > 0. && y >= 8. && z < 16. + deck as f32,
+            "drove off the lip into the gap at tick {tick}: z={z}, y={y}"
+        );
+        assert_ne!(
+            arena.s.vitals()[&bot].score,
+            1,
+            "an unreachable gap was crossed"
+        );
+        stalls = *arena.s.bot_seat_leaves().get("stalled").unwrap_or(&0);
+    }
+    assert_eq!(saw_short, short);
+    assert_eq!(stalls, 1, "repeated the same failed run-up");
+    assert_eq!(arena.s.mounted(bot), None);
+
+    // The same car and lip can be offered for a new progress counter.
+    arena.command(
+        host,
+        Command::Package(PackageCommand {
+            package: "road-test".into(),
+            command: "mark".into(),
+            args: vec![PackageArg::Bool(true)],
+        }),
+    );
+    for _ in 0..1200 {
+        arena.step(1);
+        if arena.s.mounted(bot) == Some((car, 0)) {
+            return;
+        }
+    }
+    panic!("a fresh assignment could not use the car");
 }

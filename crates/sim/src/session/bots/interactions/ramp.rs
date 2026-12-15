@@ -97,17 +97,17 @@ impl Session {
         end: Vec3,
         handling: &crate::reach::Handling,
         target: Option<f32>,
-    ) -> bool {
+    ) -> (bool, &'static str) {
         let Some(d) = self
             .vehicles
             .world
             .as_ref()
             .and_then(|w| w.definition_of(v.id))
         else {
-            return false;
+            return (false, "no-definition");
         };
         let Some(forward) = flat(end - lip).try_normalize() else {
-            return false;
+            return (false, "no-axis");
         };
         let size = (Vec3::from(d.bounds_max) - Vec3::from(d.bounds_min)) * v.scale;
         let half = size.z * 0.5;
@@ -119,15 +119,39 @@ impl Session {
         let speed = velocity.dot(forward);
         let heading = flat(glam::Quat::from_array(v.transform.rotation) * Vec3::NEG_Z);
         let ahead = heading.dot(forward);
-        if speed <= 0.
-            || ahead <= 0.
-            || half <= 0.
-            || side.length_squared() == 0.
-            || size.y <= 0.
-            || d.gravity() <= 0.
-            || self.vehicles.powered_down.contains(&v.id)
-        {
-            return false;
+        // Only consult the rear approach on a failed launch. A short
+        // runway must never veto a flight the current momentum can make.
+        let refusal = |reason| {
+            if distance > 0.
+                && v.wheel_contact.iter().any(|&c| c)
+                && let Some(plan) = self.bots.brains[&bot].run_up
+                && (plan.lip, plan.end) == (lip, end)
+                && let Some(pace) = plan.target
+                && speed < pace
+                && let Some(run) = handling.run_up_distance(pace)
+            {
+                // Reserve the last body length for checking actual momentum.
+                let back = run + size.z - distance;
+                if back > 0.
+                    && back <= 64. * half
+                    && self.bot_vehicle_edge(v, at - forward * back, -forward)
+                {
+                    return (false, "short-run-up");
+                }
+            }
+            (false, reason)
+        };
+        if speed <= 0. {
+            return refusal("no-speed");
+        }
+        if ahead <= 0. {
+            return (false, "turned-away");
+        }
+        if half <= 0. || side.length_squared() == 0. || size.y <= 0. || d.gravity() <= 0. {
+            return (false, "degenerate-hull");
+        }
+        if self.vehicles.powered_down.contains(&v.id) {
+            return (false, "unpowered");
         }
         // The indicated line can share a wide road with parallel drivers.
         // Check the actual lane, including any sideways travel. Keep both
@@ -138,7 +162,7 @@ impl Session {
         if offset.length() > size.z
             || flat(at + heading * (distance / ahead) - lip).length() > size.z
         {
-            return false;
+            return (false, "off-line");
         }
         // An airborne vehicle has no braking surface. Resume checking
         // ordinary road as soon as a wheel touches down.
@@ -147,10 +171,10 @@ impl Session {
             && at.y > end.y
             && !v.wheel_contact.iter().any(|c| *c)
         {
-            return true;
+            return (true, "airborne");
         }
         if distance < -half || distance > stopping + size.length() {
-            return false;
+            return (false, "out-of-window");
         }
         // Only the indicated gap can be crossed. Check the run to its
         // lip too, or a missing approach could be mistaken for that gap.
@@ -159,7 +183,7 @@ impl Session {
             && ((way * before).length() > half * 64.
                 || self.bot_vehicle_edge(v, at + way * before, way))
         {
-            return false;
+            return (false, "approach-drop");
         }
         // Require one continuous takeoff across the vehicle. A level
         // road can carry momentum to a lower deck, but a curb or a mix
@@ -199,11 +223,11 @@ impl Session {
             let top = Vec3::new(origin.x, lip.y, origin.z) + offset;
             let near = top - way * (half * 0.25);
             let Some((high, rise)) = floor(near) else {
-                return false;
+                return (false, "no-floor");
             };
             let span = if rise > 0. { wheelbase } else { size.z };
             let Some((low, rear_rise)) = floor(near - way * span) else {
-                return false;
+                return (false, "no-rear-floor");
             };
             // A flat takeoff must end here. A missing stretch farther
             // along a continuous road is a different, undeclared gap.
@@ -214,14 +238,14 @@ impl Session {
                     || floor(top + way * (half * 0.25))
                         .is_some_and(|(h, _)| h >= high - crate::nav::HINT_BAND))
             {
-                return false;
+                return (false, "flat-runs-on");
             }
             if rise < 0.
                 || grade.is_some_and(|g| (g == 0.) != (rise == 0.))
                 || (high - low - rise * span).abs() > crate::nav::HINT_BAND
                 || (high + rise * half * 0.25 - lip.y).abs() > crate::nav::HINT_BAND
             {
-                return false;
+                return (false, "grade-mismatch");
             }
             grade = Some(grade.map_or(rise, |g| g.min(rise)));
         }
@@ -259,16 +283,16 @@ impl Session {
         let Some((far, deck)) = touchdown(length, end.y, half, height, |s, y| {
             floor(on_road(s, y)).map(|(h, _)| h)
         }) else {
-            return false;
+            return refusal("no-touchdown");
         };
         let t = far / run;
         let short = far / (1. + d.drag / d.mass.max(0.01) * t);
         if !(short > half && far + stopping + half < length) {
-            return false;
+            return (false, "short-flight");
         }
         let drift = (way - forward) * far;
         if (offset + drift).length() > size.z {
-            return false;
+            return (false, "drift");
         }
         // The overhang can still be above the gap as the leading wheels
         // touch. Check centre and sides from the earliest touchdown and
@@ -276,7 +300,7 @@ impl Session {
         let span = far + stopping + half - short;
         let samples = (span / half).ceil() as usize;
         if samples == 0 || samples > 64 {
-            return false;
+            return (false, "sample-window");
         }
         // A short ramp's tangent may be far below the actual approach.
         let support = floor(at).map_or(lip.y - distance * grade, |(h, _)| h);
@@ -288,16 +312,18 @@ impl Session {
             let s = short + span * i as f32 / samples as f32;
             let centre = on_road(s, ground_y);
             let Some((y, _)) = floor(centre) else {
-                return false;
+                return (false, "no-floor");
             };
-            if sim.liquid_at(on_road(s, y).to_array(), size.y).is_some()
-                || (y - ground_y).abs() > half
-                || [-side, side].into_iter().any(|offset| {
-                    !floor(centre + offset)
-                        .is_some_and(|(h, _)| (h - y).abs() <= crate::nav::HINT_BAND)
-                })
-            {
-                return false;
+            if sim.liquid_at(on_road(s, y).to_array(), size.y).is_some() {
+                return (false, "liquid");
+            }
+            if (y - ground_y).abs() > half {
+                return (false, "floor-step");
+            }
+            if [-side, side].into_iter().any(|offset| {
+                !floor(centre + offset).is_some_and(|(h, _)| (h - y).abs() <= crate::nav::HINT_BAND)
+            }) {
+                return (false, "side-support");
             }
             let now = on_road(s, y + clearance);
             if let Some(from) = previous {
@@ -316,7 +342,7 @@ impl Session {
                         Sweep::Clear,
                     )
                 {
-                    return false;
+                    return (false, "hull-blocked");
                 }
             }
             ground_y = y;
@@ -329,7 +355,7 @@ impl Session {
         };
         let steps = (far / half).ceil() as usize;
         if steps > 64 {
-            return false;
+            return (false, "sample-window");
         }
         for i in 0..steps {
             let from = point(t * i as f32 / steps as f32);
@@ -346,9 +372,9 @@ impl Session {
                     Sweep::Clear
                 },
             ) {
-                return false;
+                return (false, "hull-blocked");
             }
         }
-        true
+        (true, "land")
     }
 }

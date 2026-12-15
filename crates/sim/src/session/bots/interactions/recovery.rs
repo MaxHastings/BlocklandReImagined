@@ -43,16 +43,28 @@ impl Brain {
 }
 
 impl Session {
-    pub(super) fn give_up_drive(&mut self, bot: OwnerId, tick: u64, course: bool) {
+    pub(super) fn give_up_drive(
+        &mut self,
+        bot: OwnerId,
+        tick: u64,
+        course: bool,
+        failed_launch: Option<objectives::SpentRunUp>,
+    ) {
         let brain = self.bots.brains.get_mut(&bot).unwrap();
         brain.next_interaction = tick + GIVE_UP_TICKS;
         brain.vehicle_headway.restart(tick);
         if course {
             // Leaving alone turns the very same step back into a request
             // to board. Let the planner consider other offers first.
-            brain
-                .objective
-                .navigation_failed(tick, "objective drive stalled");
+            if let Some(run) = failed_launch {
+                // Reboarding at the same lip cannot restore the run-up.
+                // Use the planner's assignment failure, not a path retry.
+                brain.objective.run_up_failed(tick, run);
+            } else {
+                brain
+                    .objective
+                    .navigation_failed(tick, "objective drive stalled");
+            }
             brain.set_goal(None);
             self.bots.claims.release_interaction(bot);
         }

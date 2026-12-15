@@ -46,6 +46,7 @@ pub(in crate::session::bots) struct RunUp {
     pub(super) end: Vec3,
     pub(super) measured: u64,
     pub(super) target: Option<f32>,
+    pub(super) missed_speed: bool,
 }
 
 impl Session {

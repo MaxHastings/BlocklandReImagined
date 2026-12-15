@@ -11,9 +11,12 @@ const RAMP: &str = "road-test:brick/ramp";
 // Clear the synthetic map's walls and pillar.
 const X: f32 = -40.;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Jump {
     Ramp(f32),
+    // Start four units before the incline. The deck behind the driver
+    // can end before there is enough road to rebuild launch speed.
+    Late { gap: f32, deck: u8 },
     // Same incline with a longer straight after the landing.
     Long(f32),
     Short(f32),
@@ -24,7 +27,8 @@ pub enum Jump {
 impl Jump {
     pub fn gap(self) -> f32 {
         match self {
-            Self::Ramp(gap)
+            Self::Late { gap, .. }
+            | Self::Ramp(gap)
             | Self::Long(gap)
             | Self::Short(gap)
             | Self::Catch(gap)
@@ -34,14 +38,22 @@ impl Jump {
 
     fn approach(self) -> f32 {
         match self {
-            Self::Ramp(_) | Self::Long(_) | Self::Catch(_) => 8.,
+            Self::Late { .. } | Self::Ramp(_) | Self::Long(_) | Self::Catch(_) => 8.,
             Self::Short(_) => 10.,
             Self::Drop(_) => 12.,
         }
     }
 
+    fn start(self) -> f32 {
+        if matches!(self, Self::Late { .. }) {
+            20.
+        } else {
+            88.
+        }
+    }
+
     pub fn driver(self) -> Vec3 {
-        Vec3::new(X - 7., self.approach() + 0.05, 88.)
+        Vec3::new(X - 7., self.approach() + 0.05, self.start())
     }
 }
 
@@ -85,11 +97,19 @@ pub fn course(kind: &str, jump: Jump) -> (Arena, Vec<Brick>) {
         .build()
         .shared_shape()
         .clone();
-    let arena = Arena::with_definitions(vec![deck, ramp], &[], &[], &[kind]);
-    let mut bay = spawner(kind, Vec3::new(X, jump.approach() + 0.1, 88.));
+    let mut definitions = vec![deck, ramp];
+    let (approach, half) = if let Jump::Late { deck, .. } = jump {
+        let id = "road-test:brick/approach";
+        definitions.push(definition(id, [48, deck * 2], 5, Special::None, true));
+        (id, deck as f32 * 0.5)
+    } else {
+        (DECK, 48.)
+    };
+    let arena = Arena::with_definitions(definitions, &[], &[], &[kind]);
+    let mut bay = spawner(kind, Vec3::new(X, jump.approach() + 0.1, jump.start()));
     bay.colliding = false;
     let mut bricks = vec![
-        brick(DECK, Vec3::new(X, jump.approach() - 0.5, run + 48.)),
+        brick(approach, Vec3::new(X, jump.approach() - 0.5, run + half)),
         brick(RAMP, Vec3::new(X, 9.5, run * 0.5)),
         bay,
     ];
