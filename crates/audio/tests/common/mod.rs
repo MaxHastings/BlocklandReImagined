@@ -146,6 +146,7 @@ pub fn synthetic() -> (PackManifest, HashMap<String, Vec<u8>>) {
         clips.push(ClipEntry {
             id: format!("test/clip/{}", s.id),
             file: file.clone(),
+            addon_dir: None,
             sha256: hex(&Sha256::digest(&bytes)),
             bytes: bytes.len() as u64,
             format: ClipFormat::Wav,

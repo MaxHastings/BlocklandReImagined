@@ -742,8 +742,28 @@ fn projectile_entity(id: u64) -> EntityKey {
 }
 
 impl ClientAudio {
+    /// Load the native audio pack. Add-On-stored clips (a manifest entry
+    /// with `addon_dir`) need [`ClientAudio::load_with_root`] instead.
     pub fn load(path: &Path, settings: &mut Settings, output: OutputKind) -> Result<Self> {
-        let bank = Arc::new(SoundBank::load(path, &BankOptions::default())?);
+        Self::load_with_root(path, None, settings, output)
+    }
+
+    /// Like [`ClientAudio::load`], plus the content root Add-On-stored clips
+    /// resolve against. Production passes `ContentPaths::root`; synthetic
+    /// packs never carry `addon_dir` entries and need no root.
+    pub fn load_with_root(
+        path: &Path,
+        content_root: Option<&Path>,
+        settings: &mut Settings,
+        output: OutputKind,
+    ) -> Result<Self> {
+        let bank = Arc::new(SoundBank::load(
+            path,
+            &BankOptions {
+                content_root: content_root.map(Path::to_path_buf),
+                ..BankOptions::default()
+            },
+        )?);
         let d = bank.defaults();
         let values = [
             ("$pref::Audio::masterVolume", d.master_volume.to_string()),

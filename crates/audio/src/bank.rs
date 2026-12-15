@@ -317,6 +317,11 @@ pub struct BankOptions {
     pub max_resident_bytes: u64,
     /// Honour the manifest's `stream` flag (music). If false everything is preloaded.
     pub allow_streaming: bool,
+    /// Content root (the `content/` directory) Add-On-stored clips resolve
+    /// against: a clip whose manifest entry carries `addon_dir` is read from
+    /// `<content_root>/<addon_dir>/<file>` instead of the pack directory.
+    /// Loading a pack with such clips and leaving this unset fails cleanly.
+    pub content_root: Option<PathBuf>,
 }
 
 impl Default for BankOptions {
@@ -325,6 +330,7 @@ impl Default for BankOptions {
             verify_hashes: true,
             max_resident_bytes: 64 * 1024 * 1024,
             allow_streaming: true,
+            content_root: None,
         }
     }
 }
@@ -357,8 +363,21 @@ impl SoundBank {
                 path: manifest_path.display().to_string(),
                 message: e.to_string(),
             })?;
+        let pack_id = manifest.pack_id.clone();
         Self::from_manifest(manifest, options, |clip| {
-            let p: PathBuf = dir.join(&clip.file);
+            let p: PathBuf = match clip.path_in(&dir, options.content_root.as_deref()) {
+                Some(p) => p,
+                None => {
+                    return Err(AudioError::Manifest {
+                        path: pack_id.clone(),
+                        message: format!(
+                            "clip {} is stored in Add-On {} but no content root was given",
+                            clip.id,
+                            clip.addon_dir.as_deref().unwrap_or("?")
+                        ),
+                    });
+                }
+            };
             std::fs::read(&p).map_err(|e| AudioError::Io {
                 path: p.display().to_string(),
                 message: e.to_string(),

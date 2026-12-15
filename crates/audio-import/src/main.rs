@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! bri-audio-import --v20 <install root> --decompiled .research/v20-dso
-//!                  (--out content/base/data/audio | --out-root content/base)
+//!                  (--out content/base/audio | --out-root content/base)
 //!                  [--evidence artifacts/native-audio] [--coverage docs/research/audio/coverage.md]
 //!                  [--label "text"] [--decompiled-label .research/v20-dso]
 //! ```
