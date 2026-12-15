@@ -95,7 +95,8 @@ impl Session {
         v: &VehicleSnapshot,
         lip: Vec3,
         end: Vec3,
-        stopping: f32,
+        handling: &crate::reach::Handling,
+        target: Option<f32>,
     ) -> bool {
         let Some(d) = self
             .vehicles
@@ -114,6 +115,7 @@ impl Session {
         let at = Vec3::from(v.transform.position);
         let distance = (lip - at).dot(forward);
         let velocity = Vec3::from(v.velocity);
+        let stopping = handling.stopping(velocity.length());
         let speed = velocity.dot(forward);
         let heading = flat(glam::Quat::from_array(v.transform.rotation) * Vec3::NEG_Z);
         let ahead = heading.dot(forward);
@@ -232,7 +234,21 @@ impl Session {
         // Projecting only its flat speed onto the slope a second time
         // predicts an increasingly short jump as the front wheels rise.
         let climbing = velocity.y.clamp(0., speed * grade);
-        let run = speed.hypot(climbing) / (1. + grade * grade).sqrt();
+        let actual = speed.hypot(climbing);
+        // The stopping horizon can reach a gap while the driven wheels
+        // still have plenty of ramp left. Use the measured acceleration
+        // curve only while on pace, reserving the final chassis length.
+        // Recheck every tick and use actual momentum by takeoff.
+        let launch = target
+            .filter(|&pace| {
+                pace > actual
+                    && distance > size.z
+                    && v.wheel_contact.iter().any(|c| *c)
+                    && actual >= handling.entry_speed(pace, distance - size.z)
+            })
+            .unwrap_or(actual);
+        let stopping = handling.stopping(velocity.length().max(launch));
+        let run = launch / (1. + grade * grade).sqrt();
         let up = run * grade;
         let g = d.gravity();
         let height = |s: f32| lip.y + s * grade - 0.5 * g * (s / run).powi(2);

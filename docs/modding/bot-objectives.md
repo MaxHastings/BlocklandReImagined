@@ -204,8 +204,9 @@ fn bot_objectives(p) {
   to show a pair of close turns before the driver reaches the first.
 - When the leg from `at` to `exit` crosses a gap, set `next_launch` to
   that leg's takeoff. Set `launch` on the actual crossing offer once the
-  mode observes progress. The preview helps the driver plan a run-up.
-  It cannot authorize crossing the edge. Both preview fields require an
+  mode observes progress. The preview helps the driver line up early and
+  use extra throttle when behind the required pace. It cannot authorize
+  crossing the edge. Both preview fields require an
   `exit`. See [drafting directions from a recording](drive-route.md).
 - On these continuous stretches, the bot's existing surprise strength
   controls how much drivers vary. Faster cruisers brake earlier for bends.
@@ -227,6 +228,10 @@ fn bot_objectives(p) {
   takeoff all three ground probes must agree that the road ends there.
   Wide roads can accommodate parallel drivers. The engine checks each
   driver's actual lane, including the projected sideways travel.
+  A grounded driver still accelerating on the approach can count the
+  remaining run-up using that vehicle's measured acceleration. The last
+  chassis length requires enough actual speed to clear the gap. Traffic,
+  steering and a blocked landing can still make the driver brake.
 - Place `at` on the receiving road, with room to land and stop. A shallow
   incline can lead to that point. The driver follows connected ground
   back from `at` to the predicted landing and checks wheel support,

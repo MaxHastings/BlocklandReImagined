@@ -7,7 +7,7 @@ mod ramp;
 use bri_sim::session::{Command, PackageArg, PackageCommand};
 use gauntlet::{Arena, spawner};
 use glam::Vec3;
-use ramp::Jump::{self, Catch, Drop, Ramp, Short};
+use ramp::Jump::{self, Catch, Drop, Long, Ramp, Short};
 use serde_json::json;
 
 const MODE: &str = r#"
@@ -49,6 +49,10 @@ fn bot_objectives(p) {
         if get("live") && !player(p).mounted { leg.weight = 2.0; }
         if get("marked") { leg.launch = [get("lip_x"),12.0,0.0]; }
         if get("through") { leg.exit = [-35.0,8.0,-58.0]; }
+        if get("long") {
+            leg.at = [-40.0,8.0,-96.0];
+            leg.exit = [-40.0,8.0,-108.0];
+        }
         return [leg];
     }
     let i = get_player(p, "section");
@@ -126,13 +130,13 @@ fn grid(
         &["minigame", "player", "physics", "bots"],
         json!({"bot_objectives":true, "on_object":true, "tick_interval":4,
             "commands":[{"name":"grid","args":["int","bool"]},{"name":"go"},{"name":"approach"},{"name":"mark","args":["bool"]}],
-            "state":{"global":{"lip_x":{"default":lip_x},"preview":{"default":false},"marked":{"default":true},"through":{"default":through},"jump":{"default":false},"driver":{"default":-1},"car":{"default":-1},"live":{"default":false}},
+            "state":{"global":{"long":{"default":matches!(jump, Some(Long(_)))},"lip_x":{"default":lip_x},"preview":{"default":false},"marked":{"default":true},"through":{"default":through},"jump":{"default":false},"driver":{"default":-1},"car":{"default":-1},"live":{"default":false}},
                 "player":{"section":{"default":0},"finished":{"default":false}}}}),
         MODE,
     );
     let owner = arena.join("Starter", Vec3::new(-60.0, 0.05, 75.0));
     if blocked {
-        let mut bay = spawner(kind, Vec3::new(-40., 8.1, -21.));
+        let mut bay = spawner(kind, Vec3::new(-40., 8.1, -jump.unwrap().gap() - 13.));
         bay.colliding = false;
         bricks.push(bay);
     }
@@ -521,6 +525,8 @@ fn external_kart_on_the_same_course() {
 #[ignore = "requires BRI_KART_VEHICLES pointing at a local converted SpeedKart vehicles.json"]
 fn external_kart_across_a_gap() {
     race(KART, kart_pack(), Some(Ramp(8.)), false);
+    race(KART, kart_pack(), Some(Long(28.)), true);
+    stop_before_launch(KART, kart_pack(), Long(28.), true);
     for launch in [Ramp, Drop] {
         race(KART, kart_pack(), Some(launch(8.)), true);
         stop_before_launch(KART, kart_pack(), launch(42.), false);

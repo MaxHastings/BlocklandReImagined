@@ -2150,11 +2150,21 @@ impl Session {
                         )
                 })
                 .map(|p| flat(Vec3::from(p.player.state().feet) - at));
+            let upcoming = road.and_then(|(_, exit)| objective?.next_launch.map(|lip| (lip, exit)));
             let toward = next
                 .filter(|p| p.through.is_none())
                 .map(|p| {
                     let delta = flat(p.feet - at);
                     if let Some((_, exit)) = road {
+                        // Settle onto the takeoff line early when looking through
+                        // this waypoint still passes within one chassis of it.
+                        if let Some((lip, _)) = upcoming {
+                            let lead = flat(lip - p.feet).clamp_length_max(speed * 0.5);
+                            let ahead = (delta + lead).normalize_or_zero();
+                            if lead.dot(delta) > 0. && ahead.cross(delta).length() <= length {
+                                return delta + lead;
+                            }
+                        }
                         let out = flat(exit - p.feet);
                         // Look half a second ahead, cutting at most one chassis length.
                         let lead = (speed * 0.5 + length - delta.length()).clamp(0., length);
@@ -2173,8 +2183,9 @@ impl Session {
             } else {
                 0.
             };
-            let upcoming = road.and_then(|(_, exit)| objective?.next_launch.map(|lip| (lip, exit)));
-            let estimate = jump.or(upcoming).and_then(|(lip, end)| {
+            // A passed lip can remain on the offer until we reach the
+            // landing. Start planning the following jump in the meantime.
+            let estimate = jump.into_iter().chain(upcoming).find_map(|(lip, end)| {
                 let axis = flat(end - lip).try_normalize()?;
                 let remaining = (lip - at).dot(axis);
                 if remaining <= 0. {
@@ -2309,7 +2320,7 @@ impl Session {
             } else {
                 d.bounds_max[2]
             } * v.scale;
-            let hazard = self.bot_vehicle_path_blocked(
+            let obstacle = self.bot_vehicle_path_blocked(
                 bot,
                 &v,
                 travel,
@@ -2343,36 +2354,6 @@ impl Session {
                 },
                 burst: None,
             });
-            // A drop ahead of the way it rolls, within its stop or at its
-            // end (`bot_vehicle_edge`), is braked for in a straight line,
-            // as the stop was measured: braking on full lock slides on
-            // toward it. A stop begun is carried through to rest: the stop
-            // shrinks as it slows, and letting off then rolls it on over.
-            // Half its width is added: met at a slant, an edge is reached
-            // by a front corner before the middle of the nose.
-            let drop = self.bot_vehicle_edge(&v, at + travel * (stopping + radius), travel);
-            let crossing = drop
-                && !recovering
-                && travel_sign > 0.
-                && response_sign > 0.
-                && jump.is_some_and(|(lip, end)| self.can_land(bot, &v, lip, end, stopping));
-            // A new objective can identify a safe crossing one tick after
-            // the previous leg detected a drop. Only a live, verified path
-            // across that drop can release a stop already in progress.
-            let brain = self.bots.brains.get_mut(&bot).unwrap();
-            let braking = brain.edge_stop && speed > STOPPED_SPEED;
-            let grounded = v.wheel_contact.iter().any(|c| *c);
-            let edge = (drop && !crossing) || (braking && !(grounded && crossing));
-            brain.edge_stop = edge && speed > STOPPED_SPEED;
-            if edge || recovering {
-                if looks {
-                    input.head_yaw = 0.0;
-                } else {
-                    input.yaw = wrap(previous - v.mouse_steering[0].clamp(-0.04, 0.04));
-                }
-            }
-            let obstacle = hazard;
-            let hazard = obstacle || edge;
             let distance = toward.map_or(0.0, |delta| delta.length());
             // The leave leg (`route`): a chassis that cannot hurt the one it
             // chases (no gun, and no runover for someone not on foot) only
@@ -2438,7 +2419,8 @@ impl Session {
                     })
                 || speed > corner_speed.min(arrival_speed)
                 || gap.is_some_and(|g| g <= 0.0) && travel_sign > 0.0;
-            input.forward = if hazard || waiting {
+            let grounded = v.wheel_contact.iter().any(|c| *c);
+            input.forward = if obstacle || waiting {
                 0.0
             } else if recovering {
                 if grounded && signed_speed * travel_sign >= -STOPPED_SPEED {
@@ -2449,9 +2431,56 @@ impl Session {
             } else if toward.is_none() || brake || travel_sign > 0. && traffic_limit <= 0. {
                 0.0
             } else {
-                travel_sign
-                    * (1.0 - heading_error.abs() * 0.3).clamp(0.25, crate::route::DRIVE_THROTTLE)
+                // Use the throttle in reserve when falling behind the run-up.
+                // Steering, traffic, braking and the live edge check still apply.
+                let throttle = if travel_sign > 0. && speed < approach.unwrap_or_default() {
+                    1.
+                } else {
+                    crate::route::DRIVE_THROTTLE
+                };
+                travel_sign * (1.0 - heading_error.abs() * 0.3).clamp(0.25, throttle)
             };
+            // A drop ahead of the way it rolls, within its stop or at its
+            // end (`bot_vehicle_edge`), is braked for in a straight line,
+            // as the stop was measured: braking on full lock slides on
+            // toward it. A stop begun is carried through to rest: the stop
+            // shrinks as it slows, and letting off then rolls it on over.
+            // Half its width is added: met at a slant, an edge is reached
+            // by a front corner before the middle of the nose.
+            let drop = self.bot_vehicle_edge(&v, at + travel * (stopping + radius), travel);
+            let crossing = drop
+                && !recovering
+                && travel_sign > 0.
+                && response_sign > 0.
+                && jump.is_some_and(|(lip, end)| {
+                    // Predict acceleration only for the current crossing, when
+                    // actually asking for at least the measured throttle.
+                    let target = estimate
+                        .filter(|(p, _)| p.lip == lip && p.end == end)
+                        .and_then(|(p, _)| p.target)
+                        .filter(|&pace| {
+                            input.forward >= crate::route::DRIVE_THROTTLE
+                                && pace <= corner_speed.min(arrival_speed)
+                        });
+                    self.can_land(bot, &v, lip, end, &handling, target)
+                });
+            // A new objective can identify a safe crossing one tick after
+            // the previous leg detected a drop. Only a live, verified path
+            // across that drop can release a stop already in progress.
+            let brain = self.bots.brains.get_mut(&bot).unwrap();
+            let braking = brain.edge_stop && speed > STOPPED_SPEED;
+            let edge = (drop && !crossing) || (braking && !(grounded && crossing));
+            brain.edge_stop = edge && speed > STOPPED_SPEED;
+            if edge || recovering {
+                if looks {
+                    input.head_yaw = 0.0;
+                } else {
+                    input.yaw = wrap(previous - v.mouse_steering[0].clamp(-0.04, 0.04));
+                }
+            }
+            if edge {
+                input.forward = 0.;
+            }
             input.jump = input.forward == 0.0;
             // Driven to where its objective's step needs its feet (a flag
             // to take up): near enough, it pulls up and walks the rest. A

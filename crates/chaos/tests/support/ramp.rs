@@ -14,6 +14,8 @@ const X: f32 = -40.;
 #[derive(Clone, Copy)]
 pub enum Jump {
     Ramp(f32),
+    // Same incline with a longer straight after the landing.
+    Long(f32),
     Short(f32),
     Catch(f32),
     Drop(f32),
@@ -22,13 +24,17 @@ pub enum Jump {
 impl Jump {
     pub fn gap(self) -> f32 {
         match self {
-            Self::Ramp(gap) | Self::Short(gap) | Self::Catch(gap) | Self::Drop(gap) => gap,
+            Self::Ramp(gap)
+            | Self::Long(gap)
+            | Self::Short(gap)
+            | Self::Catch(gap)
+            | Self::Drop(gap) => gap,
         }
     }
 
     fn approach(self) -> f32 {
         match self {
-            Self::Ramp(_) | Self::Catch(_) => 8.,
+            Self::Ramp(_) | Self::Long(_) | Self::Catch(_) => 8.,
             Self::Short(_) => 10.,
             Self::Drop(_) => 12.,
         }
