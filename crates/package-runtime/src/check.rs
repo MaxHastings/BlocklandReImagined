@@ -417,15 +417,17 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
         for (profile, def) in pack.sounds.iter().filter(|(_, d)| !d.stock) {
             // A checked package is never merged, so no sound carries a
             // package stamp: its own directory serves as both roots.
-            let loaded =
-                bri_package::path::inside(&bri_weapons::sound_root(&assets, &assets, def), &def.file)
-                    .and_then(|path| {
-                        if def.music {
-                            bri_audio::bank::SoundAsset::music_file(profile, &path)
-                        } else {
-                            bri_audio::bank::SoundAsset::decoded_file(profile, &path, 1.0, 2.0)
-                        }
-                    });
+            let loaded = bri_package::path::inside(
+                &bri_weapons::sound_root(&assets, &assets, def),
+                &def.file,
+            )
+            .and_then(|path| {
+                if def.music {
+                    bri_audio::bank::SoundAsset::music_file(profile, &path)
+                } else {
+                    bri_audio::bank::SoundAsset::decoded_file(profile, &path, 1.0, 2.0)
+                }
+            });
             if let (Ok(asset), Some(declared)) = (&loaded, def.seconds) {
                 let actual = match &asset.data {
                     bri_audio::bank::ClipData::Pcm(pcm) => Some(pcm.duration_seconds()),

@@ -272,10 +272,7 @@ pub const RAIN: (&str, u32) = (
 /// its textures written as PNG files.
 fn write_weather(dir: &Path) -> Result<()> {
     use bri_weather::testing as weather;
-    anyhow::ensure!(
-        V20_MAP_IDS.contains(&RAIN.0),
-        "it rains on a loadable map"
-    );
+    anyhow::ensure!(V20_MAP_IDS.contains(&RAIN.0), "it rains on a loadable map");
     let textures = [
         weather::texture("fixture/rain", 8, 16, 60),
         weather::texture("fixture/splash", 8, 8, 140),

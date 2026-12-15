@@ -69,10 +69,7 @@ impl LensFlare {
                             .all(|t| t.is_finite() && (0.0..=8.0).contains(t))
                         && crate::brick_materials::safe_relative(&e.image.file)
                         && !e.image.file.contains('/')
-                        && e.image
-                            .package
-                            .as_ref()
-                            .is_none_or(|p| package_ok(p))
+                        && e.image.package.as_ref().is_none_or(|p| package_ok(p))
                         && e.image.sha256.len() == 64
                         && e.image.sha256.bytes().all(|b| b.is_ascii_hexdigit())
                         && (1..=512).contains(&e.image.width)
@@ -464,7 +461,13 @@ mod tests {
         environment(None).validate().unwrap();
         environment(Some("sky_fixture-2")).validate().unwrap();
         let long = "s".repeat(65);
-        for bad in ["", "Sky_Fixture", "sky fixture", "sky/fixture", long.as_str()] {
+        for bad in [
+            "",
+            "Sky_Fixture",
+            "sky fixture",
+            "sky/fixture",
+            long.as_str(),
+        ] {
             assert!(
                 environment(Some(bad)).validate().is_err(),
                 "package `{bad}` accepted"

@@ -683,7 +683,7 @@ impl ClientContent {
         // integrated maps, so every entry loads and none is filtered.
         if let (Some(map_bundle), Some(bundle)) = (&paths.map_bundle, base_bundle.as_ref()) {
             for entry in &bundle.maps {
-                validate_scene(map_bundle, entry, &bundle)?;
+                validate_scene(map_bundle, entry, bundle)?;
                 let legacy = entry.id.strip_prefix("v20/").unwrap_or(&entry.id);
                 let display = schema
                     .maps
@@ -735,11 +735,9 @@ impl ClientContent {
             maps.push(MapInfo {
                 id: source.id.clone(),
                 name: source.name.clone(),
-                description: described
-                    .map(|m| m.description.clone())
-                    .unwrap_or_else(|| {
-                        format!("Add-On {}", source.package.as_deref().unwrap_or_default())
-                    }),
+                description: described.map(|m| m.description.clone()).unwrap_or_else(|| {
+                    format!("Add-On {}", source.package.as_deref().unwrap_or_default())
+                }),
                 preview,
             });
         }
@@ -839,13 +837,13 @@ impl ClientContent {
         // Every provider pack's index, merged: the `worlds` role pack first,
         // then add-ons carrying their own reference-world saves.
         let (worlds, bundled_saves) = paths.world_entries()?;
-        if let Some(bundle) = &base_bundle {
-            if !bundle.unresolved_textures.is_empty() {
-                warnings.push(format!(
-                    "Map bundle reports {} unresolved textures",
-                    bundle.unresolved_textures.len()
-                ));
-            }
+        if let Some(bundle) = &base_bundle
+            && !bundle.unresolved_textures.is_empty()
+        {
+            warnings.push(format!(
+                "Map bundle reports {} unresolved textures",
+                bundle.unresolved_textures.len()
+            ));
         }
         let (vehicles, vehicle_problems) =
             paths.merged_vehicles().context("Loading native vehicles")?;
@@ -2053,12 +2051,11 @@ mod tests {
         // The 14 vanilla maps, whichever name the catalog knows them by:
         // their v20 mission ids resolve to the Add-On folders' ids, and
         // every resolved id is one the list offers.
-        let vanilla: std::collections::BTreeSet<String> =
-            crate::testing::content_root::V20_MAP_IDS
-                .iter()
-                .filter_map(|legacy| content.paths.maps.canonical_id(legacy))
-                .map(|id| id.to_string())
-                .collect();
+        let vanilla: std::collections::BTreeSet<String> = crate::testing::content_root::V20_MAP_IDS
+            .iter()
+            .filter_map(|legacy| content.paths.maps.canonical_id(legacy))
+            .map(|id| id.to_string())
+            .collect();
         assert_eq!(vanilla.len(), 14);
         assert_eq!(
             (

@@ -34,11 +34,7 @@ fn every_stock_cue_resolves_to_a_sound_or_effect() -> Result<()> {
     )?;
     // A single loaded pack carries no package stamps: its own directory
     // serves as both roots.
-    audio.set_pack_sounds(
-        &content("weapons"),
-        &weapons,
-        &content("weapons"),
-    );
+    audio.set_pack_sounds(&content("weapons"), &weapons, &content("weapons"));
     let mut gaps = Vec::new();
     let mut sound = |owner: &str, name: &str| {
         if !name.is_empty() && !audio.has_sound(name) {
@@ -72,7 +68,10 @@ fn every_stock_cue_resolves_to_a_sound_or_effect() -> Result<()> {
     };
     let mut parts = Vec::new();
     for (dir, abs) in &extras {
-        parts.push((dir.clone(), bri_vehicles::Pack::load(abs.join("vehicles.json"))?));
+        parts.push((
+            dir.clone(),
+            bri_vehicles::Pack::load(abs.join("vehicles.json"))?,
+        ));
     }
     let (vehicles, _problems) = vehicles.merge(parts);
     for d in &vehicles.definitions {

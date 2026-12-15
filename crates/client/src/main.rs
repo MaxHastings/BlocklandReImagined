@@ -161,8 +161,8 @@ fn game() -> Result<()> {
                 .root
                 .join(bri_render::lighting_parameters::FILE)
                 .is_file();
-            let vanilla = source.root.starts_with(&vanilla_maps)
-                && !source.root.starts_with(&import_maps);
+            let vanilla =
+                source.root.starts_with(&vanilla_maps) && !source.root.starts_with(&import_maps);
             if !vanilla && !ships {
                 continue;
             }

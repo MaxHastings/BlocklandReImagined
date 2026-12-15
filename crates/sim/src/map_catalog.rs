@@ -259,8 +259,7 @@ mod tests {
             ],
         );
         let added = bundle(&dir.path().join("hall"), &[("hall:map/main", "Hall")]);
-        let catalog =
-            MapCatalog::new(&base, &[provider("hall", "hall:map/main", added)]).unwrap();
+        let catalog = MapCatalog::new(&base, &[provider("hall", "hall:map/main", added)]).unwrap();
         // Every map the catalog holds is offered: the base bundle's in its
         // order, then the Add-Ons'.
         let ids: Vec<_> = catalog.listed().map(|m| m.id.as_str()).collect();
@@ -304,16 +303,14 @@ mod tests {
         .unwrap_err();
         assert!(format!("{error:#}").contains("hall:map/<name>"));
         let other = bundle(&dir.path().join("b"), &[("hall:map/other", "x")]);
-        let error = MapCatalog::new(&base, &[provider("hall", "hall:map/main", other)])
-            .unwrap_err();
+        let error =
+            MapCatalog::new(&base, &[provider("hall", "hall:map/main", other)]).unwrap_err();
         assert!(format!("{error:#}").contains("holds map hall:map/other"));
         let two = bundle(
             &dir.path().join("c"),
             &[("hall:map/main", "x"), ("hall:map/two", "y")],
         );
-        assert!(
-            MapCatalog::new(&base, &[provider("hall", "hall:map/main", two)]).is_err()
-        );
+        assert!(MapCatalog::new(&base, &[provider("hall", "hall:map/main", two)]).is_err());
     }
 
     #[test]
@@ -355,9 +352,7 @@ mod tests {
             Some("map_bedroom:map/map_bedroom")
         );
         assert_eq!(
-            catalog
-                .root("v20/add-ons/map_bedroom/bedroom.mis")
-                .unwrap(),
+            catalog.root("v20/add-ons/map_bedroom/bedroom.mis").unwrap(),
             dir.path().join("bedroom")
         );
         // The exact id still wins, and nothing else answers to a mission id.
@@ -365,9 +360,7 @@ mod tests {
             catalog.canonical_id("map_bedroom:map/map_bedroom"),
             Some("map_bedroom:map/map_bedroom")
         );
-        assert!(catalog
-            .get("v20/add-ons/map_kitchen/kitchen.mis")
-            .is_none());
+        assert!(catalog.get("v20/add-ons/map_kitchen/kitchen.mis").is_none());
         assert!(catalog.get("v20/world/bedroom/example").is_none());
         assert!(catalog.get("hall:map/main").is_none());
     }
@@ -384,9 +377,7 @@ mod tests {
         let folder_map = provider("map_bedroom", "map_bedroom:map/map_bedroom", folder);
         let catalog = MapCatalog::new(&base, &[folder_map]).unwrap();
         assert_eq!(
-            catalog
-                .root("v20/add-ons/map_bedroom/bedroom.mis")
-                .unwrap(),
+            catalog.root("v20/add-ons/map_bedroom/bedroom.mis").unwrap(),
             base
         );
     }

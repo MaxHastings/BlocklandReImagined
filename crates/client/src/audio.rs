@@ -2360,7 +2360,7 @@ mod tests {
         // loudly, instead of failing mid-play.
         pack.sounds
             .insert("pack:nope-tune".into(), def("stream/music/nope.wav"));
-        audio.set_pack_sounds(&scratch.path(), &pack, &root);
+        audio.set_pack_sounds(scratch.path(), &pack, &root);
         assert!(audio.stream_spec("pack:held-tune").is_none());
         assert!(audio.has_sound("pack:held-tune"));
         let spec = audio
@@ -2466,7 +2466,7 @@ mod tests {
                 seconds: None,
             },
         );
-        audio.set_pack_sounds(&scratch.path(), &pack, &root);
+        audio.set_pack_sounds(scratch.path(), &pack, &root);
         let spec = audio
             .stream_spec("pack:racing-tune")
             .expect("the missing track streams")

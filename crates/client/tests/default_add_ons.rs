@@ -695,8 +695,10 @@ fn bundled_shared_geometry_hosts_and_real_doors_change_footprint() -> Result<()>
     // The merged materials: the base bundle with every Add-On's print
     // packs after it, as the client's Host loads them (the C4 move,
     // 2026-12-15, took the stock prints out of the base).
-    let (materials, _notes) =
-        bri_net::content_identity::brick_materials_with(&paths.brick_materials, &paths.print_extras)?;
+    let (materials, _notes) = bri_net::content_identity::brick_materials_with(
+        &paths.brick_materials,
+        &paths.print_extras,
+    )?;
     let tools =
         bri_sim::session::ToolCatalog::from_native(&catalog, &app.content.effects, &materials)?;
     for (i, door) in doors.iter().enumerate() {

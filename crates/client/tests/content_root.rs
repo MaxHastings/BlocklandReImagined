@@ -17,7 +17,10 @@ fn the_client_content_loads(f: &ContentRoot) -> Result<()> {
     for map in support::content_root::V20_MAP_IDS {
         let canonical = content.paths.maps.canonical_id(map).unwrap_or(map);
         ensure!(
-            content.maps.iter().any(|m| m.id.eq_ignore_ascii_case(canonical)),
+            content
+                .maps
+                .iter()
+                .any(|m| m.id.eq_ignore_ascii_case(canonical)),
             "{map} is not loaded"
         );
     }

@@ -256,17 +256,14 @@ fn addon_image(dir: &Path, id: &str, texture: &Texture) -> Result<SceneImage> {
         format!("{:x}", Sha256::digest(&bytes)) == texture.sha256,
         "Avatar texture checksum mismatch: {id}"
     );
-    let dimensions = image::ImageReader::with_format(
-        std::io::Cursor::new(&bytes),
-        image::ImageFormat::Png,
-    )
-    .into_dimensions()?;
+    let dimensions =
+        image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png)
+            .into_dimensions()?;
     ensure!(
         dimensions == (texture.width, texture.height),
         "Avatar image dimensions changed"
     );
-    let pixels =
-        image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?.to_rgba8();
+    let pixels = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?.to_rgba8();
     Ok(SceneImage {
         label: id.to_owned(),
         width: texture.width,
@@ -403,8 +400,7 @@ impl AvatarAssets {
                 continue;
             };
             let clips = asset(clips)?;
-            let set: bri_content::shape::ClipSet =
-                serde_json::from_slice(&read(clips, 8 << 20)?)?;
+            let set: bri_content::shape::ClipSet = serde_json::from_slice(&read(clips, 8 << 20)?)?;
             // Each alias names one authored `.dsq`, holding its one sequence.
             let mut clip = set
                 .animations
@@ -995,9 +991,7 @@ impl AvatarAssets {
                             .and_then(|rest| rest.split('/').next())
                             .unwrap_or("avatar"),
                         id,
-                        &format!(
-                            "its Add-On is not enabled, so the default {kind} stands in"
-                        ),
+                        &format!("its Add-On is not enabled, so the default {kind} stands in"),
                     );
                     image
                 }
@@ -4161,7 +4155,10 @@ mod tests {
             let packages: bri_package::packages::PackageSet =
                 serde_json::from_slice(&std::fs::read(content.join("packages.json"))?)?;
             assets.load_addon_textures(&content, &packages);
-            Ok(Self { assets, content: true })
+            Ok(Self {
+                assets,
+                content: true,
+            })
         }
     }
     crate::testing::synthetic_and_content!(

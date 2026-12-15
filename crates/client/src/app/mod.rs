@@ -294,12 +294,11 @@ impl ContentParts {
         icon_cache: &Path,
     ) -> Result<Self> {
         let weapon_pack = Arc::new(content.weapons.pack.clone());
-        let explosion_shapes =
-            crate::explosion_shapes::ExplosionShapes::load(
-                &content.paths.root,
-                &weapon_pack,
-                &content.paths.weapons,
-            )?;
+        let explosion_shapes = crate::explosion_shapes::ExplosionShapes::load(
+            &content.paths.root,
+            &weapon_pack,
+            &content.paths.weapons,
+        )?;
         let explosion_debris = crate::explosion_debris::ExplosionDebris::new(&weapon_pack);
         // Items first: an Add-On's particle textures are among theirs.
         let mut item_assets = crate::items::ItemAssets::load_with(

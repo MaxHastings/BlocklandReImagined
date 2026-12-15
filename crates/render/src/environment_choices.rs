@@ -867,12 +867,14 @@ mod tests {
         assert!(error.contains("no content root"), "{error}");
         let unlisted: bri_package::packages::PackageSet =
             serde_json::from_value(json!({ "schema_version": 1, "packages": [] })).unwrap();
-        assert!(image(
-            Some(&Addons::new(content.clone(), unlisted)),
-            &content,
-            &entry
-        )
-        .is_err());
+        assert!(
+            image(
+                Some(&Addons::new(content.clone(), unlisted)),
+                &content,
+                &entry
+            )
+            .is_err()
+        );
         std::fs::write(folder.join("side.png"), b"not the picture").unwrap();
         assert!(image(Some(&addons), &content, &entry).is_err());
     }

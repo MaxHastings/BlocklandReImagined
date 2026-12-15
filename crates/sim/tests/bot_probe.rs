@@ -78,10 +78,7 @@ fn vehicle_pack() -> bri_vehicles::Pack {
             let dir = bri_package::packages::package_dir(&root, entry)
                 .unwrap_or_else(|e| panic!("vehicles package: {e:#}"));
             let file = dir.join("vehicles.json");
-            Some(
-                bri_vehicles::Pack::load(&file)
-                    .unwrap_or_else(|e| panic!("{file:?}: {e:#}")),
-            )
+            Some(bri_vehicles::Pack::load(&file).unwrap_or_else(|e| panic!("{file:?}: {e:#}")))
         }
         Err(_) => None,
     };
@@ -94,8 +91,7 @@ fn vehicle_pack() -> bri_vehicles::Pack {
         if !file.is_file() {
             continue;
         }
-        let part = bri_vehicles::Pack::load(&file)
-            .unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
+        let part = bri_vehicles::Pack::load(&file).unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
         parts.push((format!("{}/assets", p.dir), part));
     }
     let karts =

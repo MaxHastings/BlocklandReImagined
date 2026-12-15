@@ -46,7 +46,10 @@ impl Fixture {
         };
         let mut parts = Vec::new();
         for (dir, abs) in &extras {
-            parts.push((dir.clone(), bri_vehicles::Pack::load(abs.join("vehicles.json"))?));
+            parts.push((
+                dir.clone(),
+                bri_vehicles::Pack::load(abs.join("vehicles.json"))?,
+            ));
         }
         let (pack, problems) = pack.merge(parts);
         for problem in &problems {

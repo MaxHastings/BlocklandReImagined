@@ -41,8 +41,7 @@ pub fn native_vehicles() -> bri_vehicles::Pack {
         if !file.is_file() {
             continue;
         }
-        let part =
-            bri_vehicles::Pack::load(&file).unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
+        let part = bri_vehicles::Pack::load(&file).unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
         parts.push((format!("{}/assets", p.dir), part));
     }
     let (pack, problems) = base.merge(parts);
@@ -85,7 +84,7 @@ pub fn merged_materials() -> bri_content::brick_materials::Bundle {
     let mut packs = Vec::new();
     for (key, file) in &found {
         let pack: bri_content::brick_materials::PrintPack = serde_json::from_slice(
-            &std::fs::read(&file).unwrap_or_else(|e| panic!("{file:?}: {e:#}")),
+            &std::fs::read(file).unwrap_or_else(|e| panic!("{file:?}: {e:#}")),
         )
         .unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
         packs.push((key.as_str(), pack));
