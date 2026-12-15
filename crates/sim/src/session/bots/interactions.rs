@@ -1,12 +1,21 @@
 //! Environmental opportunities and short, exclusive commitments. The brain
 //! still chooses, paths and aims; this module discovers object capabilities
 //! and translates the chosen action into ordinary player controls.
+mod ramp;
 use super::*;
 use bri_vehicles::{Family, VehicleId, VehicleSnapshot};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude::*;
 
 const DISCOVER: f32 = 24.0;
+const DRIVE_FLOOR_COS: f32 = 0.85;
+
+#[derive(Clone, Copy)]
+enum Sweep {
+    Clear,
+    Climb,
+    Touchdown(f32),
+}
 /// What each unit of the walk to an opportunity takes off its utility.
 const TRAVEL_COST: f32 = 0.002;
 use super::claims::GIVE_UP_TICKS;
@@ -1494,7 +1503,7 @@ impl Session {
         travel: Vec3,
         curvature: f32,
         length: f32,
-        (ally_length, radius): (f32, f32),
+        (ally_length, radius, ramp): (f32, f32, bool),
     ) -> bool {
         // Each chord: where it starts (from here), the hull's turn there,
         // and the way and length it runs.
@@ -1514,9 +1523,16 @@ impl Session {
         let at = Vec3::from(v.transform.position);
         chords(ally_length).into_iter().any(|(from, _, way, step)| {
             self.bot_ally_corridor(bot, v, at + from, way, step, radius)
-        }) || chords(length)
-            .into_iter()
-            .any(|(from, turn, way, step)| !self.bot_hull_clear(bot, v, (from, turn), way, step))
+        }) || chords(length).into_iter().any(|(from, turn, way, step)| {
+            !self.bot_hull_clear(
+                bot,
+                v,
+                (from, turn),
+                way,
+                step,
+                if ramp { Sweep::Climb } else { Sweep::Clear },
+            )
+        })
     }
 
     /// Whether a chassis whose middle reaches `at`, rolling `way`, would
@@ -1575,7 +1591,14 @@ impl Session {
         direction: Vec3,
         reach: f32,
     ) -> bool {
-        self.bot_hull_clear(bot, v, (Vec3::ZERO, glam::Quat::IDENTITY), direction, reach)
+        self.bot_hull_clear(
+            bot,
+            v,
+            (Vec3::ZERO, glam::Quat::IDENTITY),
+            direction,
+            reach,
+            Sweep::Clear,
+        )
     }
 
     /// Whether the hull of `v`, moved by `offset` (a shift, and a turn
@@ -1588,6 +1611,7 @@ impl Session {
         offset: (Vec3, glam::Quat),
         direction: Vec3,
         reach: f32,
+        sweep: Sweep,
     ) -> bool {
         let Some(world) = self.vehicles.world.as_ref() else {
             return false;
@@ -1618,19 +1642,35 @@ impl Session {
                 .predicate(&predicate),
         );
         let cast = |pose: Pose, shape: &dyn Shape| {
-            let hit = query.cast_shape(
-                &pose,
-                direction * reach,
-                shape,
-                ShapeCastOptions {
-                    max_time_of_impact: 1.0,
-                    // Existing support/contact is not a new obstruction when
-                    // travelling tangent to it or out of it. Physics owns contact.
-                    stop_at_penetration: false,
-                    ..Default::default()
-                },
-            );
-            hit.is_none()
+            let options = ShapeCastOptions {
+                max_time_of_impact: 1.0,
+                stop_at_penetration: false,
+                ..Default::default()
+            };
+            let delta = direction * reach;
+            let Some((_, hit)) = query.cast_shape(&pose, delta, shape, options) else {
+                return true;
+            };
+            // A horizontal sweep into a launch ramp sees its face as a
+            // wall. Continue the remainder tangent to the supporting slope.
+            if let Sweep::Touchdown(y) = sweep {
+                // A low chassis may touch the deck with its rear hull
+                // before its centre reaches the predicted wheel height.
+                return delta.y < 0.
+                    && hit.normal1.y >= DRIVE_FLOOR_COS
+                    && (hit.witness1.y - y).abs() <= crate::nav::HINT_BAND;
+            }
+            if !matches!(sweep, Sweep::Climb) || hit.normal1.y < DRIVE_FLOOR_COS {
+                return false;
+            }
+            let mut contact = pose;
+            contact.translation += delta * hit.time_of_impact;
+            let rest = delta * (1. - hit.time_of_impact);
+            let rise = -rest.dot(hit.normal1) / hit.normal1.y;
+            rise > 0.
+                && query
+                    .cast_shape(&contact, rest + Vec3::Y * rise, shape, options)
+                    .is_none()
         };
         let colliders = world.colliders_of(&self.simulation.physics, v.id);
         !colliders.is_empty()
@@ -1740,7 +1780,7 @@ impl Session {
                 crawl_jump: 0.2,
                 crawl_step: 0.2,
                 drop: 0.4,
-                floor_cos: 0.85,
+                floor_cos: DRIVE_FLOOR_COS,
                 conservative: true,
                 bottom: (min.y - support).max(0.0),
                 swims: false,
@@ -1883,6 +1923,7 @@ impl Session {
         wanted: Option<Waypoint>,
         behaviour: Behaviour,
         tick: u64,
+        objective: Option<objectives::View>,
     ) -> Result<MoveInput> {
         let Some((vehicle, seat)) = self.mounted(bot) else {
             return Ok(input);
@@ -2023,17 +2064,49 @@ impl Session {
             let hull = super::super::vehicles::heading(v.transform.rotation);
             let at = Vec3::from(v.transform.position);
             let speed = Vec3::from(v.velocity).length();
+            let stopping = handling.stopping(speed);
             let lookahead = (1.5 + speed * 0.35).min(8.0);
             let mut next = wanted;
-            for p in self.bots.brains[&bot].plan.iter().take(LOOKAHEAD_POINTS) {
+            let plan = &self.bots.brains[&bot].plan;
+            let course = objective.is_some_and(|view| view.drive == Some((vehicle, seat)));
+            let jump = objective.and_then(|view| view.launch.map(|lip| (lip, view.point)));
+            // A chassis following a road looks past close grid corners to
+            // the first point outside its turning and stopping distance.
+            // Other pursuits need to keep their close manoeuvring targets.
+            let horizon = (handling.tightest + stopping).max(lookahead);
+            let length = (d.bounds_max[2] - d.bounds_min[2]) * v.scale;
+            let mut passed = 0;
+            for (i, p) in plan.iter().take(LOOKAHEAD_POINTS).enumerate() {
                 let delta = flat(p.feet - at);
-                if p.through.is_some() || delta.length() > lookahead {
+                let distance = delta.length();
+                if jump.is_some()
+                    || p.through.is_some()
+                    || distance
+                        > if course {
+                            length * LOOKAHEAD_POINTS as f32
+                        } else {
+                            lookahead
+                        }
+                {
                     break;
                 }
-                if !self.bot_vehicle_clear(bot, &v, delta.normalize_or_zero(), delta.length()) {
+                if !(course && i == 0) {
+                    if !self.bot_vehicle_clear(bot, &v, delta.normalize_or_zero(), distance)
+                        || course && self.bot_vehicle_edge(&v, p.feet, delta)
+                    {
+                        break;
+                    }
+                    next = Some(*p);
+                    passed = i;
+                }
+                if course && distance > horizon {
                     break;
                 }
-                next = Some(*p);
+            }
+            // Don't reverse toward a passed vertex when braking shrinks
+            // the lookahead.
+            if course && passed > 0 {
+                self.bots.brains.get_mut(&bot).unwrap().plan.drain(..passed);
             }
             // A chassis that runs over the enemy it fights on foot is the
             // blow itself: with no route left to them (they are too close
@@ -2133,12 +2206,14 @@ impl Session {
             input.right = 0.0;
             // An ally coming for a seat is waited for as long as its claim
             // lives: while it keeps closing on the seat (`claims`).
-            let waiting =
-                self.bot_assembling_crew(bot, tick) && self.bot_coming_aboard(bot, vehicle, tick);
+            let waiting = course
+                && objective.is_some_and(|view| view.waiting)
+                && self.vehicles.powered_down.contains(&v.id)
+                || self.bot_assembling_crew(bot, tick)
+                    && self.bot_coming_aboard(bot, vehicle, tick);
             // Where it rolls before it can stop (`Handling::stopping`),
             // along the arc it is turning on now: a hull in the way, or an
             // ally on foot, is braked for.
-            let stopping = handling.stopping(speed);
             let travel = hull_forward * travel_sign;
             let curvature = (v.angular_velocity[1] / speed.max(f32::EPSILON))
                 .clamp(-1.0 / handling.tightest, 1.0 / handling.tightest);
@@ -2156,7 +2231,11 @@ impl Session {
                 travel,
                 curvature,
                 stopping,
-                (nose + stopping + ALLY_ROOM, radius),
+                (
+                    nose + stopping + ALLY_ROOM,
+                    radius,
+                    jump.is_some() && travel_sign > 0.,
+                ),
             );
             // A chassis that runs people over is a blow on its way: where
             // it is about to drive, and what it sweeps before it can stop,
@@ -2184,7 +2263,10 @@ impl Session {
             // Half its width is added: met at a slant, an edge is reached
             // by a front corner before the middle of the nose.
             let rolling = hull_forward * response_sign;
-            let ahead = self.bot_vehicle_edge(&v, at + rolling * (stopping + radius), rolling);
+            let ahead = self.bot_vehicle_edge(&v, at + rolling * (stopping + radius), rolling)
+                && !(travel_sign > 0.
+                    && response_sign > 0.
+                    && jump.is_some_and(|(lip, end)| self.can_land(bot, &v, lip, end, stopping)));
             let brain = self.bots.brains.get_mut(&bot).unwrap();
             let edge = ahead || brain.edge_stop && speed > STOPPED_SPEED;
             brain.edge_stop = edge && speed > STOPPED_SPEED;
@@ -2313,7 +2395,7 @@ impl Session {
                     -travel,
                     0.0,
                     ALLY_ROOM,
-                    (rear + ALLY_ROOM, radius),
+                    (rear + ALLY_ROOM, radius, false),
                 )
                 && !self.bot_vehicle_edge(&v, at - travel * radius, -travel);
             if behind_clear {

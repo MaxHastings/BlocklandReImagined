@@ -2250,7 +2250,7 @@ impl Session {
             -input.yaw.cos() * input.pitch.cos(),
         );
         self.bots.brains.get_mut(&bot).unwrap().pressed = input;
-        let input = self.bot_seated_input(bot, input, wanted, behaviour, tick)?;
+        let input = self.bot_seated_input(bot, input, wanted, behaviour, tick, objective)?;
         self.movement(bot, sequence, input)?;
         self.bot_opens_door(bot, tick);
         if let Some(line) = callout {
@@ -2292,8 +2292,10 @@ impl Session {
                     // The newly selected image has its own trigger state.
                     fire_changed = true;
                 }
-                if let Some((vehicle, seat)) = view.board {
-                    self.try_bot_board(bot, vehicle, seat, tick)?;
+                if let Some((vehicle, seat)) = view.board
+                    && self.try_bot_board(bot, vehicle, seat, tick)?
+                {
+                    self.bots.brains.get_mut(&bot).unwrap().objective.boarded();
                 }
             }
             self.bot_objective_act(bot, tick)?;
@@ -3871,7 +3873,12 @@ impl Session {
         // Path.
         let home = brain.home;
         let departure = self.bots.brains[&bot].drive_departure;
-        let mut wanted = if let Some(to) = departure.filter(|to| flat(*to - feet).length() > 0.5) {
+        // A road may explicitly span a gap. Aim beyond the landing.
+        // The driver checks the live ramp and stopping room before launch.
+        let crossing = selected_objective.filter(|v| v.launch.is_some() && !v.waiting);
+        let mut wanted = if let Some(view) = crossing {
+            Some(Waypoint::walk(view.point))
+        } else if let Some(to) = departure.filter(|to| flat(*to - feet).length() > 0.5) {
             Some(Waypoint::walk(to))
         } else {
             if departure.is_some() {

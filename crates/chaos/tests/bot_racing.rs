@@ -1,0 +1,297 @@
+//! A mode owns the starting grid, the course and the finish. No player
+//! input, steering, seat or vehicle pose is supplied by the test.
+mod gauntlet;
+#[path = "support/ramp.rs"]
+mod ramp;
+
+use bri_sim::session::{Command, PackageArg, PackageCommand};
+use gauntlet::{Arena, spawner};
+use glam::Vec3;
+use serde_json::json;
+
+const MODE: &str = r#"
+fn on_object(e) {
+    if e["ref"] == "vehicle:" + get("car") {
+        let driver = if e.kind == "removed" || e.driver == () { -1 } else { e.driver };
+        set("driver", driver);
+    }
+}
+fn cmd_grid(host, vehicle, jump) {
+    set("jump", jump);
+    set("car", vehicle);
+    set_vehicle_power(vehicle, false);
+    add_bot(player(host).minigame, #{kind:"bot.blockhead", name:"Driver"});
+}
+fn cmd_go(host) {
+    set_vehicle_power(get("car"), true);
+    set("live", true);
+}
+fn road() { [[0.0, 44.0], [28.0, 16.0], [60.0, 16.0]] }
+fn bot_objectives(p) {
+    let car = get("car");
+    if !player(p).bot || car < 0 || get_player(p, "finished") { return []; }
+    if get("jump") {
+        return [#{kind:"drive", id:"straight", vehicle:car,
+            launch:[-40.0,12.0,0.0], at:[-40.0,8.0,-52.0],
+            completion:#{scope:"player", key:"section"}}];
+    }
+    let target = road()[get_player(p, "section")];
+    [#{kind:"drive", id:"road", vehicle:car, at:[target[0], 0.0, target[1]],
+        completion:#{scope:"player", key:"section"}}]
+}
+fn on_tick() {
+    if !get("live") { return; }
+    for p in players() + bots() {
+        if p.id != get("driver") || !p.mounted || get_player(p.id, "finished") { continue; }
+        // Only the finish scores. The two bends just describe the road.
+        let finish = if get("jump") {
+            p.z < -45.0 && p.y >= 8.0 && abs(p.x + 40.0) < 10.0
+        } else { p.x >= 54.0 && abs(p.z - 16.0) < 8.0 };
+        if finish {
+            add_score(p.id, 1);
+            set_player(p.id, "finished", true);
+            add_player(p.id, "section", 1);
+            continue;
+        }
+        if get("jump") { continue; }
+        let i = get_player(p.id, "section");
+        let point = road()[i];
+        let x = p.x - point[0];
+        let z = p.z - point[1];
+        if i < 2 && x*x + z*z < 36.0 { add_player(p.id, "section", 1); }
+    }
+}
+"#;
+
+fn grid(
+    kind: &str,
+    pack: Option<bri_vehicles::Pack>,
+    gap: Option<f32>,
+    blocked: bool,
+) -> (Arena, u64, u64) {
+    let (mut arena, mut bricks) = if let Some(gap) = gap {
+        ramp::course(kind, gap)
+    } else {
+        let mut bay = spawner(kind, Vec3::new(0., 0.1, 88.));
+        bay.colliding = false;
+        (Arena::new(&[kind]), vec![bay])
+    };
+    if let Some(pack) = pack {
+        arena
+            .s
+            .set_vehicle_pack(pack, gauntlet::blockhead_kinds())
+            .unwrap();
+    }
+    arena.package(
+        "road-test",
+        &["minigame", "player", "physics", "bots"],
+        json!({"bot_objectives":true, "on_object":true, "tick_interval":4,
+            "commands":[{"name":"grid","args":["int","bool"]},{"name":"go"}],
+            "state":{"global":{"jump":{"default":false},"driver":{"default":-1},"car":{"default":-1},"live":{"default":false}},
+                "player":{"section":{"default":0},"finished":{"default":false}}}}),
+        MODE,
+    );
+    let owner = arena.join("Starter", Vec3::new(-60.0, 0.05, 75.0));
+    if blocked {
+        let mut bay = spawner(kind, Vec3::new(-40., 8.1, -21.));
+        bay.colliding = false;
+        bricks.push(bay);
+    }
+    arena.load(owner, bricks);
+    arena.minigame(
+        owner,
+        bri_minigames::Settings {
+            loadout: Default::default(),
+            ..Default::default()
+        },
+    );
+    arena.step(20);
+    arena
+        .s
+        .set_spawn_points(vec![if gap.is_some() {
+            ramp::DRIVER
+        } else {
+            Vec3::new(-7., 0.05, 88.)
+        }])
+        .unwrap();
+    let car = arena
+        .s
+        .vehicle_infos()
+        .iter()
+        .find(|v| v.definition == kind)
+        .unwrap()
+        .id;
+    let cmd = |name: &str, args| {
+        Command::Package(PackageCommand {
+            package: "road-test".into(),
+            command: name.into(),
+            args,
+        })
+    };
+    arena.command(
+        owner,
+        cmd(
+            "grid",
+            vec![PackageArg::Int(car as i64), PackageArg::Bool(gap.is_some())],
+        ),
+    );
+    arena.step(2);
+    let bot = arena.bots()[0];
+    for _ in 0..1200 {
+        arena.step(1);
+        if arena.s.mounted(bot).is_some() {
+            break;
+        }
+    }
+    assert_eq!(
+        arena.s.mounted(bot),
+        Some((car, 0)),
+        "boarding: {:?} {:?}",
+        arena.s.bot_thoughts(),
+        arena.s.package_diagnostics()
+    );
+    assert!(
+        arena
+            .s
+            .vehicle_infos()
+            .iter()
+            .any(|v| v.id == car && v.powered_off)
+    );
+    let grid = arena.feet(bot).unwrap();
+    for _ in 0..960 {
+        arena.step(1);
+        assert_eq!(arena.s.mounted(bot), Some((car, 0)), "wait for the start");
+    }
+    assert!(arena.feet(bot).unwrap().distance(grid) < 2.);
+    arena.command(owner, cmd("go", vec![]));
+    (arena, bot, car)
+}
+
+fn race(kind: &str, pack: Option<bri_vehicles::Pack>, gap: Option<f32>) {
+    let (mut arena, bot, car) = grid(kind, pack, gap, false);
+    let mut bends = [false; 2];
+    let (mut approach, mut airborne, mut landed) = (false, false, false);
+    for tick in 0..7200 {
+        arena.step(1);
+        let p = arena.feet(bot).unwrap();
+        if let Some(gap) = gap {
+            let pose = arena
+                .s
+                .vehicle_poses()
+                .into_iter()
+                .find(|v| v.id == car)
+                .unwrap();
+            let contact = pose.wheel_contact.iter().any(|v| *v);
+            let [_, y, z] = pose.position;
+            approach |= contact && z > 0.;
+            airborne |= approach && !contact && z < 0. && z > -gap;
+            landed |= airborne && contact && z < -gap && y >= 8.;
+        }
+        assert_eq!(
+            arena.s.mounted(bot),
+            Some((car, 0)),
+            "left at {tick}: {p:?}"
+        );
+        bends[0] |= p.distance(Vec3::new(0., 0., 44.)) < 8.;
+        bends[1] |= p.distance(Vec3::new(28., 0., 16.)) < 8.;
+        if arena.s.vitals()[&bot].score == 1 {
+            assert_eq!(
+                arena.s.package_value("road-test", bot, "section"),
+                Some(json!(if gap.is_some() { 1 } else { 3 }))
+            );
+            if gap.is_some() {
+                assert!(landed);
+            } else {
+                assert_eq!(bends, [true, true]);
+            }
+            arena.step(120);
+            assert!(
+                arena
+                    .s
+                    .bot_thoughts()
+                    .iter()
+                    .all(|b| b.objective_detail.is_none())
+            );
+            return;
+        }
+    }
+    panic!(
+        "finish missed: {:?} {:?}",
+        arena.s.bot_thoughts(),
+        arena.s.package_diagnostics()
+    );
+}
+
+#[test]
+fn a_driver_boards_waits_for_power_and_races_to_a_single_finish() {
+    race(bri_vehicles::testing::CAR, None, None);
+}
+#[test]
+fn a_driver_brakes_when_the_same_ramp_cannot_reach_the_far_side() {
+    stop_before_launch(42., false);
+}
+#[test]
+fn a_parked_car_blocks_a_jump_that_otherwise_lands() {
+    stop_before_launch(8., true);
+}
+fn stop_before_launch(gap: f32, blocked: bool) {
+    let (mut arena, bot, car) = grid(bri_vehicles::testing::CAR, None, Some(gap), blocked);
+    if blocked {
+        assert!(
+            arena
+                .s
+                .vehicle_poses()
+                .iter()
+                .any(|v| v.id != car && v.position[2] < -gap)
+        );
+    }
+    let mut braked = false;
+    for _ in 0..1440 {
+        arena.step(1);
+        let pose = arena
+            .s
+            .vehicle_poses()
+            .into_iter()
+            .find(|v| v.id == car)
+            .unwrap();
+        let [_, height, z] = pose.position;
+        assert!(
+            z > 0.0 && height > 7.0,
+            "drove off the ramp at {z}, {height}"
+        );
+        let thoughts = arena.s.bot_thoughts();
+        braked |= z < 20.
+            && thoughts
+                .iter()
+                .any(|t| t.bot == bot && t.driving.as_ref().is_some_and(|d| d.edge && d.brake));
+        if braked && Vec3::from(pose.velocity).length() < 0.5 {
+            assert_eq!(arena.s.vitals()[&bot].score, 0);
+            return;
+        }
+    }
+    panic!("did not approach and stop before the missing landing");
+}
+#[test]
+fn a_driver_jumps_a_gap_and_reaches_the_finish() {
+    race(bri_vehicles::testing::CAR, None, Some(8.));
+}
+#[test]
+#[ignore = "requires BRI_KART_VEHICLES pointing at a local converted SpeedKart vehicles.json"]
+fn external_kart_on_the_same_course() {
+    let path = std::path::PathBuf::from(std::env::var_os("BRI_KART_VEHICLES").unwrap());
+    race(
+        "speedkart-karts:vehicle/speedkartvehicle",
+        Some(bri_vehicles::Pack::load(&path).unwrap()),
+        None,
+    );
+}
+#[test]
+#[ignore = "requires BRI_KART_VEHICLES pointing at a local converted SpeedKart vehicles.json"]
+fn external_kart_across_a_gap() {
+    let path = std::path::PathBuf::from(std::env::var_os("BRI_KART_VEHICLES").unwrap());
+    race(
+        "speedkart-karts:vehicle/speedkartvehicle",
+        Some(bri_vehicles::Pack::load(&path).unwrap()),
+        Some(8.),
+    );
+}

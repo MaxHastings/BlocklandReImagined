@@ -355,6 +355,7 @@ pub(super) struct View {
     pub board: Option<(u64, u8)>,
     pub held: Option<ObjectRef>,
     pub drive: Option<(u64, u8)>,
+    pub launch: Option<Vec3>,
     pub move_while_waiting: bool,
     pub enemy: Option<OwnerId>,
     pub enemy_evidence: Option<Knowledge>,
@@ -393,6 +394,7 @@ impl View {
             board: None,
             held: None,
             drive: None,
+            launch: None,
             move_while_waiting: false,
             enemy: None,
             enemy_evidence: None,
@@ -455,7 +457,7 @@ impl Step {
         } else {
             self.executor.view(session, bot)?
         };
-        view.waiting = self.waiting.is_some();
+        view.waiting |= self.waiting.is_some();
         view.shared = self.team.is_some();
         if view.waiting
             && matches!(&self.executor,Executor::Physical(action)
@@ -472,7 +474,7 @@ impl Step {
         let view = self.view(session, bot)?;
         let committed = match &self.executor {
             Executor::Package(action) => action.carrying(session, bot),
-            Executor::Place(action) => action.committed(session),
+            Executor::Place(action) => view.drive.is_some() || action.committed(session),
             _ => view
                 .held
                 .is_some_and(|held| session.held_by(bot) == Some(held)),
@@ -748,13 +750,15 @@ impl State {
             step.deadline = step.deadline.saturating_add(elapsed);
         }
     }
-    /// A step it was after failed (timed out, made no progress) and is
-    /// cooling down before it is tried again: the objective is still
-    /// offered, so it does not walk all the way home meanwhile.
+    /// Travel to the destination starts with a new distance measurement.
+    pub(super) fn boarded(&mut self) {
+        self.approach.clear();
+    }
     /// Between steps (see `paused`).
     pub(super) fn between_steps(&self) -> bool {
         self.step.is_none() && self.paused
     }
+    /// A failed step is cooling down while the objective is still offered.
     pub(super) fn pursuing(&self) -> bool {
         self.step.is_none() && !self.failed.is_empty()
     }
@@ -767,7 +771,7 @@ impl State {
         tick >= self.next
             && (self.step.is_none()
                 || self.step.as_ref().is_some_and(|step| {
-                    matches!(&step.executor, Executor::Place(action) if action.stamp.is_guard())
+                    matches!(&step.executor, Executor::Place(action) if action.stamp.refreshable())
                 }))
     }
     pub(super) fn fail(&mut self, tick: u64, reason: &'static str) {

@@ -2,10 +2,9 @@
 
 An Add-On can describe a supported desired gameplay state through
 `bot_objectives(p)`. The host's existing bounded planner combines ordinary
-pickup and movement actions; your real pickup and zone callbacks still perform
-carriage, return, scoring and round completion. The query supplies no commands,
-bot waypoints or replacement AI script. This is the current v0.2.2 alpha seam,
-not a frozen beta API.
+pickup, movement, boarding and driving actions. Your ordinary rules still
+perform carriage, return, scoring and round completion. The query describes
+what the rules accept. The planner owns the controls. This alpha API may change.
 
 Bots must be actual MiniGame participants, alive, and have the `objective`
 behavior enabled in their kind. The supplied Blockhead enables it. Immediate
@@ -156,6 +155,52 @@ to find objectives. Removing a post, changing its declaration or filling its
 claimant capacity releases that assignment; a guard does not wait for death or
 an approach timeout to learn that its post is no longer available. A still-live
 assignment remains useful while the bot fights threats around it.
+
+## Drive a vehicle to a place
+
+A mode can offer a destination to the driver of a particular wheeled
+vehicle. Offer the next useful part of the road. A race with only a finish
+line can use the bends in its road as guidance without making any of them
+a scoring gate. The same declaration works for a delivery.
+
+```rhai
+fn bot_objectives(p) {
+    if !get_player(p, "entered") { return []; }
+    let car = get_player(p, "car");
+    let road = get_player(p, "destination");
+    [#{kind: "drive", id: "course", vehicle: car, at: road,
+       completion: #{scope: "player", key: "progress"}}]
+}
+```
+
+- Declare `bot_objectives: true` and the player state in the behaviour.
+  Supply a live numeric vehicle ID and a finite destination in world
+  coordinates. A mode that creates entrants can use `add_bot` in the
+  MiniGame. Assign an actual car to each driver. `players()` lists humans,
+  `bots()` lists bots and `player(id)` reads either.
+- The driver approaches the control seat on foot. Normal boarding,
+  permissions, seat occupancy and vehicle physics apply. Power the
+  vehicle down during the countdown and restore power at the start.
+  A driver may wait at the controls. Drivers can share the road.
+- Use authoritative events or observations for progress. For example,
+  track the vehicle's driver with `on_object`, verify the driver is
+  in the race and observe their position along the course. A mounted
+  passenger does not identify the driver. Publish the next destination
+  and increment a monotonic player counter in the same update. A lap
+  can wrap its road index while the counter keeps rising. At the finish,
+  run the same rules for all entrants, increment progress and withdraw
+  the offer. A point or an AI prediction never awards a win.
+- For a straight ramp, an optional `launch: [x, y, z]` locates the lip
+  of the rising surface. Place `at` on the flat receiving road with room
+  to land and stop. Present this leg on an aligned approach. The driver
+  checks the live surface and its speed. It can refuse a jump. No
+  launch speed, vehicle transform, steering input or force is supplied
+  by the objective.
+
+See [the headless race](../../crates/chaos/tests/bot_racing.rs) for
+a small mode and [its raised course](../../crates/chaos/tests/support/ramp.rs)
+for the geometry. A legacy finish brick by itself does not describe which
+road, fork or gap a racer should take. Track authors own that information.
 
 ## What each binding means
 
