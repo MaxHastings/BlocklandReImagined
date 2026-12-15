@@ -182,6 +182,7 @@ fn picked_water_darkens_at_night_except_lava() -> Result<()> {
     let picture = Image {
         file: "white.png".into(),
         source: "fixture".into(),
+        package: None,
         sha256: "0".repeat(64),
         width: 1,
         height: 1,
@@ -279,6 +280,7 @@ fn sky_with(fog_start: f32, bottom: bool) -> SceneData {
         faces.push(Image {
             file: format!("face-{i}.png"),
             source: format!("face-{i}"),
+            package: None,
             sha256: "0".repeat(64),
             width: 1,
             height: 1,

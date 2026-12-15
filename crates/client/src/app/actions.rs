@@ -272,7 +272,14 @@ impl App {
                 return Ok(());
             }
             self.disconnect();
-            let result = bri_package::packages::PackageSet::load_root(&self.content.paths.root)
+            // The Tutorial's map hosts with its required Add-Ons forced on
+            // for this game, exactly as a direct host run does.
+            let result = self
+                .host_addon_set(match &action {
+                    UiAction::HostGame { map, .. } => map,
+                    UiAction::StartTutorial => bri_sim::tutorial::MAP_ID,
+                    _ => "",
+                })
                 .and_then(|set| {
                     self.queue_package_reload(
                         set,

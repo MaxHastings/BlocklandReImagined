@@ -834,11 +834,16 @@ mod tests {
         fn content() -> Result<Self> {
             use bri_vehicles::schema::Pack;
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-            let mut definitions = Pack::load(
-                bri_package::testing::pack_dir(&root.join("content"), "vehicles")
-                    .join("vehicles.json"),
-            )?
-            .definitions;
+            // The hollowed base vehicles stub was removed 2026-12-15: the
+            // definitions are the Add-Ons' merged view, plus the plane.
+            let (base, extras) = crate::testing::vehicle_parts(&root.join("content"))?;
+            let mut definitions = match base {
+                Some(dir) => Pack::load(dir.join("vehicles.json"))?.definitions,
+                None => vec![],
+            };
+            for (_, abs) in &extras {
+                definitions.extend(Pack::load(abs.join("vehicles.json"))?.definitions);
+            }
             definitions.extend(
                 Pack::load(
                     root.join("crates/vehicles/tests/fixtures/stand-in-plane/assets/vehicles.json"),

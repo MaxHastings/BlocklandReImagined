@@ -12,9 +12,6 @@
 # `content/` tree. That tree is gitignored, so GitHub runners have none of it
 # and these targets can never pass there; the local gate runs them all.
 [[ci_skip_target]]
-target = "bri-sim/bot_probe"
-
-[[ci_skip_target]]
 target = "bri-vehicles/speedkart_pack"
 
 # Baseline on main, 2026-09-27.

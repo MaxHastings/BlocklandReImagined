@@ -255,9 +255,13 @@ entries. `npc_popculture` uses the pinned `npc-reactions` recipe; its manifest
 turns on `npc_popculture_rules` immediately after it. Both ship enabled in a
 fresh release. Existing explicit user choices remain authoritative.
 
-`tools/generated_addons.py` pins the `npc-reactions` recipe;
-`addon_bundle.py build` generates all 118 recordings and the current
-companion, and `install` puts them in `content/addons/` like the originals.
+`tools/generated_addons.py` pins the `npc-reactions` recipe; its builder
+generates all 118 recordings into one co-located Add-On folder — the shared
+recording package in `content/` and the `npc_popculture_rules` policy in
+`server/`, beside one `addon.json`, like the merged showcase Add-Ons. The
+bundle tooling still reads split folders until the deferred bundle pass
+(`addon_bundle.py` is pinned by `importer_hash()`), so release packaging of
+this Add-On lands with that pass.
 Source processing needs
 `python -m pip install numpy scipy soundfile`; bootstrap checks those prerequisites.
 CI fetches them from the ci-content draft, without reaching external

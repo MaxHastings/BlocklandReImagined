@@ -139,8 +139,10 @@ impl App {
             self.content.maps.extend(worlds);
         }
         self.ui.apply(UiUpdate::Maps(self.content.maps.clone()));
-        self.ui
-            .apply(UiUpdate::GameModes(crate::packages::modes(server.as_ref())));
+        self.ui.apply(UiUpdate::GameModes(crate::packages::modes(
+            server.as_ref(),
+            &self.content.paths.maps,
+        )));
         self.addons.package_catalog = client;
         self.addons.server_packages = server;
         self.addons.client_code = crate::client_code::ClientCode::load(root, set);
@@ -175,7 +177,20 @@ impl App {
             // Cancelled while it waited.
             return;
         }
-        let result = bri_package::packages::PackageSet::load_root(&self.content.paths.root)
+        // The game asked for meanwhile hosts with its map's list: the
+        // Tutorial's required Add-Ons are forced on, as in any host run.
+        // A join's loading screen names the host's map or its name, not
+        // necessarily its id; it loads what the host sent instead.
+        let map = match &resume {
+            ReloadResume::Action { action, .. } => match action.as_ref() {
+                UiAction::HostGame { map, .. } => map.clone(),
+                UiAction::StartTutorial => bri_sim::tutorial::MAP_ID.to_string(),
+                _ => String::new(),
+            },
+            ReloadResume::Downloaded { .. } => String::new(),
+        };
+        let result = self
+            .host_addon_set(&map)
             .and_then(|set| self.queue_package_reload(set, None, Some(resume)));
         if let Err(error) = result {
             self.answer(id, Err(error));
@@ -307,8 +322,10 @@ impl App {
             self.start_old_saves();
         }
         self.ui.apply(UiUpdate::Maps(self.content.maps.clone()));
-        self.ui
-            .apply(UiUpdate::GameModes(crate::packages::modes(server.as_ref())));
+        self.ui.apply(UiUpdate::GameModes(crate::packages::modes(
+            server.as_ref(),
+            &self.content.paths.maps,
+        )));
         self.ui
             .apply(UiUpdate::Datablocks(self.content.datablocks.clone()));
         self.addons.package_catalog = client;
@@ -959,7 +976,17 @@ impl PreparedPackages {
         let parts = parts?;
         let (avatar_assets, more) = crate::add_on_health::collecting(|| -> Result<_> {
             let mut assets = crate::avatar::AvatarAssets::load(&content.paths.avatar)?;
-            assets.load_horse(&content.paths.vehicles)?;
+            // As at startup: a missing horse (its Add-On off) must not fail
+            // the reload — only the horse body waits undrawn. The Tutorial
+            // forces its Add-Ons on for its own game.
+            if let Err(error) = assets.load_horse(
+                &content.vehicles,
+                &content.paths.root,
+                content.paths.vehicles.as_deref(),
+            ) {
+                eprintln!("The horse body will not be drawn: {error:#}");
+            }
+            assets.load_addon_textures(&content.paths.root, &content.paths.packages);
             assets.load_bodies(&content.paths.root, &content.paths.packages);
             Ok(Arc::new(assets))
         });
@@ -976,8 +1003,12 @@ impl PreparedPackages {
                 .extend(crate::packages::world_maps(catalog, &content.maps));
         }
         let code = crate::client_code::ClientCode::load(root, set);
-        let sounds =
-            crate::audio::PreparedSounds::load(bank, &content.weapons.pack, &content.paths.weapons);
+        let sounds = crate::audio::PreparedSounds::load(
+            bank,
+            &content.paths.root,
+            &content.weapons.pack,
+            &content.paths.weapons,
+        );
         let mut health_problems = problems.clone();
         health_problems.extend(
             left_out
@@ -1066,7 +1097,13 @@ mod tests {
         }
     }
     fn rename_map(app: &App, name: &str) -> Result<()> {
-        let path = app.content.paths.map_bundle.join("bundle.json");
+        let bundle = app
+            .content
+            .paths
+            .map_bundle
+            .as_ref()
+            .context("The test content has no base map bundle")?;
+        let path = bundle.join("bundle.json");
         let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
         data["maps"][0]["name"] = name.into();
         std::fs::write(path, serde_json::to_vec(&data)?)?;

@@ -40,7 +40,9 @@ pub struct GameModeInfo {
     pub id: String,
     pub name: String,
     pub description: String,
-    /// The map id it always plays on, or None when the host picks.
+    /// The map id it always plays on, as the map catalog knows it (a mode
+    /// may name a vanilla map by its v20 mission id; the client resolves
+    /// those on the way here), or None when the host picks.
     pub map: Option<String>,
     /// Package ids the mode runs (its own plus what it needs): the Add-Ons
     /// screen shows them on and locked while this mode is chosen, except

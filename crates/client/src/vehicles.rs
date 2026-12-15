@@ -253,12 +253,27 @@ fn posed<'a>(
 impl VehicleAssets {
     /// Load every declared model with its folder-local material textures.
     pub fn load(root: &Path) -> Result<Self> {
-        Self::load_with(root, &[])
+        // Base pack only: no merged package exists, so the content root is
+        // never consulted.
+        Self::load_with(root, Some(root), &[])
     }
     /// [`Self::load`] for the base pack merged with other packages' vehicles
-    /// (`content_identity::kind_providers`).
-    pub fn load_with(root: &Path, extras: &[(String, std::path::PathBuf)]) -> Result<Self> {
-        let root = root.canonicalize()?;
+    /// (`content_identity::kind_providers`). `content_root` is the content
+    /// directory the merged packages' stamped `dir`s are relative to;
+    /// `base` is the base pack's own directory, `None` when no package
+    /// fills the `vehicles` role (the hollowed base stub was removed
+    /// 2026-12-15) — every merged asset then carries its package's stamped
+    /// `dir`, so `content_root` alone resolves them and serves as the
+    /// never-consulted base root.
+    pub fn load_with(
+        content_root: &Path,
+        base: Option<&Path>,
+        extras: &[(String, std::path::PathBuf)],
+    ) -> Result<Self> {
+        let root = match base {
+            Some(base) => base.canonicalize()?,
+            None => content_root.to_path_buf(),
+        };
         let mut parts = Vec::new();
         for (dir, abs) in extras {
             let part = Pack::load(abs.join("vehicles.json")).with_context(|| {
@@ -269,14 +284,18 @@ impl VehicleAssets {
             })?;
             parts.push((dir.clone(), part));
         }
-        let (pack, _) = Pack::load(root.join("vehicles.json"))?.merge(parts);
+        let base = match base {
+            Some(_) => Pack::load(root.join("vehicles.json"))?,
+            None => Pack::empty(),
+        };
+        let (pack, _) = base.merge(parts);
         // An Add-On's texture or model that does not load is a cosmetic
         // fault (`crate::cosmetic`): blank paint, or the vehicle undrawn.
         let fault = |asset: &bri_vehicles::schema::Asset, error: anyhow::Error| -> Result<()> {
             match &asset.package {
                 Some(dir) => {
                     let label = bri_package::library::add_on_label(
-                        &bri_vehicles::asset_root(&root, asset),
+                        &bri_vehicles::asset_root(content_root, &root, asset),
                         dir,
                     );
                     crate::cosmetic::add_on_fault(&label, &asset.path, format!("{error:#}"));
@@ -288,7 +307,7 @@ impl VehicleAssets {
         let mut textures: BTreeMap<String, SceneImage> = BTreeMap::new();
         for asset in pack.assets.iter().filter(|a| a.kind == "texture") {
             let image = crate::items::checked_read(
-                &bri_vehicles::asset_root(&root, asset),
+                &bri_vehicles::asset_root(content_root, &root, asset),
                 &asset.path,
                 &asset.sha256,
                 16 << 20,
@@ -319,7 +338,7 @@ impl VehicleAssets {
             .context("Vehicle pack has no blank paint texture")?;
         // Gunners pitch their barrel with a `look` clip, as
         // `Player::updateLookAnimation` does from the head pitch.
-        let look_clips = bri_vehicles::muzzle::look_clips(&pack, &root)?;
+        let look_clips = bri_vehicles::muzzle::look_clips(content_root, &pack, &root)?;
         let gunner_models: Vec<String> = pack
             .definitions
             .iter()
@@ -334,7 +353,7 @@ impl VehicleAssets {
         let mut bodies = BTreeMap::new();
         for asset in pack.assets.iter().filter(|a| a.kind == "model") {
             let shape = crate::items::checked_read(
-                &bri_vehicles::asset_root(&root, asset),
+                &bri_vehicles::asset_root(content_root, &root, asset),
                 &asset.path,
                 &asset.sha256,
                 32 << 20,
@@ -2438,28 +2457,41 @@ pub(crate) mod tests {
     /// poses, and vehicles that have none.
     struct Gunners {
         root: std::path::PathBuf,
+        /// The base vehicles package's directory, `None` when no package
+        /// fills the role (the hollowed base stub was removed 2026-12-15).
+        base: Option<std::path::PathBuf>,
+        /// Every Add-On directory providing `assets/vehicles.json`.
+        extras: Vec<(String, std::path::PathBuf)>,
         gunners: Vec<String>,
         unarmed: Vec<String>,
         _scratch: Option<crate::testing::ScratchDir>,
     }
     impl Gunners {
+        /// The fixture's vehicles as the game loads them: the made-up pack
+        /// on its own, or the real content's merged view.
+        fn assets(&self) -> Result<VehicleAssets> {
+            VehicleAssets::load_with(&self.root, self.base.as_deref(), &self.extras)
+        }
         fn synthetic() -> Result<Self> {
             use crate::testing::vehicles;
             let scratch = crate::testing::ScratchDir::new("vehicle-gunners")?;
             vehicles::write_pack(scratch.path())?;
             Ok(Self {
                 root: scratch.path().to_path_buf(),
+                base: Some(scratch.path().to_path_buf()),
+                extras: vec![],
                 gunners: vehicles::GUNNERS.map(String::from).into(),
                 unarmed: vehicles::UNARMED.map(String::from).into(),
                 _scratch: Some(scratch),
             })
         }
         fn content() -> Result<Self> {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+            let (base, extras) = crate::testing::vehicle_parts(&root)?;
             Ok(Self {
-                root: bri_package::testing::pack_dir(
-                    &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-                    "vehicles",
-                ),
+                root,
+                base,
+                extras,
                 gunners: ["v20.vehicle.tankvehicle", "v20.vehicle.cannonturret"]
                     .map(String::from)
                     .into(),
@@ -2476,7 +2508,7 @@ pub(crate) mod tests {
     #[test]
     fn drawn_vehicle_scale_preserves_world_space_suspension_extension() -> Result<()> {
         let fixture = Gunners::synthetic()?;
-        let mut assets = VehicleAssets::load(&fixture.root)?;
+        let mut assets = fixture.assets()?;
         let d = assets
             .pack
             .definitions
@@ -2527,7 +2559,7 @@ pub(crate) mod tests {
     #[test]
     fn named_grip_nodes_follow_attachment_animation_aim_sway_and_scale() -> Result<()> {
         let fixture = Gunners::synthetic()?;
-        let mut assets = VehicleAssets::load(&fixture.root)?;
+        let mut assets = fixture.assets()?;
         let d = fixture
             .gunners
             .iter()
@@ -2617,7 +2649,7 @@ pub(crate) mod tests {
     fn skinned_guns_keep_independent_poses_and_retire_removed_instances() -> Result<()> {
         use bri_content::shape::{Influence, Skin};
         let fixture = Gunners::synthetic()?;
-        let mut assets = VehicleAssets::load(&fixture.root)?;
+        let mut assets = fixture.assets()?;
         let d = fixture
             .gunners
             .iter()
@@ -2749,7 +2781,7 @@ pub(crate) mod tests {
     /// carried it. Once broken it is no longer drawn on the hull, and its
     /// gunner sits on the hull's fallback seat, where the host put them.
     fn a_broken_turret_leaves_the_hull_and_its_gunner_sits_on_the_hull(fx: &Gunners) -> Result<()> {
-        let mut assets = VehicleAssets::load(&fx.root)?;
+        let mut assets = fx.assets()?;
         let d = fx
             .gunners
             .iter()
@@ -2810,7 +2842,7 @@ pub(crate) mod tests {
     ) -> Result<()> {
         use bri_content::passage::Passage;
         use bri_vehicles::{OwnerId, Spawn, Transform, VehicleId, VehiclesWorld};
-        let mut assets = VehicleAssets::load(&fx.root)?;
+        let mut assets = fx.assets()?;
         let d = assets
             .pack
             .definitions
@@ -2900,7 +2932,7 @@ pub(crate) mod tests {
         Ok(())
     }
     fn gunner_barrels_follow_the_pitch_to_the_muzzle(fx: &Gunners) -> Result<()> {
-        let assets = VehicleAssets::load(&fx.root)?;
+        let assets = fx.assets()?;
         for id in &fx.gunners {
             let d = assets.definition(id).unwrap().clone();
             let model = d.attachment_model.clone().unwrap_or(d.model.clone());

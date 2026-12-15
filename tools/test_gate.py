@@ -495,7 +495,7 @@ class ContentFingerprint(unittest.TestCase):
             (content / "bricks-pass-001").mkdir()
             (content / "bricks-pass-001" / "manifest.json").write_text("{}", encoding="utf-8")
             (content / "_regeneration" / "stamps").mkdir(parents=True)
-            stamp = content / "_regeneration" / "stamps" / "worlds-pass-006.json"
+            stamp = content / "_regeneration" / "stamps" / "catalog.json"
             stamp.write_text('{"inputs": "a"}', encoding="utf-8")
             first = gate.content_fingerprint(content)
             (content / "addons" / "Tool_Duplicator").mkdir(parents=True)

@@ -598,9 +598,35 @@ mod tests {
     #[ignore = "needs installed content"]
     fn every_installed_wheeled_vehicle_measures() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
-        let pack =
-            Pack::load(bri_package::testing::pack_dir(&root, "vehicles").join("vehicles.json"))
-                .expect("the installed vehicle pack loads");
+        // The hollowed base vehicles stub was removed 2026-12-15: the
+        // installed vehicles are the Add-Ons', merged as the host merges
+        // them (base first when a package still fills the role).
+        let set = bri_package::packages::PackageSet::load_root(&root)
+            .expect("content packages: the installed content loads");
+        let base = match set.role("vehicles") {
+            Ok(entry) => {
+                let dir = bri_package::packages::package_dir(&root, entry)
+                    .expect("vehicles package directory");
+                Pack::load(dir.join("vehicles.json")).expect("the installed vehicle pack loads")
+            }
+            Err(_) => Pack::empty(),
+        };
+        let mut parts = Vec::new();
+        for p in set.packages.iter().filter(|p| p.role.is_none()) {
+            let Ok(dir) = bri_package::packages::package_dir(&root, p) else {
+                continue;
+            };
+            let file = dir.join("assets/vehicles.json");
+            if !file.is_file() {
+                continue;
+            }
+            parts.push((
+                format!("{}/assets", p.dir),
+                Pack::load(&file).expect("the installed vehicle pack loads"),
+            ));
+        }
+        let (pack, problems) = base.merge(parts);
+        assert!(problems.is_empty(), "{problems:?}");
         every_wheeled_chassis_measures(pack);
     }
 

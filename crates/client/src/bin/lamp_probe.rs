@@ -37,7 +37,8 @@ fn main() -> Result<()> {
     let content = ClientContent::load(&root)
         .with_context(|| format!("loading client content from {root:?}"))?;
     let mut assets = bri_client::vehicles::VehicleAssets::load_with(
-        &content.paths.vehicles,
+        &content.paths.root,
+        content.paths.vehicles.as_deref(),
         &content.paths.vehicle_extras,
     )
     .context("loading vehicle assets")?;

@@ -217,6 +217,7 @@ mod tests {
         Image {
             file: format!("{name}.png"),
             source: name.into(),
+            package: None,
             sha256: "0".repeat(64),
             width: 1,
             height: 1,

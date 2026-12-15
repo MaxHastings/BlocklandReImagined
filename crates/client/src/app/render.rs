@@ -2989,6 +2989,7 @@ mod repeated_water_tests {
         let picture = Image {
             file: "fixture.png".into(),
             source: "invented".into(),
+            package: None,
             sha256: crate::testing::sha256(&bytes),
             width: 2,
             height: 2,

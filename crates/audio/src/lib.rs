@@ -1,6 +1,6 @@
 //! Blockland ReImagined native audio runtime.
 //!
-//! * [`schema`] – versioned native audio pack (`content/audio-pack-NNN/manifest.json`).
+//! * [`schema`] – versioned native audio pack (`content/base/audio-pack-NNN/manifest.json`).
 //! * [`SoundBank`] – loads a pack: verifies hashes, preloads PCM, keeps music streamable.
 //! * [`AudioRuntime`] – game-facing typed commands (play/stop/attach/listener/volume),
 //!   bounded voices with observable culling, events and counters.

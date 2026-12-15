@@ -5,7 +5,7 @@ use bri_client_sandbox::world::{Bounds, Rig as NodeTree, Skeleton};
 use bri_console::Clamp;
 use bri_content::{
     animation::{Channels, Layer, sample_layers_with_transition, sample_layers_with_transitions},
-    avatar::{Appearance, Dress, Outfit, Package, Rig},
+    avatar::{Appearance, Dress, Outfit, Package, Rig, Texture},
     body::{Animations, CrouchComposition, Role, RoleClips, Sockets},
     body_pose::{
         BodyFitInput, BodyFits as Fits, BodyFittingInput, BodyHolds, BodySocketInput, HandHold,
@@ -248,6 +248,30 @@ fn lower_names(rig: &Rig) -> Vec<String> {
         .map(|o| o.name.to_ascii_lowercase())
         .collect()
 }
+/// One catalog texture read from an Add-On's folder, checked the same way
+/// as the avatar pack's own: its checksum and its size.
+fn addon_image(dir: &Path, id: &str, texture: &Texture) -> Result<SceneImage> {
+    let bytes = crate::materials::read_resource(dir, &texture.file, 16 * 1024 * 1024)?;
+    ensure!(
+        format!("{:x}", Sha256::digest(&bytes)) == texture.sha256,
+        "Avatar texture checksum mismatch: {id}"
+    );
+    let dimensions =
+        image::ImageReader::with_format(std::io::Cursor::new(&bytes), image::ImageFormat::Png)
+            .into_dimensions()?;
+    ensure!(
+        dimensions == (texture.width, texture.height),
+        "Avatar image dimensions changed"
+    );
+    let pixels = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)?.to_rgba8();
+    Ok(SceneImage {
+        label: id.to_owned(),
+        width: texture.width,
+        height: texture.height,
+        rgba: pixels.into_raw(),
+        srgb: false,
+    })
+}
 impl AvatarAssets {
     pub fn load(root: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
@@ -272,6 +296,12 @@ impl AvatarAssets {
         );
         let mut images = BTreeMap::new();
         for (id, texture) in &package.textures {
+            // An entry that names an Add-On folder is loaded by
+            // `load_addon_textures` once the package set is known; the pack
+            // directory holds no such file.
+            if texture.package.is_some() {
+                continue;
+            }
             let bytes = read(&texture.file, 16 * 1024 * 1024)?;
             ensure!(
                 format!("{:x}", Sha256::digest(&bytes)) == texture.sha256,
@@ -329,11 +359,20 @@ impl AvatarAssets {
         })
     }
     /// Load `HorseArmor`'s shape, sequence aliases and paint textures from
-    /// the vehicle pack, so a player of that datablock draws as a horse.
-    pub fn load_horse(&mut self, vehicles: &Path) -> Result<()> {
+    /// the merged vehicle pack, so a player of that datablock draws as a
+    /// horse. Each asset reads against the root of the package that
+    /// declared it ([`bri_vehicles::asset_root`]); `base` is the base
+    /// vehicles pack's directory for assets no Add-On merged in, `None`
+    /// when no package fills the role — the merged pack's every asset then
+    /// carries its package's stamped `dir`, and `content_root` serves as
+    /// the never-consulted base root.
+    pub fn load_horse(
+        &mut self,
+        pack: &bri_vehicles::Pack,
+        content_root: &Path,
+        base: Option<&Path>,
+    ) -> Result<()> {
         const HORSE: &str = "v20.vehicle.horsearmor";
-        let root = vehicles.canonicalize()?;
-        let pack = bri_vehicles::Pack::load(root.join("vehicles.json"))?;
         let definition = pack
             .definitions
             .iter()
@@ -345,22 +384,23 @@ impl AvatarAssets {
                 .find(|a| a.path == path)
                 .with_context(|| format!("Undeclared vehicle asset {path}"))
         };
+        let read = |a: &bri_vehicles::schema::Asset, limit: u64| {
+            crate::items::checked_read(
+                &bri_vehicles::asset_root(content_root, base.unwrap_or(content_root), a),
+                &a.path,
+                &a.sha256,
+                limit,
+            )
+        };
         let model = asset(&definition.model)?;
-        let shape: bri_content::shape::Shape = bri_gltf::read_model(&crate::items::checked_read(
-            &root,
-            &model.path,
-            &model.sha256,
-            32 << 20,
-        )?)?;
+        let shape: bri_content::shape::Shape = bri_gltf::read_model(&read(model, 32 << 20)?)?;
         let mut sequences = BTreeMap::new();
         for (key, clips) in &pack.animation_aliases {
             let Some(alias) = key.strip_prefix(&format!("{HORSE}::")) else {
                 continue;
             };
             let clips = asset(clips)?;
-            let set: bri_content::shape::ClipSet = serde_json::from_slice(
-                &crate::items::checked_read(&root, &clips.path, &clips.sha256, 8 << 20)?,
-            )?;
+            let set: bri_content::shape::ClipSet = serde_json::from_slice(&read(clips, 8 << 20)?)?;
             // Each alias names one authored `.dsq`, holding its one sequence.
             let mut clip = set
                 .animations
@@ -390,8 +430,7 @@ impl AvatarAssets {
                         .ends_with(&format!("/{name}.png"))
                 })
                 .with_context(|| format!("Missing horse texture {name}"))?;
-            let bytes =
-                crate::items::checked_read(&root, &texture.path, &texture.sha256, 16 << 20)?;
+            let bytes = read(texture, 16 << 20)?;
             let pixels = image::load_from_memory(&bytes)?.to_rgba8();
             images.insert(
                 name.clone(),
@@ -471,6 +510,57 @@ impl AvatarAssets {
                     }
                     Err(error) => {
                         crate::cosmetic::add_on_fault(&entry.id, &model, format!("{error:#}"));
+                    }
+                }
+            }
+        }
+    }
+    /// Face and decal textures whose catalog entry names an Add-On folder
+    /// (`package`): resolved from that package's directory, not the avatar
+    /// pack's. An entry whose package is missing, whose folder cannot be
+    /// found, or whose bytes fail their checks is dropped with a report —
+    /// the avatar draws without it, as with any broken Add-On.
+    pub fn load_addon_textures(
+        &mut self,
+        root: &Path,
+        packages: &bri_package::packages::PackageSet,
+    ) {
+        let mut by_package: BTreeMap<&str, Vec<(&String, &Texture)>> = BTreeMap::new();
+        for (id, texture) in &self.package.textures {
+            if let Some(pkg) = texture.package.as_deref() {
+                by_package.entry(pkg).or_default().push((id, texture));
+            }
+        }
+        for (pkg, entries) in by_package {
+            let Some(entry) = packages.packages.iter().find(|p| p.id == pkg) else {
+                for (id, _) in &entries {
+                    bri_console::fallback::report(
+                        bri_console::fallback::kind::DROPPED_ITEM,
+                        id,
+                        "avatar texture",
+                        &format!("its Add-On `{pkg}` is not in the package list"),
+                    );
+                }
+                continue;
+            };
+            let Ok(dir) = bri_package::packages::package_dir(root, entry) else {
+                for (id, _) in &entries {
+                    bri_console::fallback::report(
+                        bri_console::fallback::kind::DROPPED_ITEM,
+                        id,
+                        "avatar texture",
+                        "its Add-On folder cannot be found",
+                    );
+                }
+                continue;
+            };
+            for (id, texture) in &entries {
+                match addon_image(&dir, id, texture) {
+                    Ok(image) => {
+                        self.images.insert((*id).clone(), image);
+                    }
+                    Err(error) => {
+                        crate::cosmetic::add_on_fault(pkg, id, format!("{error:#}"));
                     }
                 }
             }
@@ -859,9 +949,56 @@ impl AvatarAssets {
                     .get(&name)
                     .with_context(|| format!("Unbound avatar material {name}"))?,
             };
+            // A resolved face/decal can name a texture whose Add-On is not
+            // enabled: `load_addon_textures` drops those images, while the
+            // outfit validated against the package's lists, which still name
+            // every face and decal. The package default (always a base
+            // texture) stands in, named in the fallback report, instead of
+            // panicking on the first frame that draws the avatar.
+            let scene_image = match self.images.get(id.as_str()) {
+                Some(image) => image.clone(),
+                None => {
+                    let default = match name.as_str() {
+                        "face" => self.package.defaults.face.as_str(),
+                        "decal" => self.package.defaults.decal.as_str(),
+                        _ => "",
+                    };
+                    let list: &[String] = match name.as_str() {
+                        "face" => &self.package.faces,
+                        "decal" => &self.package.decals,
+                        _ => &[],
+                    };
+                    let image = list
+                        .iter()
+                        .filter(|candidate| {
+                            candidate.eq_ignore_ascii_case(default)
+                                || (!default.contains('/')
+                                    && candidate
+                                        .rsplit('/')
+                                        .next()
+                                        .is_some_and(|n| n.eq_ignore_ascii_case(default)))
+                        })
+                        .find_map(|candidate| self.images.get(candidate).cloned())
+                        .with_context(|| {
+                            format!(
+                                "Avatar material {name} has no loaded image: {id} (its default {default} is not loaded either)"
+                            )
+                        })?;
+                    let kind = if name == "face" { "face" } else { "decal" };
+                    bri_console::fallback::report(
+                        bri_console::fallback::kind::DROPPED_ITEM,
+                        id.strip_prefix("add-ons/")
+                            .and_then(|rest| rest.split('/').next())
+                            .unwrap_or("avatar"),
+                        id,
+                        &format!("its Add-On is not enabled, so the default {kind} stands in"),
+                    );
+                    image
+                }
+            };
             let image = *images.entry(id.clone()).or_insert_with(|| {
                 let index = data.images.len();
-                data.images.push(self.images[id].clone());
+                data.images.push(scene_image.clone());
                 index
             });
             let mut material = Material::brick_overlay(format!("avatar/{name}"), image);
@@ -3879,6 +4016,61 @@ mod tests {
         Ok(())
     }
 
+    /// Face and decal textures whose catalog entry names an Add-On folder
+    /// load from that folder; one whose package is missing, or whose bytes
+    /// do not match their checksum, is dropped and the rest still load.
+    #[test]
+    fn an_add_on_s_face_and_decal_textures_load_from_its_folder() -> Result<()> {
+        let mut assets = crate::testing::avatar::assets()?;
+        let root = crate::testing::ScratchDir::new("addon-textures")?;
+        let dir = root.path().join("addons/fish");
+        std::fs::create_dir_all(dir.join("textures"))?;
+        let bytes = crate::testing::png(4, 4, |_, _| [255, 0, 0, 255])?;
+        let sha = crate::testing::sha256(&bytes);
+        std::fs::write(dir.join("textures/red.png"), &bytes)?;
+        let texture = |file: &str, package: &str, sha256: String| Texture {
+            file: file.into(),
+            package: Some(package.into()),
+            sha256,
+            source: "made up".into(),
+            width: 4,
+            height: 4,
+        };
+        assets.package.textures.insert(
+            "faces/red".into(),
+            texture("textures/red.png", "fish", sha.clone()),
+        );
+        assets.package.textures.insert(
+            "decals/gone".into(),
+            texture("textures/gone.png", "nowhere", sha.clone()),
+        );
+        assets.package.textures.insert(
+            "decals/bad".into(),
+            texture(
+                "textures/red.png",
+                "fish",
+                format!("{:x}", Sha256::digest(b"not the file")),
+            ),
+        );
+        let packages: bri_package::packages::PackageSet =
+            serde_json::from_value(serde_json::json!({ "schema_version": 1, "packages": [
+                { "id": "fish", "version": "1.0.0", "side": "shared", "dir": "addons/fish" }]}))?;
+        assets.load_addon_textures(root.path(), &packages);
+        assert!(
+            assets.images.contains_key("faces/red"),
+            "the Add-On's texture loaded"
+        );
+        assert!(
+            !assets.images.contains_key("decals/gone"),
+            "a missing package drops its entries"
+        );
+        assert!(
+            !assets.images.contains_key("decals/bad"),
+            "a checksum mismatch drops the entry"
+        );
+        Ok(())
+    }
+
     /// A pack with two hats, each with its own accent.
     fn hats_pack() -> Package {
         serde_json::from_value(serde_json::json!({
@@ -3952,13 +4144,19 @@ mod tests {
                 content: false,
             })
         }
-        /// `content/avatar-pack-002` (`BRI_CONTENT` names another content
-        /// folder).
+        /// `content/base/client/avatar` (`BRI_CONTENT` names another content
+        /// folder), with the Add-On face and decal textures its package set
+        /// provides, resolved as the game resolves them.
         pub fn content() -> Result<Self> {
             let content = std::env::var_os("BRI_CONTENT")
                 .map_or_else(|| repo().join("content"), std::path::PathBuf::from);
+            let mut assets =
+                AvatarAssets::load(&bri_package::testing::pack_dir(&content, "avatar"))?;
+            let packages: bri_package::packages::PackageSet =
+                serde_json::from_slice(&std::fs::read(content.join("packages.json"))?)?;
+            assets.load_addon_textures(&content, &packages);
             Ok(Self {
-                assets: AvatarAssets::load(&bri_package::testing::pack_dir(&content, "avatar"))?,
+                assets,
                 content: true,
             })
         }

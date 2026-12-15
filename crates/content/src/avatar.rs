@@ -129,6 +129,12 @@ impl Appearance {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Texture {
     pub file: String,
+    /// The Add-On folder this texture lives in, when it is not in the
+    /// avatar pack itself: face and decal packs ship beside the Add-On
+    /// that provides them, and the engine resolves such an entry from the
+    /// package set instead of the pack directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
     pub sha256: String,
     pub source: String,
     pub width: u32,
@@ -295,6 +301,16 @@ impl Package {
                     && texture.height <= 4096,
                 "Invalid avatar texture"
             );
+            if let Some(pkg) = &texture.package {
+                ensure!(
+                    !pkg.is_empty()
+                        && pkg.len() <= 64
+                        && pkg.chars().all(|c| {
+                            c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'
+                        }),
+                    "Invalid avatar texture package {pkg}"
+                );
+            }
         }
         for id in self
             .faces

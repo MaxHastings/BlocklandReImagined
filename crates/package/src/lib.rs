@@ -11,6 +11,7 @@
 pub mod addon;
 pub mod capability;
 pub mod classic;
+pub mod core_addons;
 pub mod defaults;
 pub mod diag;
 pub mod environment;

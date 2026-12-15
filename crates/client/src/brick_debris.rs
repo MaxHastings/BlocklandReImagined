@@ -2223,7 +2223,7 @@ pub(crate) mod tests {
     fn a_giant_steel_ball_rolls_debris_aside_as_a_ball_its_size() {
         let pack = bri_vehicles::Pack::load(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../packages/showcase/steel-ball-kit/assets/vehicles.json"
+            "/../../packages/showcase/steel-ball/content/assets/vehicles.json"
         ))
         .unwrap();
         let d = pack

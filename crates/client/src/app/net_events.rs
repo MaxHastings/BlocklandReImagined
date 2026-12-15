@@ -1573,11 +1573,9 @@ impl App {
             // `handleYourSpawn`: no favorites auto-buy in a local Tutorial,
             // whose lessons hand out the bricks.
             let tutorial = a.local
-                && a.view.as_ref().is_some_and(|v| {
-                    v.world
-                        .map_id
-                        .eq_ignore_ascii_case(bri_sim::tutorial::MAP_ID)
-                });
+                && a.view
+                    .as_ref()
+                    .is_some_and(|v| bri_sim::tutorial::is_map(&v.world.map_id));
             if !tutorial {
                 self.ui.apply_session(a.id, UiUpdate::FirstSpawn);
             }

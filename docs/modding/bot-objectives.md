@@ -226,8 +226,8 @@ describe an existing native hold with this `bot` fragment:
 }
 ```
 
-This matches the [Gravity Gun tool](../../packages/showcase/gravity-gun-tool/assets/weapons.json)
-and its [real hold/release policy](../../packages/showcase/gravity-gun/gravity.rhai).
+This matches the [Gravity Gun tool](../../packages/showcase/gravity-gun/content/assets/weapons.json)
+and its [real hold/release policy](../../packages/showcase/gravity-gun/server/gravity.rhai).
 The image must have command-backed mechanics, no projectile or melee, and
 `fire: "hold"`; manipulation requires finite `0 < near < reach <= 2000` and
 positive force. The descriptor must accurately match native acquisition,

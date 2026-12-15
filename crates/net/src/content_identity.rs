@@ -2317,12 +2317,22 @@ mod tests {
         let mut set = bri_package::packages::PackageSet::load_root(root).unwrap();
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         for (id, from) in [
-            ("blockhead_bot", "blockhead_bot"),
-            ("playground-stomper", "playground/playground-stomper"),
-            ("playground-fizzer", "playground/playground-fizzer"),
+            ("bot_blockhead", "bot_blockhead"),
+            (
+                "playground-stomper",
+                "playground/playground-stomper/content",
+            ),
+            ("playground-fizzer", "playground/playground-fizzer/content"),
         ] {
             let to = root.join("add-ons").join(id);
-            for file in ["package.json", "bots.json", "assets/bots.json"] {
+            for file in [
+                "package.json",
+                "bots.json",
+                "assets/bots.json",
+                // The merged Blockhead Add-On provides a second bots file
+                // beside the first; the test copies what each manifest names.
+                "assets/bots-blockheadhole.json",
+            ] {
                 let from = repo.join(from).join(file);
                 if from.is_file() {
                     std::fs::create_dir_all(to.join(file).parent().unwrap()).unwrap();
@@ -2345,7 +2355,8 @@ mod tests {
         assert_eq!(
             files,
             [
-                "add-ons/blockhead_bot/assets/bots.json",
+                "add-ons/bot_blockhead/assets/bots.json",
+                "add-ons/bot_blockhead/assets/bots-blockheadhole.json",
                 "add-ons/playground-stomper/bots.json",
                 "add-ons/playground-fizzer/bots.json",
             ]
@@ -2365,7 +2376,7 @@ mod tests {
         // A manifest naming a file outside its package is refused.
         std::fs::write(
             root.join("add-ons/playground-fizzer/package.json"),
-            r#"{"provides": [{"kind": "bots", "file": "../blockhead_bot/assets/bots.json"}]}"#,
+            r#"{"provides": [{"kind": "bots", "file": "../bot_blockhead/assets/bots.json"}]}"#,
         )
         .unwrap();
         assert!(bot_providers(root, &set).is_err());

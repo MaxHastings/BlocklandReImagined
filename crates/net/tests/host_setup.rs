@@ -233,30 +233,33 @@ fn a_game_runs_only_the_bots_whose_bodies_it_has() -> Result<()> {
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
     let kinds = bri_net::content_identity::bot_kinds_from_files(&[
         (
-            "blockhead_bot/assets/bots.json".into(),
-            packages.join("blockhead_bot/assets/bots.json"),
+            "bot_blockhead/assets/bots.json".into(),
+            packages.join("bot_blockhead/assets/bots.json"),
         ),
         (
             "playground-stomper/bots.json".into(),
-            packages.join("playground/playground-stomper/bots.json"),
+            packages.join("playground/playground-stomper/content/bots.json"),
         ),
         (
             "playground-fizzer/bots.json".into(),
-            packages.join("playground/playground-fizzer/bots.json"),
+            packages.join("playground/playground-fizzer/content/bots.json"),
         ),
     ])?;
     let set = PackageSet {
         schema_version: 1,
-        packages: ["playground-stomper", "playground-stomper-look"]
-            .into_iter()
-            .map(|id| PackageEntry {
-                id: id.into(),
-                version: "1.0.0".into(),
-                side: Side::Shared,
-                dir: id.into(),
-                role: None,
-            })
-            .collect(),
+        packages: [
+            ("playground-stomper", "playground-stomper/content"),
+            ("playground-stomper-look", "playground-stomper-look"),
+        ]
+        .into_iter()
+        .map(|(id, dir)| PackageEntry {
+            id: id.into(),
+            version: "1.0.0".into(),
+            side: Side::Shared,
+            dir: dir.into(),
+            role: None,
+        })
+        .collect(),
     };
     let catalog = Catalog::load(&packages.join("playground"), &set, true)
         .map_err(|e| anyhow::anyhow!("{e:?}"))?;
@@ -411,12 +414,12 @@ fn bot_reload_keeps_only_the_bots_the_game_can_run() -> Result<()> {
     let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
     let files = [
         (
-            "blockhead_bot/assets/bots.json".to_string(),
-            packages.join("blockhead_bot/assets/bots.json"),
+            "bot_blockhead/assets/bots.json".to_string(),
+            packages.join("bot_blockhead/assets/bots.json"),
         ),
         (
             "playground-fizzer/bots.json".to_string(),
-            packages.join("playground/playground-fizzer/bots.json"),
+            packages.join("playground/playground-fizzer/content/bots.json"),
         ),
     ];
     let mut content = content();

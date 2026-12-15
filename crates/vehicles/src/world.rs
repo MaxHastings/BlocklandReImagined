@@ -3319,14 +3319,9 @@ mod scale_tests {
     #[test]
     #[ignore = "requires generated v20 content"]
     fn native_wheel_geometry_scales_with_collision_and_mass_stays_authored() {
-        let pack = Pack::load(
-            bri_package::testing::pack_dir(
-                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-                "vehicles",
-            )
-            .join("vehicles.json"),
-        )
-        .unwrap();
+        let pack = crate::merge::load_native(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
+        );
         wheel_geometry_scales(pack, "v20.vehicle.jeepvehicle");
     }
     fn wheel_geometry_scales(pack: Pack, definition: &str) {
