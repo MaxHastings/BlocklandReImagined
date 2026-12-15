@@ -501,6 +501,19 @@ fn a_driver_jumps_a_gap_and_reaches_the_finish() {
 }
 
 #[test]
+fn a_slow_accelerating_car_builds_speed_early_but_still_respects_a_blocked_landing() {
+    let car = bri_vehicles::testing::CAR;
+    let pack = bri_vehicles::testing::pack_with(|d| {
+        if d.id == car {
+            d.max_speed = 45.;
+            d.engine_force = 1250.;
+        }
+    });
+    race(car, Some(pack.clone()), Some(Long(24.)), true);
+    stop_before_launch(car, Some(pack), Long(24.), true);
+}
+
+#[test]
 fn a_level_takeoff_still_needs_a_reachable_clear_landing_below() {
     let car = bri_vehicles::testing::CAR;
     race(car, None, Some(Drop(8.)), true);
