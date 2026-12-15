@@ -744,9 +744,6 @@ const LADDER_END_SLACK: f32 = 1.5;
 /// The detour, in units walked, a route takes to keep the whole body off
 /// what it would brush against (`Floor::snug`).
 const SNUG: f32 = 0.6;
-/// A footprint-only landing is less stable than one with the centre
-/// supported. Keep it available for ledges, on foot and after a leap.
-const OVERHANG: f32 = SNUG * 4.0;
 /// Most grid steps a pulled straight walk passes over at once.
 const PULL_REACH: usize = 16;
 /// How far past touching [`Ground::settle`] pushes a body out of what it
@@ -1337,10 +1334,7 @@ impl Nav {
                 }
                 // Onto a ledge, the far side, or past the bottom of the
                 // gap: nothing farther is leapt to.
-                // The edge of a footprint can catch even when the centre
-                // is over the void. Keep it as a fallback, but keep
-                // scanning for a supported landing in this direction.
-                let Some(h) = highest else { continue };
+                let h = highest.unwrap_or(f32::NEG_INFINITY);
                 // A narrow raised obstruction may be too close to land on,
                 // while a full jump can clear it and land safely beyond it.
                 // Keep scanning only for that case, testing every landing
@@ -2646,8 +2640,7 @@ impl Search {
                     + seconds * self.veer(to)
                     // Keeps paths off walls, through the middle of doors.
                     + if floor.snug { body.seconds(SNUG) } else { 0.0 }
-                    + if swim { 0.0 } else { body.seconds(SNUG * lateral_exposure(floor.exposed, d)) }
-                    + if floor.overhang && !swim { body.seconds(OVERHANG) } else { 0.0 };
+                    + if swim { 0.0 } else { body.seconds(SNUG * lateral_exposure(floor.exposed, d)) };
                 self.relax(
                     to,
                     Came {
@@ -2677,11 +2670,10 @@ impl Search {
                         // a lower bound.
                         cost: here.cost
                             + (body.motion.stop() + seconds).max(body.seconds(flat_d))
-                            + if overhang {
-                                body.seconds(OVERHANG)
-                            } else {
-                                0.0
-                            },
+                            // A footprint-only landing is possible but much
+                            // less stable than landing with its centre over
+                            // the destination. Keep it available for ledges.
+                            + if overhang { body.seconds(SNUG * 4.0) } else { 0.0 },
                         through: None,
                         crouch: false,
                         mode: Mode::Leap {
