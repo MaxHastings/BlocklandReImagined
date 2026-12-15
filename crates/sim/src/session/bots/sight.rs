@@ -196,6 +196,12 @@ impl Session {
         let portals = !self.simulation.passages().list.is_empty();
         // Each enemy in view is its own option: the nearest, but each ally
         // already after one makes it farther (`team` overlap).
+        let overlap = kind.team.overlap();
+        let crowds = if overlap == 0.0 {
+            Default::default()
+        } else {
+            self.team_crowds(bot, tick)
+        };
         let mut candidates: Vec<(f32, OwnerId)> = self
             .peers
             .iter()
@@ -204,7 +210,7 @@ impl Session {
             .filter(|(d, _)| portals || *d < reach)
             .map(|(d, owner)| {
                 (
-                    d * (1.0 + kind.team.overlap() * self.team_crowd(bot, owner))
+                    d * (1.0 + overlap * crowds.get(&owner).copied().unwrap_or(0) as f32)
                         / if retained.is_some_and(|s| s.owner == owner) {
                             1.0 + crate::bot_kind::HOLD_MARGIN
                         } else {

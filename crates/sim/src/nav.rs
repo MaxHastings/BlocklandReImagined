@@ -36,7 +36,7 @@ use glam::Vec3;
 use rapier3d::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeSet, BinaryHeap};
 use std::ops::RangeInclusive;
 
 /// Grid spacing, in world units: one brick stud.
@@ -45,8 +45,7 @@ pub const CELL: f32 = 0.5;
 /// ([`Search::veer`]), and the size (in cells) of a patch that seems alike.
 const VEER: f32 = 0.6;
 const VEER_CELLS: i32 = 12;
-/// Moves the grid avoids (`Nav::avoid`) it keeps at most before
-/// forgetting the lapsed ones.
+/// Maximum live failed moves across all directed edges and floors of a grid.
 const MAX_AVOIDED: usize = 4096;
 /// Farthest (cells) a jet leg's landing moves off a goal someone stands on.
 const LANDING_RING: i32 = 4;
@@ -834,6 +833,20 @@ struct Failed {
     until: u64,
 }
 
+/// Earliest expiry first. Height bits identify the exact observation,
+/// leaving the body's floor tolerance to the query.
+type Expiry = (u64, Move, u32, Option<u32>);
+impl Failed {
+    fn key(self, edge: Move) -> Expiry {
+        (
+            self.until,
+            edge,
+            self.from.to_bits(),
+            self.to.map(f32::to_bits),
+        )
+    }
+}
+
 /// The eight cells round a cell.
 const NEIGHBOURS: [(i32, i32); 8] = [
     (1, 0),
@@ -875,7 +888,9 @@ pub struct Nav {
     edges: FxHashMap<(Node, Node), bool>,
     /// The leaps off each node ([`Nav::leaps`]), once searched.
     leapt: FxHashMap<Node, Leapt>,
-    /// The world's ladders ([`Nav::ladders`]), found once.
+    /// Support rays of all climb volumes, including incomplete ladders.
+    ladder_probes: Vec<Vec3>,
+    /// Ladders whose foot and landing still have support.
     ladders: Option<std::sync::Arc<Vec<Ladder>>>,
     arc_budget: u32,
     /// Arcs swept so far, for tests and probes.
@@ -892,6 +907,7 @@ pub struct Nav {
     /// centres, a lip the motor catches on, a leap that clips), the grid
     /// learns from what really happened, for that move alone.
     avoid: FxHashMap<Move, Vec<Failed>>,
+    expiries: BTreeSet<Expiry>,
     /// The tick, for what it avoids.
     now: u64,
 }
@@ -923,25 +939,52 @@ impl Nav {
     /// The tick it is: what it avoids lapses by it.
     pub fn set_now(&mut self, tick: u64) {
         self.now = tick;
-        if self.avoid.len() > MAX_AVOIDED {
-            self.avoid.retain(|_, failed| {
-                failed.retain(|f| tick < f.until);
-                !failed.is_empty()
-            });
+        while self.expiries.first().is_some_and(|e| e.0 <= tick) {
+            self.forget_first();
+        }
+    }
+    fn forget_first(&mut self) {
+        let key @ (_, edge, ..) = self.expiries.pop_first().unwrap();
+        let failed = self.avoid.get_mut(&edge).unwrap();
+        failed.swap_remove(failed.iter().position(|f| f.key(edge) == key).unwrap());
+        if failed.is_empty() {
+            self.avoid.remove(&edge);
+        }
+    }
+    fn remember(&mut self, edge: Move, failure: Failed) {
+        if failure.until <= self.now {
+            return;
+        }
+        let failed = self.avoid.entry(edge).or_default();
+        if let Some(old) = failed
+            .iter_mut()
+            .find(|f| f.from == failure.from && f.to == failure.to)
+        {
+            if old.until >= failure.until {
+                return;
+            }
+            self.expiries.remove(&old.key(edge));
+            *old = failure;
+        } else {
+            failed.push(failure);
+        }
+        self.expiries.insert(failure.key(edge));
+        if self.expiries.len() > MAX_AVOIDED {
+            self.forget_first();
         }
     }
     /// A body failed the move from `from` to `to` (a leap that missed):
     /// the search takes no such move until `until`, so routes find another
     /// way, or none.
     pub fn avoid(&mut self, from: Vec3, to: Vec3, until: u64) {
-        self.avoid
-            .entry((cell_of(from), cell_of(to)))
-            .or_default()
-            .push(Failed {
+        self.remember(
+            (cell_of(from), cell_of(to)),
+            Failed {
                 from: from.y,
                 to: Some(to.y),
                 until,
-            });
+            },
+        );
     }
     /// A body standing at `feet` got nowhere walking toward `toward`: the
     /// steps that way (within half a turn of the eight either side) out of
@@ -963,14 +1006,14 @@ impl Nav {
             for (dx, dz) in NEIGHBOURS {
                 let step = Vec3::new(dx as f32, 0.0, dz as f32).normalize();
                 if step.dot(heading) >= std::f32::consts::FRAC_1_SQRT_2 - 1e-3 {
-                    self.avoid
-                        .entry((from, (from.0 + dx, from.1 + dz)))
-                        .or_default()
-                        .push(Failed {
+                    self.remember(
+                        (from, (from.0 + dx, from.1 + dz)),
+                        Failed {
                             from: feet.y,
                             to: None,
                             until,
-                        });
+                        },
+                    );
                 }
             }
         }
@@ -1020,7 +1063,12 @@ impl Nav {
     pub fn clear(&mut self) {
         self.floors.clear();
         self.arcs.clear();
+        self.edges.clear();
         self.leapt.clear();
+        self.ladders = None;
+        self.ladder_probes.clear();
+        self.avoid.clear();
+        self.expiries.clear();
     }
     pub fn len(&self) -> usize {
         self.floors.len()
@@ -1037,6 +1085,14 @@ impl Nav {
     /// a body's reach of each other are taken as their union first, and
     /// each cache is walked once for them all, not once a brick.
     pub fn invalidate_all(&mut self, changes: &[(Vec3, Vec3)], body: &Body) {
+        self.refresh(changes, body, true);
+    }
+    /// A stall can prompt a second look at the samples without changing
+    /// the world. Only real edits invalidate learned movement failures.
+    pub(crate) fn resample(&mut self, min: Vec3, max: Vec3, body: &Body) {
+        self.refresh(&[(min, max)], body, false);
+    }
+    fn refresh(&mut self, changes: &[(Vec3, Vec3)], body: &Body, edited: bool) {
         if changes.is_empty() {
             return;
         }
@@ -1141,6 +1197,43 @@ impl Nav {
         // An edge's box: from the node it leaves to the one it lands on, a
         // body wide, up to the top of its jump and a body over.
         self.edges.retain(|pair, _| !touched(pair));
+        if edited {
+            // An unrelated moving door must not trigger a scan of all map
+            // colliders. Revisit only if a ladder's support ray was touched.
+            if self.ladder_probes.iter().any(|&at| {
+                let delta = Vec3::Y * LADDER_END_SLACK;
+                boxes
+                    .iter()
+                    .any(|&(a, b)| (at - delta).cmple(b).all() && (at + delta).cmpge(a).all())
+            }) {
+                self.ladders = None;
+                self.ladder_probes.clear();
+            }
+            self.avoid.retain(|&edge @ ((x, z), (tx, tz)), failures| {
+                failures.retain(|f| {
+                    let a = Vec3::new(x as f32 * CELL, f.from, z as f32 * CELL);
+                    let b = Vec3::new(tx as f32 * CELL, f.to.unwrap_or(f.from), tz as f32 * CELL);
+                    let top = if f.to.is_some() {
+                        above
+                    } else {
+                        body.height + body.step
+                    };
+                    let margin = Vec3::new(across, 0.05, across);
+                    let low = a.min(b) - margin;
+                    let high = a.max(b) + Vec3::Y * top + margin;
+                    if boxes
+                        .iter()
+                        .any(|(min, max)| low.cmple(*max).all() && high.cmpge(*min).all())
+                    {
+                        self.expiries.remove(&f.key(edge));
+                        false
+                    } else {
+                        true
+                    }
+                });
+                !failures.is_empty()
+            });
+        }
     }
     /// Leaps from `node` ([`crate::reach::Leaps`]) off an edge: along each
     /// of [`LEAP_HEADINGS`] headings where the cell beside it is open air
@@ -1325,7 +1418,8 @@ impl Nav {
         if let Some(found) = &self.ladders {
             return found.clone();
         }
-        let floor_near = |at: Vec3, end: f32| -> Option<f32> {
+        let floor_near = |at: Vec3| -> Option<f32> {
+            let end = at.y;
             let from = end + LADDER_END_SLACK;
             let (distance, _) = ground.ray(
                 Vec3::new(at.x, from, at.z),
@@ -1338,9 +1432,12 @@ impl Nav {
         let found: Vec<Ladder> = bri_motor::climb::all(ground.physics)
             .into_iter()
             .filter_map(|volume| {
-                let foot = floor_near(volume.center, volume.center.y - volume.half.y)?;
+                let low = volume.center - Vec3::Y * volume.half.y;
                 let off = volume.center + volume.facing() * (volume.depth + LADDER_STEP_OFF);
-                let top = floor_near(off, volume.center.y + volume.half.y)?;
+                let high = off + Vec3::Y * volume.half.y;
+                self.ladder_probes.extend([low, high]);
+                let foot = floor_near(low)?;
+                let top = floor_near(high)?;
                 Some(Ladder {
                     foot: Vec3::new(volume.center.x, foot, volume.center.z),
                     top: Vec3::new(off.x, top, off.z),
@@ -1958,6 +2055,9 @@ pub struct Search {
     pub goal: Vec3,
     start: Option<Node>,
     started: Vec3,
+    /// Bounds of the retained frontier and parent links. A change elsewhere
+    /// must not discard a search which has taken many ticks to get here.
+    examined: (Vec3, Vec3),
     open: BinaryHeap<Open>,
     came: FxHashMap<Node, Came>,
     best: Option<(Node, f32)>,
@@ -1995,6 +2095,7 @@ impl Search {
             goal,
             start: None,
             started: from,
+            examined: (from, from),
             open: BinaryHeap::new(),
             came: FxHashMap::default(),
             best: None,
@@ -2056,6 +2157,24 @@ impl Search {
     pub fn exhausted(&self) -> bool {
         self.pending.is_none() && self.open.is_empty() && self.came.len() < MAX_SAMPLES
     }
+    /// Region where an edit can change a parent link, a sampled landing,
+    /// or the choices at an explored edge, including a new leap.
+    pub(crate) fn region(&self, body: &Body) -> (Vec3, Vec3) {
+        let reach = sample_reach(body) + body.leaps.farthest().max(CELL);
+        let (mut lo, mut hi) = self.examined;
+        if self.landing.is_some() {
+            lo = lo.min(self.goal);
+            hi = hi.max(self.goal);
+        }
+        (
+            lo - Vec3::new(reach, body.drop + HINT_BAND * 2.0, reach),
+            hi + Vec3::new(
+                reach,
+                body.height + body.motion.apex().max(body.jump) + HINT_BAND * 2.0,
+                reach,
+            ),
+        )
+    }
     /// Whether this search takes swim legs for `body`.
     fn swims(&self, body: &Body) -> bool {
         body.swims && self.costs.swim.is_some()
@@ -2111,6 +2230,12 @@ impl Search {
             return;
         }
         self.came.insert(to, came);
+        let feet = to.feet();
+        self.examined.0 = self.examined.0.min(feet);
+        self.examined.1 = self.examined.1.max(feet);
+        if let Mode::Jet { apex, .. } = came.mode {
+            self.examined.1.y = self.examined.1.y.max(apex);
+        }
         let h = self.h(to);
         // A partial endpoint must make geometric progress even when the
         // target's floor is unreachable. Height-first ranking can strand a
@@ -4694,6 +4819,79 @@ mod tests {
 
     /// A failed move off a roof avoids that move from the roof alone: the
     /// same step from the floor under the roof stays open.
+    #[test]
+    fn cached_ladders_follow_removed_and_rebuilt_landings() {
+        let mut nav = Nav::default();
+        let body = body();
+        let low = Vec3::new(-1.0, 4.5, -2.0);
+        let high = Vec3::new(1.0, 5.0, -0.5);
+        for present in [true, false, true] {
+            let mut boxes = vec![floor()];
+            if present {
+                boxes.push((low, high));
+            }
+            let mut physics = world(&boxes);
+            physics.insert_collider(
+                bri_motor::climb::collider(
+                    Vec3::Y * 2.5,
+                    Vec3::new(0.5, 2.5, 0.25),
+                    0.0,
+                    4.0,
+                    false,
+                ),
+                None,
+            );
+            let ground = Ground {
+                physics: &physics,
+                terrain: &no_terrain,
+                passages: &NO_PASSAGES,
+                waters: &[],
+                bodies: &[],
+                motions: &[],
+                solid: &all_solid,
+            };
+            nav.invalidate_all(&[(low, high)], &body);
+            let ladders = nav.ladders(&ground);
+            assert_eq!(ladders.len(), usize::from(present));
+            nav.invalidate_all(&[(Vec3::splat(100.), Vec3::splat(101.))], &body);
+            assert!(std::sync::Arc::ptr_eq(&ladders, &nav.ladders(&ground)));
+        }
+    }
+
+    #[test]
+    fn failed_moves_expire_even_in_a_small_grid_and_reopen_on_edits() {
+        let mut nav = Nav::default();
+        let body = body();
+        let up = Vec3::Y * 8.0;
+        for until in [10, 100, 20] {
+            nav.avoid(Vec3::ZERO, Vec3::X, until);
+        }
+        nav.avoid(up, up + Vec3::X, 50);
+        nav.set_now(20);
+        assert_eq!(nav.expiries.len(), 2);
+        nav.resample(up, up + Vec3::ONE, &body);
+        assert_eq!(nav.expiries.len(), 2, "a stall must not erase the lesson");
+        nav.invalidate_all(&[(up, up + Vec3::ONE)], &body);
+        assert_eq!(nav.expiries.len(), 1);
+        nav.set_now(99);
+        assert_eq!(
+            nav.avoid.len(),
+            1,
+            "longest deadline on the lower floor survives"
+        );
+        nav.set_now(100);
+        assert!(nav.avoid.is_empty() && nav.expiries.is_empty());
+
+        for i in 0..=MAX_AVOIDED {
+            let from = Vec3::X * i as f32;
+            nav.avoid(from, from + Vec3::X, 101 + i as u64);
+        }
+        assert_eq!(nav.avoid.len(), MAX_AVOIDED);
+        assert_eq!(nav.expiries.first().unwrap().0, 102);
+        nav.clear();
+        assert!(nav.avoid.is_empty() && nav.expiries.is_empty());
+    }
+
     #[test]
     fn a_failed_move_upstairs_leaves_the_one_below_open() {
         let physics = world(&[

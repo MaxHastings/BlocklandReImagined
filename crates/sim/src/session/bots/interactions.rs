@@ -1428,6 +1428,7 @@ impl Session {
         let Some(world) = self.vehicles.world.as_ref() else {
             return desired;
         };
+        let (lo, hi) = own.world_bounds();
         let clearance = own.tuning().width * 0.5 + 0.1;
         for v in &self.bots.objects {
             let Some(d) = world.definition(&v.definition) else {
@@ -1436,6 +1437,12 @@ impl Session {
             let rotation = glam::Quat::from_array(v.transform.rotation);
             let centre = object_centre(v, d);
             let half = (Vec3::from(d.bounds_max) - Vec3::from(d.bounds_min)) * v.scale * 0.5;
+            // Project the oriented half extents onto world up. A chassis on
+            // a bridge above the walker does not occupy this corridor.
+            let rise = (rotation.inverse() * Vec3::Y).abs().dot(half);
+            if centre.y - rise >= hi[1] || centre.y + rise <= lo[1] {
+                continue;
+            }
             let local = |at: Vec3| rotation.inverse() * (at - centre);
             let inside = |at: Vec3, by: f32| {
                 let l = local(at);
@@ -2915,6 +2922,17 @@ mod driving_collision_tests {
             s.bot_ally_corridor(bot, &v, Vec3::ZERO, Vec3::X, 12.0, 2.0),
             "the same ally on the street still requires braking"
         );
+    }
+
+    #[test]
+    fn traffic_on_a_bridge_does_not_divert_walkers_below() {
+        let (mut s, bot, mut v) = tapered_chassis(vec![]);
+        v.transform.position = [20.0, 3.0, 5.0];
+        s.bots.objects = vec![v];
+        assert_ne!(s.bot_vehicle_detour(bot, Vec3::Z, None, None), Vec3::Z);
+        s.bots.objects[0].transform.position[1] = 12.0;
+        s.bots.objects[0].transform.rotation = glam::Quat::from_rotation_x(0.2).to_array();
+        assert_eq!(s.bot_vehicle_detour(bot, Vec3::Z, None, None), Vec3::Z);
     }
 
     #[test]

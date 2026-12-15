@@ -53,6 +53,7 @@ mod explore;
 mod extras;
 mod fire;
 mod harm;
+mod navigation;
 use fire::{Hand, Shot};
 #[path = "bots/combat.rs"]
 mod hand_combat;
@@ -558,6 +559,8 @@ struct Brain {
     /// grid waypoint must not reverse that local detour every tick.
     vehicle_detour: Option<(u64, f32)>,
     search: Option<Search>,
+    /// Geometry that supported the last negative routing decision.
+    blocked_region: Option<(Vec3, Vec3)>,
     /// The goal's plan is walked (or none exists): no new search until the
     /// goal changes or the bot gets stuck.
     settled: bool,
@@ -852,6 +855,7 @@ impl Brain {
             drive_departure: None,
             vehicle_detour: None,
             search: None,
+            blocked_region: None,
             settled: false,
             path_stop: None,
             partial_route: None,
@@ -977,47 +981,6 @@ impl Brain {
             || self
                 .out_of_reach
                 .is_none_or(|p| p.distance(at) > CHASE_SLACK)
-    }
-    fn navigate_as(&mut self, body: &Body) {
-        if self.path_body.as_ref() != Some(body) {
-            self.confined = None;
-            self.path_body = Some(body.clone());
-            self.drive_departure = None;
-            self.vehicle_detour = None;
-            self.plan.clear();
-            self.search = None;
-            self.bridge = None;
-            self.partial_route = None;
-            self.settled = false;
-            self.path_stop = None;
-            self.progress.reset();
-        }
-    }
-    fn set_goal(&mut self, goal: Option<Goal>) {
-        if self.goal != goal {
-            let same_intent = self.goal.zip(goal).is_some_and(|(old, new)| {
-                std::mem::discriminant(&old) == std::mem::discriminant(&new)
-            });
-            self.goal = goal;
-            self.drive_departure = None;
-            self.bridge =
-                self.plan.first().copied().filter(|w| {
-                    w.mode == Mode::Walk && w.through.is_none() && !w.jump && !w.crouch
-                });
-            self.plan.clear();
-            self.search = None;
-            self.replans = 0;
-            // Updating the destination of the same intent is not physical
-            // headway. Do not let target drift postpone stuck recovery.
-            // A different intent (returning to a guard post, standing to
-            // fight, stopping) starts afresh, as do actual pauses below.
-            if !same_intent {
-                self.progress.reset();
-            }
-            self.settled = false;
-            self.path_stop = None;
-            self.partial_route = None;
-        }
     }
     /// Head for `goal`, unless it already heads for the same kind of goal
     /// within `GOAL_SLACK` of it: a point that drifts a little (an item, an
@@ -1629,7 +1592,7 @@ impl Session {
         // are refused controls, commands or embodiment for that bot), so
         // none is passed up.
         for bot in bots {
-            if let Err(error) = self.step_bot(bot, tick) {
+            if let Err(error) = self.step_bot(bot, tick, &changes) {
                 self.bot_step_failed(bot, tick, &error);
             }
         }
@@ -1877,16 +1840,10 @@ impl Session {
             // check that guarded this point killed the host over
             // them. Wipe the route's state directly, whatever the
             // old goal was.
-            brain.set_goal(None);
-            brain.drive_departure = None;
-            brain.bridge = None;
-            brain.plan.clear();
-            brain.search = None;
+            brain.goal = None;
+            brain.reset_navigation();
             brain.replans = 0;
             brain.progress.reset();
-            brain.settled = false;
-            brain.path_stop = None;
-            brain.partial_route = None;
             brain.target = None;
             brain.memory = None;
             brain.evidence_search.clear();
@@ -2472,13 +2429,9 @@ impl Session {
                         .iter()
                         .filter(|(o, p)| **o != bot && p.combat.alive)
                         .map(|(_, p)| {
-                            let at = Vec3::from(p.player.state().feet);
-                            let half = p.player.tuning().width * 0.5;
+                            let (lo, hi) = p.player.world_bounds();
                             (
-                                (
-                                    at - Vec3::new(half, 0.0, half),
-                                    at + Vec3::new(half, p.player.tuning().stand_height, half),
-                                ),
+                                (Vec3::from(lo), Vec3::from(hi)),
                                 Vec3::from(p.player.state().velocity),
                             )
                         })
@@ -2562,6 +2515,9 @@ impl Session {
                             PartialRoute::Limited
                         }
                     });
+                    if partial == Some(PartialRoute::Exhausted) || matches!(found, Found::Nowhere) {
+                        brain.blocked_region = brain.search.as_ref().map(|s| s.region(body));
+                    }
                     brain.search = None;
                     if let Found::Partial(path) = &found
                         && partial == Some(PartialRoute::Exhausted)
@@ -2783,7 +2739,7 @@ impl Session {
         }
         wanted
     }
-    fn step_bot(&mut self, bot: OwnerId, tick: u64) -> Result<()> {
+    fn step_bot(&mut self, bot: OwnerId, tick: u64, changes: &[(Vec3, Vec3)]) -> Result<()> {
         if let Some(brain) = self.bots.brains.get_mut(&bot) {
             brain.driving = None;
         }
@@ -2863,6 +2819,9 @@ impl Session {
         {
             body.drop = body.drop.max(JET_DROP);
         }
+        let brain = self.bots.brains.get_mut(&bot).unwrap();
+        brain.navigate_as(&body);
+        brain.collision_changed(feet, &body, changes);
         if driving.is_some() {
             let mounted = self.mounted(bot).map(|(vehicle, _)| vehicle);
             let brain = self.bots.brains.get_mut(&bot).unwrap();
@@ -3672,6 +3631,9 @@ impl Session {
         if behaviour != Behaviour::Wander {
             brain.idle_seek_active = false;
         }
+        // Both objective-directed and autonomous pursuit must keep closing
+        // until a required physical contact is actually possible.
+        let can_hold = bite.is_none() || bite_contact.is_some();
         let hold = match behaviour {
             Behaviour::Arm => {
                 if let Some((at, _)) = arm {
@@ -3702,10 +3664,7 @@ impl Session {
                             brain.evidence_search.observe(evidence, feet);
                         }
                         let intended = enemy.filter(|seen| Some(seen.owner) == step.enemy);
-                        let in_band = intended.is_some_and(|seen| {
-                            flat(seen.feet - feet).length() <= far
-                                && (seen.feet.y - feet.y).abs() <= body.step + 1.0
-                        });
+                        let in_band = can_hold && situation.in_band();
                         brain.pursue(intended, in_band, near, feet, body.width * 0.5, tick)
                     } else {
                         if step.waiting && !step.move_while_waiting {
@@ -3726,14 +3685,7 @@ impl Session {
                 brain.set_goal(brain.carry.and_then(|c| c.to.place()).map(Goal::Carry));
                 false
             }
-            Behaviour::Fight => brain.pursue(
-                enemy,
-                bite.is_none() || bite_contact.is_some(),
-                near,
-                feet,
-                body.width * 0.5,
-                tick,
-            ),
+            Behaviour::Fight => brain.pursue(enemy, can_hold, near, feet, body.width * 0.5, tick),
             Behaviour::Chase | Behaviour::Search => {
                 // Straight at them, or wide round a side (`surprise`).
                 if let Some(seen) = enemy.filter(|_| behaviour == Behaviour::Chase) {
@@ -3845,7 +3797,6 @@ impl Session {
         }
         // Path.
         let home = brain.home;
-        self.bots.brains.get_mut(&bot).unwrap().navigate_as(&body);
         let departure = self.bots.brains[&bot].drive_departure;
         let mut wanted = if let Some(to) = departure.filter(|to| flat(*to - feet).length() > 0.5) {
             Some(Waypoint::walk(to))
@@ -4026,19 +3977,35 @@ impl Session {
                 goal_at,
             )
         });
-        // Allies close by, which a strafe does not walk into.
-        let allies_near: Vec<Vec3> = self
-            .peers
-            .iter()
-            .filter(|(o, p)| {
-                **o != bot
-                    && p.combat.alive
-                    && flat(Vec3::from(p.player.state().feet) - feet).length() < 3.0
-                    && !self.seated(**o)
-                    && self.bot_allies(bot, **o)
-            })
-            .map(|(_, p)| Vec3::from(p.player.state().feet))
-            .collect();
+        // Only a grounded strafe asks about nearby allies. Keep the same
+        // vertical overlap rule as walking and stall recovery.
+        let (lo, hi) = self.peers[&bot].player.world_bounds();
+        let same_level = |p: &Peer| {
+            let (a, b) = p.player.world_bounds();
+            a[1] < hi[1] && b[1] > lo[1]
+        };
+        let allies_near: Vec<Vec3> = if behaviour == Behaviour::Fight
+            && wanted.is_none()
+            && hold
+            && kind.moves != Moves::Swim
+            && weapon.is_some_and(|w| !w.melee)
+        {
+            self.peers
+                .iter()
+                .filter_map(|(&owner, p)| {
+                    let delta = flat(Vec3::from(p.player.state().feet) - feet);
+                    (owner != bot
+                        && p.combat.alive
+                        && delta.length_squared() < 1.5 * 1.5
+                        && same_level(p)
+                        && !self.seated(owner)
+                        && self.bot_allies(bot, owner))
+                    .then_some(delta)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let may_glance = perception::may_glance(behaviour) && sight.target.is_none();
         let glance = self.bot_glance(
             bot,
@@ -4518,12 +4485,7 @@ impl Session {
                         );
                         under.is_some() && wall.is_none()
                     };
-                    let ally = |side: f32| {
-                        allies_near.iter().any(|at| {
-                            let d = flat(*at - feet);
-                            d.dot(right * side) > 0.0 && d.length() < 1.5
-                        })
-                    };
+                    let ally = |side: f32| allies_near.iter().any(|d| d.dot(right * side) > 0.0);
                     let ground = |side: f32| floor(side) && !ally(side);
                     // Each leg turns back the other way, unless only this
                     // way is open. One that reaches an edge stands there
@@ -4572,10 +4534,7 @@ impl Session {
                 // Replan from what happened.
                 if leg.failed(feet, state.grounded, body.step, seconds, tick) {
                     brain.jet_leg = None;
-                    brain.plan.clear();
-                    brain.search = None;
-                    brain.settled = false;
-                    brain.replans += 1;
+                    brain.route_failed();
                 } else {
                     proposals.push(act::Proposal {
                         jet: Some(control.jet),
@@ -4606,10 +4565,7 @@ impl Session {
                 if leg.failed(feet, state.grounded, body.step, seconds, tick) {
                     missed = Some((from, to));
                     brain.leap_leg = None;
-                    brain.plan.clear();
-                    brain.search = None;
-                    brain.settled = false;
-                    brain.replans += 1;
+                    brain.route_failed();
                 } else {
                     proposals.push(act::Proposal {
                         jet: Some(false),
@@ -4642,10 +4598,7 @@ impl Session {
                     // Replan from what happened.
                     missed = Some((from, to));
                     brain.climb_since = None;
-                    brain.plan.clear();
-                    brain.search = None;
-                    brain.settled = false;
-                    brain.replans += 1;
+                    brain.route_failed();
                 } else {
                     proposals.push(act::Proposal {
                         jet: Some(false),
@@ -4845,15 +4798,17 @@ impl Session {
         input.right = direction.dot(right).clamp(-1.0, 1.0);
         input.jump = jump;
         let mut forget = false;
-        // Held up by other bodies: one stands within a body's width.
-        let jammed = self.peers.iter().any(|(other, p)| {
-            *other != bot
-                && p.combat.alive
-                && flat(Vec3::from(p.player.state().feet) - feet).length()
-                    < (body.width + p.player.tuning().width) * 0.5 + CLEARANCE_BODIES
-        });
         if stalled && brain.progress.stalls() > 1 && wanted.is_some() {
-            brain.replans += 1;
+            // A crowd at this height may explain the stall without a world edit.
+            let jammed = self.peers.iter().any(|(&other, p)| {
+                let distance = (body.width + p.player.tuning().width) * 0.5 + CLEARANCE_BODIES;
+                other != bot
+                    && p.combat.alive
+                    && same_level(p)
+                    && flat(Vec3::from(p.player.state().feet) - feet).length_squared()
+                        < distance * distance
+            });
+            brain.route_failed();
             // Stuck: what it was doing is not working.
             let cfg = &brain.kind.surprise;
             let route = brain.surprise.chosen(surprise::Domain::Route);
@@ -4869,9 +4824,6 @@ impl Session {
                     .surprise
                     .outcome(cfg, surprise::Domain::Route, route, false, tick);
             }
-            brain.plan.clear();
-            brain.search = None;
-            brain.settled = false;
             // What blocked it may be newer than the grid: look again. Not
             // when other bodies hold it up (a crowd in a gap): that way is
             // open, and the search keeps off where they stand.
@@ -4916,7 +4868,7 @@ impl Session {
             }
         }
         if forget && let Some((_, nav)) = self.bots.navs.iter_mut().find(|(b, _)| *b == body) {
-            nav.invalidate(feet - Vec3::splat(1.0), feet + Vec3::splat(1.0), &body);
+            nav.resample(feet - Vec3::splat(1.0), feet + Vec3::splat(1.0), &body);
             // What it walked toward and got nowhere: the grid avoids that
             // way out of where it stands a while, for every body of this
             // size (`Nav::avoid_walk`).
