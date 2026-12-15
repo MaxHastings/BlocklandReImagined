@@ -1337,7 +1337,10 @@ impl Nav {
                 }
                 // Onto a ledge, the far side, or past the bottom of the
                 // gap: nothing farther is leapt to.
-                let h = highest.unwrap_or(f32::NEG_INFINITY);
+                // The edge of a footprint can catch even when the centre
+                // is over the void. Keep it as a fallback, but keep
+                // scanning for a supported landing in this direction.
+                let Some(h) = highest else { continue };
                 // A narrow raised obstruction may be too close to land on,
                 // while a full jump can clear it and land safely beyond it.
                 // Keep scanning only for that case, testing every landing
@@ -4825,8 +4828,6 @@ mod tests {
         }
     }
 
-    /// A failed move off a roof avoids that move from the roof alone: the
-    /// same step from the floor under the roof stays open.
     #[test]
     fn cached_ladders_follow_removed_and_rebuilt_landings() {
         let mut nav = Nav::default();
@@ -4900,6 +4901,8 @@ mod tests {
         assert!(nav.avoid.is_empty() && nav.expiries.is_empty());
     }
 
+    /// A failed move off a roof avoids that move from the roof alone: the
+    /// same step from the floor under the roof stays open.
     #[test]
     fn a_failed_move_upstairs_leaves_the_one_below_open() {
         let physics = world(&[
