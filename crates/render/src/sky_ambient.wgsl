@@ -14,7 +14,9 @@ struct SkyExposure {
 // Cosine-weighted visibility of the upper hemisphere, independent of sun
 // direction. Preserve authored ambient beyond this view's measured region.
 fn sky_exposure_at(position:vec3<f32>,normal:vec3<f32>,surface:bool)->vec2<f32> {
-    if sky_exposure.params.z<0.5 {return vec2<f32>(0.0);}
+    // An allocated field may still hold the last enabled frame. Mirrors
+    // also call this function, independently of the diffuse ambient path.
+    if camera.shading.x<=0.0 || sky_exposure.params.z<0.5 {return vec2<f32>(0.0);}
     // The nine projectors each reach RADIUS*sqrt(3) laterally, so every
     // direction sees the point while its distance from the centre stays
     // inside that span; fade across the last stretch, where taps would
@@ -67,7 +69,7 @@ fn sky_exposure_at(position:vec3<f32>,normal:vec3<f32>,surface:bool)->vec2<f32> 
 // Tint and room lighting use the same nine projectors. Sample them once,
 // and only when they can change this pixel's ambient term.
 fn sky_ambient(position:vec3<f32>,normal:vec3<f32>,ambient:vec3<f32>,room:bool)->vec3<f32> {
-    if !MODERN_SKY_SHADING || sky_exposure.params.z<0.5 {return ambient;}
+    if !MODERN_SKY_SHADING || camera.shading.x<=0.0 || sky_exposure.params.z<0.5 {return ambient;}
     let enclosed=room && camera.enclosed.w>=0.5;
     let tint=camera.shading.x>0.0 && lighting_mode()!=0;
     let colour=select(mix(vec3<f32>(1.0),vec3<f32>(HEMISPHERE_DOWN),-normal.y),

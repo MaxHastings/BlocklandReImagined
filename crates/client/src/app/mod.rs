@@ -1895,21 +1895,12 @@ impl PlatformApp for App {
             .graphics
             .with_lighting(self.lighting.light_volume.mode(self.graphics.lighting));
         let (scene_device, shadows) = (device.clone(), effective.shadows);
-        // Unified and Dynamic lighting draw with more pipelines; built here
-        // too, the first game's first frame no longer compiles them.
-        let modern = self.graphics.lighting != 0;
-        let soft_shading = modern && self.graphics.soft_shading;
-        let occlusion = modern && self.graphics.ambient_occlusion;
-        // Lighting-mode specialization (per-pipeline families compiled from
-        // the specialized WGSL variants) only reaches NVIDIA, where it is
-        // measured faster: on an RTX 5060 Laptop at max settings the world
-        // pass went 11.1 → 7.9 ms and the frame held ~60 fps where the
-        // unspecialized branch drops to 51. Intel's compiler regressed
-        // catastrophically on the specialization constants when measured
-        // (155–586 ms world passes on two iGPUs) and AMD is unmeasured, so
-        // every other vendor draws the pristine shaders and reads the mode
-        // from the runtime uniform.
-        let use_specialization = device.adapter_info().vendor == 0x10DE;
+        // A live map can require Dynamic despite a Classic preference.
+        // A pending Unified bake can also temporarily draw as Classic.
+        let modern = effective.lighting != 0 || self.graphics.lighting != 0;
+        let soft_shading = self.graphics.soft_shading;
+        let occlusion = self.graphics.ambient_occlusion;
+        let use_specialization = SceneRenderer::prefer_lighting_specialization(device);
         self.gpu.pipelines_requested = None;
         self.gpu.renderer = Some(crate::gpu_build::Building::spawn(
             "scene pipelines",
@@ -1922,7 +1913,9 @@ impl PlatformApp for App {
                     shadows,
                     use_specialization,
                 );
-                renderer.prepare_lighting_pipelines(soft_shading, occlusion);
+                if modern {
+                    renderer.prepare_lighting_pipelines(soft_shading, occlusion);
+                }
                 // From here a game never waits on a compile: what a scene needs later builds on workers.
                 renderer.set_background_pipelines(true);
                 renderer
