@@ -228,14 +228,14 @@ fn a_driver_boards_waits_for_power_and_races_to_a_single_finish() {
 }
 #[test]
 fn a_driver_brakes_when_the_same_ramp_cannot_reach_the_far_side() {
-    stop_before_launch(42., false);
+    stop_before_launch(bri_vehicles::testing::CAR, None, 42., false);
 }
 #[test]
 fn a_parked_car_blocks_a_jump_that_otherwise_lands() {
-    stop_before_launch(8., true);
+    stop_before_launch(bri_vehicles::testing::CAR, None, 8., true);
 }
-fn stop_before_launch(gap: f32, blocked: bool) {
-    let (mut arena, bot, car) = grid(bri_vehicles::testing::CAR, None, Some(gap), blocked);
+fn stop_before_launch(kind: &str, pack: Option<bri_vehicles::Pack>, gap: f32, blocked: bool) {
+    let (mut arena, bot, car) = grid(kind, pack, Some(gap), blocked);
     if blocked {
         assert!(
             arena
@@ -275,23 +275,23 @@ fn stop_before_launch(gap: f32, blocked: bool) {
 fn a_driver_jumps_a_gap_and_reaches_the_finish() {
     race(bri_vehicles::testing::CAR, None, Some(8.));
 }
+
+const KART: &str = "speedkart-karts:vehicle/speedkartvehicle";
+fn kart_pack() -> Option<bri_vehicles::Pack> {
+    let path = std::path::PathBuf::from(std::env::var_os("BRI_KART_VEHICLES").unwrap());
+    Some(bri_vehicles::Pack::load(&path).unwrap())
+}
+
 #[test]
 #[ignore = "requires BRI_KART_VEHICLES pointing at a local converted SpeedKart vehicles.json"]
 fn external_kart_on_the_same_course() {
-    let path = std::path::PathBuf::from(std::env::var_os("BRI_KART_VEHICLES").unwrap());
-    race(
-        "speedkart-karts:vehicle/speedkartvehicle",
-        Some(bri_vehicles::Pack::load(&path).unwrap()),
-        None,
-    );
+    race(KART, kart_pack(), None);
 }
+
 #[test]
 #[ignore = "requires BRI_KART_VEHICLES pointing at a local converted SpeedKart vehicles.json"]
 fn external_kart_across_a_gap() {
-    let path = std::path::PathBuf::from(std::env::var_os("BRI_KART_VEHICLES").unwrap());
-    race(
-        "speedkart-karts:vehicle/speedkartvehicle",
-        Some(bri_vehicles::Pack::load(&path).unwrap()),
-        Some(8.),
-    );
+    race(KART, kart_pack(), Some(8.));
+    stop_before_launch(KART, kart_pack(), 42., false);
+    stop_before_launch(KART, kart_pack(), 8., true);
 }
