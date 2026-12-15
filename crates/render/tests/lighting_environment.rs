@@ -371,14 +371,14 @@ enum Occlusion {
 /// A floor meeting a wall ahead of the camera, with a half-transparent red
 /// pane (drawn after the occlusion) over the left half of the crease.
 fn occlusion_frame(order: Occlusion) -> Result<Vec<u8>> {
-    occlusion_case(order, 1, false, false, false, false)
+    occlusion_case(order, 1, false, false, None, false)
 }
 fn occlusion_case(
     order: Occlusion,
     samples: u32,
     glow: bool,
     fog: bool,
-    soft: bool,
+    sky: Option<(bool, f32)>,
     hidden_glow: bool,
 ) -> Result<Vec<u8>> {
     let (device, queue) = gpu()?;
@@ -414,9 +414,10 @@ fn occlusion_case(
     let scenes: Vec<&GpuScene> = scenes.iter().collect();
     let mut camera = Camera::perspective([0., 2., 0.], [0., 0.5, 8.], 1.0, 1.0, 0.1, 200.0);
     camera.ambient = [0.7, 0.7, 0.7, 1.0];
-    if soft {
+    if let Some((tint, direct)) = sky {
+        camera.sun_color = [direct, direct, direct, 0.0];
         camera.sky_bands = [[[0.2, 0.5, 0.9, 1.0]; 8]; 16];
-        camera.set_sky_ambient(true);
+        camera.set_sky_ambient(tint);
     }
     if fog {
         camera.atmosphere = [0.0, 0.5, 0.0, 1.0];
@@ -502,8 +503,8 @@ fn ambient_occlusion_darkens_creases_and_off_draws_as_before() -> Result<()> {
 fn glow_faces_keep_their_light_with_ao_with_and_without_msaa() -> Result<()> {
     for samples in [1, 4] {
         assert_eq!(
-            occlusion_case(Occlusion::Off, samples, true, false, false, false)?,
-            occlusion_case(Occlusion::BeforeBlended, samples, true, false, false, false)?
+            occlusion_case(Occlusion::Off, samples, true, false, None, false)?,
+            occlusion_case(Occlusion::BeforeBlended, samples, true, false, None, false)?
         );
     }
     Ok(())
@@ -511,25 +512,36 @@ fn glow_faces_keep_their_light_with_ao_with_and_without_msaa() -> Result<()> {
 #[test]
 fn occlusion_disappears_in_complete_fog() -> Result<()> {
     assert_eq!(
-        occlusion_case(Occlusion::Off, 1, false, true, false, false)?,
-        occlusion_case(Occlusion::BeforeBlended, 1, false, true, false, false)?
+        occlusion_case(Occlusion::Off, 1, false, true, None, false)?,
+        occlusion_case(Occlusion::BeforeBlended, 1, false, true, None, false)?
     );
     Ok(())
 }
 #[test]
 fn sky_tinted_floor_and_walls_never_get_brighter() -> Result<()> {
-    let off = occlusion_case(Occlusion::Off, 1, false, false, false, false)?;
-    let soft = occlusion_case(Occlusion::Off, 1, false, false, true, false)?;
+    // In direct sun 0.7 ambient + 0.7 direct clips the white floor.
+    // Keep the full-sun comparison and also measure the tint below clipping.
+    let frame =
+        |tint, direct| occlusion_case(Occlusion::Off, 1, false, false, Some((tint, direct)), false);
+    let bright = frame(false, 0.7)?;
+    let tinted = frame(true, 0.7)?;
+    assert!(tinted.iter().zip(&bright).all(|(a, b)| a <= b));
+    let off = frame(false, 0.2)?;
+    let soft = frame(true, 0.2)?;
     assert!(soft.iter().zip(&off).all(|(a, b)| a <= b));
-    assert_ne!(soft, off);
+    // A blue sky must visibly lower red on the floor while preserving blue.
+    // A single rounding difference anywhere in the image is insufficient.
+    assert!(soft.chunks_exact(4).zip(off.chunks_exact(4)).any(|(a, b)| {
+        a[0].saturating_add(5) < b[0] && a[2] == b[2] && a[0] < a[1] && a[1] < a[2]
+    }));
     Ok(())
 }
 
 #[test]
 fn glow_behind_the_floor_does_not_exempt_the_floor_from_ao() -> Result<()> {
     assert_eq!(
-        occlusion_case(Occlusion::BeforeBlended, 1, false, false, false, false)?,
-        occlusion_case(Occlusion::BeforeBlended, 1, false, false, false, true)?
+        occlusion_case(Occlusion::BeforeBlended, 1, false, false, None, false)?,
+        occlusion_case(Occlusion::BeforeBlended, 1, false, false, None, true)?
     );
     Ok(())
 }

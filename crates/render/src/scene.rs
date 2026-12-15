@@ -2829,6 +2829,7 @@ pub struct ShadowReach {
 /// Assemble a scene variant with the shared sun-shadow, color and fog code.
 pub fn scene_shader_source(variant: &str) -> String {
     let shadows = include_str!("sun_shadows.wgsl");
+    let variant = variant.replace("// @sky_ambient", include_str!("sky_ambient.wgsl"));
     crate::color::shader_source(&format!("{shadows}\n{variant}"))
 }
 
@@ -3214,7 +3215,7 @@ impl MapLightBinding {
 pub const ACTOR_LAMP: f32 = 3.0;
 /// Native unshadowed point illumination. Radius and RGB come from the effect clock.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PointLight {
     pub position_radius: [f32; 4],
     /// RGB, then the falloff curve: 0 the smooth native one (squared linear), 1 a map light's linear one, 2 the cubic
@@ -3644,6 +3645,7 @@ pub struct SceneRenderer {
     /// The lights' grid: cell table and per-cell lists (`light_grid`).
     light_grid: wgpu::Buffer,
     light_counts: std::cell::Cell<(u32, u32)>,
+    uploaded_lights: std::cell::RefCell<crate::light_grid::UploadedLights>,
     /// The largest lit body's radius, which the light grid's reach is widened by ([`Self::set_body_reach`]).
     body_reach: std::cell::Cell<f32>,
     uploads: std::cell::Cell<UploadCounts>,
@@ -3976,6 +3978,7 @@ impl SceneRenderer {
             light_buffer,
             light_grid,
             light_counts: Default::default(),
+            uploaded_lights: Default::default(),
             body_reach: Default::default(),
             uploads: Default::default(),
             volume,
@@ -5191,35 +5194,24 @@ impl SceneRenderer {
     }
     /// Validate before writing, including an empty update to clear the previous frame.
     pub fn update_lights(&self, queue: &wgpu::Queue, lights: &[PointLight]) -> Result<()> {
-        ensure!(
-            lights.len() <= MAX_POINT_LIGHTS,
-            "Point light budget exceeded"
-        );
-        for light in lights {
-            ensure!(
-                light
-                    .position_radius
-                    .iter()
-                    .chain(light.color.iter())
-                    .all(|v| v.is_finite())
-                    && light.position_radius[3] >= 0.
-                    && light.color.iter().all(|v| *v >= 0.),
-                "Invalid point light"
-            );
-        }
-        let grid = crate::light_grid::LightGrid::build_for_bodies(lights, self.body_reach.get());
-        queue.write_buffer(
-            &self.light_buffer,
-            0,
-            bytemuck::cast_slice(&grid.header(lights.len())),
-        );
-        if !lights.is_empty() {
+        let reach = self.body_reach.get();
+        let upload = self.uploaded_lights.borrow_mut().update(lights, reach)?;
+        if upload.lights {
             queue.write_buffer(
                 &self.light_buffer,
                 LIGHT_HEADER as u64,
                 bytemuck::cast_slice(lights),
             );
         }
+        if !upload.grid {
+            return Ok(());
+        }
+        let grid = crate::light_grid::LightGrid::build_for_bodies(lights, reach);
+        queue.write_buffer(
+            &self.light_buffer,
+            0,
+            bytemuck::cast_slice(&grid.header(lights.len())),
+        );
         if !grid.words.is_empty() {
             queue.write_buffer(&self.light_grid, 0, bytemuck::cast_slice(&grid.words));
         }
@@ -6049,9 +6041,12 @@ impl SceneRenderer {
             // the eye-following selection has not reached yet.
             if let Some(field) = field_extents {
                 contribute(field, 0, 2, false);
-            } else {
-                // A repeating field has no finite extent: want coarse cells
-                // in a square around the eye out to FAR_GROUND_DISTANCE, so
+            } else if map.instances.iter().any(|(scene, instances)| {
+                scene.shadow_extent.is_some() && !instances.transforms.is_empty()
+            }) {
+                // No field also has no finite extent. Only a repeating
+                // field needs the additional coarse cells around the eye.
+                // Extend to FAR_GROUND_DISTANCE so
                 // the coverage boundary sits past visible distance instead of
                 // riding the eye-following tile selection.
                 let ground_radius = crate::far_tiles::FAR_GROUND_DISTANCE;
