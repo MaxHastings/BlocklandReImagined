@@ -177,7 +177,20 @@ impl App {
             // Cancelled while it waited.
             return;
         }
-        let result = bri_package::packages::PackageSet::load_root(&self.content.paths.root)
+        // The game asked for meanwhile hosts with its map's list: the
+        // Tutorial's required Add-Ons are forced on, as in any host run.
+        // A join's loading screen names the host's map or its name, not
+        // necessarily its id; it loads what the host sent instead.
+        let map = match &resume {
+            ReloadResume::Action { action, .. } => match action.as_ref() {
+                UiAction::HostGame { map, .. } => map.clone(),
+                UiAction::StartTutorial => bri_sim::tutorial::MAP_ID.to_string(),
+                _ => String::new(),
+            },
+            ReloadResume::Downloaded { .. } => String::new(),
+        };
+        let result = self
+            .host_addon_set(&map)
             .and_then(|set| self.queue_package_reload(set, None, Some(resume)));
         if let Err(error) = result {
             self.answer(id, Err(error));
@@ -963,11 +976,16 @@ impl PreparedPackages {
         let parts = parts?;
         let (avatar_assets, more) = crate::add_on_health::collecting(|| -> Result<_> {
             let mut assets = crate::avatar::AvatarAssets::load(&content.paths.avatar)?;
-            assets.load_horse(
+            // As at startup: a missing horse (its Add-On off) must not fail
+            // the reload — only the horse body waits undrawn. The Tutorial
+            // forces its Add-Ons on for its own game.
+            if let Err(error) = assets.load_horse(
                 &content.vehicles,
                 &content.paths.root,
                 content.paths.vehicles.as_deref(),
-            )?;
+            ) {
+                eprintln!("The horse body will not be drawn: {error:#}");
+            }
             assets.load_addon_textures(&content.paths.root, &content.paths.packages);
             assets.load_bodies(&content.paths.root, &content.paths.packages);
             Ok(Arc::new(assets))

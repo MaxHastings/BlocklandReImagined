@@ -21,6 +21,16 @@ pub const MAP_ID: &str = "v20/add-ons/map_tutorial/tutorial.mis";
 /// namespaced id differs), so list filters match on the package too.
 pub const MAP_PACKAGE: &str = "map_tutorial";
 
+/// The Add-Ons a lesson's content comes from beyond the base game: the gun
+/// the Shooting lesson hands out (`weapon_gun`'s Gun item), the horse the
+/// Ride lesson mounts (`vehicle_horse`), and the projectile the print-room
+/// door's `spawnExplosion` event names (`projectile_gravity_rocket`). A
+/// host therefore forces these on for the Tutorial game even when the
+/// player has them off — a lesson whose Add-On stays off would soft-lock
+/// the walkthrough. Like a game mode's Add-Ons, they run for this game
+/// only; the saved list keeps whatever it says.
+pub const REQUIRED_ADD_ONS: &[&str] = &["weapon_gun", "vehicle_horse", "projectile_gravity_rocket"];
+
 /// Whether `map_id` is the Tutorial map: the v20 mission id saves and rules
 /// still name it by, or any map the `map_tutorial` Add-On folder provides
 /// (`map_tutorial:map/<name>` — what the catalog calls it once the map has
@@ -308,7 +318,7 @@ impl TutorialMap {
     ) -> Result<Self> {
         index.validate()?;
         ensure!(
-            scene.id == MAP_ID,
+            is_map(&scene.id),
             "The tutorial rules belong to the Tutorial map"
         );
         let mut zones = Vec::new();

@@ -348,6 +348,40 @@ impl App {
                 .request(REPORT_REQUEST, Command::SetClan(clan(prefs)));
         }
     }
+    /// Force the Tutorial's required Add-Ons onto `set` when `map` is the
+    /// Tutorial. The lessons hand out an Add-On's gun, horse and projectile;
+    /// a player who turned one off would soft-lock the walkthrough. Like a
+    /// game mode's Add-Ons, they run for the hosted game only — the saved
+    /// lists keep whatever they say. Whether the list changed: a host whose
+    /// loaded content already holds them need not reload.
+    pub(super) fn force_tutorial_add_ons(
+        &self,
+        set: &mut bri_package::packages::PackageSet,
+        map: &str,
+    ) -> Result<bool> {
+        if !bri_sim::tutorial::is_map(map) {
+            return Ok(false);
+        }
+        let before = set.packages.len();
+        let missing = crate::packages::forced_rows(
+            set,
+            &self.content.paths.root,
+            bri_sim::tutorial::REQUIRED_ADD_ONS,
+        )?;
+        for id in missing {
+            bri_console::warn(format!(
+                "The Tutorial needs Add-On {id}, which is not installed"
+            ));
+        }
+        Ok(set.packages.len() != before)
+    }
+    /// The Add-On list a host of `map` runs: the saved list, plus the
+    /// Tutorial's required Add-Ons when `map` is the Tutorial.
+    pub(super) fn host_addon_set(&self, map: &str) -> Result<bri_package::packages::PackageSet> {
+        let mut set = bri_package::packages::PackageSet::load_root(&self.content.paths.root)?;
+        self.force_tutorial_add_ons(&mut set, map)?;
+        Ok(set)
+    }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn host(
         &mut self,
@@ -388,8 +422,17 @@ impl App {
         // may have loaded another server's.
         self.disconnect();
         if !self.addons.packages_from_tools {
-            let set = bri_package::packages::PackageSet::load_root(&self.content.paths.root)?;
+            let set = self.host_addon_set(&map)?;
             self.apply_packages(&set)?;
+        } else if bri_sim::tutorial::is_map(&map) {
+            // Startup loaded the saved list as it stands and the first host
+            // reuses it. The Tutorial's lessons need their Add-Ons on even
+            // when the player turned them off: only a forced addition means
+            // the loaded content is not the list to host.
+            let mut set = bri_package::packages::PackageSet::load_root(&self.content.paths.root)?;
+            if self.force_tutorial_add_ons(&mut set, &map)? {
+                self.apply_packages(&set)?;
+            }
         }
         // What runs: the chosen game mode's Add-Ons, or (Custom) every
         // enabled Add-On that fits the map. A package world stands on its
