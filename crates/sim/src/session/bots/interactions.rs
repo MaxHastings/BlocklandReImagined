@@ -1664,7 +1664,9 @@ impl Session {
                 return false;
             }
             let mut contact = pose;
-            contact.translation += delta * hit.time_of_impact;
+            // Start the tangent sweep just clear of the same face. At
+            // exact contact even a coplanar seam can look like a wall.
+            contact.translation += delta * hit.time_of_impact + Vec3::Y * 0.01;
             let rest = delta * (1. - hit.time_of_impact);
             let rise = -rest.dot(hit.normal1) / hit.normal1.y;
             rise > 0.
@@ -2069,6 +2071,9 @@ impl Session {
             let mut next = wanted;
             let plan = &self.bots.brains[&bot].plan;
             let course = objective.is_some_and(|view| view.drive == Some((vehicle, seat)));
+            let road = objective
+                .filter(|_| course)
+                .and_then(|v| v.exit.map(|exit| (v.point, exit)));
             let jump = objective.and_then(|view| view.launch.map(|lip| (lip, view.point)));
             // A chassis following a road looks past close grid corners to
             // the first point outside its turning and stopping distance.
@@ -2080,6 +2085,7 @@ impl Session {
                 let delta = flat(p.feet - at);
                 let distance = delta.length();
                 if jump.is_some()
+                    || road.is_some()
                     || p.through.is_some()
                     || distance
                         > if course {
@@ -2132,7 +2138,17 @@ impl Session {
                 .map(|p| flat(Vec3::from(p.player.state().feet) - at));
             let toward = next
                 .filter(|p| p.through.is_none())
-                .map(|p| flat(p.feet - at))
+                .map(|p| {
+                    let delta = flat(p.feet - at);
+                    if let Some((_, exit)) = road {
+                        let out = flat(exit - p.feet);
+                        // Look half a second ahead, cutting at most one chassis length.
+                        let lead = (speed * 0.5 + length - delta.length()).clamp(0., length);
+                        delta + out.normalize_or_zero() * lead.min(out.length())
+                    } else {
+                        delta
+                    }
+                })
                 .or(strike);
             let error = toward.map_or(0.0, |d| wrap(yaw_to(d) - hull));
             // Pure pursuit that knows how tightly this chassis turns, as
@@ -2142,8 +2158,17 @@ impl Session {
             let yaw_rate = -v.angular_velocity[1];
             let brain = self.bots.brains.get_mut(&bot).unwrap();
             let turn = handling.tightest;
+            // A consistent tradeoff: sprinters carry more speed on the
+            // straight, technical drivers brake later for the same bend.
+            // Neither gets extra grip or a different launch requirement.
+            let style = if road.is_some() && jump.is_none() {
+                super::cadence::spread(bot, super::cadence::salt::DRIVING, 0, -1., 1.)
+                    * brain.kind.surprise.strength
+            } else {
+                0.
+            };
             let cruise = (
-                d.max_speed * crate::route::CRUISE,
+                d.max_speed * (crate::route::CRUISE + style * 0.1),
                 d.reverse_speed * crate::route::CRUISE,
             );
             // One reversing rule (`route::gear`): the kind's policy says
@@ -2234,7 +2259,7 @@ impl Session {
                 (
                     nose + stopping + ALLY_ROOM,
                     radius,
-                    jump.is_some() && travel_sign > 0.,
+                    (jump.is_some() || road.is_some()) && travel_sign > 0.,
                 ),
             );
             // A chassis that runs people over is a blow on its way: where
@@ -2307,12 +2332,30 @@ impl Session {
                     && !runover
             });
             let gap = carried.map(|(_, enemy, _)| flat(enemy - at).length() - standoff);
-            let corner_speed =
+            let mut corner_speed =
                 crate::route::pace(&handling, &drive, gear, heading_error, distance).max(2.0);
+            if let Some((point, exit)) = road {
+                // Approximate a bend by a circular arc with a chord just
+                // over two car lengths. The sharper the change of direction
+                // the smaller its radius. Reserve the measured difference
+                // in braking distance before turning in.
+                let approach = flat(point - at);
+                let bend = flat(exit - point)
+                    .normalize_or_zero()
+                    .dot(approach.normalize_or_zero());
+                let radius = length * 2.25 / (2. * (1. - bend)).max(0.001).sqrt();
+                let limit = handling
+                    .arc_speed(radius)
+                    .min(handling.stopping_speed(radius))
+                    .max(handling.stopping_speed(turn));
+                let entry = (approach.length() - length * (2. + style)).max(0.);
+                corner_speed =
+                    corner_speed.min(handling.stopping_speed(entry + handling.stopping(limit)));
+            }
             // It stops where its route ends, not at each point it steers
             // by; a chassis that runs its quarry over is the blow, and is
             // not braked short of them.
-            let end = if strike.is_some() {
+            let end = if strike.is_some() || road.is_some() {
                 f32::INFINITY
             } else {
                 self.bots.brains[&bot]
@@ -2324,6 +2367,10 @@ impl Session {
                 .stopping_speed(gap.map_or(end, |g| end.min(g)).max(0.0))
                 .max(2.0);
             let brake = signed_speed * travel_sign < -0.5
+                || travel_sign > 0.
+                    && jump.is_some_and(|gap| {
+                        self.overshoots_ramp(at, gap, length, speed, d.gravity(), stopping)
+                    })
                 || speed > corner_speed.min(arrival_speed)
                 || gap.is_some_and(|g| g <= 0.0) && travel_sign > 0.0;
             input.forward = if toward.is_none() || hazard || waiting || brake {
@@ -2506,6 +2553,7 @@ impl Session {
         // to go) and no ally driving it: it gets out, looked at on a beat
         // so a moment's lull between choices is not taken for it.
         if behaviour == Behaviour::Wander
+            && !self.bots.brains[&bot].objective.between_steps()
             && super::cadence::beat(bot, super::cadence::salt::DISMOUNT, tick, DISMOUNT_BEAT)
             && !riding_along
             // Carried to an enemy now in its band: it gets off to fight.

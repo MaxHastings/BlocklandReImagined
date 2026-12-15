@@ -31,13 +31,21 @@ fn bot_objectives(p) {
     let car = get("car");
     if !player(p).bot || car < 0 || get_player(p, "finished") { return []; }
     if get("jump") {
-        return [#{kind:"drive", id:"straight", vehicle:car,
+        let leg = #{kind:"drive", id:"straight", vehicle:car,
             launch:[-40.0,12.0,0.0], at:[-40.0,8.0,-52.0],
-            completion:#{scope:"player", key:"section"}}];
+            completion:#{scope:"player", key:"section"}};
+        if get("through") { leg.exit = [-35.0,8.0,-58.0]; }
+        return [leg];
     }
-    let target = road()[get_player(p, "section")];
-    [#{kind:"drive", id:"road", vehicle:car, at:[target[0], 0.0, target[1]],
-        completion:#{scope:"player", key:"section"}}]
+    let i = get_player(p, "section");
+    let target = road()[i];
+    let offer = #{kind:"drive", id:"road", vehicle:car, at:[target[0], 0.0, target[1]],
+        completion:#{scope:"player", key:"section"}};
+    if get("through") && i+1 < road().len() {
+        let next = road()[i+1];
+        offer.exit = [next[0], 0.0, next[1]];
+    }
+    [offer]
 }
 fn on_tick() {
     if !get("live") { return; }
@@ -68,6 +76,7 @@ fn grid(
     pack: Option<bri_vehicles::Pack>,
     gap: Option<f32>,
     blocked: bool,
+    through: bool,
 ) -> (Arena, u64, u64) {
     let (mut arena, mut bricks) = if let Some(gap) = gap {
         ramp::course(kind, gap)
@@ -87,7 +96,7 @@ fn grid(
         &["minigame", "player", "physics", "bots"],
         json!({"bot_objectives":true, "on_object":true, "tick_interval":4,
             "commands":[{"name":"grid","args":["int","bool"]},{"name":"go"}],
-            "state":{"global":{"jump":{"default":false},"driver":{"default":-1},"car":{"default":-1},"live":{"default":false}},
+            "state":{"global":{"through":{"default":through},"jump":{"default":false},"driver":{"default":-1},"car":{"default":-1},"live":{"default":false}},
                 "player":{"section":{"default":0},"finished":{"default":false}}}}),
         MODE,
     );
@@ -167,8 +176,8 @@ fn grid(
     (arena, bot, car)
 }
 
-fn race(kind: &str, pack: Option<bri_vehicles::Pack>, gap: Option<f32>) {
-    let (mut arena, bot, car) = grid(kind, pack, gap, false);
+fn race(kind: &str, pack: Option<bri_vehicles::Pack>, gap: Option<f32>, through: bool) {
+    let (mut arena, bot, car) = grid(kind, pack, gap, false, through);
     let mut bends = [false; 2];
     let (mut approach, mut airborne, mut landed) = (false, false, false);
     for tick in 0..7200 {
@@ -224,7 +233,8 @@ fn race(kind: &str, pack: Option<bri_vehicles::Pack>, gap: Option<f32>) {
 
 #[test]
 fn a_driver_boards_waits_for_power_and_races_to_a_single_finish() {
-    race(bri_vehicles::testing::CAR, None, None);
+    race(bri_vehicles::testing::CAR, None, None, false);
+    race(bri_vehicles::testing::CAR, None, None, true);
 }
 #[test]
 fn a_driver_brakes_when_the_same_ramp_cannot_reach_the_far_side() {
@@ -235,7 +245,7 @@ fn a_parked_car_blocks_a_jump_that_otherwise_lands() {
     stop_before_launch(bri_vehicles::testing::CAR, None, 8., true);
 }
 fn stop_before_launch(kind: &str, pack: Option<bri_vehicles::Pack>, gap: f32, blocked: bool) {
-    let (mut arena, bot, car) = grid(kind, pack, Some(gap), blocked);
+    let (mut arena, bot, car) = grid(kind, pack, Some(gap), blocked, false);
     if blocked {
         assert!(
             arena
@@ -273,7 +283,8 @@ fn stop_before_launch(kind: &str, pack: Option<bri_vehicles::Pack>, gap: f32, bl
 }
 #[test]
 fn a_driver_jumps_a_gap_and_reaches_the_finish() {
-    race(bri_vehicles::testing::CAR, None, Some(8.));
+    race(bri_vehicles::testing::CAR, None, Some(8.), false);
+    race(bri_vehicles::testing::CAR, None, Some(8.), true);
 }
 
 const KART: &str = "speedkart-karts:vehicle/speedkartvehicle";
@@ -285,13 +296,15 @@ fn kart_pack() -> Option<bri_vehicles::Pack> {
 #[test]
 #[ignore = "requires BRI_KART_VEHICLES pointing at a local converted SpeedKart vehicles.json"]
 fn external_kart_on_the_same_course() {
-    race(KART, kart_pack(), None);
+    race(KART, kart_pack(), None, false);
+    race(KART, kart_pack(), None, true);
 }
 
 #[test]
 #[ignore = "requires BRI_KART_VEHICLES pointing at a local converted SpeedKart vehicles.json"]
 fn external_kart_across_a_gap() {
-    race(KART, kart_pack(), Some(8.));
+    race(KART, kart_pack(), Some(8.), false);
+    race(KART, kart_pack(), Some(8.), true);
     stop_before_launch(KART, kart_pack(), 42., false);
     stop_before_launch(KART, kart_pack(), 8., true);
 }

@@ -3,7 +3,45 @@
 //! ally checks still apply, and no impulse or pose is supplied here.
 use super::*;
 
+/// Horizontal travel to the receiving height, at the measured incline.
+fn flight(speed: f32, grade: f32, drop: f32, gravity: f32) -> Option<(f32, f32)> {
+    let run = speed / (1. + grade * grade).sqrt();
+    let up = run * grade;
+    let discriminant = up * up + 2. * gravity * drop;
+    (discriminant > 0. && gravity > 0.).then(|| (run, (up + discriminant.sqrt()) / gravity))
+}
+
 impl Session {
+    /// Pace the run-up before the ordinary edge stop commits the driver
+    /// to a full halt. One sample suffices for easing off. Only can_land
+    /// can admit a crossing, with both wheel paths and the hull checked.
+    pub(super) fn overshoots_ramp(
+        &self,
+        at: Vec3,
+        (lip, end): (Vec3, Vec3),
+        length: f32,
+        speed: f32,
+        gravity: f32,
+        stopping: f32,
+    ) -> bool {
+        let road = flat(end - lip);
+        let Some(axis) = road.try_normalize() else {
+            return false;
+        };
+        if (lip - at).dot(axis) <= 0. || length <= 0. {
+            return false;
+        }
+        let probe = lip - axis * length + Vec3::Y * length;
+        let Some(depth) = self.world_ray(probe, Vec3::NEG_Y, 2. * length) else {
+            return false;
+        };
+        let grade = depth / length - 1.;
+        // Allow a full chassis for the nose and the next control tick.
+        grade > 0.
+            && flight(speed, grade, lip.y - end.y, gravity)
+                .is_some_and(|(run, t)| run * t + stopping + length >= road.length())
+    }
+
     pub(super) fn can_land(
         &self,
         bot: OwnerId,
@@ -107,14 +145,11 @@ impl Session {
         }
         // Use observed speed projected along the incline. Bound the
         // touchdown between a damped estimate and free flight.
-        let run = speed / (1.0 + grade * grade).sqrt();
-        let up = run * grade;
         let g = d.gravity();
-        let discriminant = up * up + 2. * g * (lip.y - end.y);
-        if discriminant <= 0. {
+        let Some((run, t)) = flight(speed, grade, lip.y - end.y, g) else {
             return false;
-        }
-        let t = (up + discriminant.sqrt()) / g;
+        };
+        let up = run * grade;
         let far = run * t;
         let short = far / (1. + d.drag / d.mass.max(0.01) * t);
         if !(short > half && far + stopping + half < flat(end - lip).length()) {

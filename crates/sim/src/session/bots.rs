@@ -3656,7 +3656,15 @@ impl Session {
             } else {
                 // Advisory contention blocks this proposed action, never the
                 // authority/physics rules. It cannot grant tool or seat use.
-                brain.objective.fail(tick, "objective resource claimed");
+                // Retry a blocked walk to a seat. A driver who already
+                // boarded and failed a delivery needs a different method.
+                if selected_objective.is_some_and(|view| view.board.is_some()) {
+                    brain
+                        .objective
+                        .navigation_failed(tick, "objective resource claimed");
+                } else {
+                    brain.objective.fail(tick, "objective resource claimed");
+                }
                 brain.set_goal(None);
                 brain.native_combat_tick = None;
                 selected_objective = None;
@@ -3873,10 +3881,11 @@ impl Session {
         // Path.
         let home = brain.home;
         let departure = self.bots.brains[&bot].drive_departure;
-        // A road may explicitly span a gap. Aim beyond the landing.
-        // The driver checks the live ramp and stopping room before launch.
-        let crossing = selected_objective.filter(|v| v.launch.is_some() && !v.waiting);
-        let mut wanted = if let Some(view) = crossing {
+        // A declared stretch of road has a direct approach. The driver
+        // checks live obstacles, edges and room to land on the way.
+        let road =
+            selected_objective.filter(|v| (v.launch.is_some() || v.exit.is_some()) && !v.waiting);
+        let mut wanted = if let Some(view) = road {
             Some(Waypoint::walk(view.point))
         } else if let Some(to) = departure.filter(|to| flat(*to - feet).length() > 0.5) {
             Some(Waypoint::walk(to))
@@ -4837,10 +4846,35 @@ impl Session {
         // including a verified bridge into the route. Later waypoints do
         // not authorize this step's descent.
         let route_floor = wanted.map(|way| way.feet.y);
-        // The walk chosen, carried out: on foot, not pushing one, round a
-        // vehicle in its way (the walk grid leaves vehicles out).
+        // The walk grid leaves vehicles out. Walk around them except
+        // when pushing one or boarding the vehicle we're approaching.
+        // A narrow bay can leave no space beside the door. Within a
+        // stride, hop onto the sill when walking into the hull stalls.
+        // Use the usual landing check and the real boarding reach.
+        let boarding = selected_objective
+            .filter(|_| {
+                driving.is_none()
+                    && swim.is_none()
+                    && !wet
+                    && matches!(controls.by, None | Some(act::Mover::Route))
+            })
+            .and_then(|view| view.board)
+            .and_then(|(id, seat)| {
+                self.observed_vehicle(id)
+                    .and_then(|v| v.seats.get(usize::from(seat)))
+            })
+            .map(|seat| Vec3::from(seat.transform.position) - feet)
+            .filter(|delta| {
+                flat(*delta).length() < body.width * 3.0 && delta.y.abs() < body.height
+            });
         let controls = act::Controls {
-            walk: if driving.is_none() && pushing.is_none() {
+            hop: controls.hop
+                || boarding.is_some()
+                    && state.grounded
+                    && flat(Vec3::from(state.velocity)).length() < 1.,
+            walk: if let Some(delta) = boarding {
+                flat(delta).normalize_or_zero()
+            } else if driving.is_none() && pushing.is_none() {
                 self.bot_vehicle_detour(bot, controls.walk, quarry, goal_at)
             } else {
                 controls.walk

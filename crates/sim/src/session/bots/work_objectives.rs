@@ -40,6 +40,7 @@ pub(super) enum Task {
         vehicle: u64,
         seat: u8,
         launch: Option<[u32; 3]>,
+        exit: Option<[u32; 3]>,
         completion: CounterBinding,
         baseline: i64,
     },
@@ -256,11 +257,13 @@ impl Action {
             vehicle,
             seat,
             launch,
+            exit,
             ..
         } = self.stamp.task
         {
             if session.mounted(bot) == Some((vehicle, seat)) {
                 view.drive = Some((vehicle, seat));
+                view.exit = exit.map(|at| Vec3::from(at.map(f32::from_bits)));
                 view.launch = launch.map(|at| Vec3::from(at.map(f32::from_bits)));
                 view.waiting = session
                     .vehicles
@@ -422,7 +425,7 @@ impl Session {
     }
 
     // The shared snapshot follows the vehicle world's BTreeMap order.
-    fn observed_vehicle(&self, vehicle: u64) -> Option<&bri_vehicles::VehicleSnapshot> {
+    pub(super) fn observed_vehicle(&self, vehicle: u64) -> Option<&bri_vehicles::VehicleSnapshot> {
         let objects = &self.bots.objects;
         let index = objects.binary_search_by_key(&vehicle, |v| v.id.0).ok()?;
         Some(&objects[index])
@@ -525,6 +528,7 @@ impl Session {
                 Task::Drive {
                     vehicle: goal.vehicle,
                     seat,
+                    exit: goal.exit.map(|at| at.map(f32::to_bits)),
                     launch: goal.launch.map(|at| at.map(f32::to_bits)),
                     completion: goal.completion,
                     baseline: offer.baseline,

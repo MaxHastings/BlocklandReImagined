@@ -104,6 +104,8 @@ impl Session {
                     .reports
                     .tell(super::super::Report::ObjectiveCompleted(bot));
             }
+            let driving =
+                matches!(&state.desired.as_ref()?.completion, Completion::Place(p) if p.drives());
             let diagnostic = match &state.desired.as_ref()?.completion {
                 Completion::PackageCounter(_) => "objective completed: declared package state",
                 Completion::Place(_) => "objective completed: declared place progress",
@@ -119,7 +121,11 @@ impl Session {
             // What it achieved may be offered again at once (a flag back on
             // its stand): look for the next objective as soon as the effects
             // of the completing event have landed, not after a retry's wait.
-            state.next = tick + COMPLETION_SETTLE;
+            state.next = if driving {
+                tick
+            } else {
+                tick + COMPLETION_SETTLE
+            };
             state.paused = true;
             state.diagnostic = Some(diagnostic);
             self.bots.brains.get_mut(&bot)?.objective = state;

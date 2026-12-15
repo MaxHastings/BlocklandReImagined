@@ -190,6 +190,17 @@ fn bot_objectives(p) {
   can wrap its road index while the counter keeps rising. At the finish,
   run the same rules for all entrants, increment progress and withdraw
   the offer. A point or an AI prediction never awards a win.
+- For a continuous road, supply `exit` with the position of the following
+  bend. It declares a direct drive to `at` and tells the driver which way
+  the road continues. The driver can turn in early and carry speed through
+  the bend. Use only on a clear stretch of road. Leave it out to let the
+  driver find a path to a destination and brake on arrival. Each offer
+  still needs its own observed progress before the next one takes over.
+- On these continuous stretches, the bot's existing surprise strength
+  controls how much drivers vary. Faster cruisers brake earlier for bends.
+  Others cruise more slowly and brake later. The variation is stable per
+  bot and drops out on declared jumps. Zero strength gives the common
+  pace. All drivers use the same handling limits for a given vehicle.
 - For a straight ramp, an optional `launch: [x, y, z]` locates the lip
   of the rising surface. Place `at` on the flat receiving road with room
   to land and stop. Present this leg on an aligned approach. The driver

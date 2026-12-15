@@ -70,6 +70,10 @@ pub struct Drive {
     /// on the receiving deck, beyond the landing and braking distance.
     #[serde(default)]
     pub launch: Option<[f32; 3]>,
+    /// The next point on a road through `at`. The driver may carry speed
+    /// through this point. Omitting it asks for a normal destination.
+    #[serde(default)]
+    pub exit: Option<[f32; 3]>,
     pub completion: CounterBinding,
     #[serde(default = "unit")]
     pub weight: f32,
@@ -276,6 +280,9 @@ impl DesiredState {
                 if !id(drive.vehicle)
                     || !text(&drive.id)
                     || !position(&drive.at)
+                    || drive.exit.is_some_and(|exit| {
+                        !position(&exit) || (exit[0] == drive.at[0] && exit[2] == drive.at[2])
+                    })
                     || drive.launch.is_some_and(|lip| {
                         !position(&lip) || (lip[0] == drive.at[0] && lip[2] == drive.at[2])
                     })

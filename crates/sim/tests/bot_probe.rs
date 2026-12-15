@@ -1,4 +1,7 @@
-//! Headless audit of SpeedKart track hole bots (V21 parity): on Green Hills,
+//! Headless SpeedKart audits. Set BRI_SPEEDKART_CONTENT to a separate
+//! content root for the optional pack. Only race_drivers needs the host preview.
+//!
+//! Track hole bots (V21 parity): on Green Hills,
 //! V21's powered holes spawned bots that moved about; the statues stayed put.
 //! This loads each hole-bearing track through the mode itself and measures
 //! which of its hole bots actually move once the round is live, and asserts
@@ -24,7 +27,32 @@ use std::path::{Path, PathBuf};
 /// The game mode this test runs (the pack's own).
 const MODE: &str = "gamemode_speedkart-rules:mode/speedkart";
 
+// The host pack stores the index in its rotation, in slugs() order.
+const TRACKS: &[&str] = &[
+    "descent",
+    "green-hills",
+    "harbor",
+    "hydro-plant",
+    "lighthouse",
+    "north-pole",
+    "sand-castle",
+    "after-dark",
+    "cavern-cross",
+    "cliffside-cruise",
+    "eskimo-raceway",
+    "glacial-run",
+    "neolith-cross",
+    "red-raceway",
+    "sandstorm",
+    "sierra-castle",
+    "volcano",
+    "voyage",
+];
+
 fn content_root() -> PathBuf {
+    if let Some(root) = std::env::var_os("BRI_SPEEDKART_CONTENT") {
+        return root.into();
+    }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("content")
@@ -155,18 +183,7 @@ fn session_with_track(track: &str) -> Session {
         narrowed.packages.keys().collect::<Vec<_>>()
     );
 
-    // slugs(): descent 0, green-hills 1, harbor 2, hydro-plant 3, lighthouse
-    // 4, north-pole 5, sand-castle 6.
-    let index = match track {
-        "descent" => 0,
-        "green-hills" => 1,
-        "harbor" => 2,
-        "hydro-plant" => 3,
-        "lighthouse" => 4,
-        "north-pole" => 5,
-        "sand-castle" => 6,
-        other => panic!("no probe for {other}"),
-    };
+    let index = TRACKS.iter().position(|name| *name == track).unwrap();
     let mut store = Store::default();
     store
         .namespace_mut("gamemode_speedkart-rules")
@@ -178,14 +195,28 @@ fn session_with_track(track: &str) -> Session {
         world: None,
     };
 
-    let mut s = Session::new(
-        Simulation::new(
-            World::new(track.into(), track.into(), vec![[1.0; 4], [0.0; 4]]),
-            definitions(),
-            Vec::new(),
-        )
-        .unwrap_or_else(|e| panic!("simulation: {e:#}")),
-    );
+    const SLATE: &str = "v20/add-ons/map_slate/slate.mis";
+    let native =
+        bri_sim::map::NativeMap::load(&set.role_dir(&root, "map_bundle").unwrap(), SLATE).unwrap();
+    let anchors = native.spawn_anchors().unwrap();
+    let mut sim = Simulation::new(
+        World::new(track.into(), SLATE.into(), vec![[1.0; 4], [0.0; 4]]),
+        definitions(),
+        native.colliders,
+    )
+    .unwrap();
+    sim.attach_terrain(native.terrain, anchors).unwrap();
+    sim.set_map_surfaces(native.surfaces);
+    sim.set_map_regions(native.regions).unwrap();
+    let seas =
+        bri_content::environment_pack::Pack::load(&set.role_dir(&root, "environments").unwrap())
+            .unwrap();
+    sim.set_map_waters(native.waters, native.plate, std::sync::Arc::new(seas));
+    let points =
+        bri_sim::spawn::candidates(&sim.physics, &native.scene, &Default::default()).unwrap();
+    let mut s = Session::new(sim);
+    s.set_spawn_points(points).unwrap();
+    s.set_map_id(SLATE);
     s.set_lan_host(false);
     s.set_world_save_root(root.clone());
     // As the host does (session_with): item definitions before any peer joins.
@@ -205,12 +236,31 @@ fn session_with_track(track: &str) -> Session {
     );
     s.set_vehicle_pack(vehicle_pack(), kinds)
         .unwrap_or_else(|e| panic!("vehicle pack: {e:#}"));
+    s.set_tool_catalog(bri_sim::session::ToolCatalog {
+        vehicles: s.vehicle_choices().into_iter().map(|(id, _)| id).collect(),
+        ..Default::default()
+    })
+    .unwrap();
+    let audio: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(set.role_dir(&root, "audio").unwrap().join("manifest.json")).unwrap(),
+    )
+    .unwrap();
+    let sounds = audio["sounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| {
+            s["lists"]
+                .as_array()
+                .is_some_and(|l| l.iter().any(|v| v == "event-param:Sound"))
+        })
+        .filter_map(|s| s["id"].as_str().map(str::to_owned));
     s.set_event_catalog(
         bri_events::Catalog::load(
             bri_package::testing::pack_dir(&root, "events").join("catalog.json"),
         )
         .expect("Run the documented importer first"),
-        Vec::new(),
+        sounds,
     )
     .unwrap();
     let spawn_points = s
@@ -497,15 +547,7 @@ fn descent_load_bricks() {
 // tracks' brick counts keep that memory worth respecting (one at a time).
 #[test]
 fn all_tracks_place_every_brick() {
-    for track in [
-        "descent",
-        "green-hills",
-        "harbor",
-        "hydro-plant",
-        "lighthouse",
-        "north-pole",
-        "sand-castle",
-    ] {
+    for track in TRACKS {
         eprintln!("== {track}");
         track_places_every_brick(track);
     }
@@ -742,4 +784,114 @@ fn hydro_shark_fountain() {
             eprintln!("diag: {text}");
         }
     }
+}
+
+/// The pack can also end a round because its other entrants died. Such
+/// a win would tell us nothing about whether a bot completed the course.
+#[test]
+#[ignore = "Requires BRI_SPEEDKART_CONTENT with the Red Raceway host preview"]
+fn race_drivers() {
+    const RULES: &str = "gamemode_speedkart-rules";
+    let mut s = session_with_track("red-raceway");
+    s.set_lan_host(true);
+    let host = s
+        .join("Marshal".into(), Vec3::new(0., 5., 0.), true)
+        .unwrap();
+    let mut grid = BTreeMap::new();
+    let mut landed = BTreeMap::new();
+    // Include the real countdown and the mode's five minute time limit.
+    for _ in 0..41_000 {
+        let now = idle(&mut s, host);
+        if !now.is_multiple_of(12) {
+            continue;
+        }
+        let state = &s.package_store().unwrap().namespace(RULES).unwrap().global;
+        let race = state["race"].as_object().unwrap().values().next().unwrap();
+        if race["phase"] == "waiting" {
+            // Sample one intact grid, never a union of transient riders.
+            grid.clear();
+            for v in s.vehicle_infos() {
+                if v.powered_off
+                    && let Some(Some(driver)) = v.occupants.first()
+                    && s.is_bot(*driver)
+                    && s.package_value(RULES, *driver, "sk_driver") == Some(json!(true))
+                {
+                    grid.insert(*driver, v.id);
+                }
+            }
+        } else if race["phase"] == "racing" {
+            for v in s.vehicle_poses() {
+                // The actual missing deck is Z 501..517.5, at Y 32.
+                let [_, y, z] = v.position;
+                let contact = v.wheel_contact.iter().any(|wheel| *wheel);
+                if (501.0..517.5).contains(&z) && y > 32. && !contact {
+                    landed.entry(v.id).or_insert(false);
+                } else if z >= 517.5
+                    && y >= 32.
+                    && contact
+                    && let Some(done) = landed.get_mut(&v.id)
+                {
+                    *done = true;
+                }
+            }
+        } else if race["phase"] == "won" {
+            assert_eq!(race["sk_result"], "finish", "{race}");
+            let winner = race["winner_id"].as_u64().unwrap();
+            assert_eq!(grid.len(), 3, "missing rival at the start");
+            assert!(
+                grid.values().all(|id| landed.get(id) == Some(&true)),
+                "missed a landing: {landed:?}"
+            );
+            let car = grid[&winner];
+            let road = state["sk_route_0"].as_array().unwrap();
+            assert_eq!(
+                s.package_value(RULES, winner, "sk_section"),
+                Some(json!(road.len() + 1)),
+                "winner skipped the road or never reached the pad"
+            );
+            assert_eq!(s.mounted(winner), Some((car, 0)));
+            assert_eq!(
+                s.package_value(RULES, winner, "sk_finish_tick"),
+                Some(race["win_tick"].clone())
+            );
+            eprintln!(
+                "{} won after {} ticks. Grid {grid:?}, landings {landed:?}",
+                s.names()[&winner],
+                race["win_tick"].as_u64().unwrap() - race["start_tick"].as_u64().unwrap()
+            );
+            // Rematch with fresh karts, then switch to a course without
+            // a road declaration. No old racer may follow the host there.
+            for _ in 0..5_000 {
+                let t = idle(&mut s, host);
+                if !t.is_multiple_of(30) {
+                    continue;
+                }
+                let state = &s.package_store().unwrap().namespace(RULES).unwrap().global;
+                let next = state["race"].as_object().unwrap().values().next().unwrap();
+                if next["phase"] == "racing" {
+                    for (&driver, &old) in &grid {
+                        let (car, seat) = s.mounted(driver).expect("missing rematch driver");
+                        assert_ne!(car, old);
+                        assert_eq!(seat, 0);
+                    }
+                    s.command(
+                        host,
+                        1_000_000 + t,
+                        bri_sim::session::Command::Chat("/nexttrack".into()),
+                    )
+                    .unwrap();
+                    for _ in 0..1200 {
+                        idle(&mut s, host);
+                    }
+                    let state = &s.package_store().unwrap().namespace(RULES).unwrap().global;
+                    assert_eq!(state["track"], "sandstorm");
+                    assert!(grid.keys().all(|driver| !s.is_bot(*driver)));
+                    assert_eq!(s.names()[&host], "Marshal");
+                    return;
+                }
+            }
+            panic!("no rematch");
+        }
+    }
+    panic!("no race finish: {:?}", s.package_diagnostics());
 }
