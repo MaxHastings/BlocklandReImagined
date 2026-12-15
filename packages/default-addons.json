@@ -597,6 +597,20 @@
       }
     },
     {
+      "id": "brick_large_cubes",
+      "original": {
+        "addon": "Brick_Large_Cubes",
+        "title": "Large Cube Bricks",
+        "authors": [
+          "Eric Hartman"
+        ],
+        "version": "1.0.0",
+        "sha256": [
+          "667b0850f7433c464b7d5cf781f36985508a531fdbc6521a0947de558572d3a8"
+        ]
+      }
+    },
+    {
       "id": "brick_modter_4xpack",
       "original": {
         "addon": "Brick_ModTer_4xPack",
@@ -1028,26 +1042,6 @@
           "eb041482d7b007610677f1bac631f543f07eb583af7ec89ff469c2586a409052"
         ]
       }
-    },
-    { "id": "ground_bedroom", "path": "ground_bedroom" },
-    { "id": "ground_lava", "path": "ground_lava" },
-    { "id": "ground_plate", "path": "ground_plate" },
-    { "id": "ground_tt", "path": "ground_tt" },
-    { "id": "ground_white", "path": "ground_white" },
-    { "id": "sky_blank", "path": "sky_blank" },
-    { "id": "sky_blue2", "path": "sky_blue2" },
-    { "id": "sky_halloween", "path": "sky_halloween" },
-    { "id": "sky_heat2", "path": "sky_heat2" },
-    { "id": "sky_limbo", "path": "sky_limbo" },
-    { "id": "sky_skylands", "path": "sky_skylands" },
-    { "id": "sky_slate_desert", "path": "sky_slate_desert" },
-    { "id": "sky_slate_storm", "path": "sky_slate_storm" },
-    { "id": "sky_spooky1", "path": "sky_spooky1" },
-    { "id": "sky_spooky3", "path": "sky_spooky3" },
-    { "id": "sky_sunset", "path": "sky_sunset" },
-    { "id": "water_brick", "path": "water_brick" },
-    { "id": "water_default", "path": "water_default" },
-    { "id": "water_lava", "path": "water_lava" },
-    { "id": "water_white", "path": "water_white" }
+    }
   ]
 }
