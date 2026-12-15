@@ -18,8 +18,8 @@ visuals depending on the rules. `bri-addon-check` tells you which it is.
 | `hud` | each player | a HUD panel, or a layout that claims a HUD region and draws textured elements in it ([HUD panels and regions](hud.md)) | `packages/samples/sample-points-hud` |
 | `binds` | each player | keys for an Add-On's commands, under its own heading in Controls (below) | `crates/addon-import/ports/tool_newduplicator/files/binds.json` |
 | `weapons` | everyone | weapons ([Weapons](weapons.md)) | `packages/samples/sample-bubble-blaster` |
-| `bricks`, `vehicles` | everyone | written by Import Add-On ([Old v20 Add-Ons and new bricks](old-addons.md)), or a `vehicles.json` you write (fields below) | `packages/showcase/steel-ball-kit` |
-| `bots` | everyone | bots a Vehicle Spawn brick can hold: name and how they play (fields below) | `packages/blockhead_bot` |
+| `bricks`, `vehicles` | everyone | written by Import Add-On ([Old v20 Add-Ons and new bricks](old-addons.md)), or a `vehicles.json` you write (fields below) | `packages/showcase/steel-ball` |
+| `bots` | everyone | bots a Vehicle Spawn brick can hold: name and how they play (fields below) | `packages/bot_blockhead` |
 | `body` | everyone | a player body: a compiled model (`.glb`) an `archetype` names as its `model`, its PNGs listed in `assets/content.json`. Carried with its archetype, it makes the Add-On everyone's, so joiners download the body and see it ([glTF models](gltf-models.md)) | `crates/client/tests/add_on_join.rs` |
 | `map` | everyone | a map in Start Game: a native map bundle's `bundle.json` holding one map, `<id>:map/<name>`, with its scene, models, textures, spawn points and lights beside it ([Making maps](maps.md)) | `packages/samples/sample-map` |
 | `texture`, `block` | everyone | a PNG for block faces or HUD atlases (4096 px per edge, 4M pixels total, 4 MiB encoded); textures or flipbooks per face with named states. Textures share a 64 MiB decoded RGBA budget per Add-On | `crates/sim/tests/blocks.rs` |
@@ -756,9 +756,9 @@ particles draw the base game's textures. The Stunt Plane's contrails:
 machines: a WebAssembly module and WGSL shaders, declared in a `client`
 section of its `package.json` and run in a sandbox, for presentation only.
 Start from [`spinning-cube`](../../packages/samples/spinning-cube), which
-draws a cube with its own shader, then [`steel-ball-fx`](../../packages/showcase/steel-ball-fx)
+draws a cube with its own shader, then [`steel-ball`](../../packages/showcase/steel-ball)
 (sounds where every vehicle of a kind hits something) and
-[`gravity-gun-fx`](../../packages/showcase/gravity-gun-fx) (beams, a force
+[`gravity-gun`](../../packages/showcase/gravity-gun) (beams, a force
 field and GPU particle systems driven by a rule's public state). With
 `world.read`, code sees what the player's own screen shows: where players,
 vehicles and creatures are drawn and the server's public Add-On state; `draw_with`
@@ -790,8 +790,8 @@ for one player's own screen only (a HUD, a crosshair, a colour filter) sets
 themselves, it runs on every server they join, and it is never sent to
 anyone. `bri-addon-check` says which one an Add-On is ("Runs on"). Code
 cannot ride in an Add-On with server rules (`behaviour`, `script`, ...),
-which players never download: put it in its own Add-On that depends on
-the rules, as `gravity-gun-fx` does.
+which players never download: put it in the Add-On's `content/` component,
+the `server/` rules beside it, as the Gravity Gun does.
 
 The format is in
 [packages.md](../architecture/packages.md) ("Client code"), and the

@@ -1,6 +1,94 @@
 # Regenerating native content from a v20 install
 
-The native v20 packs under `content/` are generated from an unmodified Blockland
+**Status note (2026-12-15):** the 14 reference maps no longer live in a
+`content/base/map-bundle-017` pack. They are self-contained Add-On folders
+under `content/addons/map_*` (each shipping its own asset index, lighting
+sidecar and baked volumes), and the generated `content/packages.json` lists
+them as Add-On rows instead of the bundle's `map_bundle` role. The
+regeneration path this document describes (`crates/package/base-packages.json`,
+`tools/regenerate_content.py`, `tools/bootstrap.py`) still targets the bundle
+world and must be re-wired — import the maps as Add-Ons (`bri-import-addon
+map`), enrich and bake lighting per folder, list the folders in the generated
+manifest — before it runs against a v20 install again. Until then, do not run
+bootstrap over the current tree; it would resurrect the bundle.
+
+Also (2026-12-15): the existing `content/base/data/audio` was renamed
+in place for browsability — clip files mirror their v20 clip ids under
+`clips/` instead of `clips/<sha256>.<ext>`, with `manifest.json`
+`clips[].file` updated in lockstep (bytes and hashes untouched, so
+hash-verified loading passes) and `clips-map.md` added for Add-On
+provenance. `bri-audio-import` still emits hash names; a regenerated pack
+will not carry the rename or the map.
+
+Also (2026-12-15): the avatar pack's texture catalog was restructured in
+place — the 53 community-zip face/decal PNGs moved out of hashed names in
+`content/base/client/avatar` into seven Add-On folders under
+`content/addons/` (`face_default`, `face_jirue`, `face_mythbusters`,
+`decal_default`, `decal_jirue`, `decal_worm`, `decal_hoodie`) with a
+`package` field on their catalog entries, and the ten vanilla textures
+renamed to readable paths mirroring their v20 sources (bytes and hashes
+untouched, so hash-verified loading passes; keys and ids unchanged).
+`avatar_material_bundle` still emits the single-pack hash-name layout with
+no `package` fields, and the seven `packages.json` Add-On rows are
+repo-authored — regenerating the avatar pack loses the restructure; re-wire
+before the next v20 run (same caveat as the map bundle above).
+
+Also (2026-12-15): the environments pack's catalog was restructured in
+place — the Steam Add-On pictures (108 hash-named textures from its
+`Sky_*`, `Ground_*` and `Water_*` Add-Ons) moved out of
+`content/base/effects/environments` into twenty Add-On folders under
+`content/addons/` (`sky_*`, `ground_*`, `water_*`) with V21-style flat
+lowercase filenames and a `package` field on their catalog entries; the one
+remaining vanilla picture was renamed from its hash to `snow.png` (bytes and
+hashes untouched, so hash-verified loading passes; entry ids, labels and
+source strings unchanged). `environment_pack` still emits the single-pack
+hash-name layout with no `package` fields, and the twenty `packages.json`
+Add-On rows are repo-authored — regenerating the environments pack loses the
+restructure; re-wire before the next `--steam` run (same caveat as the map
+bundle and avatar pack above).
+
+Also (2026-12-15): the geometry pack was unhashed in place for
+browsability — all 719 hash-named files in `content/base/bricks/geometry`
+carry readable slugs of their v20 sources (`pumpkin-base.brick.json` for
+`Add-Ons/Brick_Halloween/pumpkin_base.blb`, `2x2x2cone.glb` for
+`base/data/shapes/bricks/2x2x2cone.dts`), with the manifest's `output`
+fields and the stock catalog audit's 154 `native_mesh` bindings rewritten
+in lockstep (file bytes untouched; `--check content` passes at baseline).
+The `geometry` step (`bri-convert`) still emits hash names and hash-derived
+stems, so a regenerated pack will not carry the rename. The hash-named
+local copies inside the Add-On and extra-pack folders (map and vehicle
+bundles reference those copies, not the pack) and the import-time
+provenance records (the weather pack's `sources[]` and `.source` files,
+`map_forest`'s `import-generation.json` and `import-report.json`) were
+deliberately left alone.
+
+Also (2026-12-15): `content/base/` was restructured into a V20-style type
+tree — the 17 pack directories now sit under six semantic parents
+(`bricks/{catalog,geometry,materials}`, `client/{ui,avatar}`,
+`effects/{library,runtime,weather,foliage,environments}`,
+`weapons/{pack,items,debris}`, `worlds/{saves,tutorial}`,
+`data/{audio,events}`). Role→dir resolution is config-driven, so only the
+`dir` strings in `content/packages.json` and `crates/package/base-packages.json`
+plus the hardcoded path literals in crates/tools/docs moved; no engine code
+changed. Every remaining hash-named file in `content/base` (224 across the
+worlds saves/tutorial, both effects packs, items, weather, events and
+foliage, provenance sidecars included) was then renamed to readable names
+mirroring their v20 sources, with every referencing manifest field rewritten
+in lockstep and each rename sha256-verified (bytes and bare-sha provenance
+fields untouched, so hash-verified loading passes). Generators diverge on
+both counts: `bri-convert`, `import_saves`, `tutorial_pack`, `fx-import`,
+`weather-import` and the events tooling still emit flat hash-named packs,
+and `regenerate_content.py` resolves dirs from `base-packages.json` — a
+regenerated tree will not carry the type tree or the renames. The ignored
+generated-content tests that hardcoded hash names were updated to the new
+names but not run (no-build policy this session) — `crates/client/tests/
+old_saves.rs` was later deleted outright (user decision, 2026-12-15; all
+of its tests were `#[ignore]`d), while `pong.rs`/`slides.rs` stay because
+they also carry active synthetic tests unrelated to content names. `base-packages.json` still
+lists a `base/map-bundle-017` row whose directory exists nowhere — flagged,
+not invented (see the status note above).
+
+The native v20 packs under `content/base/` are generated from an unmodified Blockland
 v20 folder and are never committed. Repository-authored Add-Ons are copied in
 separately. The game ships for Windows x86-64, Apple silicon
 macOS and Linux x86-64. From a fresh clone:
@@ -147,6 +235,83 @@ without those Add-Ons. Rerun those two commands after pulling a change to
 `packages/default-addons.json` or to a port. See
 [release-builds.md](release-builds.md#the-add-ons-a-release-carries).
 
+## Base catalog and add-on folders
+
+Since the 2026-12-14 dedup split no brick lives in both `content/base/` and
+an add-on folder. Since 2026-12-15 the stock catalog keeps only
+`Brick_Treasure_Chest` of the v20 Add-On families (that package is disabled,
+so its bricks cannot move to a provider — see the dated record in
+`docs/audits/no-folder-addons-engine-plan.md`): Large Cubes (9), Checkpoint,
+Teledoor and the five `Brick_Halloween` root bricks (pumpkins + gravestone)
+moved into the add-on provider folders `brick_large_cubes`,
+`brick_checkpoint`, `brick_teledoor` and the existing `brick_halloween`
+(21 bricks: 16 theme bricks — coffins and skulls — plus the five roots).
+`brick_arch` and `brick_v15` exist only as add-on folders.
+
+Two regeneration caveats:
+
+- The `brick_catalog` step merges `BRICK_ADDONS` from
+  `tools/regenerate_content.py` into the stock catalog. Re-running that list
+  verbatim would recreate base entries for `Brick_Arch` and `Brick_V15` and
+  duplicate their add-on folders; drop those two names first (or delete the
+  folders and regenerate as before).
+- The step reads the decompiled `CORE` script (`.research/v20-dso/`) and the
+  v20 `Add-Ons` zips. A checkout without them cannot re-run the step; the
+  committed catalog stands until such a regeneration happens.
+- Since 2026-12-15 a rerun would also recreate base entries for
+  `Brick_Large_Cubes`, `Brick_Checkpoint`, `Brick_Teledoor` and the five
+  `Brick_Halloween` root bricks (ids verbatim `v20/brick/...`) and re-emit
+  their 32 geometry files into `bricks/geometry` under hash names —
+  duplicating the four provider folders. Drop those families from the
+  step's inputs or re-split the move afterwards.
+
+`packages/default-addons.json` pinned `brick_large_cubes` until 2026-12-14,
+when the pin was dropped (Maxwell's call — no duplicates). Since 2026-12-15
+the cubes live in `content/addons/brick_large_cubes` as an unpinned provider
+folder (not in `default-addons.json`), and installing the pinned original
+archive under `BRI_INSTALL_DEFAULT_ADD_ONS=1` would collide with that
+folder. The `brick_halloween` pin stays; that folder is the home of the 16
+theme bricks and the five root bricks and duplicates nothing (see
+[2026-12-14-base-addon-dedup.md](progress/2026-12-14-base-addon-dedup.md)).
+
+The same rule extends to the 27 reference Add-On families since 2026-12-14:
+their weapons, vehicles and presentation content lives only in the 26
+folders under `content/addons/` (`Vehicle_Flying_Wheeled_Jeep` merged into
+`vehicle_jeep`). The base weapons pack keeps the 218 vanilla defs, the
+hollowed base vehicles stub was removed on 2026-12-15 (the runtime merges
+the providers' `assets/vehicles.json` instead), and the base item
+presentation keeps the 4 vanilla items. The 26 folders are listed in `content/packages.json` and
+found by convention; they are **not** in `packages/default-addons.json` —
+pinning them is an open product decision (see
+[2026-12-14-reference-family-extraction.md](progress/2026-12-14-reference-family-extraction.md)).
+
+Regeneration does not reproduce that split: the `weapons`, `vehicles` and
+`item_presentation` steps rebuild the pre-split full packs from the v20
+originals (`bri-weapons-import` reads the decompiled CORE script and the
+`Add-Ons` zips; a checkout without `.research/v20-dso` cannot run that step
+at all, and the committed shrunk packs stand). Re-running those steps in a
+full checkout would duplicate every family back into base; drop the 26
+folders and regenerate as before, or re-split afterwards.
+
+The 2026-12-15 print split carries the same caveat: the `brick_materials`
+step (`brick_material_bundle`) still writes every converted print into the
+base `brick-materials.json`, while the 77 stock prints now live in six
+`print_*` folders under `content/addons/` (`print_modter_default` predates
+the split; the base bundle keeps only its five surfaces and evidence). A
+regeneration rebuilds the base prints — `tools/verify_brick_materials.py`
+audits that pre-move conversion output — so after a rerun, re-split the
+prints into the folders or re-run the split move.
+
+The same holds for the ui-pack's Add-On icons: on 2026-12-15, 106
+`add-ons/*` entries were dropped from `content/base/client/ui/ui-pack.json`
+— 13 moved with their bricks into the four brick providers'
+`brick-icons.json`, and 93 dead duplicates (`brick_arch`, `brick_v15`,
+`print_*`) whose keys are supplied by the enabled folders' own
+`brick-icons.json`/`prints.json` merges (which overwrite the same schema
+keys at load, so the base copies were shadowed). A ui-pack regeneration
+from the v20 GUI restores all 106 entries and files; drop them again
+afterwards, or leave them — the folder merges keep the keys correct.
+
 ## Reruns, stale packs and flags
 
 Every pack the script builds gets a stamp in `content/_regeneration/stamps/`
@@ -206,8 +371,8 @@ Recovery cannot reconstruct light metadata that the original map never retained.
 For an existing map pack, without reimporting the original installation:
 
 ```sh
-cargo run --release --locked -p bri-render --bin prepare_lighting -- content/map-bundle-017
-cargo run --release --locked -p bri-render --bin prepare_lighting -- content/map-bundle-017 --check
+cargo run --release --locked -p bri-render --bin prepare_lighting -- content/base/map-bundle-017
+cargo run --release --locked -p bri-render --bin prepare_lighting -- content/base/map-bundle-017 --check
 ```
 
 The sidecar is checked against the bundle identity and travels in the private
