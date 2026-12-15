@@ -95,6 +95,57 @@ fn feet(s: &Session) -> Vec3 {
 }
 
 #[test]
+fn stopping_between_ticks_keeps_the_last_checked_pose() {
+    let mut gate = door();
+    gate.def.keys[1].translation[2] = 3.;
+    gate.def.keys[1].rotation = [0.; 3];
+    let mut s = session_of(gate);
+    s.join("Stander".into(), Vec3::new(1.5, 0.05, 1.5), true)
+        .unwrap();
+    s.step().unwrap();
+    assert!(s.mover_goto("door", 1, 2. / 120.).unwrap());
+    s.step().unwrap();
+    s.mover_stop("door").unwrap();
+    s.step().unwrap();
+    assert_eq!(s.mover_views()[0].position, [0.; 3]);
+    assert_eq!(s.mover_at(Vec3::new(1., 1., 0.)), Some("door"));
+    assert_eq!(s.mover_at(Vec3::new(1., 1., 1.5)), None);
+}
+
+#[test]
+fn simultaneous_doors_publish_collision_together() {
+    let mut second = door();
+    second.node += 1;
+    second.def.id = "other".into();
+    second.placement = Mat4::from_translation(Vec3::X * 10.);
+    second.colliders = 1..2;
+    let mut first = door();
+    first.colliders = 0..1;
+    let mut s = Session::new(
+        Simulation::new(
+            World::new("Doors".into(), "test".into(), vec![[1.; 4]]),
+            bri_sim::testing::definitions(),
+            vec![door_collider(), door_collider()],
+        )
+        .unwrap(),
+    );
+    s.set_map_movers(vec![first, second]).unwrap();
+    s.step().unwrap();
+    for id in ["door", "other"] {
+        assert!(s.mover_goto(id, 1, 0.).unwrap());
+    }
+    let before = s.simulation().collision_refreshes();
+    for _ in 0..3 {
+        s.step().unwrap();
+    }
+    assert_eq!(s.simulation().collision_refreshes() - before, 1);
+    for (x, id) in [(0., "door"), (10., "other")] {
+        assert_eq!(s.mover_at(Vec3::new(x, 1., 2.)), Some(id));
+        assert_eq!(s.mover_at(Vec3::new(x + 2., 1., 0.)), None);
+    }
+}
+
+#[test]
 fn a_clear_destination_does_not_let_a_fast_mover_cross_a_body() {
     for (shift, turn) in [
         (3.0, 0.0),

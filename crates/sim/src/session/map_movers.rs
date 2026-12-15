@@ -400,7 +400,13 @@ impl Session {
         let tick = self.simulation.state().tick;
         let state = &mut self.map_movers.states[index];
         if state.is_moving_at(tick) {
-            state.halt(tick, false);
+            // A command between steps can be one tick ahead of collision.
+            // Halting there would commit an unswept pose on the next step.
+            if !self.map_movers.movers[index].colliders.is_empty() {
+                *state = self.map_movers.accepted[index];
+            } else {
+                state.halt(tick, false);
+            }
         }
         Ok(())
     }
@@ -411,6 +417,7 @@ impl Session {
             return Ok(());
         }
         let tick = self.simulation.state().tick;
+        let mut changed = false;
         for index in 0..self.map_movers.movers.len() {
             let state = self.map_movers.states[index];
             let mover = &self.map_movers.movers[index];
@@ -445,8 +452,9 @@ impl Session {
                     }
                     continue;
                 }
-                self.simulation
-                    .move_map_colliders(mover.colliders.clone(), pose(target));
+                changed |= self
+                    .simulation
+                    .place_map_colliders(mover.colliders.clone(), pose(target));
                 self.map_movers.placed[index] = Some(target);
             } else if self.map_movers.placed[index].is_none() {
                 self.map_movers.placed[index] = Some(target);
@@ -455,6 +463,11 @@ impl Session {
             let mut accepted = self.map_movers.states[index];
             accepted.halt(tick, false);
             self.map_movers.accepted[index] = accepted;
+        }
+        // Sweeps above only query players. Publish all the accepted
+        // poses together before other systems query the moved geometry.
+        if changed {
+            self.simulation.refresh_movers();
         }
         self.carry_pins(tick);
         Ok(())

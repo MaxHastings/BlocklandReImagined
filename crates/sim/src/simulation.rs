@@ -344,10 +344,16 @@ pub fn set_enabled(
     enabled: bool,
 ) -> Result<()> {
     let handles = handles.get(colliders).context("Unknown map colliders")?;
+    let mut changed = false;
     for handle in handles {
-        physics.colliders[*handle].set_enabled(enabled);
+        if physics.colliders[*handle].is_enabled() != enabled {
+            physics.colliders[*handle].set_enabled(enabled);
+            changed = true;
+        }
     }
-    bri_physics::detect_collisions(physics);
+    if changed {
+        bri_physics::detect_collisions(physics);
+    }
     Ok(())
 }
 /// Which way a stack selection goes from its first brick
@@ -514,7 +520,10 @@ impl Simulation {
         definitions: Definitions,
         map: Vec<ColliderBuilder>,
     ) -> Result<Self> {
-        world.validate()?;
+        // Check IDs and total capacity before partitioning. Authority::new
+        // validates all bricks, including the ones moved to unloaded, before
+        // any untrusted geometry reaches physics.
+        world.validate_header()?;
         // A brick this server has no definition for is kept aside, not
         // refused: the rest of the world still loads (see `World::unloaded`).
         let missing: Vec<BrickId> = world
@@ -528,6 +537,8 @@ impl Simulation {
                 world.unloaded.push(brick);
             }
         }
+        let authority = Authority::new(world)?;
+        let world = authority.state();
         let mut physics = bri_physics::new_world();
         let mut map_statics = rustc_hash::FxHashSet::default();
         let map_handles = map
@@ -556,7 +567,11 @@ impl Simulation {
         for (id, brick) in &world.bricks {
             let definition = definitions.get(brick)?;
             if let Some(key) = definition_key(brick) {
-                kinds.entry(key.to_string()).or_default().insert(*id);
+                if let Some(ids) = kinds.get_mut(key) {
+                    ids.insert(*id);
+                } else {
+                    kinds.insert(key.to_owned(), BTreeSet::from([*id]));
+                }
             }
             if let Some(water) = brick_water(brick, definition) {
                 brick_waters.insert(*id, water);
@@ -573,7 +588,7 @@ impl Simulation {
             }
         }
         let mut simulation = Self {
-            authority: Authority::new(world)?,
+            authority,
             definitions,
             physics,
             waters: Vec::new(),
@@ -863,12 +878,30 @@ impl Simulation {
         colliders: std::ops::Range<usize>,
         pose: rapier3d::prelude::Pose,
     ) {
-        let handles = self.map_handles.get(colliders).unwrap_or_default();
-        if handles.is_empty() {
-            return;
+        if self.place_map_colliders(colliders, pose) {
+            self.refresh_movers();
         }
-        for handle in handles {
+    }
+
+    /// Stage fixed geometry for one shared physics refresh. Until then only
+    /// queries restricted to the unchanged player bodies are valid.
+    pub(crate) fn place_map_colliders(
+        &mut self,
+        colliders: std::ops::Range<usize>,
+        pose: Pose,
+    ) -> bool {
+        let mut changed = false;
+        for handle in self.map_handles.get(colliders).unwrap_or_default() {
+            if self
+                .physics
+                .colliders
+                .get(*handle)
+                .is_some_and(|c| *c.position() == pose)
+            {
+                continue;
+            }
             if let Some(collider) = self.physics.colliders.get_mut(*handle) {
+                changed = true;
                 let old = collider.compute_aabb();
                 collider.set_position(pose);
                 let next = collider.compute_aabb();
@@ -889,7 +922,14 @@ impl Simulation {
                 }
             }
         }
-        self.support_epoch = self.support_epoch.wrapping_add(1);
+        if changed {
+            self.support_epoch = self.support_epoch.wrapping_add(1);
+        }
+        changed
+    }
+
+    pub(crate) fn refresh_movers(&mut self) {
+        self.refreshes += 1;
         bri_physics::detect_collisions(&mut self.physics);
     }
     /// How far `shape` at `pose` is from map collider `collider`, or None
@@ -1229,8 +1269,9 @@ impl Simulation {
         let mut kept: Vec<(Brick, Bounds)> = Vec::with_capacity(bricks.len());
         let mut batch = Index::default();
         for brick in bricks {
-            let terrain = self.definitions.get(&brick)?.terrain;
-            let mesh = &self.definitions.get(&brick)?.mesh;
+            let definition = self.definitions.get(&brick)?;
+            let terrain = definition.terrain;
+            let mesh = &definition.mesh;
             let bounds = Bounds::new(&brick, mesh)?;
             let mut overlap = overlaps_world(
                 world,
@@ -1283,9 +1324,10 @@ impl Simulation {
     /// by under half a cell rather than lost. None without a definition.
     pub fn on_grid(&self, mut brick: Brick) -> Option<Brick> {
         let definition = self.definitions.get(&brick).ok()?;
-        if Bounds::new(&brick, &definition.mesh).is_err() {
-            brick.position = Bounds::snapped(brick.position, brick.quarter_turns, &definition.mesh);
+        if Bounds::new(&brick, &definition.mesh).is_ok() {
+            return Some(brick);
         }
+        brick.position = Bounds::snapped(brick.position, brick.quarter_turns, &definition.mesh);
         Bounds::new(&brick, &definition.mesh)
             .is_ok()
             .then_some(brick)
