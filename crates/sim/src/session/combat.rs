@@ -11,6 +11,7 @@ use bri_minigames::{
     self as mg, DamageSource, Decision, EnvironmentDamage, GameId, LifeState, MinigamesWorld,
 };
 use bri_motor::player::{Blocker, Placement};
+use bri_package::setting::SettingValue;
 use bri_weapons::{ActorId, CORE_TOOLS};
 
 /// Who may hurt whom, over only the state those rules read: players and
@@ -1623,11 +1624,17 @@ impl Session {
         }
         self.kill(target, source, kind, at)?;
         // A killing blow hitting for at least twice the body's max health
-        // takes an Add-On ragdoll apart as it falls. Replicated health can't
-        // tell which blow killed (a 250 on 20 and a 20 on 20 both arrive as
-        // 20 to 0), so the verdict rides `Vitals::gib`: `kill` cleared it and
-        // this sets it either way.
-        let gib = amount >= 2.0 * self.max_health(target);
+        // takes an Add-On ragdoll apart as it falls — unless the Ragdoll
+        // Rules Add-On's `gibbing` server setting is off. Replicated health
+        // can't tell which blow killed (a 250 on 20 and a 20 on 20 both
+        // arrive as 20 to 0), so the verdict rides `Vitals::gib`: `kill`
+        // cleared it and this sets it either way. When the setting isn't
+        // declared (Add-On not running), gibbing stays on as before.
+        let gib_enabled = match self.setting_value("ragdoll-rules", None, None, "gibbing") {
+            Ok(SettingValue::Bool(b)) => b,
+            _ => true,
+        };
+        let gib = amount >= 2.0 * self.max_health(target) && gib_enabled;
         if let Some(peer) = self.peers.get_mut(&target) {
             peer.combat.gib = gib;
         }

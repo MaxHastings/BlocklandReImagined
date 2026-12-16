@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "ragdoll-rules",
+  "version": "1.0.0",
+  "api": 1,
+  "name": "Ragdoll Rules",
+  "description": "Server-side rules for the Ragdoll Add-On: admin-configurable gibbing setting.",
+  "authors": [
+    "Blockland ReImagined"
+  ],
+  "license": "CC0-1.0",
+  "provenance": {
+    "source": "original"
+  },
+  "dependencies": {
+    "ragdoll": "1.0.0"
+  },
+  "provides": [
+    {
+      "kind": "behaviour",
+      "id": "ragdoll-rules:behaviour/rules",
+      "file": "server/behaviour.json"
+    }
+  ],
+  "capabilities": []
+}
