@@ -763,6 +763,9 @@ pub enum UiAction {
     StartTutorial,
     /// Refresh local host colorsets when opening Start Game.
     RefreshHostColorsets,
+    /// Re-scan the content root's `addons/music` folder for drop-in tracks (the
+    /// Music Files screen's Rescan button).
+    RescanMusicFolder,
     /// Open the user's colorsets folder, then refresh the local catalog.
     ColorsetsFolder,
     HostGame {
