@@ -276,6 +276,10 @@ pub struct Outfit {
     pub face: String,
     pub decal: String,
     pub head_up: bool,
+    /// The part the worn hat is drawn as, lower case as the rig names its
+    /// parts: a ragdoll Add-On takes the hat off the head as the body
+    /// comes apart. None when no hat is worn.
+    pub hat: Option<String>,
 }
 
 impl Package {
@@ -572,6 +576,11 @@ impl Package {
             face: image(&appearance.face, &self.faces)?,
             decal: image(&appearance.decal, &self.decals)?,
             head_up: part("pack")? != "none" || part("secondpack")? != "none",
+            hat: if hat.eq_ignore_ascii_case("none") {
+                None
+            } else {
+                Some(hat)
+            },
         })
     }
 }

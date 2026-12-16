@@ -3,7 +3,7 @@
 //! jointed, shared local bodies and poses the body from them.
 use bri_client_sandbox::{
     AddOn, AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World,
-    bodies::{BodyState, PhysicsCommand},
+    bodies::{BodySpec, BodyState, PhysicsCommand, Shape},
     world::Player,
 };
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 #[path = "support/blockhead.rs"]
 mod blockhead;
-use blockhead::blockhead;
+use blockhead::{blockhead, blockhead_hatted};
 
 fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll")
@@ -211,4 +211,164 @@ fn a_blast_on_the_corpse_throws_every_limb_but_landing_does_not() {
         })
         .collect();
     assert_eq!(pushes, vec![[0.0, 20.0, 12.0]; 9]);
+}
+
+/// A hatted player: the world helper's world on the rig that wears one.
+fn hatted(alive: bool, feet: [f32; 3], gib: bool) -> Arc<World> {
+    Arc::new(World {
+        local: 1,
+        players: vec![Player {
+            id: 7,
+            alive,
+            feet,
+            velocity: [2.0, 0.0, 0.0],
+            gib,
+            ..Default::default()
+        }],
+        skeletons: [(7, blockhead_hatted(feet))].into(),
+        ..Default::default()
+    })
+}
+
+/// The bodies the frame's commands made: handle, spec.
+fn create_specs(commands: &[PhysicsCommand]) -> Vec<(u32, BodySpec)> {
+    commands
+        .iter()
+        .filter_map(|c| match c {
+            PhysicsCommand::Create { body, spec } => Some((*body, *spec)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A killing blow on a hatted player: ten bodies — the nine parts and
+/// the hat, which hangs by no joint and is thrown by every push.
+#[test]
+fn a_killing_blow_takes_the_hat_off_the_head_with_it() {
+    let mut addon = start();
+    let none = Arc::default();
+    let out = addon
+        .frame(frame(&hatted(false, [0.0; 3], true), &none))
+        .unwrap()
+        .clone();
+    let made = create_specs(&out.physics);
+    let joints = out
+        .physics
+        .iter()
+        .filter(|c| matches!(c, PhysicsCommand::Joint { .. }))
+        .count();
+    assert_eq!((made.len(), joints), (10, 8), "{:#?}", out.physics);
+    // The hat: where the hat is drawn, above the head, shared like the rest.
+    let (hat, spec) = made
+        .iter()
+        .find(|(_, spec)| spec.position[1] > 3.0)
+        .expect("the hat is a body");
+    assert_eq!(bri_client_sandbox::bodies::body_slot(*hat), Some(2));
+    assert!(spec.shared && spec.group == 1, "{spec:?}");
+    let Shape::Box(half) = spec.shape else {
+        panic!("the hat is a box: {spec:?}");
+    };
+    // 0.46 of the drawn box (0.9, 0.4, 0.9) about its middle.
+    for (got, want) in half.iter().zip([0.414, 0.184, 0.414]) {
+        assert!((got - want).abs() < 1e-3, "{half:?}");
+    }
+    assert!((spec.offset[1] - 0.1).abs() < 1e-5, "{spec:?}");
+    assert!(spec.velocity[1] > 3.0, "born with the pop: {spec:?}");
+    // No joint holds it, and the killing blow throws it with every limb.
+    assert!(out.physics.iter().all(|c| !matches!(
+        c,
+        PhysicsCommand::Joint { a, b, .. } if *a == *hat || *b == *hat
+    )));
+    let pushes: Vec<_> = out
+        .physics
+        .iter()
+        .filter_map(|c| match c {
+            PhysicsCommand::Push { velocity, .. } => Some(*velocity),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pushes.len(), 10);
+    assert!(pushes.iter().all(|p| p[1] > 14.0), "{pushes:?}");
+    // The game simulated them: the hat's node is posed where its body lies.
+    let bodies: Arc<BTreeMap<u32, BodyState>> = Arc::new(
+        made.iter()
+            .map(|(id, spec)| {
+                (
+                    *id,
+                    BodyState {
+                        position: [spec.position[0] + 1.0, spec.position[1], spec.position[2]],
+                        rotation: spec.rotation,
+                        velocity: [0.0; 3],
+                        spin: [0.0; 3],
+                        resting: false,
+                        shared: true,
+                        group: 1,
+                        mass: 1.0,
+                        radius: 0.5,
+                    },
+                )
+            })
+            .collect(),
+    );
+    let out = addon
+        .frame(frame(&hatted(false, [0.0; 3], true), &bodies))
+        .unwrap();
+    let pose = &out.poses[0];
+    assert_eq!((pose.player, pose.nodes.len()), (7, 10));
+    assert!(
+        pose.nodes
+            .iter()
+            .any(|(node, at, _)| *node == 11 && at[0] == 1.0)
+    );
+}
+
+/// A plain death of a hatted player keeps the hat on the head: nine
+/// bodies as always, and the hat's node is not posed — the game's
+/// follow anchors keep it with the head.
+#[test]
+fn a_plain_death_keeps_the_hat_on_the_head() {
+    let mut addon = start();
+    let none = Arc::default();
+    let out = addon
+        .frame(frame(&hatted(false, [0.0; 3], false), &none))
+        .unwrap()
+        .clone();
+    let made = create_specs(&out.physics);
+    let joints = out
+        .physics
+        .iter()
+        .filter(|c| matches!(c, PhysicsCommand::Joint { .. }))
+        .count();
+    assert_eq!((made.len(), joints), (9, 8), "{:#?}", out.physics);
+    assert!(
+        made.iter().all(|(_, spec)| spec.position[1] < 3.0),
+        "the hat is no body: {:#?}",
+        out.physics
+    );
+    let bodies: Arc<BTreeMap<u32, BodyState>> = Arc::new(
+        made.iter()
+            .map(|(id, spec)| {
+                (
+                    *id,
+                    BodyState {
+                        position: spec.position,
+                        rotation: spec.rotation,
+                        velocity: [0.0; 3],
+                        spin: [0.0; 3],
+                        resting: false,
+                        shared: true,
+                        group: 1,
+                        mass: 1.0,
+                        radius: 0.5,
+                    },
+                )
+            })
+            .collect(),
+    );
+    let out = addon
+        .frame(frame(&hatted(false, [0.0; 3], false), &bodies))
+        .unwrap();
+    let pose = &out.poses[0];
+    assert_eq!((pose.player, pose.nodes.len()), (7, 9));
+    assert!(pose.nodes.iter().all(|(node, ..)| *node != 11));
 }
