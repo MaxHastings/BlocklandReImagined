@@ -369,12 +369,24 @@ pub const VEHICLE_MOUSE_INVERT: &str = "$Pref::Input::VehicleMouseInvert";
 pub const USE_STRAFE_STEERING: &str = "$pref::Input::UseStrafeSteering";
 /// `$pref::Input::UseAutoReturnSteering`.
 pub const USE_AUTO_RETURN_STEERING: &str = "$pref::Input::UseAutoReturnSteering";
+/// `$pref::Camera::SmoothChaseCam`: a vehicle's chase camera trails the
+/// vehicle's heading and swings round to catch it up (`cameraLag`), the
+/// smooth rotation fixing; off, the camera is stiff, locked to the
+/// vehicle's direction like the on-foot camera. On by default, the feel
+/// every build shipped with. The strafe driver's look-return is no part
+/// of it: that eases home whenever strafe steering is on.
+pub const SMOOTH_CHASE_CAM: &str = "$pref::Camera::SmoothChaseCam";
 /// Defaults that replace the UI pack's, which come from stock v20's
 /// `client/defaults.cs` (both steering prefs 1). The designated reference
 /// install (`base/client/defaults.cs`) and Maxwell's own v20 prefs ship
 /// both 0: a Jeep's driver steers with the mouse, as Maxwell expects.
-pub const NATIVE_DEFAULTS: &[(&str, &str)] =
-    &[(USE_STRAFE_STEERING, "0"), (USE_AUTO_RETURN_STEERING, "0")];
+/// The chase camera toggle is new: on, the smooth rotation chase every
+/// build shipped with.
+pub const NATIVE_DEFAULTS: &[(&str, &str)] = &[
+    (USE_STRAFE_STEERING, "0"),
+    (USE_AUTO_RETURN_STEERING, "0"),
+    (SMOOTH_CHASE_CAM, "1"),
+];
 /// Checkboxes whose v20 default is on.
 const DEFAULT_ON: &[&str] = &[
     "$pref::OpenGL::textureTrilinear",
@@ -425,6 +437,7 @@ const CHECKBOX_PREFS: &[&str] = &[
     VEHICLE_MOUSE_INVERT,
     MUTE_IN_BACKGROUND,
     TOGGLE_CROUCH,
+    SMOOTH_CHASE_CAM,
     CAPTIONS,
     "$Pref::Chat::CurseFilter",
     "$pref::Chat::ChatRepeat",
@@ -1042,8 +1055,8 @@ fn steering_rows(v: &mut View) {
     }
 }
 
-/// Controls addition: a Toggle Crouch checkbox under v20's own input
-/// checkboxes, styled like them.
+/// Controls additions: the Toggle Crouch and Smooth chase camera
+/// checkboxes under v20's own input checkboxes, styled like them.
 fn input_rows(v: &mut View) {
     let Some(anchor) = v.walk().find(|&n| {
         v.node(n)
@@ -1057,7 +1070,6 @@ fn input_rows(v: &mut View) {
     let Some(parent) = v.node(anchor).parent else {
         return;
     };
-    let mut toggle = v.node(anchor).ctrl.clone();
     let bottom = v
         .node(parent)
         .children
@@ -1065,15 +1077,34 @@ fn input_rows(v: &mut View) {
         .map(|&k| v.node(k).ctrl.position[1] + v.node(k).ctrl.extent[1])
         .max()
         .unwrap_or(0);
-    toggle.position[1] = bottom + 4;
-    toggle.extent[0] = toggle.extent[0].max(220);
-    toggle.name = Some("OptInputToggleCrouch".into());
-    toggle.variable = Some(TOGGLE_CROUCH.into());
-    toggle.command = None;
-    toggle.text = Some("Toggle crouch (press once)".into());
-    v.add(parent, toggle);
+    let row = v.node(anchor).ctrl.extent[1] + 2;
+    for (i, (name, pref, text)) in [
+        (
+            "OptInputToggleCrouch",
+            TOGGLE_CROUCH,
+            "Toggle crouch (press once)",
+        ),
+        (
+            "OptInputSmoothChaseCam",
+            SMOOTH_CHASE_CAM,
+            "Smooth chase camera",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut toggle = v.node(anchor).ctrl.clone();
+        toggle.position[1] = bottom + 4 + i as i32 * row;
+        toggle.extent[0] = toggle.extent[0].max(220);
+        toggle.name = Some(name.into());
+        toggle.variable = Some(pref.into());
+        toggle.command = None;
+        toggle.text = Some(text.into());
+        v.add(parent, toggle);
+    }
     // v20's Options section ends where the pane's sections do; its rows
-    // close up to keep Invert Mouse In Vehicles and Toggle Crouch inside.
+    // close up to keep Invert Mouse In Vehicles, Toggle Crouch and the
+    // chase camera toggle inside.
     let room = PANE_BOTTOM - v.node(parent).ctrl.position[1];
     let checks: Vec<NodeId> = v
         .node(parent)
@@ -4615,6 +4646,32 @@ mod tests {
         change(&mut s, &mut ui, n);
         click(&mut s, "done", &mut ui);
         assert!(saved_prefs(&mut ui).bool_or(TOGGLE_CROUCH, false));
+    }
+
+    #[test]
+    fn the_chase_camera_toggle_ships_ticked_under_toggle_crouch_and_saves_off() {
+        let mut ui = fixture();
+        let mut s = Options::new(&ui.core);
+        let n = s.view.id("OptInputSmoothChaseCam").unwrap();
+        // On by default: the smooth rotation chase every build shipped.
+        assert!(s.view.node(n).state.visible);
+        assert!(s.view.bool_value(n));
+        // Under Toggle Crouch, in the same section of the Controls pane.
+        let crouch = s.view.id("OptInputToggleCrouch").unwrap();
+        assert_eq!(
+            s.view.node(n).parent,
+            s.view.node(crouch).parent,
+            "the chase camera toggle lands beside Toggle Crouch"
+        );
+        assert!(
+            s.view.node(n).ctrl.position[1] > s.view.node(crouch).ctrl.position[1],
+            "it sits below Toggle Crouch"
+        );
+        // Turning it off saves off.
+        s.view.set_bool(n, false);
+        change(&mut s, &mut ui, n);
+        click(&mut s, "done", &mut ui);
+        assert!(!saved_prefs(&mut ui).bool_or(SMOOTH_CHASE_CAM, true));
     }
 
     #[test]
