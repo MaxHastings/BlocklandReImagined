@@ -12,11 +12,13 @@ use glam::Vec3;
 use std::path::Path;
 
 /// Music-brick loop ids and display names declared by the audio pack, as
-/// the client's wrench lists them (the key after `music-brick:`).
-fn audio_music(audio: &std::path::Path) -> Result<Vec<(String, String)>> {
+/// the client's wrench lists them (the key after `music-brick:`), then the
+/// drop-in tracks of the content root's `addons/music` folder, which join as the
+/// client's own host lists them.
+fn audio_music(content_root: &Path, audio: &std::path::Path) -> Result<Vec<(String, String)>> {
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(audio.join("manifest.json"))?)?;
-    Ok(manifest["triggers"]
+    let mut out: Vec<(String, String)> = manifest["triggers"]
         .as_array()
         .context("Missing audio triggers")?
         .iter()
@@ -27,7 +29,20 @@ fn audio_music(audio: &std::path::Path) -> Result<Vec<(String, String)>> {
                 name.replace('_', " ").trim().to_string(),
             ))
         })
-        .collect())
+        .collect();
+    let scan = bri_package::music_folder::scan(
+        content_root,
+        &bri_package::music_folder::pack_managed(&manifest),
+    );
+    for problem in &scan.problems {
+        eprintln!("Music folder {}: {}", problem.relative, problem.reason);
+    }
+    for track in &scan.tracks {
+        if !out.iter().any(|(have, _)| have == &track.id) {
+            out.push((track.id.clone(), track.name.clone()));
+        }
+    }
+    Ok(out)
 }
 fn audio_event_sounds(audio: &std::path::Path) -> Result<Vec<String>> {
     let manifest: serde_json::Value =
@@ -185,7 +200,7 @@ fn load_packages_in(
     // What a Vehicle Spawn brick may hold, as the game's own host offers it.
     // Add-On loops marked `music` join the game's own, as V21's wrench
     // listed every music datablock a loaded Add-On brought.
-    let mut music = audio_music(&audio_dir)?;
+    let mut music = audio_music(content_root, &audio_dir)?;
     for (id, name) in weapons.pack.music_loops() {
         if !music.iter().any(|(have, _)| have == &id) {
             music.push((id, name));

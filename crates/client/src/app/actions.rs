@@ -25,6 +25,52 @@ impl App {
         Ok(platform)
     }
 
+    /// Music Files' Rescan: re-scan the content root's `addons/music` folder and
+    /// carry what it found into everything that lists or plays music. A
+    /// game already hosted keeps the lists it started with, as Add-On
+    /// changes do; the next hosting and this machine's own playback pick
+    /// the new tracks up.
+    fn rescan_music_folder(&mut self) {
+        let tracks =
+            crate::content::dropin_music(&self.content.paths.root, &self.content.paths.audio);
+        // Replace exactly what the last scan listed: the audio pack's
+        // tracks and the Add-On loops are not the folder's to remove.
+        let listed: BTreeSet<String> = self
+            .content
+            .music_folder
+            .iter()
+            .map(|t| t.id.clone())
+            .collect();
+        self.content
+            .music
+            .retain(|(id, _)| !listed.contains(id.as_str()));
+        for track in &tracks {
+            if !self.content.music.iter().any(|(id, _)| id == &track.id) {
+                self.content
+                    .music
+                    .push((track.id.clone(), track.name.clone()));
+            }
+        }
+        self.content.music_folder = tracks;
+        self.audio.install_music_folder(&self.content.music_folder);
+        if let Err(error) = self.build.tool_ui.install_music(self.content.music.clone()) {
+            bri_console::warn(format!("Music folder rescan: {error}"));
+        }
+        self.ui.core.music_tracks = self
+            .content
+            .music
+            .iter()
+            .map(|(_, name)| name.clone())
+            .collect();
+        // The Music Files screen lists the tracks: rebuild it so the new
+        // ones show. Its toggles are already saved to the prefs by the
+        // button, which the rebuilt screen reads back.
+        if self.ui.stack().contains(&ScreenId::MusicFiles) {
+            self.ui.core.pop(ScreenId::MusicFiles);
+            self.ui.core.push(ScreenId::MusicFiles);
+        }
+    }
+
     /// Actions that never reach `dispatch_action`: a spectator's buttons,
     /// a dead player's clicks, recorded macros and building actions.
     /// True when `action` was handled here.
@@ -416,6 +462,10 @@ impl App {
                         &self.state_dir,
                         &self.content.paint,
                     )));
+                Ok(())
+            }
+            UiAction::RescanMusicFolder => {
+                self.rescan_music_folder();
                 Ok(())
             }
             UiAction::ColorsetsFolder => {
