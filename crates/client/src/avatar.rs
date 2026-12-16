@@ -7647,7 +7647,7 @@ mod tests {
         Ok(())
     }
 
-    /// The Ragdoll Add-On (`packages/showcase/ragdoll`) on the real
+    /// The Ragdoll Add-On (`packages/showcase/ragdoll/content`) on the real
     /// Blockhead: each part's box sits on the geometry drawn for that part,
     /// posing the body from the fresh ragdoll draws it where it stood, and
     /// the ragdoll falls to a floor in one piece. Prints every box. Run on
@@ -7680,7 +7680,8 @@ mod tests {
         ensure!(drawn.len() > 100, "{} vertices drawn", drawn.len());
 
         // The player dies where they stand.
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll");
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir)
             .map_err(|e| anyhow::anyhow!("{e:?}"))?
             .context("the Ragdoll has client code")?;
@@ -7900,7 +7901,8 @@ mod tests {
         /// well past the head box standing up, and rightly stays there.
         const DRIFT: f32 = 0.01;
         let assets = &fx.assets;
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll");
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir)
             .map_err(|e| anyhow::anyhow!("{e:?}"))?
             .context("the Ragdoll has client code")?;

@@ -1,4 +1,4 @@
-//! The Ragdoll showcase Add-On's client code (`packages/showcase/ragdoll`):
+//! The Ragdoll showcase Add-On's client code (`packages/showcase/ragdoll/content`):
 //! built from its WebAssembly text, it turns a dead player's body into
 //! jointed, shared local bodies and poses the body from them.
 use bri_client_sandbox::{
@@ -15,7 +15,7 @@ mod blockhead;
 use blockhead::{blockhead, blockhead_hatted};
 
 fn dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll/content")
 }
 
 #[test]

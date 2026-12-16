@@ -1714,14 +1714,14 @@ mod tests {
         ));
     }
 
-    /// The Ragdoll showcase Add-On (`packages/showcase/ragdoll`) driving
+    /// The Ragdoll showcase Add-On (`packages/showcase/ragdoll/content`) driving
     /// this world as the game does: a player dies at a run, the body flops
     /// to the ground and settles in one piece.
     #[test]
     fn the_ragdoll_add_on_falls_in_one_piece_and_settles() {
         use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let mut addon = Sandbox::new()
             .unwrap()
@@ -1790,7 +1790,7 @@ mod tests {
         // frame lands the blast on a different step phase.
         use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let building = floor();
         let dt = 0.0061;
@@ -1881,7 +1881,7 @@ mod tests {
     fn a_lethal_blast_gibs_the_ragdoll_it_builds_at_blast_speed() {
         use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let mut addon = Sandbox::new()
             .unwrap()
@@ -1947,7 +1947,7 @@ mod tests {
     fn a_killing_blow_of_twice_the_max_health_takes_the_ragdoll_apart_where_it_lies() {
         use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let mut addon = Sandbox::new()
             .unwrap()
@@ -2007,7 +2007,7 @@ mod tests {
     fn a_gibbed_player_loses_their_hat_to_the_air_with_it() {
         use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let mut addon = Sandbox::new()
             .unwrap()
@@ -2134,7 +2134,7 @@ mod tests {
     fn ragdoll_lowest(building: &Building, feet: [f32; 3], kick: [f32; 3]) -> f32 {
         use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let mut addon = Sandbox::new()
             .unwrap()
@@ -2309,7 +2309,7 @@ mod tests {
         ));
         let building = Building::new(definitions, vec![ramp, ground]).unwrap();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let mut addon = Sandbox::new()
             .unwrap()
@@ -2419,7 +2419,7 @@ mod tests {
     fn the_ragdoll_stays_joined_through_a_moderate_blast() {
         use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let mut addon = Sandbox::new()
             .unwrap()
@@ -2504,7 +2504,7 @@ mod tests {
     fn a_very_hard_blast_takes_the_ragdoll_apart() {
         use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages/showcase/ragdoll");
+            .join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir).unwrap().unwrap();
         let mut addon = Sandbox::new()
             .unwrap()

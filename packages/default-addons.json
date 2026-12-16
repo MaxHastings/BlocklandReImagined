@@ -23,7 +23,6 @@
     { "id": "npc_popculture", "generated": "npc-reactions" },
     { "id": "map_ambience", "generated": "map-ambience" },
     { "id": "ragdoll", "path": "showcase/ragdoll", "enabled": false },
-    { "id": "ragdoll-rules", "path": "showcase/ragdoll-rules", "enabled": false },
     { "id": "brick_portal", "path": "brick_portal", "enabled": false },
     { "id": "gravity-gun", "path": "showcase/gravity-gun" },
     { "id": "steel-ball", "path": "showcase/steel-ball" },
