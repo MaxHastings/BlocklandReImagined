@@ -5754,6 +5754,7 @@ mod tests {
             died_tick,
             death: None,
             gib: false,
+            gibbing: true,
             firing: false,
             fired_tick: None,
             score: 0,

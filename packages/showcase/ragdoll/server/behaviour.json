@@ -5,6 +5,7 @@
     {
       "key": "gibbing",
       "title": "Ragdoll gibbing",
+      "category": "Settings",
       "scope": "server",
       "type": "bool",
       "default": true,

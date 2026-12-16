@@ -260,6 +260,11 @@ pub struct AddOnPhysics {
     /// What the jointed bodies' contacts sound like (the pack's
     /// brick-destruction audio, as for debris) — and what comes apart.
     foley: foley::Foley,
+    /// The host's gibbing toggle (the Ragdoll Add-On's server setting,
+    /// replicated per frame): off, hard hits and blasts still shove
+    /// jointed bodies around, but their joints never give way — no
+    /// Add-On ragdoll comes apart.
+    gibbing: bool,
 }
 
 impl Default for AddOnPhysics {
@@ -281,6 +286,9 @@ impl Default for AddOnPhysics {
             accumulator: 0.0,
             snapshot: Arc::default(),
             foley: foley::Foley::default(),
+            // On until the host says otherwise: the toggle rides every
+            // frame's world view, and this stands in for the first frame.
+            gibbing: true,
         }
     }
 }
@@ -315,6 +323,12 @@ impl AddOnPhysics {
     /// Where its foley is heard from: the listener's ears.
     pub fn set_audio_listener(&mut self, position: Vec3) {
         self.foley.ear = position;
+    }
+    /// The host's gibbing toggle, as the frame's world says: off, hard
+    /// hits and blasts still shove jointed bodies, but nothing comes
+    /// apart. Set every frame — the host changes it while playing.
+    pub fn set_gibbing(&mut self, gibbing: bool) {
+        self.gibbing = gibbing;
     }
     /// What its foley heard this frame, to play.
     pub fn take_audio(&mut self) -> Vec<foley::Playback> {
@@ -457,7 +471,13 @@ impl AddOnPhysics {
     /// they held flies free. The foley hears the snap where it came apart,
     /// at `speed` — what the hit gave the body. A body without joints
     /// left (already given way) passes; it is still heard where it lands.
+    /// The host's gibbing toggle off: the joint holds however hard the
+    /// hit, and no snap is heard — every way-in (a blast's push, a hard
+    /// contact) passes through here.
     fn give_way(&mut self, id: u32, speed: f32) {
+        if !self.gibbing {
+            return;
+        }
         let Some(handle) = self.bodies.get(&id).filter(|b| b.ragdoll).map(|b| b.handle) else {
             return;
         };
@@ -1896,6 +1916,7 @@ mod tests {
                     alive,
                     feet,
                     velocity,
+                    gibbing: true,
                     ..Default::default()
                 }],
                 skeletons: [(7, blockhead::blockhead(feet))].into(),
@@ -1961,6 +1982,7 @@ mod tests {
                 alive: false,
                 feet,
                 gib: true,
+                gibbing: true,
                 ..Default::default()
             }],
             skeletons: [(7, blockhead::blockhead(feet))].into(),
@@ -2021,6 +2043,7 @@ mod tests {
                 alive: false,
                 feet,
                 gib: true,
+                gibbing: true,
                 ..Default::default()
             }],
             skeletons: [(7, blockhead::blockhead_hatted(feet))].into(),
@@ -2679,6 +2702,42 @@ mod tests {
         for (id, body) in physics.snapshot().iter() {
             assert!(body.position[1] > -0.1, "{id} fell through: {body:?}");
         }
+    }
+
+    #[test]
+    fn gibbing_off_a_very_hard_landing_stays_joined_but_is_still_heard() {
+        // The host's gibbing toggle off: the same forty-unit slam the
+        // joints would not survive holds — every joint stays, and no
+        // snap is heard — while the landing itself is still clicked.
+        let policy = ragdoll_test_policy();
+        let snap_profile = policy.snap.clone().unwrap().profile;
+        let impact_profile = policy.impact.clone().unwrap().profile;
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        physics.set_audio_policy(Some(&policy));
+        physics.set_audio_listener(Vec3::ZERO);
+        physics.set_gibbing(false);
+        physics.apply(&chain(2, 40.0, 2));
+        let mut snaps = 0;
+        let mut clicks = 0;
+        for _ in 0..300 {
+            physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+            for sound in physics.take_audio() {
+                if sound.profile == snap_profile {
+                    snaps += 1;
+                } else if sound.profile == impact_profile {
+                    clicks += 1;
+                }
+            }
+        }
+        assert_eq!(
+            physics.world.impulse_joints.len(),
+            2,
+            "the toggle held every joint through the slam"
+        );
+        assert_eq!(snaps, 0, "the toggle-off slam snapped: {snaps}");
+        assert!(clicks > 0, "the landing was not heard at all");
+        assert_eq!(physics.snapshot().len(), 3, "gibbing kept every bone");
     }
 
     #[test]

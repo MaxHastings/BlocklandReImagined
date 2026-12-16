@@ -17,10 +17,15 @@
 ;; it is born — a blast's whole speed pushed onto every limb, or a
 ;; killing blow of at least twice the body's max health — and the limbs
 ;; fly free of their joints, the worn hat off the head with them as a
-;; body of its own. Its limbs are shared bodies, so other
-;; Add-Ons (the Gravity Gun) can pick them up and throw them. It belongs to
-;; the life the player died in (`life`): it goes when the corpse does
-;; (v20's five seconds) or when the player spawns a new body.
+;; body of its own. All of it under the host's gibbing toggle (Add-On
+;; Settings): off, the ragdoll lies in one piece however hard it falls.
+;; Its limbs are shared bodies, so other Add-Ons (the Gravity Gun) can
+;; pick them up and throw them. It belongs to the life the player died
+;; in (`life`): it goes when the corpse does (v20's five seconds), when
+;; the player spawns a new body, or when it sinks out of the world for
+;; good — far below its corpse and still falling a steady second. A
+;; ragdoll that lands somewhere lower, a pit or a storey down, stays
+;; where it lies and the death camera keeps following it.
 ;;
 ;; Which parts become bodies comes from the model: the node each outfit
 ;; part (`chest`, `rarm`, ...) moves with, a box round what is drawn on
@@ -49,6 +54,7 @@
 ;;                 hat's entry after them when a hard death takes the
 ;;                 worn hat off the head with it
 ;;            +240 the life it died in (i32)
+;;            +244 seconds it has been sinking far below its corpse (f32)
 (module
   (import "bri" "random" (func $random (result i32)))
   (import "bri" "players" (func $players (param i32 i32) (result i32)))
@@ -327,6 +333,8 @@
     (i32.store offset=8 (local.get $slot) (i32.const 0))
     (i32.store offset=28 (local.get $slot) (i32.const -1))
     (i32.store offset=240 (local.get $slot) (call $life (local.get $player)))
+    ;; The sink clock starts at nothing: it begins where it died.
+    (f32.store offset=244 (local.get $slot) (f32.const 0))
     ;; The corpse's velocity, remembered to tell a blast from a fall.
     (local.set $cx (f32.load offset=44 (local.get $rec)))
     (local.set $cy (f32.load offset=48 (local.get $rec)))
@@ -338,7 +346,8 @@
     (f32.store offset=20 (local.get $slot) (local.get $cy))
     (f32.store offset=24 (local.get $slot) (local.get $cz))
     (f32.store offset=12 (local.get $slot) (local.get $cspeed))
-    ;; How this death comes apart:
+    ;; How this death comes apart — all under the host's gibbing toggle
+    ;; (record flag 16: off, none of it happens, see below):
     ;; - a blast: they were seen alive and the corpse is suddenly far
     ;;   faster than that, faster still than a joint can hold — the pop
     ;;   alone is born, the blast's whole speed pushed onto every limb;
@@ -358,6 +367,14 @@
             (if (f32.gt (local.get $cspeed)
                   (f32.add (f32.load offset=4 (local.get $mem)) (f32.const 4)))
               (then (local.set $blast (i32.const 1))))))))
+    ;; The host's gibbing toggle (record flag 16) off: this death comes
+    ;; apart not at all — the blast's push and the killing blow's gib both
+    ;; pass, and the corpse's motion rides the pop with every other limb.
+    (if (i32.eqz
+          (i32.and (i32.trunc_f32_u (f32.load offset=4 (local.get $rec))) (i32.const 16)))
+      (then
+        (local.set $blast (i32.const 0))
+        (local.set $gib (i32.const 0))))
     ;; Every limb starts with the same little pop: up, and a random way
     ;; sideways — and, unless the blast's push carries the motion, the
     ;; corpse's too.
@@ -506,6 +523,7 @@
     (local $i i32) (local $k i32) (local $at i32) (local $root i32)
     (local $rx f32) (local $ry f32) (local $rz f32) (local $have i32)
     (local $vx f32) (local $vy f32) (local $vz f32) (local $speed f32)
+    (local $rvy f32) (local $resting i32) (local $t f32)
     (local.set $root (i32.load offset=28 (local.get $slot)))
     (block $done
       (loop $each
@@ -524,7 +542,12 @@
                 (local.set $have (i32.const 1))
                 (local.set $rx (f32.load (i32.const 16576)))
                 (local.set $ry (f32.load offset=4 (i32.const 16576)))
-                (local.set $rz (f32.load offset=8 (i32.const 16576)))))
+                (local.set $rz (f32.load offset=8 (i32.const 16576)))
+                ;; How fast it sinks and whether it has come to rest: a
+                ;; landing below its corpse is not a fall out of the world.
+                (local.set $rvy (f32.load offset=32 (i32.const 16576)))
+                (local.set $resting
+                  (i32.and (i32.load offset=52 (i32.const 16576)) (i32.const 1)))))
             (local.set $k (i32.add (local.get $k) (i32.const 1)))))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $each)))
@@ -550,14 +573,33 @@
     (f32.store offset=24 (local.get $slot) (local.get $vz))
     (if (i32.eqz (local.get $have)) (then (return)))
     ;; It goes wherever it slides or is thrown (the death camera follows
-    ;; the body as drawn). Fallen out of the world, far below its corpse,
-    ;; it gives up and the corpse shows as the game animates it.
+    ;; the body as drawn). Far below its corpse it may have landed on
+    ;; something lower — a pit, a storey — or it may be sinking out of
+    ;; the world for good. Only a steady sink gives up: a body at rest,
+    ;; or still bouncing, stays where it lies and the clock starts over.
+    ;; A second of sinking settles it, and the corpse shows as the game
+    ;; animates it.
     (if (f32.gt
           (f32.sub (f32.add (f32.load offset=12 (local.get $rec)) (f32.const 1)) (local.get $ry))
           (f32.const 60))
       (then
-        (call $drop_bodies (local.get $slot))
-        (i32.store offset=4 (local.get $slot) (i32.const 2)))))
+        (if (i32.or
+              (f32.ge (local.get $rvy) (f32.const -8))
+              (local.get $resting))
+          (then (f32.store offset=244 (local.get $slot) (f32.const 0)))
+          (else
+            ;; A hitch's dt must not sink a second in one frame.
+            (local.set $t
+              (f32.add
+                (f32.load offset=244 (local.get $slot))
+                (f32.min
+                  (f32.max (local.get $dt) (f32.const 0))
+                  (f32.const 0.25))))
+            (if (f32.lt (local.get $t) (f32.const 1))
+              (then (f32.store offset=244 (local.get $slot) (local.get $t)))
+              (else
+                (call $drop_bodies (local.get $slot))
+                (i32.store offset=4 (local.get $slot) (i32.const 2)))))))))
 
   (func (export "frame") (param $time f32) (param $dt f32)
     (local $i i32) (local $rec i32) (local $slot i32) (local $free i32) (local $nodes i32)
