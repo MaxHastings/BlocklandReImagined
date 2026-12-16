@@ -190,6 +190,10 @@ pub(super) struct Combat {
     pub lava: Option<u64>,
     /// How this body fell, for its death clip; `None` while alive.
     pub death: Option<DeathPose>,
+    /// The killing blow hit for at least twice this body's max health: an
+    /// Add-On ragdoll's limbs come apart with the death (`Vitals::gib`).
+    /// Every death clears it here; the damage path sets the verdict after.
+    pub gib: bool,
     /// The tick the player last pulled the trigger, for motion trackers.
     pub fired_tick: Option<u64>,
 }
@@ -311,6 +315,11 @@ pub struct Vitals {
     /// How the body fell, while dead: picks its death clip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub death: Option<DeathPose>,
+    /// A lethal blow hit for at least twice this body's max health: the
+    /// Add-On ragdoll the death leaves comes apart. False while alive (a
+    /// living body's last verdict is stale); off the wire while false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gib: bool,
     /// Holding the trigger now, and the tick they last pulled it: a
     /// motion tracker shows shooters.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1188,6 +1197,7 @@ impl Session {
             pushed: None,
             lava: None,
             death: None,
+            gib: false,
             fired_tick: None,
         })
     }
@@ -1246,6 +1256,9 @@ impl Session {
                             .combat
                             .death
                             .filter(|_| !peer.combat.alive && !peer.combat.held),
+                        // Only the death being drawn reads it: a living body
+                        // still carries its last verdict until it falls again.
+                        gib: peer.combat.gib && !peer.combat.alive,
                         firing: peer.combat.alive
                             && self
                                 .weapons
@@ -1608,7 +1621,17 @@ impl Session {
         if alive {
             return Ok(());
         }
-        self.kill(target, source, kind, at)
+        self.kill(target, source, kind, at)?;
+        // A killing blow hitting for at least twice the body's max health
+        // takes an Add-On ragdoll apart as it falls. Replicated health can't
+        // tell which blow killed (a 250 on 20 and a 20 on 20 both arrive as
+        // 20 to 0), so the verdict rides `Vitals::gib`: `kill` cleared it and
+        // this sets it either way.
+        let gib = amount >= 2.0 * self.max_health(target);
+        if let Some(peer) = self.peers.get_mut(&target) {
+            peer.combat.gib = gib;
+        }
+        Ok(())
     }
 
     /// The killing hit as a ragdoll body takes it: none for a body without
@@ -1730,6 +1753,9 @@ impl Session {
         {
             let peer = self.peers.get_mut(&victim).unwrap();
             peer.combat.alive = false;
+            // Every death starts un-gibbed: the damage path overwrites this
+            // once `kill` returns, so every other way of dying stays silent.
+            peer.combat.gib = false;
             self.bots
                 .note_death(victim, Vec3::from(peer.player.state().feet));
             peer.player.set_corpse(&mut self.simulation.physics, true);
@@ -3543,9 +3569,11 @@ impl Session {
         Ok(())
     }
     pub(super) fn push_player(&mut self, target: OwnerId, impulse: Vec3) {
-        if let Some(peer) = self.peers.get_mut(&target)
-            && peer.combat.alive
-        {
+        // A corpse is pushed too: a blast that kills throws the body (the
+        // package `explode` shoves its victims the same way, dead or
+        // alive), and Add-On ragdolls read the corpse's recorded velocity
+        // to send every limb flying with it.
+        if let Some(peer) = self.peers.get_mut(&target) {
             peer.player.push(impulse / PLAYER_MASS);
         }
     }
