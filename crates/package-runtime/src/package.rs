@@ -1046,7 +1046,10 @@ impl Catalog {
     pub fn modes(&self) -> impl Iterator<Item = (&String, &content::GameMode)> {
         self.packages.values().flat_map(|p| p.modes.iter())
     }
-    /// `roots` and every enabled package they depend on, transitively.
+    /// `roots`, every enabled package they depend on, and each one's
+    /// companions, transitively: an Add-On's host rules run wherever its
+    /// content runs, so a game mode naming the content names the rules too
+    /// (their settings are the Add-On's, not the mode's).
     fn closure<'a>(&'a self, roots: impl IntoIterator<Item = &'a str>) -> BTreeSet<&'a str> {
         let mut out = BTreeSet::new();
         let mut queue: Vec<&str> = roots.into_iter().collect();
@@ -1060,6 +1063,7 @@ impl Catalog {
                         .dependencies
                         .keys()
                         .chain(p.manifest.optional_dependencies.keys())
+                        .chain(p.manifest.companions.iter())
                         .map(String::as_str),
                 );
             }

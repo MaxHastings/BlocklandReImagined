@@ -321,6 +321,12 @@ pub struct Vitals {
     /// living body's last verdict is stale); off the wire while false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gib: bool,
+    /// The host's ragdoll gibbing toggle (`ragdoll-rules:gibbing`), as
+    /// this body's world: off, no ragdoll comes apart however hard it is
+    /// hit. Always sent — unlike `gib`, its false is a state worth
+    /// sending — so every client's ragdoll knows the server's word.
+    #[serde(default)]
+    pub gibbing: bool,
     /// Holding the trigger now, and the tick they last pulled it: a
     /// motion tracker shows shooters.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1239,6 +1245,13 @@ impl Session {
         Some(self.peers.get(&owner)?.combat.spawn_tick)
     }
     pub fn vitals(&self) -> BTreeMap<OwnerId, Vitals> {
+        // The Ragdoll Add-On's `gibbing` toggle, read once for every body:
+        // off, the clients' ragdolls hold together however hard they fall
+        // apart. Not declared (Add-On not running), gibbing stays on.
+        let gibbing = match self.setting_value("ragdoll-rules", None, None, "gibbing") {
+            Ok(SettingValue::Bool(b)) => b,
+            _ => true,
+        };
         self.peers
             .iter()
             .map(|(owner, peer)| {
@@ -1260,6 +1273,7 @@ impl Session {
                         // Only the death being drawn reads it: a living body
                         // still carries its last verdict until it falls again.
                         gib: peer.combat.gib && !peer.combat.alive,
+                        gibbing,
                         firing: peer.combat.alive
                             && self
                                 .weapons

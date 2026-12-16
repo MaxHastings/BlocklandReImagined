@@ -675,6 +675,9 @@ impl ClientCode {
             })
             .collect();
         let shared = Arc::new(shared);
+        // The host's gibbing toggle rides every body's vitals; the frame's
+        // world says it once, for every Add-On's physics to gate on.
+        let gibbing = world.players.first().is_none_or(|p| p.gibbing);
         // Requests for another Add-On's bodies, applied once all have run.
         let mut elsewhere = Vec::new();
         let hud_owners = &self.hud_owners;
@@ -728,6 +731,7 @@ impl ClientCode {
                             bri_client_sandbox::bodies::body_slot(b) == Some(r.slot)
                         })
                     });
+                    r.physics.set_gibbing(gibbing);
                     r.physics.apply(&own);
                     elsewhere.extend(others);
                     for pose in &frame.poses {
@@ -988,6 +992,10 @@ pub fn world_view(
             // The replicated verdict, not a guess from health: a 250-on-20
             // death and a 20-on-20 one both arrive as 20 to 0.
             gib: view.vitals.get(owner).is_some_and(|v| v.gib),
+            // The host's toggle, replicated with every body: off, no
+            // ragdoll comes apart however hard it is hit. No vitals yet,
+            // the Add-On's word stands (its setting reads on by default).
+            gibbing: view.vitals.get(owner).is_none_or(|v| v.gibbing),
             archetype: view.archetypes.resolve(state.archetype).id.clone(),
             image: view
                 .weapons

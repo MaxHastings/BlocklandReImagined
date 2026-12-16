@@ -146,6 +146,9 @@ pub struct Player {
     /// A lethal blow hit for at least twice their max health took this body
     /// apart: an Add-On ragdoll's limbs fly free of their joints with it.
     pub gib: bool,
+    /// The host's gibbing toggle (`Vitals::gibbing`): off, no Add-On
+    /// ragdoll comes apart however hard it falls or is hit.
+    pub gibbing: bool,
     /// Their archetype's id (`namespace:archetype/name` or
     /// `v20.player.<datablock>`).
     pub archetype: String,
@@ -237,9 +240,10 @@ fn kind(kinds: &[String], name: &str) -> f32 {
 impl World {
     /// The `players` records: id, flags (1 the viewer, 2 alive, 4 crouched,
     /// 8 a killing blow of at least twice their max health took them
-    /// apart), feet, eye, look, velocity, then their archetype and held
-    /// image as indexes into `archetypes` and `images` (the Add-On's
-    /// `archetype_kind` and `image_kind` names; -1 for any other).
+    /// apart, 16 the host's gibbing toggle on), feet, eye, look, velocity,
+    /// then their archetype and held image as indexes into `archetypes` and
+    /// `images` (the Add-On's `archetype_kind` and `image_kind` names; -1
+    /// for any other).
     pub fn player_records(
         &self,
         archetypes: &[String],
@@ -252,7 +256,8 @@ impl World {
                 u8::from(p.id == self.local)
                     | (u8::from(p.alive) << 1)
                     | (u8::from(p.crouched) << 2)
-                    | (u8::from(p.gib) << 3),
+                    | (u8::from(p.gib) << 3)
+                    | (u8::from(p.gibbing) << 4),
             );
             out.extend(finite(
                 [p.id as f32, flags]
@@ -416,6 +421,7 @@ mod tests {
                 velocity: [f32::NAN, 0.0, 0.0],
                 crouched: true,
                 gib: false,
+                gibbing: false,
                 archetype: "zoo:archetype/cow".into(),
                 image: String::new(),
                 held: Vec::new(),
@@ -451,6 +457,13 @@ mod tests {
             gibbed.player_records(&[], &[], 1)[1],
             8.0,
             "a body a huge killing blow took apart is flag bit 3"
+        );
+        let mut toggled = gibbed.clone();
+        toggled.players[0].gibbing = true;
+        assert_eq!(
+            toggled.player_records(&[], &[], 1)[1],
+            24.0,
+            "the host's gibbing toggle is flag bit 4"
         );
         let v = world.vehicle_records(&["other".into(), "ball:vehicle/ball".into()], 8);
         assert_eq!(v.len(), VEHICLE_RECORD);
