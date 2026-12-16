@@ -919,8 +919,12 @@ a quieter track without changing ambient or effects volume.
 optional, 0 by default); a new track fades the last one out over its own
 `fade`. The track is a sound your Add-On's `assets/weapons.json` declares
 with `"music": true`, such as `"your-id:theme": { "file":
-"music/theme.ogg", "music": true }`, or one of the game's music loops by
-name (`"musicData_Peaceful"`, as a music brick plays). A `music` sound may
+"music/theme.ogg", "music": true }`, one of the game's music loops by
+name (`"musicData_Peaceful"`, as a music brick plays), or a drop-in track
+of the player's own `content/addons/music/` folder by its id (`music:<name>` —
+every WAV or Ogg file the folder holds, albums and all, listed by
+`music_tracks()` and the Music Files screen; a player without the file
+hears silence, never an error). A `music` sound may
 last up to 10 minutes (8 MiB, WAV or Ogg Vorbis; Ogg keeps a long track
 small) where other sounds stop at 30 seconds, and is streamed while it
 plays. Each call spends one of the 64 prints and sounds a second. Brick
