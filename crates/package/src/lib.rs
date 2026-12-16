@@ -19,6 +19,7 @@ pub mod health;
 pub mod id;
 pub mod json_edit;
 pub mod library;
+pub mod music_folder;
 pub mod packages;
 pub mod path;
 pub mod setting;
