@@ -350,18 +350,6 @@ fn room_light(position:vec3<f32>,normal:vec3<f32>)->vec4<f32> {
     if s.a<0.01 {return vec4<f32>(0.0);}
     return vec4<f32>(s.rgb*(min(s.a*2.0,1.0)/s.a),1.0);
 }
-// A receiver in one cascade's map: map coordinates, depth along the sun,
-// and whether it lies inside that map (with room for the filter footprint).
-// slope: how fast the receiver's plane deepens per unit of uv (PCSS only).
-fn object_sun(position:vec3<f32>,normal:vec3<f32>,vis:MapVisibility)->f32 {
-    if lighting_mode()==3 {return dynamic_sun(position,normal);}
-    // At night (baked sun direction differs from live), baked shadows are
-    // wrong - they were authored for the baked sun direction. Use fully lit
-    // (1.0) as fallback instead, so past the cascade range the ground isn't
-    // dark under moonlight where no far_map page covers it.
-    let night_fallback = select(vis.low.x, 1.0, camera.baked_sun_direction.w > 0.5);
-    return scene_sun(position,normal,night_fallback);
-}
 // Lamp slot `slot`'s light reaching a surface past the same casters: the
 // cube face the surface lies in, a 2x2 bilinear comparison per tap (so
 // 3x3 texels), fading out with the eye distance like the sun's.
@@ -531,7 +519,6 @@ fn baked_sun_direction()->vec3<f32> {
     let d=select(camera.sun_direction.xyz,camera.baked_sun_direction.xyz,relit());
     return d/max(length(d),0.0001);
 }
-// The live sun comes from where the map's lightmaps were baked from.
 // The share of a lightmap's static light that came from the sun and sky
 // (SceneData::lightmap_sky_share, in baked_ambient.w), and what that light
 // is multiplied by under the live sun and ambient: their ratio to the
@@ -545,121 +532,13 @@ fn sky_follow()->vec3<f32> {
     let baked=camera.baked_ambient.rgb+camera.baked_sun_color.rgb;
     return mix(vec3<f32>(1.0),clamp(live/max(baked,vec3<f32>(0.001)),vec3<f32>(0.0),vec3<f32>(1.0)),share);
 }
-fn baked_sun_direction_kept()->bool {
-    return !relit() || distance(camera.sun_direction.xyz,camera.baked_sun_direction.xyz)<0.0001;
-}
 // Light where the sun does not reach, blending to the ambient light as
 // `reach` (the share of the sun a surface facing it receives) rises.
 fn ambient_at(reach:f32)->vec3<f32> {
     if camera.shadow_color.w<0.5 {return camera.ambient.rgb;}
     return mix(camera.shadow_color.rgb,camera.ambient.rgb,clamp(reach,0.0,1.0));
 }
-// Sky-tinted ambient (camera.shading, Unified and Dynamic only): faces turned
-// up take the ambient light in the sky's colour at the same brightness, faces
-// turned down a darker one, level faces the flat ambient unchanged. Nothing
-// gets brighter, so enclosed rooms stay as dark as before. `normal` is unit
-// length.
-override MODERN_SKY_SHADING:bool=false;
-const HEMISPHERE_DOWN:f32=0.75;
-struct SkyExposure {
-    matrices:array<mat4x4<f32>,9>, directions:array<vec4<f32>,9>,
-    centre:vec4<f32>, params:vec4<f32>,
-};
-@group(0) @binding(19) var<storage,read> sky_depths:array<f32>;
-@group(0) @binding(20) var<uniform> sky_exposure:SkyExposure;
-// Cosine-weighted visibility of the upper hemisphere, independent of sun
-// direction. Preserve authored ambient beyond this view's measured region.
-fn sky_exposure_at(position:vec3<f32>,normal:vec3<f32>)->vec2<f32> {
-    if sky_exposure.params.z<0.5 {return vec2<f32>(0.0);}
-    // The nine projectors each reach RADIUS*sqrt(3) laterally, so every
-    // direction sees the point while its distance from the centre stays
-    // inside that span; fade across the last stretch, where taps would
-    // clamp at the map edges. A Chebyshev box at 0.65/0.85 of RADIUS cut
-    // the measured region two thirds inside the coverage the maps hold
-    // (issue #459's square rode its edge), leaving rooms beyond it
-    // unmeasured to fade the wrong way.
-    let distance=length(position-sky_exposure.centre.xyz);
-    let fade=1.0-smoothstep(sky_exposure.centre.w*1.4722,sky_exposure.centre.w*1.7321,distance);
-    if fade<=0.0 {return vec2<f32>(0.0);}
-    let size=i32(sky_exposure.params.x);
-    // A small world-space normal offset avoids self occlusion without moving
-    // a receiver across thin walls or using view-dependent depth.
-    let p=position+normal*0.025;
-    var open=0.0;
-    var weight=0.0;
-    for(var i=0u;i<9u;i+=1u) {
-        let clip=sky_exposure.matrices[i]*vec4<f32>(p,1.0);
-        let uv=clip.xy*vec2<f32>(0.5,-0.5)+vec2<f32>(0.5);
-        let pixel=uv*f32(size)-vec2<f32>(0.5);
-        let base=vec2<i32>(floor(pixel));
-        let part=fract(pixel);
-        let share=sky_exposure.directions[i].y;
-        var seen=0.0;
-        for(var y=0;y<2;y+=1) {for(var x=0;x<2;x+=1) {
-            let at=clamp(base+vec2<i32>(x,y),vec2<i32>(0),vec2<i32>(size-1));
-            let index=i*u32(size*size)+u32(at.y*size+at.x);
-            let tap=select(0.0,1.0,clip.z<=sky_depths[index]+0.000001);
-            let wx=select(1.0-part.x,part.x,x==1);
-            let wy=select(1.0-part.y,part.y,y==1);
-            seen+=tap*wx*wy;
-        }}
-        open+=seen*share;
-        weight+=share;
-    }
-    return vec2<f32>(open/max(weight,0.0001),fade);
-}
-// How much of the sky tint a surface keeps. Where the exposure field
-// measured the point, its cosine-weighted visibility stands; beyond the
-// measured region the tint stands as authored, unoccluded - the same
-// open-sky assumption a mirror's covered_sky_along makes. Fading the tint
-// to nothing outside the box instead drew a tonal square riding the
-// camera (issue #459): its edge fell on open ground, whose measured full
-// tint met plain ambient.
-fn sky_visibility(position:vec3<f32>,normal:vec3<f32>)->f32 {
-    if sky_exposure.params.z<0.5 {return 0.0;}
-    let e=sky_exposure_at(position,normal);
-    // The tint belongs to surfaces under open sky: a few open directions
-    // from a window wall or a doorway are not overhead, so cube the
-    // openness - a room's openings fade out while full sky (open ground
-    // measures ~1 in every direction) keeps its full tint.
-    let open=e.x*e.x*e.x;
-    return mix(1.0,open,e.y);
-}
-// The ambient light `outside` where the sky is seen, the map's enclosed
-// ambient (SceneData::enclosed_ambient) where it is not. Only where the
-// exposure field measured the point; elsewhere `outside` stands.
-fn enclosed_ambient(position:vec3<f32>,normal:vec3<f32>,outside:vec3<f32>)->vec3<f32> {
-    if !MODERN_SKY_SHADING || camera.enclosed.w<0.5 {return outside;}
-    let e=sky_exposure_at(position,normal);
-    return mix(outside,camera.enclosed.rgb,e.y*(1.0-e.x));
-}
-
-fn hemisphere(position:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
-    if !MODERN_SKY_SHADING || camera.shading.x<=0.0 || lighting_mode()==0 {return vec3<f32>(1.0);}
-    let tinted=select(mix(vec3<f32>(1.0),vec3<f32>(HEMISPHERE_DOWN),-normal.y),
-        mix(vec3<f32>(1.0),camera.shading.yzw,normal.y),normal.y>0.0);
-    return mix(vec3<f32>(1.0),tinted,camera.shading.x*sky_visibility(position,normal));
-}
-// The live sun reaching a lightmapped texel whose bake let `baked` of the
-// map's own sun through. From the map's baked direction: that share, past
-// live casters. From a new direction: the live sun itself - the cascades
-// near the eye, the paged far coverage past them (coarse but steady), and
-// fully lit where no page answers, because the bake's shadows belong to
-// the old direction.
-fn relit_sun(baked:f32,position:vec3<f32>,n:vec3<f32>)->f32 {
-    if baked_sun_direction_kept() {
-        if baked<=0.0 {return 0.0;}
-        return min(baked,sun_visibility(position,n));
-    }
-    // The map's baked shadows were authored for the baked sun direction. At
-    // night (or whenever the environment changed the sun direction) they no
-    // longer match the live sun/moon. Falling back to baked here would draw
-    // daytime lightmap shadows under moonlight - a visible edge at the
-    // cascade boundary that travels with the eye. Use 1.0 (no static shadow)
-    // instead: live cascades/far_map cover receivers where pages exist, and
-    // fully-lit is less wrong than wrong-direction baked shadows.
-    return scene_sun(position,n,1.0);
-}
+// @sky_ambient
 // An interior lightmap with its decomposition (map_lighting::decompose_sheet
 // in material slot 9): RGB the static light, A the share of the sun the bake
 // let through. In Unified mode a live shadow takes away only the sun the
@@ -814,7 +693,7 @@ fn dynamic_illumination_lit(position:vec3<f32>,normal:vec3<f32>,sun:f32)->LocalL
         return LocalLight(ambient_at(sun)+camera.sun_color.rgb*facing*sun+local.diffuse,
             (camera.sun_color.rgb*sun*select(0.0,highlight(n,toward,eye),facing>0.0)+local.specular)*SPECULAR_STRENGTH);
     }
-    return LocalLight(enclosed_ambient(position,n,ambient_at(sun)*hemisphere(position,n))+camera.sun_color.rgb*facing*sun+local.diffuse,
+    return LocalLight(sky_ambient(position,n,ambient_at(sun),true)+camera.sun_color.rgb*facing*sun+local.diffuse,
         (camera.sun_color.rgb*sun*select(0.0,highlight(n,toward,eye),facing>0.0)+local.specular)*SPECULAR_STRENGTH);
 }
 // A stored share of 1 (map_lighting::SHARE_ONE levels of 255), so a
@@ -1574,14 +1453,9 @@ fn shade_surface(v:VertexOut)->vec4<f32> {
             sun_cached=sun_share;
             sun=facing*sun_share;
             let local=map_light_sum(v.world_position,normal,vis,true,SPECULAR_POWER);
-            illumination=ambient_at(sun_share)+camera.sun_color.rgb*sun+local.diffuse*strength
+            illumination=sky_ambient(v.world_position,normal,ambient_at(sun_share),false)+camera.sun_color.rgb*sun+local.diffuse*strength
                 +baked_surroundings(v.world_position,v.normal)
                 +v.point_light*strength;
-            if MODERN_SKY_SHADING && camera.shading.x>0.0 && lighting_mode()!=0 {
-                illumination=ambient_at(sun_share)*hemisphere(v.world_position,normal)+camera.sun_color.rgb*sun+local.diffuse*strength
-                +baked_surroundings(v.world_position,v.normal)
-                +v.point_light*strength;
-            }
             let toward_eye=normalize(camera.eye.xyz-v.world_position);
             specular=(camera.sun_color.rgb*sun_share*select(0.0,highlight(normal,sun_toward,toward_eye),facing>0.0)
                 +local.specular)*SPECULAR_STRENGTH;
@@ -1746,7 +1620,7 @@ fn probe_uv(d:vec3<f32>)->vec2<f32> {
 fn covered_sky_along(position:vec3<f32>,r:vec3<f32>)->vec3<f32> {
     let sky=sky_along(r);
     if !MODERN_SKY_SHADING {return sky;}
-    let e=sky_exposure_at(position,r);
+    let e=sky_exposure_at(position,r,false);
     let room=linear_color(clamp(select(camera.ambient.rgb,camera.enclosed.rgb,camera.enclosed.w>=0.5),vec3<f32>(0.0),vec3<f32>(1.0)));
     return mix(sky,room,e.y*(1.0-e.x));
 }

@@ -79,7 +79,8 @@ fn dynamic_lighting_lights_map_surfaces_live_from_every_light() -> Result<()> {
         let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
         renderer.set_map_lighting(&device, &queue, Some(&lighting), true)?;
         let floor = renderer.upload(&device, &queue, &floor_data)?;
-        let mut wall = renderer.upload(&device, &queue, &wall)?;
+        let wall_data = &wall;
+        let mut wall = renderer.upload(&device, &queue, wall_data)?;
         let slab = renderer.upload(
             &device,
             &queue,
@@ -139,6 +140,36 @@ fn dynamic_lighting_lights_map_surfaces_live_from_every_light() -> Result<()> {
         );
         assert!(off[3] < 10, "lamps {lamps}: block switched off {}", off[3]);
         renderer.set_map_light_tints(&queue, &[Vec3::ONE]);
+        // Same buffer, same topology, new geometry. A retained light cube
+        // must follow the wall in both directions.
+        for lifted in [true, false] {
+            let dy = if lifted { 24. } else { 0. };
+            let mut vertices = wall_data.vertices.clone();
+            for v in &mut vertices {
+                v.position[1] += dy;
+            }
+            let centers: Vec<_> = wall_data
+                .batches
+                .iter()
+                .map(|b| {
+                    let [x, y, z] = b.center;
+                    [x, y + dy, z]
+                })
+                .collect();
+            wall.update_vertices(&queue, &vertices, &centers)?;
+            let samples = frame(&mut renderer, &wall)?;
+            if lifted {
+                assert!(
+                    samples[1] > 80 && samples[4] > 80,
+                    "raised wall {samples:?}"
+                );
+            } else {
+                assert!(
+                    samples[1] < 10 && samples[4] < 10,
+                    "restored wall {samples:?}"
+                );
+            }
+        }
         wall.hide_indices(std::slice::from_ref(&(0..36)));
         let removed = frame(&mut renderer, &wall)?;
         assert!(

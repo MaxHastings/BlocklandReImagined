@@ -726,14 +726,17 @@ fn still_frames_keep_their_shadow_layers() -> Result<()> {
     let frame = |renderer: &mut SceneRenderer,
                  scenes: &Uploaded,
                  instances: &mut GpuInstances,
-                 player_at: Vec3| {
+                 player_at: Vec3,
+                 tint: [f32; 4],
+                 clip: ClipPlane| {
         renderer.update_camera(&queue, &camera);
-        instances.update(
+        instances.update_clipped(
             &queue,
             &[SceneTransform {
                 transform: Mat4::from_translation(player_at),
-                tint: [1.0; 4],
+                tint,
             }],
+            &[clip],
         )?;
         let view = target.create_view(&Default::default());
         let depth = create_depth(&device, width, height).create_view(&Default::default());
@@ -771,28 +774,116 @@ fn still_frames_keep_their_shadow_layers() -> Result<()> {
             scenes.tower.hide_vertices(&queue, 0..24);
         }
         let mut instances = GpuInstances::new(&device, 1)?;
-        Ok(frame(&mut renderer, &scenes, &mut instances, player_at)?.0)
+        Ok(frame(
+            &mut renderer,
+            &scenes,
+            &mut instances,
+            player_at,
+            [1.; 4],
+            KEEP_ALL,
+        )?
+        .0)
     };
     let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
     let scenes = upload(&renderer)?;
     let mut instances = GpuInstances::new(&device, 1)?;
     let near = Vec3::new(1.5, 0.0, 1.5);
-    let (first, drawn) = frame(&mut renderer, &scenes, &mut instances, near)?;
+    let (first, drawn) = frame(
+        &mut renderer,
+        &scenes,
+        &mut instances,
+        near,
+        [1.; 4],
+        KEEP_ALL,
+    )?;
     assert!(drawn.shadow_draws > 0 && drawn.shadow_layers_kept == 0);
     for still in 0..3 {
-        let (pixels, stats) = frame(&mut renderer, &scenes, &mut instances, near)?;
+        let (pixels, stats) = frame(
+            &mut renderer,
+            &scenes,
+            &mut instances,
+            near,
+            [1.; 4],
+            KEEP_ALL,
+        )?;
         assert_eq!(stats.shadow_draws, 0, "still frame {still}: {stats:?}");
         assert!(stats.shadow_layers_kept > 0, "still frame {still}");
         assert!(pixels == first, "still frame {still} looks different");
     }
+    // Tint changes must reach the color pass without redrawing depth.
+    let (tinted, stats) = frame(
+        &mut renderer,
+        &scenes,
+        &mut instances,
+        near,
+        [1., 0., 0., 1.],
+        KEEP_ALL,
+    )?;
+    assert!(tinted != first, "tint never reached the color pass");
+    assert_eq!(stats.shadow_draws, 0);
+    let (faded, fade_stats) = frame(
+        &mut renderer,
+        &scenes,
+        &mut instances,
+        near,
+        [1., 0., 0., 0.5],
+        KEEP_ALL,
+    )?;
+    assert!(faded != tinted, "fading should change the image");
+    assert!(fade_stats.shadow_layers_kept < stats.shadow_layers_kept);
+    assert_eq!(fade_stats.shadow_triangles, 0, "{fade_stats:?}");
+    let (restored, stats) = frame(
+        &mut renderer,
+        &scenes,
+        &mut instances,
+        near,
+        [1.; 4],
+        KEEP_ALL,
+    )?;
+    assert!(
+        stats.shadow_draws > 0 && restored == first,
+        "opaque caster did not return"
+    );
+    let (clipped, stats) = frame(
+        &mut renderer,
+        &scenes,
+        &mut instances,
+        near,
+        [1.; 4],
+        [0., 0., 0., -1.],
+    )?;
+    assert!(stats.shadow_draws > 0 && clipped != first);
+    let (restored, stats) = frame(
+        &mut renderer,
+        &scenes,
+        &mut instances,
+        near,
+        [1.; 4],
+        KEEP_ALL,
+    )?;
+    assert!(stats.shadow_draws > 0 && restored == first);
     // The player moves: drawn again, as a fresh renderer draws it.
     let moved = Vec3::new(-2.5, 0.0, 2.0);
-    let (pixels, stats) = frame(&mut renderer, &scenes, &mut instances, moved)?;
+    let (pixels, stats) = frame(
+        &mut renderer,
+        &scenes,
+        &mut instances,
+        moved,
+        [1.; 4],
+        KEEP_ALL,
+    )?;
     assert!(stats.shadow_draws > 0, "{stats:?}");
     assert!(pixels == fresh(moved, false)?, "moved player");
     // The tower dies in place: its occluder goes the same frame.
     scenes.tower.hide_vertices(&queue, 0..24);
-    let (pixels, stats) = frame(&mut renderer, &scenes, &mut instances, moved)?;
+    let (pixels, stats) = frame(
+        &mut renderer,
+        &scenes,
+        &mut instances,
+        moved,
+        [1.; 4],
+        KEEP_ALL,
+    )?;
     assert!(stats.shadow_draws > 0, "{stats:?}");
     assert!(pixels == fresh(moved, true)?, "hidden tower");
     Ok(())

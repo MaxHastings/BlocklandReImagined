@@ -109,10 +109,11 @@ const PCSS_MAX_TEXELS:f32=10.0;
 const PCSS_FAR_MAX_TEXELS:f32=4.0;
 const PCSS_MIN_TEXELS:f32=1.5;
 const PCSS_MAP_SEARCH_TAPS:i32=16;
-// The far map's penumbra is at most PCSS_FAR_MAX_TEXELS wide and every tap is
-// already a 2x2 hardware comparison, so 16 taps cover it as well as 32 did.
-// Set to 32 to restore the old count (the PCSS_DISC_32 layout is kept for it).
-const PCSS_FAR_FILTER_TAPS:i32=16;
+// Keep the final disc fixed in light space. Independent pixel rotations
+// make the edge crawl when the camera moves over a stationary shadow.
+// The 16-tap filter still left a 7-level step against the plain filter's
+// 8 on a distant window. Only partial coverage reaches this larger ring.
+const PCSS_FAR_FILTER_TAPS:i32=32;
 
 // A pixel's own noise, so taps rotate differently from pixel to pixel.
 var<private> sun_pixel:vec2<f32>;
@@ -551,7 +552,11 @@ fn far_page_pcss_lit(uv:vec2<f32>,depth:f32,n:vec3<f32>,page:FarPage,layer:i32)-
     let limit=10.0*depth_scale*texel*size*0.5;
     let slope=clamp(-g.xy/edge,vec2<f32>(-limit),vec2<f32>(limit))*vec2<f32>(2.0,-2.0);
     let bias=0.5*texel*depth_scale;
-    let turn=pcss_turn(6.2831853*pcss_noise());
+    // A coarse page covers four times as much ground as a fine one. Cap
+    // softness in world units at a fine page's diagonal texel footprint,
+    // while preserving the minimum reconstruction width on both tiers.
+    let fine_texel=1.41421356*FAR_CELL/size;
+    let max_radius=clamp(PCSS_FAR_MAX_TEXELS*fine_texel/texel,PCSS_MIN_TEXELS,PCSS_FAR_MAX_TEXELS);
     // The page's tile in the layer, in pixels, and one map texel in map
     // coordinates: every tap lands inside the tile.
     let tile=vec2<f32>(f32(page.tile.x),f32(page.tile.y));
@@ -570,9 +575,12 @@ fn far_page_pcss_lit(uv:vec2<f32>,depth:f32,n:vec3<f32>,page:FarPage,layer:i32)-
     var blockers=pcss_sum4(select(vec4<f32>(0.0),vec4<f32>(1.0),core_blocks));
     var ring_blocked=0;
     for (var i=0;i<PCSS_MAP_SEARCH_TAPS;i+=1) {
-        let offset=pcss_rotate(PCSS_DISC_16[i],turn)*(PCSS_MAX_TEXELS/size);
-        let tap_z=depth-bias+dot(slope,offset);
-        let texel_at=vec2<i32>(i32(page.tile.x),i32(page.tile.y))+clamp(vec2<i32>(floor((uv+offset)*size)),vec2<i32>(0),vec2<i32>(i32(size)-1));
+        let offset=PCSS_DISC_16[i]*(max_radius/size);
+        let at=clamp(floor((uv+offset)*size),vec2<f32>(0.0),vec2<f32>(size-1.0));
+        // A load reads the texel centre, which may be half a coarse texel
+        // away from the requested tap on a steep receiver.
+        let tap_z=depth-bias+dot(slope,(at+vec2<f32>(0.5))/size-uv);
+        let texel_at=vec2<i32>(tile+at);
         let d=textureLoad(shadow_map,texel_at,layer,0);
         if d<tap_z {
             let weight=1.0-dot(PCSS_DISC_16[i],PCSS_DISC_16[i]);
@@ -586,7 +594,7 @@ fn far_page_pcss_lit(uv:vec2<f32>,depth:f32,n:vec3<f32>,page:FarPage,layer:i32)-
     // ring tap is umbra.
     if ring_blocked==PCSS_MAP_SEARCH_TAPS && all(core_blocks) {return 0.0;}
     let blocker_distance=(depth-blocker_sum/blockers)/depth_scale;
-    let radius=clamp(blocker_distance*shadows.params.w/texel,PCSS_MIN_TEXELS,PCSS_FAR_MAX_TEXELS);
+    let radius=clamp(blocker_distance*shadows.params.w/texel,PCSS_MIN_TEXELS,max_radius);
     // The filter taps: half a page texel inside the page, so the linear
     // comparison filter never reaches a neighbouring page's texels.
     let inset=vec2<f32>(0.5/size);
@@ -595,9 +603,9 @@ fn far_page_pcss_lit(uv:vec2<f32>,depth:f32,n:vec3<f32>,page:FarPage,layer:i32)-
     let span=size*inv_res;
     var lit=0.0;
     for (var i=0;i<PCSS_FAR_FILTER_TAPS;i+=1) {
-        let offset=pcss_rotate(PCSS_DISC_16[i],turn)*(radius/size);
+        let offset=PCSS_DISC_32[i]*(radius/size);
         let tap=clamp(uv+offset,inset,hi);
-        lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,origin+tap*span,layer,depth-bias+dot(slope,offset));
+        lit+=textureSampleCompareLevel(shadow_map,shadow_sampler,origin+tap*span,layer,depth-bias+dot(slope,tap-uv));
     }
     return lit/f32(PCSS_FAR_FILTER_TAPS);
 }
@@ -605,6 +613,30 @@ fn far_page_pcss_lit(uv:vec2<f32>,depth:f32,n:vec3<f32>,page:FarPage,layer:i32)-
 fn cascade_sun(c:CascadeCoord)->f32 {
     if shadows.params.z>0.0 {return combined_pcss_lit(c);}
     return min(map_cascade_lit(c),cascade_lit(c));
+}
+
+// Brightness, tint and ambient changes all set relit(). Only a change in
+// direction invalidates the map's baked visibility.
+fn baked_sun_direction_kept()->bool {
+    if !relit() {return true;}
+    let live=camera.sun_direction.xyz;
+    return distance(live/max(length(live),0.0001),baked_sun_direction())<0.0001;
+}
+fn object_sun(position:vec3<f32>,normal:vec3<f32>,vis:MapVisibility)->f32 {
+    if lighting_mode()==3 {return dynamic_sun(position,normal);}
+    let fallback=select(1.0,vis.low.x,baked_sun_direction_kept());
+    return scene_sun(position,normal,fallback);
+}
+// A decomposed lightmap already contains static occlusion. Keep it when
+// the sun only changes colour, or when no map geometry was submitted to
+// replace it. With a new direction and live geometry, use live coverage
+// and never project the old direction's shadows beyond the last page.
+fn relit_sun(baked:f32,position:vec3<f32>,n:vec3<f32>)->f32 {
+    if baked_sun_direction_kept() || shadows.map_params.x<=0.0 {
+        if baked<=0.0 {return 0.0;}
+        return min(baked,sun_visibility(position,n));
+    }
+    return scene_sun(position,n,1.0);
 }
 
 // Dynamic and Unified receivers share the same shadow maps. Their callers
@@ -622,12 +654,23 @@ fn scene_sun_unlit_face(position:vec3<f32>,normal:vec3<f32>,fallback:f32)->f32 {
 fn scene_sun_mode(position:vec3<f32>,normal:vec3<f32>,fallback:f32,soft:bool)->f32 {
     let c=shadow_coord(position,normal);
     let n=normal/max(length(normal),0.0001);
-    if c.near.cascade<0 {return far_map_lit_mode(position,n,fallback,soft);}
-    // if/else, not select(): select evaluates both sides.
-    if shadows.map_params.x<=0.0 {
+    let map_drawn=shadows.map_params.x>0.0;
+    if c.near.cascade<0 {
+        let far=far_map_lit_mode(position,n,fallback,soft);
+        return select(min(fallback,far),far,map_drawn);
+    }
+    // Without a live map layer the visibility volume supplies the map's
+    // occlusion. The caster cascade already includes every nearby caster.
+    // Folding its coarse page in here too creates a second, wider edge.
+    if !map_drawn {
+        var detail=c;
+        detail.strength=1.0;
         var near=0.0;
-        if soft {near=shadow_lit(c);} else {near=shadow_lit_plain(c);}
-        return min(far_map_lit_mode(position,n,fallback,soft),near);
+        if soft {near=shadow_lit(detail);} else {near=shadow_lit_plain(detail);}
+        if c.far_blend>0.0 {
+            near=mix(near,far_map_lit_mode(position,n,1.0,soft),c.far_blend);
+        }
+        return min(fallback,near);
     }
     var lit=0.0;
     if soft {lit=cascade_sun(c.near);} else {lit=min(map_cascade_lit(c.near),cascade_lit_plain(c.near));}

@@ -93,8 +93,10 @@ impl Session {
                 .memory
                 .or_else(|| brain.evidence_search.retained(tick))
                 .is_none_or(|old| old.observed < k.observed)
+            && tick < k.expires
+            && self.bot_enemy(bot, &self.bots.brains[&bot].kind, k.subject)
         {
-            brain.memory = Some(k);
+            self.bots.brains.get_mut(&bot).unwrap().memory = Some(k);
         }
         let hurt = self.bots.hurt.remove(&bot);
         let hurt_by = hurt.filter(|k| {

@@ -344,10 +344,16 @@ pub fn set_enabled(
     enabled: bool,
 ) -> Result<()> {
     let handles = handles.get(colliders).context("Unknown map colliders")?;
+    let mut changed = false;
     for handle in handles {
-        physics.colliders[*handle].set_enabled(enabled);
+        if physics.colliders[*handle].is_enabled() != enabled {
+            physics.colliders[*handle].set_enabled(enabled);
+            changed = true;
+        }
     }
-    bri_physics::detect_collisions(physics);
+    if changed {
+        bri_physics::detect_collisions(physics);
+    }
     Ok(())
 }
 /// Which way a stack selection goes from its first brick
@@ -514,7 +520,10 @@ impl Simulation {
         definitions: Definitions,
         map: Vec<ColliderBuilder>,
     ) -> Result<Self> {
-        world.validate()?;
+        // Check IDs and total capacity before partitioning. Authority::new
+        // validates all bricks, including the ones moved to unloaded, before
+        // any untrusted geometry reaches physics.
+        world.validate_header()?;
         // A brick this server has no definition for is kept aside, not
         // refused: the rest of the world still loads (see `World::unloaded`).
         let missing: Vec<BrickId> = world
@@ -528,6 +537,8 @@ impl Simulation {
                 world.unloaded.push(brick);
             }
         }
+        let authority = Authority::new(world)?;
+        let world = authority.state();
         let mut physics = bri_physics::new_world();
         let mut map_statics = rustc_hash::FxHashSet::default();
         let map_handles = map
@@ -556,7 +567,11 @@ impl Simulation {
         for (id, brick) in &world.bricks {
             let definition = definitions.get(brick)?;
             if let Some(key) = definition_key(brick) {
-                kinds.entry(key.to_string()).or_default().insert(*id);
+                if let Some(ids) = kinds.get_mut(key) {
+                    ids.insert(*id);
+                } else {
+                    kinds.insert(key.to_owned(), BTreeSet::from([*id]));
+                }
             }
             if let Some(water) = brick_water(brick, definition) {
                 brick_waters.insert(*id, water);
@@ -573,7 +588,7 @@ impl Simulation {
             }
         }
         let mut simulation = Self {
-            authority: Authority::new(world)?,
+            authority,
             definitions,
             physics,
             waters: Vec::new(),
@@ -863,16 +878,39 @@ impl Simulation {
         colliders: std::ops::Range<usize>,
         pose: rapier3d::prelude::Pose,
     ) {
-        let handles = self.map_handles.get(colliders).unwrap_or_default();
-        if handles.is_empty() {
-            return;
+        if self.place_map_colliders(colliders, pose) {
+            self.refresh_movers();
         }
-        for handle in handles {
+    }
+
+    /// Stage fixed geometry for one shared physics refresh. Until then only
+    /// queries restricted to the unchanged player bodies are valid.
+    pub(crate) fn place_map_colliders(
+        &mut self,
+        colliders: std::ops::Range<usize>,
+        pose: Pose,
+    ) -> bool {
+        let mut changed = false;
+        for handle in self.map_handles.get(colliders).unwrap_or_default() {
+            if self
+                .physics
+                .colliders
+                .get(*handle)
+                .is_some_and(|c| *c.position() == pose)
+            {
+                continue;
+            }
             if let Some(collider) = self.physics.colliders.get_mut(*handle) {
+                changed = true;
                 let old = collider.compute_aabb();
                 collider.set_position(pose);
                 let next = collider.compute_aabb();
                 for aabb in [old, next] {
+                    // The walk grid samples solid map geometry at its current
+                    // pose. Forget both the vacated and the occupied cells.
+                    if collider.is_enabled() && !self.bot_passable.contains(handle) {
+                        self.chunks.note_changed(&aabb);
+                    }
                     let min =
                         std::array::from_fn(|a| (aabb.mins[a] / grid::CELL[a]).floor() as i32 - 1);
                     let max: [i32; 3] =
@@ -884,7 +922,14 @@ impl Simulation {
                 }
             }
         }
-        self.support_epoch = self.support_epoch.wrapping_add(1);
+        if changed {
+            self.support_epoch = self.support_epoch.wrapping_add(1);
+        }
+        changed
+    }
+
+    pub(crate) fn refresh_movers(&mut self) {
+        self.refreshes += 1;
         bri_physics::detect_collisions(&mut self.physics);
     }
     /// How far `shape` at `pose` is from map collider `collider`, or None
@@ -939,31 +984,130 @@ impl Simulation {
         collider: usize,
         pose: &rapier3d::prelude::Pose,
     ) -> bool {
+        self.map_collider_blocks_motion(collider, pose, None)
+    }
+    /// Test a keyed move from the collider's accepted pose. The authored
+    /// rotation vectors retain the direction and number of turns, even
+    /// when the endpoint orientations are identical.
+    pub(crate) fn map_collider_blocks_motion(
+        &self,
+        collider: usize,
+        pose: &Pose,
+        turn: Option<(Vec3, Vec3)>,
+    ) -> bool {
+        use rapier3d::parry::query::{NonlinearRigidMotion, ShapeCastOptions};
         let Some(handle) = self.map_handles.get(collider) else {
             return false;
         };
         let Some(mover) = self.physics.colliders.get(*handle) else {
             return false;
         };
+        // Breakables can disable collision independently of mover visibility.
+        if !mover.is_enabled() {
+            return false;
+        }
         let is_player = |_: ColliderHandle, c: &Collider| c.user_data >> 64 == 1;
-        self.physics
-            .query_pipeline_with_filter(
-                QueryFilter::default()
-                    .exclude_sensors()
-                    .predicate(&is_player),
-            )
-            .intersect_shape(*pose, mover.shape())
-            .next()
-            .is_some()
+        let query = self.physics.query_pipeline_with_filter(
+            QueryFilter::default()
+                .exclude_sensors()
+                .predicate(&is_player),
+        );
+        let shape = mover.shape();
+        if query.intersect_shape(*pose, shape).next().is_some() {
+            return true;
+        }
+        let Some((from, to)) = turn else { return false };
+        let start = *mover.position();
+        let travel = pose.translation - start.translation;
+        if from == to {
+            return query
+                .cast_shape(
+                    &start,
+                    travel,
+                    shape,
+                    ShapeCastOptions {
+                        max_time_of_impact: 1.0,
+                        stop_at_penetration: false,
+                        ..Default::default()
+                    },
+                )
+                .is_some();
+        }
+        // Glide is monotone along the same path. Each single-axis leg is
+        // an exact rigid sweep about the authored hinge, including offset
+        // compound parts. Split turns so a full revolution cannot collapse
+        // to the shortest arc between its endpoints. For changing axes,
+        // follow the interpolated rotation vector in smaller arcs.
+        let single_axis = from.cross(to).length_squared() == 0.0;
+        let arc = if single_axis {
+            std::f32::consts::FRAC_PI_2
+        } else {
+            0.0625
+        };
+        let mut angle = (to - from).length();
+        if single_axis && travel == Vector::ZERO {
+            angle = angle.min(std::f32::consts::TAU);
+        }
+        let segments = (angle / arc).ceil().max(1.0) as u32;
+        // Never let an extreme authored key monopolize the tick. Outside
+        // the swept bounding sphere even an arbitrary spin cannot hit.
+        // Even a transition between opposite half-turn keys fits this
+        // bound at the mixed-axis resolution above.
+        if segments > 128 {
+            let sphere = shape.compute_local_bounding_sphere();
+            let radius = sphere.radius() + sphere.center.length();
+            return query
+                .cast_shape(
+                    &Pose::from_translation(start.translation),
+                    travel,
+                    &rapier3d::parry::shape::Ball::new(radius),
+                    ShapeCastOptions {
+                        max_time_of_impact: 1.0,
+                        ..Default::default()
+                    },
+                )
+                .is_some();
+        }
+        let base = Rotation::from_scaled_axis(from).inverse() * start.rotation;
+        let mut previous = start;
+        for i in 1..=segments {
+            let t = i as f32 / segments as f32;
+            let angular = if single_axis {
+                (to - from).normalize() * (angle / segments as f32)
+            } else {
+                let next = Rotation::from_scaled_axis(from.lerp(to, t)) * base;
+                (next * previous.rotation.inverse()).to_scaled_axis()
+            };
+            let motion = NonlinearRigidMotion::new(
+                previous,
+                Vector::ZERO,
+                travel / segments as f32,
+                angular,
+            );
+            if query
+                .cast_shape_nonlinear(&motion, shape, 0., 1., false)
+                .is_some()
+            {
+                return true;
+            }
+            previous = motion.position_at_time(1.0);
+        }
+        false
     }
     /// Colliders of the map a bot's route search treats as open, or solid
     /// again: a door the rules open for whoever comes to it.
     pub fn set_bot_passable(&mut self, colliders: std::ops::Range<usize>, passable: bool) {
         for handle in self.map_handles.get(colliders).unwrap_or_default() {
-            if passable {
-                self.bot_passable.insert(*handle);
+            let changed = if passable {
+                self.bot_passable.insert(*handle)
             } else {
-                self.bot_passable.remove(handle);
+                self.bot_passable.remove(handle)
+            };
+            if changed
+                && let Some(collider) = self.physics.colliders.get(*handle)
+                && collider.is_enabled()
+            {
+                self.chunks.note_changed(&collider.compute_aabb());
             }
         }
     }
@@ -999,7 +1143,10 @@ impl Simulation {
         enabled: bool,
     ) -> Result<()> {
         for handle in self.map_handles.get(colliders.clone()).unwrap_or_default() {
-            if let Some(collider) = self.physics.colliders.get(*handle) {
+            if let Some(collider) = self.physics.colliders.get(*handle)
+                && collider.is_enabled() != enabled
+                && !self.bot_passable.contains(handle)
+            {
                 self.chunks.note_changed(&collider.compute_aabb());
             }
         }
@@ -1122,8 +1269,9 @@ impl Simulation {
         let mut kept: Vec<(Brick, Bounds)> = Vec::with_capacity(bricks.len());
         let mut batch = Index::default();
         for brick in bricks {
-            let terrain = self.definitions.get(&brick)?.terrain;
-            let mesh = &self.definitions.get(&brick)?.mesh;
+            let definition = self.definitions.get(&brick)?;
+            let terrain = definition.terrain;
+            let mesh = &definition.mesh;
             let bounds = Bounds::new(&brick, mesh)?;
             let mut overlap = overlaps_world(
                 world,
@@ -1176,9 +1324,10 @@ impl Simulation {
     /// by under half a cell rather than lost. None without a definition.
     pub fn on_grid(&self, mut brick: Brick) -> Option<Brick> {
         let definition = self.definitions.get(&brick).ok()?;
-        if Bounds::new(&brick, &definition.mesh).is_err() {
-            brick.position = Bounds::snapped(brick.position, brick.quarter_turns, &definition.mesh);
+        if Bounds::new(&brick, &definition.mesh).is_ok() {
+            return Some(brick);
         }
+        brick.position = Bounds::snapped(brick.position, brick.quarter_turns, &definition.mesh);
         Bounds::new(&brick, &definition.mesh)
             .is_ok()
             .then_some(brick)

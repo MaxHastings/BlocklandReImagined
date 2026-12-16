@@ -502,6 +502,9 @@ impl App {
         }
         if let (Some(building), Some(view)) = (&mut self.build.building, &a.view) {
             building.set_broken_shapes(&view.broken_shapes)?;
+            // A section's Ready can arrive after its final brick edit. Its
+            // generation is recoverable even if the world Arc is unchanged.
+            building.set_world_tick(view.tick);
         }
         if let (Some(building), Some(view)) = (&mut self.build.building, &a.view)
             && self
@@ -528,7 +531,6 @@ impl App {
                 self.disconnect();
                 return Ok(());
             }
-            building.set_world_tick(view.tick);
             if a.entered
                 && self
                     .scene
@@ -831,6 +833,9 @@ impl App {
                     for cue in cues {
                         self.queue_cue_heard_at(cue, heard_at);
                     }
+                    // Several deltas can arrive before one frame. Preserve
+                    // section seeds and terminal controls across that batch.
+                    bri_net::replica::bound_presentation(&mut self.fx.brick_kills);
                 }
                 network::Event::Ready => a.ready = true,
                 network::Event::StreamSource(source) => a.stream_source = source,
@@ -852,6 +857,7 @@ impl App {
                     a.scene = scene;
                     self.world_items.reset();
                     self.fx.brick_debris.clear();
+                    self.fx.brick_kills.clear();
                     let (failed_tx, failed_rx) = mpsc::sync_channel(1);
                     a.map_failure = Some(failed_rx);
                     // v20 shows the loading GUI while the new mission loads.
@@ -1400,8 +1406,9 @@ impl App {
             self.scene.materials = Some(prepared.materials);
             self.scene.palette = Some(prepared.palette);
             self.gpu.gpu_palette = None;
-            // Easing bricks bind the old palette's materials.
+            // Both model caches bind the old palette's materials.
             self.fx.fade_models.clear();
+            self.fx.debris_models.clear();
             let old = self.build.building.replace(prepared.building);
             // The new controller has not seen any world or palette yet.
             // The replica can be unchanged while the background map load finishes.

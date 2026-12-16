@@ -2543,6 +2543,18 @@ impl Session {
     /// Apply rule-engine side effects in order.
     pub(super) fn apply_minigame_effects(&mut self, effects: Vec<mg::Effect>) -> Result<()> {
         let tick = self.simulation.state().tick;
+        // A rule can change sides inside another bot's turn. Hooks and
+        // subsequent decisions must see the new alliances immediately.
+        if effects.iter().any(|effect| {
+            matches!(
+                effect,
+                mg::Effect::Membership { .. }
+                    | mg::Effect::TeamChanged { .. }
+                    | mg::Effect::TeamsConfigured { .. }
+            )
+        }) {
+            self.bots.invalidate_relations();
+        }
         for effect in effects {
             self.observe_round_result(&effect);
             if let mg::Effect::Membership {
@@ -2945,6 +2957,8 @@ impl Session {
             // `spawnPlayer` hands control back to the new body.
             peer.control = super::ControlObject::Player;
         }
+        // A forced respawn can replace a live body without a dead bot tick.
+        self.reset_bot_life(owner);
         self.reset_bot_facing(owner);
         // Skiing belongs to the old Player object: a new body starts off skis.
         let _ = self.weapons.cancel_skis(ActorId(owner));

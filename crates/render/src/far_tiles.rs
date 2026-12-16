@@ -282,7 +282,7 @@ pub fn far_cell_range(bounds: (Vec3, Vec3), level: u8) -> Option<(FarCell, FarCe
 /// A cell some source wants a page for. Priority 0 is shadow-casting static
 /// content (buildings and the map's own scenes); 1 is ground-only content
 /// (terrain) - duplicates keep the lower priority.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FarWant {
     pub cell: FarCell,
     pub priority: u8,
@@ -328,6 +328,11 @@ pub struct FarTiles {
     slots: Vec<FarSlot>,
     capacity: usize,
     sun: u64,
+    // Many chunks share a cell. The set only depends on their footprints,
+    // not on the camera or the content revisions checked by due().
+    requests: Vec<FarWant>,
+    unique: Vec<FarWant>,
+    ranked_at: Option<Vec2>,
 }
 impl Default for FarTiles {
     fn default() -> Self {
@@ -335,6 +340,9 @@ impl Default for FarTiles {
             slots: Vec::new(),
             capacity: MAX_FAR_PAGES,
             sun: 0,
+            requests: Vec::new(),
+            unique: Vec::new(),
+            ranked_at: None,
         }
     }
 }
@@ -350,6 +358,9 @@ impl FarTiles {
     pub fn reset(&mut self) {
         self.slots.clear();
         self.sun = 0;
+        self.ranked_at = None;
+        self.requests.clear();
+        self.unique.clear();
     }
     /// The tier's page count: the far layer holds `(resolution /
     /// FAR_PAGE_TEXELS)^2` tiles and never grows, so a lower quality simply
@@ -359,8 +370,7 @@ impl FarTiles {
         let capacity = capacity.clamp(1, MAX_FAR_PAGES);
         if self.capacity != capacity {
             self.capacity = capacity;
-            self.slots.clear();
-            self.sun = 0;
+            self.reset();
         }
     }
     fn ensure(&mut self) {
@@ -384,8 +394,8 @@ impl FarTiles {
         self.slots.iter().any(|s| s.cell == Some(cell))
     }
     /// The residents of one tier as (slot, priority, distance, cell), in
-    /// slot order - every one of them wanted, so each ranks in `rank`.
-    fn held(&self, level: u8, rank: &[(u8, f32, FarCell)]) -> Vec<(usize, u8, f32, FarCell)> {
+    /// slot order. The deduplicated requests stay sorted by cell.
+    fn held(&self, level: u8, eye: Vec3) -> Vec<(usize, u8, f32, FarCell)> {
         self.slots
             .iter()
             .enumerate()
@@ -394,9 +404,8 @@ impl FarTiles {
                 if cell.level != level {
                     return None;
                 }
-                rank.iter()
-                    .find(|(_, _, wanted)| *wanted == cell)
-                    .map(|(priority, distance, _)| (slot, *priority, *distance, cell))
+                let at = self.unique.binary_search_by_key(&cell, |w| w.cell).ok()?;
+                Some((slot, self.unique[at].priority, cell.distance_sq(eye), cell))
             })
             .collect()
     }
@@ -425,12 +434,15 @@ impl FarTiles {
                 }
             });
             let (worst_slot, worst_priority, worst_distance, _) = held[worst_at];
-            if let Some((priority, distance, cell)) = rank.iter().find_map(|&(p, d, c)| {
-                let resident = held.iter().any(|(_, _, _, kept)| *kept == c);
-                let closer = d < worst_distance / FAR_EVICT_HYSTERESIS;
-                let better = p < worst_priority || (p == worst_priority && closer);
-                (!resident && better).then_some((p, d, c))
-            }) {
+            // The rest of the sorted list cannot win once this prefix ends.
+            let candidate = rank
+                .iter()
+                .take_while(|&&(p, d, _)| {
+                    p < worst_priority
+                        || (p == worst_priority && d < worst_distance / FAR_EVICT_HYSTERESIS)
+                })
+                .find(|&&(_, _, c)| !held.iter().any(|(_, _, _, kept)| *kept == c));
+            if let Some(&(priority, distance, cell)) = candidate {
                 self.slots[worst_slot] = FarSlot {
                     cell: Some(cell),
                     content: None,
@@ -458,34 +470,41 @@ impl FarTiles {
     /// unchanged stay put however the eye wanders inside it.
     pub fn assign(&mut self, eye: Vec3, wanted: &[FarWant]) {
         self.ensure();
+        let xz = Vec2::new(eye.x, eye.z);
+        if wanted != self.requests {
+            self.requests.clear();
+            self.requests.extend_from_slice(wanted);
+            self.unique.clear();
+            self.unique.extend_from_slice(wanted);
+            self.unique.sort_unstable_by_key(|w| (w.cell, w.priority));
+            self.unique.dedup_by_key(|w| w.cell);
+            // Moving the eye alone cannot make a request disappear.
+            for slot in &mut self.slots {
+                if slot
+                    .cell
+                    .is_some_and(|c| self.unique.binary_search_by_key(&c, |w| w.cell).is_err())
+                {
+                    *slot = FarTiles::blank();
+                }
+            }
+        } else if self.ranked_at == Some(xz) {
+            return;
+        }
+        self.ranked_at = Some(xz);
         // Rank each tier's wants: deduplicated per cell, keeping the lowest
         // priority, in deterministic class-then-distance-then-cell order.
         let mut ranks: [Vec<(u8, f32, FarCell)>; 2] = [Vec::new(), Vec::new()];
-        for want in wanted {
-            let rank = &mut ranks[want.cell.level as usize];
-            match rank.iter().position(|(_, _, c)| *c == want.cell) {
-                Some(at) => {
-                    if want.priority < rank[at].0 {
-                        rank[at].0 = want.priority;
-                    }
-                }
-                None => {
-                    rank.push((want.priority, want.cell.distance_sq(eye), want.cell));
-                }
-            }
+        for want in &self.unique {
+            ranks[want.cell.level as usize].push((
+                want.priority,
+                want.cell.distance_sq(eye),
+                want.cell,
+            ));
         }
         for rank in &mut ranks {
-            rank.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
-        }
-        // Evict residents nothing wants any more.
-        for slot in &mut self.slots {
-            if slot.cell.is_some_and(|c| {
-                !ranks[c.level as usize]
-                    .iter()
-                    .any(|(_, _, wanted_cell)| *wanted_cell == c)
-            }) {
-                *slot = FarTiles::blank();
-            }
+            rank.sort_unstable_by(|a, b| {
+                a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2))
+            });
         }
         let coarse_rank = &ranks[FAR_COARSE as usize];
         let fine_rank = &ranks[FAR_FINE as usize];
@@ -500,7 +519,7 @@ impl FarTiles {
         let coarse_budget = self.capacity - fine_rank.len().min(fine_cap);
         // Coarse first: fill free slots, borrowing from the fine tier's
         // farthest resident when under budget. The ground never starves.
-        let mut coarse_held = self.held(FAR_COARSE, coarse_rank);
+        let mut coarse_held = self.held(FAR_COARSE, eye);
         for &(priority, distance, cell) in coarse_rank {
             if coarse_held.len() >= coarse_budget {
                 break;
@@ -515,7 +534,7 @@ impl FarTiles {
                         break;
                     }
                     let Some(victim) = self
-                        .held(FAR_FINE, fine_rank)
+                        .held(FAR_FINE, eye)
                         .into_iter()
                         .max_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
                         .map(|(slot, _, _, _)| slot)
@@ -534,7 +553,7 @@ impl FarTiles {
         }
         self.settle(&mut coarse_held, coarse_rank, coarse_budget);
         // Fine second: fill what remains, capped at fine_cap.
-        let mut fine_held = self.held(FAR_FINE, fine_rank);
+        let mut fine_held = self.held(FAR_FINE, eye);
         let fine_budget = fine_cap.min(self.capacity.saturating_sub(coarse_held.len()));
         for &(priority, distance, cell) in fine_rank {
             if fine_held.len() >= fine_budget {
@@ -871,6 +890,23 @@ mod tests {
         assert!(tiles.is_resident(fine(3, 4)));
         assert!(tiles.is_resident(coarse(3, 4)));
         assert_eq!(tiles.resident().count(), 2);
+    }
+
+    #[test]
+    fn duplicate_requests_keep_the_best_priority_even_with_a_stationary_eye() {
+        let mut tiles = FarTiles::default();
+        tiles.set_capacity(1);
+        let near = fine(0, 0);
+        let far = fine(6, 0);
+        let mut wanted = [want(far, 2), want(near, 1), want(far, 0)];
+        tiles.assign(Vec3::ZERO, &wanted);
+        assert_eq!(tiles.slot_cell(0), Some(far));
+        wanted[2].priority = 2;
+        tiles.assign(Vec3::ZERO, &wanted);
+        assert_eq!(tiles.slot_cell(0), Some(near));
+        tiles.reset();
+        tiles.assign(Vec3::ZERO, &wanted);
+        assert_eq!(tiles.slot_cell(0), Some(near));
     }
 
     #[test]

@@ -504,8 +504,6 @@ async fn run(
         .context("UI event queue closed")?;
     let mut pending = InFlight::default();
     let mut cue_drops = client.replica.dropped_cues;
-    // Cues dropped here because the UI fell behind.
-    let mut local_drops = 0_u64;
     let mut clock = tokio::time::interval(Duration::from_millis(250));
     clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // Inputs held until MOVEMENT_GAP has passed since the last datagram.
@@ -527,6 +525,24 @@ async fn run(
         client.movement(newest, &inputs, camera, seat)
     };
     loop {
+        // Leave presentation in the replica's bounded queue until the UI
+        // has room. It preserves section barriers and a seed under pressure.
+        if events.capacity() > RESERVED_EVENTS {
+            let cues = client.replica.take_cues();
+            let dropped = client
+                .replica
+                .dropped_cues
+                .saturating_add(client.replica.local_dropped_cues);
+            if !cues.is_empty() || dropped != cue_drops {
+                cue_drops = dropped;
+                if std::mem::take(&mut stale) {
+                    publish(client, &host_key, &world, checkpoint_cue_cursor, view);
+                }
+                events
+                    .try_send(Event::Presentation { cues, dropped })
+                    .context("Client presentation queue is full or closed")?;
+            }
+        }
         let release = last_movement + bri_net::protocol::MOVEMENT_GAP;
         tokio::select! {
             _=clock.tick()=>{
@@ -580,20 +596,8 @@ async fn run(
                         events.try_send(Event::Reply{request,result,revision:world.revision,tick:client.replica.tick}).context("UI reply queue is full or closed")?;
                     }
                     ClientEvent::Updated {world_changed,changed_bricks,palette_changed}=>{
-                        let cues=client.replica.take_cues();
-                        let dropped=client.replica.dropped_cues.saturating_add(local_drops);
-                        if !cues.is_empty() || dropped!=cue_drops {
-                            // Effects the UI has no room for are dropped and
-                            // counted, as the host drops its own excess; they
-                            // never take the room replies need.
-                            if events.capacity()>RESERVED_EVENTS {
-                                cue_drops=dropped;
-                                if std::mem::take(&mut stale) { publish(client,&host_key,&world,checkpoint_cue_cursor,view); }
-                                events.try_send(Event::Presentation{cues,dropped}).context("Client presentation queue is full or closed")?;
-                            } else {
-                                local_drops=local_drops.saturating_add(cues.len() as u64);
-                            }
-                        }
+                        // A presentation barrier is meaningful only with the
+                        // world from the same update (or a newer one).
                         if world_changed {
                             world.revision+=1;
                             world.log.push(world.revision,changed_bricks,palette_changed);

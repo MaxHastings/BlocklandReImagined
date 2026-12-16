@@ -346,18 +346,6 @@ fn room_light(position:vec3<f32>,normal:vec3<f32>)->vec4<f32> {
     if s.a<0.01 {return vec4<f32>(0.0);}
     return vec4<f32>(s.rgb*(min(s.a*2.0,1.0)/s.a),1.0);
 }
-// A receiver in one cascade's map: map coordinates, depth along the sun,
-// and whether it lies inside that map (with room for the filter footprint).
-// slope: how fast the receiver's plane deepens per unit of uv (PCSS only).
-fn object_sun(position:vec3<f32>,normal:vec3<f32>,vis:MapVisibility)->f32 {
-    if lighting_mode()==3 {return dynamic_sun(position,normal);}
-    // At night (baked sun direction differs from live), baked shadows are
-    // wrong - they were authored for the baked sun direction. Use fully lit
-    // (1.0) as fallback instead, so past the cascade range the ground isn't
-    // dark under moonlight where no far_map page covers it.
-    let night_fallback = select(vis.low.x, 1.0, camera.baked_sun_direction.w > 0.5);
-    return scene_sun(position,normal,night_fallback);
-}
 // Lamp slot `slot`'s light reaching a surface past the same casters: the
 // cube face the surface lies in, a 2x2 bilinear comparison per tap (so
 // 3x3 texels), fading out with the eye distance like the sun's.
@@ -527,7 +515,6 @@ fn baked_sun_direction()->vec3<f32> {
     let d=select(camera.sun_direction.xyz,camera.baked_sun_direction.xyz,relit());
     return d/max(length(d),0.0001);
 }
-// The live sun comes from where the map's lightmaps were baked from.
 // The share of a lightmap's static light that came from the sun and sky
 // (SceneData::lightmap_sky_share, in baked_ambient.w), and what that light
 // is multiplied by under the live sun and ambient: their ratio to the
@@ -541,32 +528,11 @@ fn sky_follow()->vec3<f32> {
     let baked=camera.baked_ambient.rgb+camera.baked_sun_color.rgb;
     return mix(vec3<f32>(1.0),clamp(live/max(baked,vec3<f32>(0.001)),vec3<f32>(0.0),vec3<f32>(1.0)),share);
 }
-fn baked_sun_direction_kept()->bool {
-    return !relit() || distance(camera.sun_direction.xyz,camera.baked_sun_direction.xyz)<0.0001;
-}
 // Light where the sun does not reach, blending to the ambient light as
 // `reach` (the share of the sun a surface facing it receives) rises.
 fn ambient_at(reach:f32)->vec3<f32> {
     if camera.shadow_color.w<0.5 {return camera.ambient.rgb;}
     return mix(camera.shadow_color.rgb,camera.ambient.rgb,clamp(reach,0.0,1.0));
-}
-// The live sun reaching a lightmapped texel whose bake let `baked` of the
-// map's own sun through. From the map's baked direction: that share, past
-// live casters. From a new direction: the live sun itself - the cascades
-// near the eye, the paged far coverage past them (coarse but steady), and
-// fully lit where no page answers, because the bake's shadows belong to
-// the old direction.
-fn relit_sun(baked:f32,position:vec3<f32>,n:vec3<f32>)->f32 {
-    if baked_sun_direction_kept() {
-        if baked<=0.0 {return 0.0;}
-        return min(baked,sun_visibility(position,n));
-    }
-    // The map's baked shadows were authored for the baked sun direction. At
-    // night they no longer match the live sun/moon. Falling back to baked
-    // here would draw daytime lightmap shadows under moonlight - a visible
-    // edge at the cascade boundary that travels with the eye. Use 1.0
-    // (no static shadow) instead.
-    return scene_sun(position,n,1.0);
 }
 // An interior lightmap with its decomposition (map_lighting::decompose_sheet
 // in material slot 9): RGB the static light, A the share of the sun the bake
