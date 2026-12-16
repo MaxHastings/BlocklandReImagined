@@ -593,6 +593,9 @@ fn a_killing_blow_of_at_least_twice_the_max_health_rides_vitals_gib() {
     let vitals = s.vitals();
     assert!(vitals[&a].alive);
     assert!(!vitals[&a].gib, "a respawn starts clean");
+    // Clear the respawn's spawn protection (2.5 s ≈ 300 ticks at 120 Hz)
+    // so the next blow can kill.
+    steps(&mut s, 320);
     s.explode(feet(&s, a), 4.0, 500.0, 0.0, None, 0.0, None, "test", None)
         .unwrap();
     let vitals = s.vitals();
