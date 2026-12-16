@@ -150,6 +150,10 @@ pub struct ClientContent<P = Rc<Pack>> {
     pub vehicles: bri_vehicles::Pack,
     /// Music-brick loops: (sound id, display name).
     pub music: Vec<(String, String)>,
+    /// The drop-in tracks scanned from the content root's `addons/music` folder at
+    /// load: what [`music`](Self::music) gained beyond the audio pack, by
+    /// id, name and file, for the audio to decode when a track first plays.
+    pub music_folder: Vec<bri_package::music_folder::Track>,
     /// Wrench event catalog and the sounds `playSound` may use.
     pub events: bri_events::Catalog,
     pub event_sounds: Vec<(String, String)>,
@@ -175,6 +179,7 @@ impl<P> ClientContent<P> {
             item_physics,
             vehicles,
             music,
+            music_folder,
             events,
             event_sounds,
             warnings,
@@ -195,6 +200,7 @@ impl<P> ClientContent<P> {
             item_physics,
             vehicles,
             music,
+            music_folder,
             events,
             event_sounds,
             warnings,
@@ -859,13 +865,22 @@ impl ClientContent {
         vehicle_problems
             .into_iter()
             .for_each(crate::add_on_health::report);
-        let music = music_choices(&paths.audio)?;
+        let music_folder = dropin_music(&paths.root, &paths.audio);
+        let mut music = music_choices(&paths.audio)?;
+        for track in &music_folder {
+            // The audio pack's own ids never carry the `music:` prefix,
+            // but a track named alike is listed once, the pack's first.
+            if !music.iter().any(|(id, _)| id == &track.id) {
+                music.push((track.id.clone(), track.name.clone()));
+            }
+        }
         let event_sounds = event_sound_choices(&paths.audio)?;
         let events = bri_events::Catalog::load(paths.events.join("catalog.json"))
             .context("Loading the wrench event catalog")?;
         Ok(Self {
             vehicles,
             music,
+            music_folder,
             events,
             event_sounds,
             ui_pack: Rc::new(Pack::from_parts(schema, paths.ui_pack.clone())),
@@ -1010,6 +1025,26 @@ fn music_choices(audio: &Path) -> Result<Vec<(String, String)>> {
             Some((t.sound, name.replace('_', " ").trim().to_string()))
         })
         .collect())
+}
+
+/// The drop-in tracks in the content root's `addons/music` folder: every playable
+/// file the audio pack does not manage, named by its path. Problems are
+/// warned by name — a personal folder never fails the load, and its
+/// warnings stay out of the counted fallbacks, which the push gate polices
+/// against stock content.
+pub fn dropin_music(root: &Path, audio: &Path) -> Vec<bri_package::music_folder::Track> {
+    let manifest = file(audio, "manifest.json", INDEX_LIMIT)
+        .and_then(|path| read_json(&path, INDEX_LIMIT))
+        .unwrap_or_default();
+    let scan =
+        bri_package::music_folder::scan(root, &bri_package::music_folder::pack_managed(&manifest));
+    for problem in &scan.problems {
+        bri_console::warn(format!(
+            "Music folder {}: {}",
+            problem.relative, problem.reason
+        ));
+    }
+    scan.tracks
 }
 
 fn load_bundle(root: &Path) -> Result<Bundle> {

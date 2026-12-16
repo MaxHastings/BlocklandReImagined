@@ -118,6 +118,7 @@ impl App {
             &content.weapons.pack,
             &content.paths.weapons,
         );
+        audio.install_music_folder(&content.music_folder);
         let mut brick_debris = crate::brick_debris::BrickDebris::new();
         brick_debris.set_audio_policy(content.weapons.pack.effects.brick_debris_audio.as_ref());
         let voice = crate::voice::VoiceClient::new(&saved)?;
