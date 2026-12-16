@@ -13,7 +13,10 @@ use std::{
 
 pub const PACKAGES_FILE: &str = "packages.json";
 pub const PACKAGES_SCHEMA: u32 = 1;
-pub const MAX_PACKAGES: usize = 256;
+/// The Add-On budget: the stock list plus a player's whole imported bundle,
+/// with room to grow. A co-located Add-On counts once per component the
+/// lists name, and discovery counts what it finds beside them.
+pub const MAX_PACKAGES: usize = 512;
 pub const MAX_PACKAGES_BYTES: u64 = 1024 * 1024;
 
 /// Where a package runs, which decides what a joining client must agree on.
