@@ -309,9 +309,17 @@ impl App {
         self.content_problems = problems;
         self.ui.core.pack = content.ui_pack.clone();
         self.audio.install_pack_sounds(sounds);
-        self.fx
-            .brick_debris
-            .set_audio_policy(content.weapons.pack.effects.brick_debris_audio.as_ref());
+        let debris_audio = content.weapons.pack.effects.brick_debris_audio.clone();
+        // Add-On bodies speak with the ragdoll pack's own audio when it
+        // brings one, else the brick-destruction pack's.
+        let body_audio = content
+            .weapons
+            .pack
+            .effects
+            .ragdoll_audio
+            .clone()
+            .or_else(|| debris_audio.clone());
+        self.fx.brick_debris.set_audio_policy(debris_audio.as_ref());
         self.content = content;
         self.files.saves = crate::saves::Store::new(
             &self.state_dir,
@@ -331,6 +339,9 @@ impl App {
         self.addons.package_catalog = client;
         self.addons.server_packages = server;
         self.addons.client_code = code;
+        self.addons
+            .client_code
+            .set_audio_policy(body_audio.as_ref());
         self.addons.packages_from_tools = true;
         self.addons.add_on_health = health;
         self.write_add_on_health();

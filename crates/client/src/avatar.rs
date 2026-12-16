@@ -807,6 +807,8 @@ impl AvatarAssets {
             face: String::new(),
             decal: String::new(),
             head_up: false,
+            // An archetype's own body wears no avatar hat.
+            hat: None,
         };
         let mut data = SceneData {
             name: if model == HORSE_SHAPE {
@@ -1970,6 +1972,16 @@ impl AvatarMesh {
             .node_bounds
             .get_or_insert_with(|| Arc::new(node_bounds(assets, &self.outfit)))
             .clone();
+        // The node the worn hat is drawn on: the part the outfit names,
+        // where this body's rig hangs it.
+        let hat = self.outfit.hat.as_deref().and_then(|name| {
+            assets
+                .tree
+                .parts
+                .iter()
+                .find(|(part, _)| part.eq_ignore_ascii_case(name))
+                .map(|(_, node)| *node as usize)
+        });
         Skeleton {
             rig: assets.tree.clone(),
             nodes: self
@@ -1978,6 +1990,7 @@ impl AvatarMesh {
                 .map(|node| (self.model_transform * *node).to_cols_array())
                 .collect(),
             bounds,
+            hat,
         }
     }
     /// The drawn body's node tree and world poses, with the index of each
@@ -5740,6 +5753,7 @@ mod tests {
             spawn_tick,
             died_tick,
             death: None,
+            gib: false,
             firing: false,
             fired_tick: None,
             score: 0,
@@ -7633,7 +7647,7 @@ mod tests {
         Ok(())
     }
 
-    /// The Ragdoll Add-On (`packages/showcase/ragdoll`) on the real
+    /// The Ragdoll Add-On (`packages/showcase/ragdoll/content`) on the real
     /// Blockhead: each part's box sits on the geometry drawn for that part,
     /// posing the body from the fresh ragdoll draws it where it stood, and
     /// the ragdoll falls to a floor in one piece. Prints every box. Run on
@@ -7666,7 +7680,8 @@ mod tests {
         ensure!(drawn.len() > 100, "{} vertices drawn", drawn.len());
 
         // The player dies where they stand.
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll");
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir)
             .map_err(|e| anyhow::anyhow!("{e:?}"))?
             .context("the Ragdoll has client code")?;
@@ -7886,7 +7901,8 @@ mod tests {
         /// well past the head box standing up, and rightly stays there.
         const DRIFT: f32 = 0.01;
         let assets = &fx.assets;
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll");
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/showcase/ragdoll/content");
         let code = AddOnCode::load(&dir)
             .map_err(|e| anyhow::anyhow!("{e:?}"))?
             .context("the Ragdoll has client code")?;

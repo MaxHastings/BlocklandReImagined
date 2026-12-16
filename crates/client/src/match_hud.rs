@@ -122,6 +122,7 @@ mod tests {
             spawn_tick: 0,
             died_tick: None,
             death: None,
+            gib: false,
             firing: false,
             fired_tick: None,
             score: 0,

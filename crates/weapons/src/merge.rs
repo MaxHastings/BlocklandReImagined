@@ -75,6 +75,27 @@ impl Pack {
                 }
             }
         }
+        let ragdoll_providers: Vec<_> = self
+            .effects
+            .ragdoll_audio
+            .iter()
+            .map(|_| self.id.clone())
+            .chain(
+                parts
+                    .iter()
+                    .filter(|(_, p)| p.effects.ragdoll_audio.is_some())
+                    .map(|(_, p)| p.id.clone()),
+            )
+            .collect();
+        if ragdoll_providers.len() > 1 {
+            self.effects.ragdoll_audio = None;
+            for (dir, part) in &mut parts {
+                if part.effects.ragdoll_audio.take().is_some() {
+                    notes.push(Problem::new(package_folder(dir), Kind::Sound, "ragdoll_audio",
+                        format!("exclusive slot has multiple providers ({}); none is used; enable only one", ragdoll_providers.join(", "))));
+                }
+            }
+        }
 
         // Which package declared each damage type and explosion name.
         let mut owners: BTreeMap<(&'static str, String), String> = BTreeMap::new();
@@ -449,6 +470,9 @@ fn merge_effects(
     if part.brick_debris_audio.is_some() {
         into.brick_debris_audio = part.brick_debris_audio;
     }
+    if part.ragdoll_audio.is_some() {
+        into.ragdoll_audio = part.ragdoll_audio;
+    }
     add(&mut into.particles, part.particles, |p| &p.id, dir, notes);
     add(&mut into.emitters, part.emitters, |e| &e.id, dir, notes);
     add(&mut into.lights, part.lights, |l| &l.id, dir, notes);
@@ -586,6 +610,59 @@ mod tests {
         assert_eq!(
             same.projectiles["b:projectile/round"].damage_type,
             "$DamageType::Headshot"
+        );
+    }
+
+    /// A foley policy for the exclusive-slot test: one impact response,
+    /// bounded fields.
+    fn foley_policy(id: &str) -> crate::brick_audio::Policy {
+        crate::brick_audio::Policy {
+            id: format!("{id}:audio/foley"),
+            snap: None,
+            impact: Some(crate::brick_audio::Response {
+                profile: format!("{id}:impact"),
+                radius: 18.0,
+            }),
+            landing: None,
+            woosh: None,
+            min_speed: 1.2,
+            full_speed: 8.0,
+            cooldown: 0.14,
+            landing_min_members: 8,
+            pitch: [0.94, 1.06],
+        }
+    }
+
+    /// The Add-Ons' bodies' foley slot is exclusive like the debris one:
+    /// two providers leave it empty, each noted; one alone keeps its own.
+    #[test]
+    fn the_ragdoll_audio_slot_is_exclusive() {
+        let mut a = part("a", "%2 shot %1");
+        a.effects.ragdoll_audio = Some(foley_policy("a"));
+        let mut b = part("b", "%2 shot %1");
+        b.effects.ragdoll_audio = Some(foley_policy("b"));
+        let (both, notes) =
+            testing::pack().merge(vec![("a/assets".to_owned(), a), ("b/assets".to_owned(), b)]);
+        assert!(both.effects.ragdoll_audio.is_none());
+        assert!(
+            notes
+                .iter()
+                .filter(|n| n
+                    .to_string()
+                    .contains("exclusive slot has multiple providers"))
+                .count()
+                == 2,
+            "{notes:?}"
+        );
+
+        let mut only = part("only", "%2 shot %1");
+        only.effects.ragdoll_audio = Some(foley_policy("only"));
+        let (kept, notes) = testing::pack().merge(vec![("only/assets".to_owned(), only)]);
+        assert!(notes.is_empty(), "{notes:?}");
+        kept.validate().unwrap();
+        assert_eq!(
+            kept.effects.ragdoll_audio.map(|p| p.id),
+            Some("only:audio/foley".to_owned())
         );
     }
 }

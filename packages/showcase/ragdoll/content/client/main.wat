@@ -13,7 +13,11 @@
 ;; A ragdoll starts from the pose the player died in, moving as they
 ;; moved, with a little pop. It follows its corpse: a blast that throws
 ;; the corpse throws every limb, and if the corpse is carried off the
-;; ragdoll is drawn along after it. Its limbs are shared bodies, so other
+;; ragdoll is drawn along after it. A very hard death takes it apart as
+;; it is born — a blast's whole speed pushed onto every limb, or a
+;; killing blow of at least twice the body's max health — and the limbs
+;; fly free of their joints, the worn hat off the head with them as a
+;; body of its own. Its limbs are shared bodies, so other
 ;; Add-Ons (the Gravity Gun) can pick them up and throw them. It belongs to
 ;; the life the player died in (`life`): it goes when the corpse does
 ;; (v20's five seconds) or when the player spawns a new body.
@@ -30,6 +34,8 @@
 ;;   512    part name lengths (i32)
 ;;   576    joint limits per part: swing, twist, friction (3 f32)
 ;;   1024   player records, 16 f32 (64 bytes) each, up to 64
+;;   5120   living memory, 12 bytes each, up to 64: a player id (f32) and
+;;            their speed (f32) from the last frame they were seen alive
 ;;   8192   skeleton records, 16 f32 each, up to 128 nodes
 ;;   16384  body record (28 f32)
 ;;   16512  joint record (12 f32)
@@ -39,7 +45,9 @@
 ;;            +0 player id (f32)  +4 state (0 free, 1 ragdoll, 2 given up)
 ;;            +8 parts  +12 corpse speed last frame
 ;;            +16 corpse velocity last frame xyz  +28 root part
-;;            +32 parts, 8 bytes each (node, body), up to 9
+;;            +32 parts, 8 bytes each (node, body), up to 9 — and the
+;;                 hat's entry after them when a hard death takes the
+;;                 worn hat off the head with it
 ;;            +240 the life it died in (i32)
 (module
   (import "bri" "random" (func $random (result i32)))
@@ -47,6 +55,7 @@
   (import "bri" "life" (func $life (param i32) (result i32)))
   (import "bri" "skeleton" (func $skeleton (param i32 i32 i32) (result i32)))
   (import "bri" "skeleton_part" (func $skeleton_part (param i32 i32 i32) (result i32)))
+  (import "bri" "skeleton_hat" (func $skeleton_hat (param i32) (result i32)))
   (import "bri" "pose" (func $pose (param i32 i32 i32) (result i32)))
   (import "bri" "rigid_create" (func $rigid_create (param i32) (result i32)))
   (import "bri" "rigid_joint" (func $rigid_joint (param i32 i32 i32) (result i32)))
@@ -186,15 +195,131 @@
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $each))))
 
+  ;; Remember a living player: their id and their speed now, so a death
+  ;; can tell a blast — far faster than they were moving alive — from a
+  ;; fall. `$mem` is their entry in the living memory at 5120.
+  (func $remember (param $mem i32) (param $rec i32)
+    (local $vx f32) (local $vy f32) (local $vz f32)
+    (f32.store (local.get $mem) (f32.load (local.get $rec)))
+    (local.set $vx (f32.load offset=44 (local.get $rec)))
+    (local.set $vy (f32.load offset=48 (local.get $rec)))
+    (local.set $vz (f32.load offset=52 (local.get $rec)))
+    (f32.store offset=4 (local.get $mem)
+      (f32.sqrt (f32.add (f32.add (f32.mul (local.get $vx) (local.get $vx))
+        (f32.mul (local.get $vy) (local.get $vy)))
+        (f32.mul (local.get $vz) (local.get $vz))))))
+
+  ;; A killing blow of at least twice their max health: every limb is
+  ;; pushed up and away from the rest, hard enough whichever way it goes
+  ;; that the joint it hangs by gives way as the bodies are born.
+  (func $gib_all (param $slot i32)
+    (local $i i32) (local $dx f32) (local $dy f32) (local $dz f32)
+    (block $done
+      (loop $each
+        (br_if $done (i32.ge_s (local.get $i) (i32.load offset=8 (local.get $slot))))
+        (local.set $dx (f32.mul (f32.sub (call $rand) (f32.const 0.5)) (f32.const 10)))
+        (local.set $dy (f32.add (f32.const 15) (f32.mul (call $rand) (f32.const 5))))
+        (local.set $dz (f32.mul (f32.sub (call $rand) (f32.const 0.5)) (f32.const 10)))
+        (call $rigid_push
+          (i32.load offset=36 (i32.add (local.get $slot) (i32.shl (local.get $i) (i32.const 3))))
+          (local.get $dx) (local.get $dy) (local.get $dz))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $each))))
+
+  ;; A hard death takes the worn hat off the head with it: a body of its
+  ;; own, box-sized round what the hat is drawn with, at the node the hat
+  ;; moves with, born with the same pop as the limbs and posed from it
+  ;; like any part — so the blast's and the killing blow's pushes carry
+  ;; it away too, and it goes with the rest when the ragdoll does. No hat
+  ;; worn (or none this rig knows), no body.
+  (func $hat_body (param $slot i32) (param $index i32) (param $player i32)
+    (param $nodes i32) (param $vx f32) (param $vy f32) (param $vz f32)
+    (local $node i32) (local $s i32) (local $body i32) (local $n i32)
+    (local $hx f32) (local $hy f32) (local $hz f32)
+    (local $ox f32) (local $oy f32) (local $oz f32)
+    (local.set $node (call $skeleton_hat (local.get $player)))
+    (block $no_hat
+      (br_if $no_hat (i32.lt_s (local.get $node) (i32.const 0)))
+      (br_if $no_hat (i32.ge_s (local.get $node) (local.get $nodes)))
+      (local.set $s (i32.add (i32.const 8192) (i32.shl (local.get $node) (i32.const 6))))
+      ;; A box round what is drawn on the node, a touch smaller so
+      ;; neighbours start apart; a small one where nothing is drawn.
+      (if (f32.ne (f32.load offset=4 (local.get $s)) (f32.const 0))
+        (then
+          (local.set $hx (f32.mul (f32.const 0.46)
+            (f32.sub (f32.load offset=48 (local.get $s)) (f32.load offset=36 (local.get $s)))))
+          (local.set $hy (f32.mul (f32.const 0.46)
+            (f32.sub (f32.load offset=52 (local.get $s)) (f32.load offset=40 (local.get $s)))))
+          (local.set $hz (f32.mul (f32.const 0.46)
+            (f32.sub (f32.load offset=56 (local.get $s)) (f32.load offset=44 (local.get $s)))))
+          (local.set $ox (f32.mul (f32.const 0.5)
+            (f32.add (f32.load offset=48 (local.get $s)) (f32.load offset=36 (local.get $s)))))
+          (local.set $oy (f32.mul (f32.const 0.5)
+            (f32.add (f32.load offset=52 (local.get $s)) (f32.load offset=40 (local.get $s)))))
+          (local.set $oz (f32.mul (f32.const 0.5)
+            (f32.add (f32.load offset=56 (local.get $s)) (f32.load offset=44 (local.get $s))))))
+        (else
+          (local.set $hx (f32.const 0.12)) (local.set $hy (f32.const 0.12))
+          (local.set $hz (f32.const 0.12))
+          (local.set $ox (f32.const 0)) (local.set $oy (f32.const 0))
+          (local.set $oz (f32.const 0))))
+      (local.set $hx (f32.min (f32.max (local.get $hx) (f32.const 0.04)) (f32.const 8)))
+      (local.set $hy (f32.min (f32.max (local.get $hy) (f32.const 0.04)) (f32.const 8)))
+      (local.set $hz (f32.min (f32.max (local.get $hz) (f32.const 0.04)) (f32.const 8)))
+      ;; The body's frame is the node's, so its pose is the node's.
+      (f32.store (i32.const 16384) (f32.const 0))
+      (f32.store offset=4 (i32.const 16384) (local.get $hx))
+      (f32.store offset=8 (i32.const 16384) (local.get $hy))
+      (f32.store offset=12 (i32.const 16384) (local.get $hz))
+      (f32.store offset=16 (i32.const 16384) (local.get $ox))
+      (f32.store offset=20 (i32.const 16384) (local.get $oy))
+      (f32.store offset=24 (i32.const 16384) (local.get $oz))
+      (memory.copy (i32.const 16412) (i32.add (local.get $s) (i32.const 8)) (i32.const 28))
+      (f32.store offset=56 (i32.const 16384) (local.get $vx))
+      (f32.store offset=60 (i32.const 16384) (local.get $vy))
+      (f32.store offset=64 (i32.const 16384) (local.get $vz))
+      ;; A tumble of its own.
+      (f32.store offset=68 (i32.const 16384)
+        (f32.mul (f32.sub (call $rand) (f32.const 0.5)) (f32.const 6)))
+      (f32.store offset=72 (i32.const 16384)
+        (f32.mul (f32.sub (call $rand) (f32.const 0.5)) (f32.const 3)))
+      (f32.store offset=76 (i32.const 16384)
+        (f32.mul (f32.sub (call $rand) (f32.const 0.5)) (f32.const 6)))
+      (f32.store offset=80 (i32.const 16384) (f32.const 1))     ;; density
+      (f32.store offset=84 (i32.const 16384) (f32.const 0.8))   ;; friction
+      (f32.store offset=88 (i32.const 16384) (f32.const 0.15))  ;; bounce
+      (f32.store offset=92 (i32.const 16384)                    ;; group
+        (f32.convert_i32_s (i32.add (local.get $index) (i32.const 1))))
+      (f32.store offset=96 (i32.const 16384) (f32.const 0.15))
+      (f32.store offset=100 (i32.const 16384) (f32.const 0.8))
+      (f32.store offset=104 (i32.const 16384) (f32.const 1))    ;; shared
+      (f32.store offset=108 (i32.const 16384) (f32.const 0))
+      (local.set $body (call $rigid_create (i32.const 16384)))
+      ;; The hat rides as the slot's next free part: posed from its body
+      ;; like any part, pushed and dropped with the rest.
+      (local.set $n (i32.load offset=8 (local.get $slot)))
+      (i32.store
+        (i32.add (local.get $slot) (i32.add (i32.const 32) (i32.shl (local.get $n) (i32.const 3))))
+        (local.get $node))
+      (i32.store offset=4
+        (i32.add (local.get $slot) (i32.add (i32.const 32) (i32.shl (local.get $n) (i32.const 3))))
+        (local.get $body))
+      (i32.store offset=8 (local.get $slot) (i32.add (local.get $n) (i32.const 1))))
+  )
+
   ;; Build the ragdoll of the player whose record is `rec` in slot `index`,
   ;; from their body as drawn (skeleton records at 8192, `nodes` of them).
-  (func $build (param $index i32) (param $rec i32) (param $nodes i32)
+  ;; `$mem` is their entry in the living memory: their id and last living
+  ;; speed, to tell a blast from a fall.
+  (func $build (param $index i32) (param $rec i32) (param $nodes i32) (param $mem i32)
     (local $slot i32) (local $player i32) (local $p i32) (local $node i32)
     (local $s i32) (local $body i32) (local $part i32) (local $n i32) (local $guard i32)
     (local $parent i32) (local $root i32) (local $limits i32)
     (local $hx f32) (local $hy f32) (local $hz f32)
     (local $ox f32) (local $oy f32) (local $oz f32)
     (local $vx f32) (local $vy f32) (local $vz f32)
+    (local $cx f32) (local $cy f32) (local $cz f32) (local $cspeed f32)
+    (local $blast i32) (local $gib i32)
     (local.set $slot (call $slot_at (local.get $index)))
     (local.set $player (i32.trunc_f32_u (f32.load (local.get $rec))))
     (f32.store (local.get $slot) (f32.load (local.get $rec)))
@@ -203,20 +328,47 @@
     (i32.store offset=28 (local.get $slot) (i32.const -1))
     (i32.store offset=240 (local.get $slot) (call $life (local.get $player)))
     ;; The corpse's velocity, remembered to tell a blast from a fall.
-    (f32.store offset=16 (local.get $slot) (f32.load offset=44 (local.get $rec)))
-    (f32.store offset=20 (local.get $slot) (f32.load offset=48 (local.get $rec)))
-    (f32.store offset=24 (local.get $slot) (f32.load offset=52 (local.get $rec)))
-    (f32.store offset=12 (local.get $slot) (f32.sqrt (f32.add (f32.add
-      (f32.mul (f32.load offset=44 (local.get $rec)) (f32.load offset=44 (local.get $rec)))
-      (f32.mul (f32.load offset=48 (local.get $rec)) (f32.load offset=48 (local.get $rec))))
-      (f32.mul (f32.load offset=52 (local.get $rec)) (f32.load offset=52 (local.get $rec))))))
-    ;; Every limb starts with the corpse's motion and the same little pop:
-    ;; up, and a random way sideways.
-    (local.set $vx (f32.add (f32.load offset=44 (local.get $rec))
-      (f32.mul (f32.sub (call $rand) (f32.const 0.5)) (f32.const 4))))
-    (local.set $vy (f32.add (f32.load offset=48 (local.get $rec)) (f32.const 3.5)))
-    (local.set $vz (f32.add (f32.load offset=52 (local.get $rec))
-      (f32.mul (f32.sub (call $rand) (f32.const 0.5)) (f32.const 4))))
+    (local.set $cx (f32.load offset=44 (local.get $rec)))
+    (local.set $cy (f32.load offset=48 (local.get $rec)))
+    (local.set $cz (f32.load offset=52 (local.get $rec)))
+    (local.set $cspeed (f32.sqrt (f32.add (f32.add
+      (f32.mul (local.get $cx) (local.get $cx)) (f32.mul (local.get $cy) (local.get $cy)))
+      (f32.mul (local.get $cz) (local.get $cz)))))
+    (f32.store offset=16 (local.get $slot) (local.get $cx))
+    (f32.store offset=20 (local.get $slot) (local.get $cy))
+    (f32.store offset=24 (local.get $slot) (local.get $cz))
+    (f32.store offset=12 (local.get $slot) (local.get $cspeed))
+    ;; How this death comes apart:
+    ;; - a blast: they were seen alive and the corpse is suddenly far
+    ;;   faster than that, faster still than a joint can hold — the pop
+    ;;   alone is born, the blast's whole speed pushed onto every limb;
+    ;; - a killing blow of at least twice their max health (record flag
+    ;;   8): born with the corpse's motion, every limb pushed free;
+    ;; - anything else: the fall it always was.
+    (local.set $blast (i32.const 0))
+    (local.set $gib
+      (i32.eqz (i32.eqz
+        (i32.and (i32.trunc_f32_u (f32.load offset=4 (local.get $rec))) (i32.const 8)))))
+    (if (i32.and
+          (f32.ne (f32.load (local.get $mem)) (f32.const 0))
+          (f32.eq (f32.load (local.get $mem)) (f32.load (local.get $rec))))
+      (then
+        (if (f32.ge (local.get $cspeed) (f32.const 15))
+          (then
+            (if (f32.gt (local.get $cspeed)
+                  (f32.add (f32.load offset=4 (local.get $mem)) (f32.const 4)))
+              (then (local.set $blast (i32.const 1))))))))
+    ;; Every limb starts with the same little pop: up, and a random way
+    ;; sideways — and, unless the blast's push carries the motion, the
+    ;; corpse's too.
+    (local.set $vx (f32.mul (f32.sub (call $rand) (f32.const 0.5)) (f32.const 4)))
+    (local.set $vy (f32.const 3.5))
+    (local.set $vz (f32.mul (f32.sub (call $rand) (f32.const 0.5)) (f32.const 4)))
+    (if (i32.eqz (local.get $blast))
+      (then
+        (local.set $vx (f32.add (local.get $vx) (local.get $cx)))
+        (local.set $vy (f32.add (local.get $vy) (local.get $cy)))
+        (local.set $vz (f32.add (local.get $vz) (local.get $cz)))))
     (local.set $p (i32.const 0))
     (block $parts_done
       (loop $parts
@@ -328,6 +480,22 @@
             (i32.const 16512))))
         (local.set $p (i32.add (local.get $p) (i32.const 1)))
         (br $parts)))
+    ;; The hard death takes the worn hat off the head with it: a body of
+    ;; its own, born with the same pop, so the pushes below carry it away
+    ;; with every limb.
+    (if (i32.or (local.get $blast) (local.get $gib))
+      (then
+        (call $hat_body (local.get $slot) (local.get $index) (local.get $player)
+          (local.get $nodes) (local.get $vx) (local.get $vy) (local.get $vz))))
+    ;; The blast's whole speed, pushed onto every limb as it is born: hard
+    ;; enough that every joint gives way and the limbs fly free.
+    (if (local.get $blast)
+      (then
+        (call $push_all (local.get $slot) (local.get $cx) (local.get $cy) (local.get $cz))))
+    ;; The killing blow's gib: every limb pushed up and away, hard enough
+    ;; to part the joints it hangs by.
+    (if (i32.and (local.get $gib) (i32.eqz (local.get $blast)))
+      (then (call $gib_all (local.get $slot))))
     ;; A model with none of the parts stays as the game animates it.
     (if (i32.eqz (i32.load offset=8 (local.get $slot)))
       (then (i32.store offset=4 (local.get $slot) (i32.const 2)))))
@@ -420,6 +588,20 @@
                   (then (call $update (local.get $slot) (local.get $rec) (local.get $dt))))))))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $each)))
+    ;; The living, remembered: their speed now is the baseline a death is
+    ;; measured against — a blast is dying far faster than living.
+    (local.set $i (i32.const 0))
+    (block $done
+      (loop $each
+        (br_if $done (i32.ge_s (local.get $i) (global.get $players_n)))
+        (local.set $rec (i32.add (i32.const 1024) (i32.shl (local.get $i) (i32.const 6))))
+        (if (i32.and (i32.trunc_f32_u (f32.load offset=4 (local.get $rec))) (i32.const 2))
+          (then
+            (call $remember
+              (i32.add (i32.const 5120) (i32.mul (local.get $i) (i32.const 12)))
+              (local.get $rec))))
+        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+        (br $each)))
     ;; New deaths.
     (local.set $i (i32.const 0))
     (block $done
@@ -438,7 +620,8 @@
           (br_if $next (i32.le_s (local.get $nodes) (i32.const 0)))
           (call $build (local.get $free) (local.get $rec)
             (select (local.get $nodes) (i32.const 128)
-              (i32.lt_s (local.get $nodes) (i32.const 128)))))
+              (i32.lt_s (local.get $nodes) (i32.const 128)))
+            (i32.add (i32.const 5120) (i32.mul (local.get $i) (i32.const 12)))))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br $each))))
 
