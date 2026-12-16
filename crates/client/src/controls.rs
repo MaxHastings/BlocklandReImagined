@@ -182,6 +182,13 @@ pub struct Controls {
     /// a jump of over 20 units catches up at once — both this frame
     /// (`Self::trail_chase`).
     chase_trail: Option<(f32, glam::Vec3)>,
+    /// The chase camera toggle off (`$pref::Camera::SmoothChaseCam`, on
+    /// by default): the trails go stiff — the chase camera locks to the
+    /// vehicle's heading and the orbiting one to its place, however much
+    /// lag the vehicle authors (`Self::set_chase_smoothing`). The strafe
+    /// driver's look-return is no part of it: the head's take-up cancels
+    /// the trail either way.
+    stiff_chase: bool,
     /// The nose pitch of such a vehicle that flies, as last seen: the head
     /// tips back by each pitch the nose makes, likewise.
     look_nose: Option<f32>,
@@ -619,6 +626,16 @@ impl Controls {
         self.mouse_invert = mouse;
         self.vehicle_mouse_plain = !vehicle;
     }
+    /// `$pref::Camera::SmoothChaseCam` (on by default, the smooth
+    /// rotation chase every build shipped with): off, [`Self::trail_chase`]
+    /// and [`Self::trail_orbit`] go stiff however much lag the vehicle
+    /// authors — the chase camera locks to the vehicle's heading, the
+    /// orbiting one to its place. The strafe driver's look-return
+    /// ([`Self::advance_head`]) is untouched: it eases home whenever
+    /// strafe steering is on, stiff trail or trailing.
+    pub fn set_chase_smoothing(&mut self, smooth: bool) {
+        self.stiff_chase = !smooth;
+    }
     /// Face the seat, or stop. Leaving keeps facing where the seat faced.
     pub fn set_seat_yaw(&mut self, yaw: Option<f32>) {
         if let Some(yaw) = yaw.filter(|y| y.is_finite()) {
@@ -848,6 +865,7 @@ impl Controls {
             self.orbit_trail = None;
             return;
         };
+        let lag = if self.stiff_chase { 0. } else { lag };
         let trailed = match self.orbit_trail {
             Some((trailed, _))
                 if lag > 0.0
@@ -882,6 +900,11 @@ impl Controls {
     /// (`DRIVER_LOOK_HOLD_SECONDS`). Only that seat holds: the mouse
     /// driver's head keeps v20's spring back, the `toward_look` seat
     /// its own [`hold_world_look`], and first person rides the seat.
+    ///
+    /// The chase camera toggle (`set_chase_smoothing`) off stiffens the
+    /// trail however much lag the vehicle authors; the spin and the
+    /// ease-home run the same either way — the take-up cancels the
+    /// trailed heading's turn, stiff or trailing.
     pub fn trail_chase(&mut self, heading: Option<(f32, glam::Vec3)>, lag: f32, seconds: f32) {
         let Some((yaw, position)) =
             heading.filter(|(yaw, position)| yaw.is_finite() && position.is_finite())
@@ -889,6 +912,7 @@ impl Controls {
             self.chase_trail = None;
             return;
         };
+        let lag = if self.stiff_chase { 0. } else { lag };
         let (trailed, turned) = match self.chase_trail {
             Some((trailed, last))
                 if seconds.is_finite() && last.distance_squared(position) < 20.0 * 20.0 =>
@@ -3151,6 +3175,75 @@ mod tests {
         // A heading that is not finite leaves no trail to draw.
         c.trail_chase(Some((f32::NAN, glam::Vec3::ZERO)), 0.2, dt);
         assert_eq!(c.chase_heading(), None);
+    }
+    /// The chase camera toggle off (`set_chase_smoothing(false)`) stiffens
+    /// both trails however much lag the vehicle authors: the chase heading
+    /// is the vehicle's every frame and the orbiting pivot does not trail.
+    /// On — the default — the trails swing as they always did.
+    #[test]
+    fn the_chase_camera_toggle_stiffs_the_trails_when_off() {
+        let mut c = Controls::default();
+        let dt: f32 = 1.0 / 60.0;
+        // On by default: the authored lag trails the heading and the pivot.
+        c.trail_chase(Some((0.0, glam::Vec3::ZERO)), 0.2, dt);
+        c.trail_chase(Some((1.0, glam::Vec3::ZERO)), 0.2, dt);
+        let trailed = c.chase_heading().unwrap();
+        assert!(
+            trailed > 0.0 && trailed < 1.0,
+            "the heading trails: {trailed}"
+        );
+        c.trail_orbit(Some(glam::Vec3::ZERO), 0.5, dt);
+        c.trail_orbit(Some(glam::Vec3::new(0.0, 0.0, 1.0)), 0.5, dt);
+        assert!(c.orbit_lag().length() > 0.0, "the pivot trails");
+        // Off: stiff — the vehicle's heading and place, every frame.
+        c.set_chase_smoothing(false);
+        c.trail_chase(None, 0.2, dt);
+        c.trail_chase(Some((1.0, glam::Vec3::ZERO)), 0.2, dt);
+        assert_eq!(c.chase_heading(), Some(1.0));
+        c.trail_orbit(None, 0.5, dt);
+        c.trail_orbit(Some(glam::Vec3::new(0.0, 0.0, 1.0)), 0.5, dt);
+        assert_eq!(c.orbit_lag(), glam::Vec3::ZERO);
+    }
+    /// The toggle must not touch the strafe driver's look-return: with the
+    /// trail stiffened, the boom still holds its place through the spin and
+    /// eases home behind the nose at rest — a frame's turn behind it,
+    /// exactly as the trailing trail does, because the head's take-up
+    /// cancels the trailed heading's turn either way.
+    #[test]
+    fn the_stiff_chase_camera_still_holds_and_returns_the_look() {
+        let mut c = seated(SeatLook::StrafeDriver);
+        third_person(&mut c);
+        c.set_chase_smoothing(false);
+        let dt: f32 = 1.0 / 60.0;
+        let boom = |c: &Controls| c.chase_heading().unwrap() + c.driver_head_yaw().unwrap();
+        let mut heading = 0.0;
+        let mut frame = |c: &mut Controls| {
+            heading += 0.05;
+            c.advance_head(dt);
+            c.trail_chase(Some((heading, glam::Vec3::ZERO)), 0.2, dt);
+        };
+        frame(&mut c);
+        assert!(close(boom(&c), 0.05), "the boom starts behind the nose");
+        // The kart spins inside the hold's two and a half seconds — the
+        // mouse never moves — and the boom has not turned a whit.
+        for _ in 0..140 {
+            frame(&mut c);
+        }
+        assert!(
+            close(wrap(boom(&c)), 0.05),
+            "the boom held its place: {}",
+            boom(&c)
+        );
+        // At rest the hold runs out and the ease-back carries the boom
+        // home behind the spinning nose, a frame's turn behind it.
+        for _ in 0..320 {
+            frame(&mut c);
+        }
+        assert!(
+            close(wrap(boom(&c) - heading), -0.05),
+            "eased home behind the nose: {}",
+            wrap(boom(&c) - heading)
+        );
     }
     /// A `toward_look` seat holds the view's direction in the world
     /// (`hold_world_look`): an ease-back would fight it, so the seat keeps

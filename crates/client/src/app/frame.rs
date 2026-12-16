@@ -111,6 +111,10 @@ impl App {
         let mouse = self.ui.core.mouse_settings();
         self.controls
             .set_invert_prefs(mouse.invert, mouse.vehicle_invert);
+        // The chase camera toggle: off, the vehicle's chase and orbit cams
+        // ride stiff, locked to the vehicle instead of trailing its turn.
+        self.controls
+            .set_chase_smoothing(prefs.bool_or(bri_ui::screens::options::SMOOTH_CHASE_CAM, true));
         let prefs = &self.ui.core.prefs;
         let steering = steering_prefs(prefs);
         if let Some(a) = self.net.attempt.as_ref().filter(|a| a.entered)
