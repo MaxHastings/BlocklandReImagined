@@ -21,9 +21,8 @@ Checks, cheapest first, on the exact commit being pushed:
 Explicit --full (required for release candidates) additionally runs:
   3. cargo build --workspace --all-targets --locked
   4. cargo clippy --workspace --all-targets --locked -- -D warnings
-  5. bri-client --check against the main checkout's content; it also
-     refreshes that content's installed default Add-Ons (content/addons)
-     from the build, so a stale copy can't fail a test
+  5. bri-client --check against the main checkout's content exactly as it
+     stands: the gate validates the tree that ships and never rewrites it
   6. cargo test --workspace --locked -- --include-ignored, with failures listed
      in tools/gate-known-failures.toml tolerated
   7. the fixed save corpus (crates/client/tests/save-corpus.json), only when
@@ -1076,13 +1075,14 @@ def full_gate(sha, root, changed=()):
         state = root / "check-state"
         shutil.rmtree(state, ignore_errors=True)
         exe = root / "target" / "debug" / ("bri-client.exe" if os.name == "nt" else "bri-client")
-        # The check also refreshes the default Add-Ons' installed copies with
-        # the binary just built, so a stale copy of an older build's data
-        # never fails a content test.
-        check_env = dict(env, BRI_INSTALL_DEFAULT_ADD_ONS="1")
+        # The check validates the content exactly as it stands: the install
+        # behind BRI_INSTALL_DEFAULT_ADD_ONS copies the roster's Add-Ons flat
+        # under addons/<id>, which grows duplicates beside a tree that lists
+        # them inside its packs. A checkout that wants the install opts into
+        # it itself; the release flow refreshes content before the gate runs.
         check_started = time.time()
         if not run_step("content-check", [exe, "--check", worktree / "content", state], worktree, log,
-                        check_env):
+                        env):
             print(tail(log, "===== content-check ====="))
             return False
         phases["content-check"] = time.time() - check_started
