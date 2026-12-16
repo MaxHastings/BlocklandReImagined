@@ -2238,6 +2238,9 @@ impl App {
                     })
                     .cloned()
                     .collect();
+                self.addons
+                    .client_code
+                    .set_audio_listener(Vec3::from(listener.position));
                 let moved = self.addons.client_code.advance_physics(
                     game_elapsed.as_secs_f32().min(0.25),
                     building,
@@ -2245,6 +2248,10 @@ impl App {
                     &shots,
                 );
                 self.cosmetic_faults.absorb("Add-On bodies", moved);
+                for sound in self.addons.client_code.take_audio() {
+                    self.audio
+                        .contact_shaped(&sound.profile, sound.point, sound.seed, sound.voice);
+                }
             }
             self.fx
                 .brick_fades

@@ -41,6 +41,7 @@ pub mod explosion_debris;
 pub mod explosion_shapes;
 pub mod fallbacks;
 pub mod firewall;
+pub(crate) mod foley;
 pub mod foliage;
 pub mod frame_trace;
 pub mod gamepad;

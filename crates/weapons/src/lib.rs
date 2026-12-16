@@ -4036,6 +4036,13 @@ pub struct PackEffects {
     /// the client supplies bounded cosmetic contact reporting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brick_debris_audio: Option<brick_audio::Policy>,
+    /// Exclusive slot for the Add-Ons' jointed bodies' foley (a ragdoll's
+    /// bones and what comes apart off one): the same policy as the
+    /// brick-debris audio, for packages that bring their own voices. The
+    /// client prefers it over `brick_debris_audio` for Add-On bodies when
+    /// a package brings one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ragdoll_audio: Option<brick_audio::Policy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub particles: Vec<bri_content::effects::Particle>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4162,6 +4169,7 @@ impl PackEffects {
             && self.explosions.is_empty()
             && self.shells.is_empty()
             && self.brick_debris_audio.is_none()
+            && self.ragdoll_audio.is_none()
     }
     /// Checks the definitions as the effects library would, textures aside:
     /// the client finds those among the base game's, or else among the
@@ -4169,7 +4177,10 @@ impl PackEffects {
     /// explosion may use the base game's emitters (`v20/emitter/...`).
     pub fn validate(&self) -> Result<()> {
         if let Some(policy) = &self.brick_debris_audio {
-            policy.validate()?;
+            policy.validate("brick_debris_audio")?;
+        }
+        if let Some(policy) = &self.ragdoll_audio {
+            policy.validate("ragdoll_audio")?;
         }
         for (id, texture) in self.textures() {
             ensure!(
@@ -5056,14 +5067,22 @@ impl Pack {
             }
         }
         self.effects.validate()?;
-        if let Some(policy) = &self.effects.brick_debris_audio {
-            for response in policy.responses() {
-                if let Some(sound) = self.sounds.get(&response.profile) {
-                    ensure!(
-                        !sound.local && !sound.looping && !sound.music && sound.sustain.is_none(),
-                        "Brick debris audio {} must use positional one-shots",
-                        response.profile
-                    );
+        for (slot, policy) in [
+            ("Brick debris audio", &self.effects.brick_debris_audio),
+            ("Ragdoll audio", &self.effects.ragdoll_audio),
+        ] {
+            if let Some(policy) = policy {
+                for response in policy.responses() {
+                    if let Some(sound) = self.sounds.get(&response.profile) {
+                        ensure!(
+                            !sound.local
+                                && !sound.looping
+                                && !sound.music
+                                && sound.sustain.is_none(),
+                            "{slot} {} must use positional one-shots",
+                            response.profile
+                        );
+                    }
                 }
             }
         }

@@ -29,6 +29,7 @@
 //!   bricks around it, the common case, pop off whole as plastic does.
 use crate::brick_shards::{Crack, Shard, cracks, shard_scene, shards};
 use crate::building::Building;
+pub(crate) use crate::foley;
 use crate::local_physics::{MAX_STEPS, PUSHER_REACH, Pushers, STEP, Shots, Surroundings};
 pub use crate::local_physics::{Pusher, Shot};
 use crate::world_chunks::BrickPalette;
@@ -42,7 +43,6 @@ use glam::{Mat4, Quat, Vec3};
 use rapier3d::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f32::consts::FRAC_PI_2;
-mod foley;
 mod sections;
 pub use sections::{ChunkSnapshot, SectionSnapshot};
 use sections::{Section, SectionPiece};

@@ -1,26 +1,37 @@
 //! Small recorded responses to real local events. No simulation or wire state.
-use super::*;
+//! Shared by brick debris (what cracked off a wall) and Add-On bodies (a
+//! ragdoll's bones and what comes apart off one).
+use crate::local_physics::STEP;
+use bri_console::Clamp;
 use bri_weapons::brick_audio::Policy;
+use glam::Vec3;
+use rapier3d::prelude::*;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 const REPORTS: usize = 64;
 const HISTORY: usize = 4096;
 const BURST: f64 = 3.;
 const RATE: f64 = 8.;
+/// The spin (radians/s) a woosh is scaled against: a body turning at
+/// least this fast is heard at full voice, slower ones softer.
+const WOOSH_FULL_SPIN: f32 = 12.;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Landing,
     Snap,
     Impact,
+    /// The air a jointed body cuts while it spins fast.
+    Woosh,
 }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Source {
+pub(crate) enum Source {
     Body(u64),
     Section(u64, u64),
 }
 #[derive(Clone, Copy)]
-pub(super) struct Hit {
+pub(crate) struct Hit {
     pub source: Source,
     pub kind: Kind,
     pub point: Vec3,
@@ -33,7 +44,7 @@ pub struct Playback {
     pub voice: crate::audio::Voice,
 }
 #[derive(Default)]
-pub(super) struct Foley {
+pub(crate) struct Foley {
     pub policy: Option<Arc<Policy>>,
     pub ear: Vec3,
     now: f64,
@@ -93,6 +104,7 @@ impl Foley {
                 Kind::Landing => &policy.landing,
                 Kind::Snap => &policy.snap,
                 Kind::Impact => &policy.impact,
+                Kind::Woosh => &policy.woosh,
             };
             let Some(response) = response else { continue };
             if hit.point.distance_squared(self.ear) > response.radius * response.radius
@@ -135,14 +147,27 @@ impl Foley {
                 ^ ordinal.wrapping_mul(0x9e3779b97f4a7c15)
                 ^ (hit.kind as u64).rotate_left(41);
             let unit = crate::audio::sound_choice_unit(seed);
+            // A woosh speaks with the spin that cut it: the faster the
+            // body turns, the louder and the sharper the air rings.
+            let (volume, pitch) = if hit.kind == Kind::Woosh {
+                let spin = (hit.speed / WOOSH_FULL_SPIN).sqrt().clamped(0.25, 1.);
+                (
+                    spin * (0.9 + 0.1 * unit),
+                    policy.pitch[0] + (policy.pitch[1] - policy.pitch[0]) * unit * spin,
+                )
+            } else {
+                (
+                    (hit.speed / policy.full_speed).sqrt().clamped(0.25, 1.) * (0.9 + 0.1 * unit),
+                    policy.pitch[0] + (policy.pitch[1] - policy.pitch[0]) * unit,
+                )
+            };
             out.push(Playback {
                 profile: response.profile.clone(),
                 point: hit.point.to_array(),
                 seed,
                 voice: crate::audio::Voice {
-                    volume: (hit.speed / policy.full_speed).sqrt().clamped(0.25, 1.)
-                        * (0.9 + 0.1 * unit),
-                    pitch: policy.pitch[0] + (policy.pitch[1] - policy.pitch[0]) * unit,
+                    volume,
+                    pitch,
                     radius: response.radius,
                 },
             });
@@ -160,11 +185,11 @@ impl Foley {
         })
     }
 }
-pub(super) fn body_key(h: RigidBodyHandle) -> u64 {
+pub(crate) fn body_key(h: RigidBodyHandle) -> u64 {
     let (index, generation) = h.0.into_raw_parts();
     u64::from(generation) << 32 | u64::from(index)
 }
-pub(super) fn configure(
+pub(crate) fn configure(
     world: &mut PhysicsWorld,
     handle: RigidBodyHandle,
     policy: Option<&Policy>,
@@ -183,9 +208,50 @@ pub(super) fn configure(
         c.set_contact_force_event_threshold(policy.map_or(f32::MAX, |p| mass * p.min_speed / STEP));
     }
 }
+/// What a contact-force event means for the body it struck: the dynamic
+/// body involved, the speed the force would give it (the change in velocity
+/// the pair's mass shares), and where the solver met. Rapier reports the
+/// force; the mass turns it into speed. Contacts under `min_speed` never
+/// reach a manifold.
+pub(crate) fn contact_hit(
+    dt: Real,
+    force: Real,
+    min_speed: f32,
+    bodies: &RigidBodySet,
+    colliders: &ColliderSet,
+    pair: &ContactPair,
+) -> Option<(RigidBodyHandle, Vec3, f32)> {
+    let dynamic = [pair.collider1, pair.collider2]
+        .map(|c| colliders[c].parent().filter(|h| bodies[*h].is_dynamic()));
+    let h = dynamic.iter().flatten().next()?;
+    let inverse_mass: f32 = dynamic
+        .iter()
+        .flatten()
+        .map(|h| 1. / bodies[*h].mass().max(0.001))
+        .sum();
+    let speed = force * dt * inverse_mass;
+    if !speed.is_finite() || speed < min_speed {
+        return None;
+    }
+    let (manifold, contact) = pair
+        .solver_manifolds()
+        .iter()
+        .take(4)
+        .find_map(|m| m.data.solver_contacts.first().map(|c| (m, c)))?;
+    // Rapier stores solver anchors in a body's CoM frame; a dominant
+    // world-attached side already stores world coordinates.
+    let anchor = if manifold.data.relative_dominance <= 0 {
+        manifold.data.rigid_body1.map_or(contact.anchor1, |body| {
+            bodies[body].rotation() * contact.anchor1 + bodies[body].center_of_mass()
+        })
+    } else {
+        contact.anchor1
+    };
+    Some((*h, Vec3::from_array(anchor.to_array()), speed))
+}
 /// Rapier only calls this for contacts over an authored mass-scaled threshold.
 /// Reports are capped across all fixed steps of one frame. No contact-pair scan.
-pub(super) struct Contacts {
+pub(crate) struct Contacts {
     ear: Vec3,
     radius: f32,
     min_speed: f32,
@@ -220,43 +286,16 @@ impl EventHandler for Contacts {
         if hits.len() >= REPORTS {
             return;
         }
-        let dynamic = [pair.collider1, pair.collider2]
-            .map(|c| colliders[c].parent().filter(|h| bodies[*h].is_dynamic()));
-        let Some(h) = dynamic.iter().flatten().next() else {
-            return;
-        };
-        let inverse_mass: f32 = dynamic
-            .iter()
-            .flatten()
-            .map(|h| 1. / bodies[*h].mass().max(0.001))
-            .sum();
-        let speed = force * dt * inverse_mass;
-        if !speed.is_finite() || speed < self.min_speed {
-            return;
-        }
-        let Some((manifold, contact)) = pair
-            .solver_manifolds()
-            .iter()
-            .take(4)
-            .find_map(|m| m.data.solver_contacts.first().map(|c| (m, c)))
+        let Some((h, point, speed)) =
+            contact_hit(dt, force, self.min_speed, bodies, colliders, pair)
         else {
             return;
         };
-        // Rapier stores solver anchors in a body's CoM frame; a dominant
-        // world-attached side already stores world coordinates.
-        let anchor = if manifold.data.relative_dominance <= 0 {
-            manifold.data.rigid_body1.map_or(contact.anchor1, |body| {
-                bodies[body].rotation() * contact.anchor1 + bodies[body].center_of_mass()
-            })
-        } else {
-            contact.anchor1
-        };
-        let point = Vec3::from_array(anchor.to_array());
         if point.distance_squared(self.ear) > self.radius * self.radius {
             return;
         }
         hits.push(Hit {
-            source: Source::Body(body_key(*h)),
+            source: Source::Body(body_key(h)),
             kind: Kind::Impact,
             point,
             speed,

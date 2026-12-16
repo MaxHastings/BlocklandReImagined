@@ -33,7 +33,7 @@ impl App {
             rule_problems.extend(problems);
             catalog
         };
-        let client_code = crate::client_code::ClientCode::load(
+        let mut client_code = crate::client_code::ClientCode::load(
             &content.paths.root,
             &bri_package::packages::PackageSet::load_root(&content.paths.root)
                 .unwrap_or_else(|_| bri_package::packages::PackageSet::base()),
@@ -121,6 +121,17 @@ impl App {
         audio.install_music_folder(&content.music_folder);
         let mut brick_debris = crate::brick_debris::BrickDebris::new();
         brick_debris.set_audio_policy(content.weapons.pack.effects.brick_debris_audio.as_ref());
+        // Add-On bodies speak with the ragdoll pack's own audio when it
+        // brings one, else the brick-destruction pack's.
+        client_code.set_audio_policy(
+            content
+                .weapons
+                .pack
+                .effects
+                .ragdoll_audio
+                .as_ref()
+                .or(content.weapons.pack.effects.brick_debris_audio.as_ref()),
+        );
         let voice = crate::voice::VoiceClient::new(&saved)?;
         let platform = if cfg!(target_os = "macos") {
             Platform::MacOs
