@@ -1301,7 +1301,18 @@ impl ClientAudio {
             .take(64 - self.music.len())
             .collect();
         for (id, source, position) in wanted {
-            match self.runtime.play(&source.sound, Placement::World(position)) {
+            let result = self.runtime.play(&source.sound, Placement::World(position));
+            // The bank holds only the audio pack's clips: a track from the
+            // music folder decodes from its file now and plays at the brick.
+            let result = match result {
+                Err(AudioError::UnknownSound(track))
+                    if self.dropin_music.contains_key(&track.to_ascii_lowercase()) =>
+                {
+                    self.brick_dropin(&track, position)
+                }
+                other => other,
+            };
+            match result {
                 Ok(handle) => {
                     self.music.insert(
                         id,
@@ -1319,6 +1330,28 @@ impl ClientAudio {
                 }
             }
         }
+    }
+    /// A drop-in track of the music folder at a music brick: its clip
+    /// decoded from the folder, shaped like the bank's music-brick loops —
+    /// looping, on the music bus, out to the 10-to-30 unit reach every v20
+    /// music loop carries. A file that does not decode plays nothing: its
+    /// one warning came from [`Self::dropin_asset`], and the recorded error
+    /// is the bank's, as the rule music paths record it.
+    fn brick_dropin(&mut self, track: &str, position: [f32; 3]) -> Result<SoundHandle, AudioError> {
+        let (asset, volume) = self
+            .dropin_asset(track)
+            .ok_or_else(|| AudioError::UnknownSound(track.to_string()))?;
+        let asset = Arc::new({
+            let mut shaped = asset.as_music(true);
+            shaped.playback.spatial = Some(bri_audio::schema::Spatial {
+                reference_distance: 10.0,
+                max_distance: 30.0,
+                falloff: bri_audio::schema::Falloff::Linear,
+            });
+            shaped
+        });
+        self.runtime
+            .play_asset(asset, Placement::World(position), volume)
     }
     /// Hold a rule's music request until its aligned start moment: every
     /// client waits the same lead ([`MUSIC_ALIGN_LEAD`]) after the request
@@ -2560,6 +2593,64 @@ mod tests {
         audio.play_music(&play("music:absent"));
         audio.tick(0.01, Listener::default());
         assert!(audio.rule_music.is_none());
+        Ok(())
+    }
+
+    /// A music brick plays a drop-in track of the music folder from its
+    /// file, heard at the brick; a file that does not decode plays nothing,
+    /// as the rule music paths play it.
+    #[test]
+    fn music_bricks_play_dropin_tracks_at_the_brick() -> Result<()> {
+        // The same ogg the rule path's drop-in test feeds: the folder's
+        // file decodes the same way at the brick.
+        const TONE: &[u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../audio/tests/fixtures/live_tone.ogg"
+        ));
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let scratch = crate::testing::ScratchDir::new("client-audio-brick-dropin")?;
+        std::fs::write(scratch.path().join("song.ogg"), TONE)?;
+        std::fs::write(scratch.path().join("broken.ogg"), b"not an ogg")?;
+        let track = |name: &str, file: &str| bri_package::music_folder::Track {
+            id: format!("music:{name}"),
+            name: name.to_string(),
+            relative: format!("addons/music/{file}"),
+            path: scratch.path().join(file),
+        };
+        audio.install_music_folder(&[track("song", "song.ogg"), track("broken", "broken.ogg")]);
+        let brick = |sound: &str| {
+            let mut brick = bri_world::Brick::new(
+                bri_world::ContentRef::Resolved("brick".into()),
+                [1., 1., 0.],
+                1,
+            );
+            brick.sound = Some(bri_world::ContentRef::Resolved(sound.to_string()));
+            brick.visible = false;
+            brick
+        };
+        let bricks: bri_world::Bricks =
+            [(1u64, brick("music:song")), (2u64, brick("music:broken"))]
+                .into_iter()
+                .collect();
+        let frames: BTreeMap<u64, crate::brick_debris::AttachmentFrame> = BTreeMap::new();
+        let changed = audio.music_bricks.update(&bricks);
+        audio.sync_music_frames(&bricks, &frames, |_| false, changed);
+        assert!(
+            audio.music.contains_key(&1),
+            "the drop-in track plays at its brick"
+        );
+        assert!(
+            !audio.music.contains_key(&2),
+            "the broken track plays nothing"
+        );
+        assert!(audio.dropin_failed.contains("music:broken"));
+        audio.tick(0.05, Listener::default());
+        let samples = audio.take_capture();
+        assert!(
+            samples.iter().any(|s| s.abs() > 0.001),
+            "the drop-in track is heard at the brick"
+        );
         Ok(())
     }
 
