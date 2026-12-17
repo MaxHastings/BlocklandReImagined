@@ -54,9 +54,13 @@ repo = pathlib.Path(env['BRI_REPO'])
 sys.path.insert(0, str(repo / 'tools'))
 import content_packs  # noqa: E402
 import release_credits  # noqa: E402
-FIELDS = ['map_bundle', 'brick_catalog', 'geometry', 'effects', 'worlds', 'ui_pack', 'brick_materials', 'avatar',
-          'effects_runtime', 'audio', 'weather', 'foliage', 'weapons', 'item_presentation', 'weapon_debris',
-          'vehicles', 'events', 'tutorial']
+# The roles the restructured content model still gives base packs
+# (docs/progress/2026-12-14-content-restructure.md): the reference maps are
+# Add-On rows under addons/map_* rather than a map_bundle pack, item
+# presentation and weapon debris merged into the weapons pack, and vehicles
+# left the base list — maps, vehicles and items ship as Add-Ons now.
+FIELDS = ['brick_catalog', 'geometry', 'effects', 'worlds', 'ui_pack', 'brick_materials', 'avatar',
+          'effects_runtime', 'audio', 'weather', 'foliage', 'weapons', 'events', 'tutorial']
 EXECUTABLES = ('bri-client', 'bri-import-addon', 'bri-server', 'bri-addon-check', 'bri-addon-run', 'launch.sh')
 VERSION = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
 

@@ -116,9 +116,13 @@ import json, pathlib, sys
 repo, stress_lab = pathlib.Path(sys.argv[1]), sys.argv[2] == '1'
 sys.path.insert(0, str(repo / 'tools'))
 import content_packs
-fields = ['map_bundle', 'brick_catalog', 'geometry', 'effects', 'worlds', 'ui_pack',
+# The restructured content model's base roles (2026-12-14): the reference maps
+# are Add-On rows under addons/map_* rather than a map_bundle pack, item
+# presentation and weapon debris merged into the weapons pack, and vehicles
+# left the base list — maps, vehicles and items ship as Add-Ons now.
+fields = ['brick_catalog', 'geometry', 'effects', 'worlds', 'ui_pack',
           'brick_materials', 'avatar', 'effects_runtime', 'audio', 'weather', 'foliage',
-          'weapons', 'item_presentation', 'weapon_debris', 'vehicles', 'events', 'tutorial']
+          'weapons', 'events', 'tutorial']
 def fail(message):
     sys.exit(f'package_mac: {message}')
 source, listing, _ = content_packs.package_list(repo / 'content', repo)
