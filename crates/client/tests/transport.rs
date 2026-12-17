@@ -52,10 +52,16 @@ async fn ui_transport_pipelines_replies_while_motion_advances_and_cancel_stops_h
                 })
             },
         );
-        ensure!(
-            matches!(worker.events.recv().await, Some(Event::Ready)),
-            "No ready event"
-        );
+        // The worker says where streamed files can be fetched from before
+        // it reports ready; drain up to the ready event.
+        loop {
+            match worker.events.recv().await.context("Worker closed")? {
+                Event::Ready => break,
+                Event::Failed(e) => anyhow::bail!(e),
+                Event::StreamSource(_) => {}
+                _ => anyhow::bail!("No ready event"),
+            }
+        }
         let initial = worker.view.borrow().clone().unwrap();
         assert!(
             Client::connect(address, &certificate, "Extra".into(), Vec::new(), None)
