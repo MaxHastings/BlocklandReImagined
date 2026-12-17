@@ -61,6 +61,24 @@ function Get-PackageFiles([string]$Path) {
     return @($all | Where-Object { -not $_.PSIsContainer })
 }
 
+# Copy a directory's contents into a destination, merging: a folder that
+# already exists at the destination is filled in, not replaced by a copy of
+# the source folder itself. The restructured content nests one pack inside
+# another (the effects pack ships inside the effects-runtime pack), and
+# Copy-Item -Recurse into an existing destination would put the second
+# pack's files one level too deep (source/source/...).
+function Copy-MergedDirectory([string]$Source, [string]$Destination) {
+    [IO.Directory]::CreateDirectory($Destination) | Out-Null
+    foreach ($child in Get-ChildItem -LiteralPath $Source -Force) {
+        $target = Join-Path $Destination $child.Name
+        if ($child.PSIsContainer) {
+            Copy-MergedDirectory $child.FullName $target
+        } else {
+            Copy-Item -LiteralPath $child.FullName -Destination $target -Force
+        }
+    }
+}
+
 function Read-PackageList([string]$Path) {
     $info = Get-Item -LiteralPath $Path
     if (($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "$Path must not be a symbolic link." }
@@ -428,26 +446,14 @@ try {
     $packagedContent = Join-Path $releasePath 'content'
     [IO.Directory]::CreateDirectory($packagedContent) | Out-Null
     foreach ($package in $selected) {
-        $destination = Join-Path $packagedContent $package.name
-        [IO.Directory]::CreateDirectory($destination) | Out-Null
-        foreach ($child in Get-ChildItem -LiteralPath $package.path -Force) {
-            Copy-Item -LiteralPath $child.FullName -Destination (Join-Path $destination $child.Name) -Recurse
-        }
+        Copy-MergedDirectory $package.path (Join-Path $packagedContent $package.name)
     }
     # Every Add-On folder the content carries, then the Stress Lab ones.
     foreach ($folder in $addonFolders) {
-        $destination = Join-Path $packagedContent "addons/$($folder.Name)"
-        [IO.Directory]::CreateDirectory($destination) | Out-Null
-        foreach ($child in Get-ChildItem -LiteralPath $folder.FullName -Force) {
-            Copy-Item -LiteralPath $child.FullName -Destination (Join-Path $destination $child.Name) -Recurse
-        }
+        Copy-MergedDirectory $folder.FullName (Join-Path $packagedContent "addons/$($folder.Name)")
     }
     foreach ($mod in $modPackages) {
-        $destination = Join-Path $packagedContent $mod.dir
-        [IO.Directory]::CreateDirectory($destination) | Out-Null
-        foreach ($child in Get-ChildItem -LiteralPath $mod.path -Force) {
-            Copy-Item -LiteralPath $child.FullName -Destination (Join-Path $destination $child.Name) -Recurse
-        }
+        Copy-MergedDirectory $mod.path (Join-Path $packagedContent $mod.dir)
     }
     # The content's own list travels as it is, with the Stress Lab entries
     # appended above, and its disabled list, so the on/off state survives.
