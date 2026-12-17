@@ -33,28 +33,42 @@ def read_list(path):
 
 def shipped_entries(content, repo=REPO):
     """Every Add-On in the content that the credits must name: the list's
-    originals and generated Add-Ons whose folder ships under addons/, each
-    with the title, authors and pinned sha256 the credits carry."""
-    addons_dir = pathlib.Path(content) / 'addons'
+    originals and generated Add-Ons whose folder ships somewhere under
+    addons/ (the tree groups them into carrier folders), each with the
+    title, authors and pinned sha256 the credits carry."""
+    root = pathlib.Path(content)
+    addons_dir = root / 'addons'
     if not addons_dir.is_dir():
         return []
     on = set()
-    listing = pathlib.Path(content) / 'packages.json'
+    listing = root / 'packages.json'
     if listing.is_file():
         on = {str(p.get('id')) for p in read_list(listing).get('packages', [])}
     ports = addon_bundle.ports_by_addon(repo)
+    # Add-On folders sit at any depth under addons/ — the content tree groups
+    # them into carrier folders (maps-pack, extra-pack/brick-pack, ...) — so
+    # index every folder name once instead of assuming a flat layout.
+    locations = {}
+    for directory in sorted(addons_dir.rglob('*')):
+        if directory.is_dir():
+            locations.setdefault(directory.name, directory)
     entries = []
     for addon in addon_bundle.read_list(repo):
         if not addon_bundle.ships(addon):
             continue
-        directory = addons_dir / addon['id']
-        if not directory.is_dir():
+        directory = locations.get(addon['id'])
+        if directory is None:
             continue
         if 'generated' in addon:
-            manifest = read_list(directory / 'package.json')
+            # Generated Add-Ons ship co-located: the manifest is the content
+            # component's package.json (docs/modding/co-located-addons.md),
+            # and the attribution receipt rides in that same component.
+            manifest = read_list(directory / 'content' / 'package.json')
+            receipt = generated_addons.receipt_name(addon['generated'])
             entries.append({'id': addon['id'], 'addon': addon['id'], 'generated': addon['generated'],
                             'title': manifest['name'], 'authors': manifest.get('authors', []),
                             'sha256': generated_addons.recipe_hash(repo, addon['generated']),
+                            'receipt_path': (directory.relative_to(root) / 'content' / receipt).as_posix(),
                             'enabled': addon['id'] in on})
         elif 'original' in addon:
             original = addon['original']

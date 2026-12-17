@@ -38,6 +38,11 @@ RECIPES = {
 }
 
 
+def receipt_name(recipe):
+    """The attribution receipt the recipe ships beside its content."""
+    return RECIPES[recipe].get('receipt', 'npc-reactions-generated.json')
+
+
 def recipe_hash(repo, recipe):
     digest = hashlib.sha256()
     for name in RECIPES[recipe]['inputs']:
