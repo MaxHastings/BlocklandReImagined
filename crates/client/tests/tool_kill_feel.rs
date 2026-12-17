@@ -93,10 +93,15 @@ impl Screen {
             Default::default(),
             async move { Ok(connected) },
         );
-        match tokio::time::timeout(Duration::from_secs(10), worker.events.recv()).await? {
-            Some(Event::Ready) => {}
-            Some(Event::Failed(e)) => bail!("{name}: {e}"),
-            _ => bail!("{name}: no ready event"),
+        // The worker says where streamed files can be fetched from before
+        // it reports ready; drain up to the ready event.
+        loop {
+            match tokio::time::timeout(Duration::from_secs(10), worker.events.recv()).await? {
+                Some(Event::Ready) => break,
+                Some(Event::Failed(e)) => bail!("{name}: {e}"),
+                Some(Event::StreamSource(_)) => {}
+                _ => bail!("{name}: no ready event"),
+            }
         }
         Ok(Self {
             name,
