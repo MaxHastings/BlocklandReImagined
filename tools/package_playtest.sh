@@ -305,7 +305,11 @@ try:
     for name in EXECUTABLES:
         (release / name).chmod(0o755)
     for package in selected:
-        shutil.copytree(content / package['dir'], release / 'content' / package['dir'])
+        # dirs_exist_ok: the restructured tree nests one pack inside another
+        # (the effects pack ships inside the effects-runtime pack), and
+        # copying the outer pack first creates the inner pack's destination.
+        shutil.copytree(content / package['dir'], release / 'content' / package['dir'],
+                        dirs_exist_ok=True)
     for directory in addon_dirs:
         shutil.copytree(directory, release / 'content' / 'addons' / directory.name)
     for mod in mods:

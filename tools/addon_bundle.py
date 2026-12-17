@@ -401,10 +401,14 @@ def credits_text(entries):
     ]
     for entry in entries:
         if entry.get('generated'):
-            receipt = generated_addons.RECIPES[entry['generated']].get('receipt', 'npc-reactions-generated.json')
+            # The release credits name the receipt where it actually ships
+            # (receipt_path, relative to the content root); bundle staging
+            # keeps the flat addons/<id> layout.
+            receipt = entry.get('receipt_path') or \
+                f"addons/{entry['id']}/{generated_addons.receipt_name(entry['generated'])}"
             lines.append(f"- **{entry['title']}**: generated recipe {entry['generated']} "
                          f"(sha256 {entry['sha256']}); on at start. Original recording attribution, "
-                         f"source URLs, hashes and notices: content/addons/{entry['id']}/{receipt}.")
+                         f"source URLs, hashes and notices: content/{receipt}.")
             continue
         port = f", port {entry['port']}" if entry.get('port') else ''
         state = 'on at start' if entry['enabled'] else 'installed, off at start'

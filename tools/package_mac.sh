@@ -263,8 +263,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 while IFS= read -r name; do
-    mkdir -p "$content/$(dirname "$name")"
-    cp -R "$repo/content/$name" "$content/$name"
+    # Copy each pack's contents into its own directory: the restructured tree
+    # nests one pack inside another (the effects pack ships inside the
+    # effects-runtime pack), and cp -R into an existing directory would put
+    # the second pack's files one level too deep instead of merging them.
+    mkdir -p "$content/$name"
+    cp -R "$repo/content/$name/." "$content/$name/"
 done < <(field 'print("\n".join(p["dir"] for p in plan["packs"]))')
 while IFS=$'\t' read -r path dir; do
     mkdir -p "$content/$(dirname "$dir")"
