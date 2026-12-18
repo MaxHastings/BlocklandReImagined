@@ -241,6 +241,9 @@ pub const MAX_MUSIC_FADE: f32 = 30.0;
 /// placed in the world at `at`, heard out to `range` units. Another play
 /// under the same key replaces it; `track` none stops it. For one player,
 /// or for everyone (`player` none), joiners included until stopped.
+/// `environment` names the ambience track the bed belongs to, which the
+/// host's Environment window sets a volume for; none keeps the bed at its
+/// authored volume.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Ambient {
     pub player: Option<u64>,
@@ -250,6 +253,8 @@ pub struct Ambient {
     pub fade: f32,
     pub at: Option<[f32; 3]>,
     pub range: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<bri_weapons::SoundEnvironment>,
 }
 impl ScriptOp for Ambient {
     const CAPABILITY: &str = "effects";

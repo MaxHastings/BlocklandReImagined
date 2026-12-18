@@ -7,7 +7,9 @@
 //! player.
 use super::*;
 use crate::models::admin::{AdminAction, AdminFeature};
-use crate::models::environment::{ChoiceKind, ColorField, EnvironmentModel, NumberField, hsv, rgb};
+use crate::models::environment::{
+    ChoiceKind, ColorField, EnvironmentModel, NumberField, TrackEnvironment, hsv, rgb,
+};
 use crate::view::EventKind;
 use bri_console::Clamp;
 use bri_content::atmosphere::Settings;
@@ -135,8 +137,9 @@ enum Row {
     Number(NumberField),
     Color(ColorField),
     VignetteMultiply,
+    Track(TrackEnvironment),
 }
-const ROWS: [Row; 21] = [
+const ROWS: [Row; 25] = [
     Row::DayCycle,
     Row::Number(NumberField::DayLength),
     Row::Number(NumberField::TimeOfDay),
@@ -158,6 +161,13 @@ const ROWS: [Row; 21] = [
     Row::Number(NumberField::WaterHeight),
     Row::Color(ColorField::WaterColor),
     Row::Color(ColorField::UnderwaterColor),
+    // The ambience bed volumes v21 had no row for: last, after the look.
+    Row::Number(NumberField::AmbienceIndoor),
+    Row::Number(NumberField::AmbienceOutdoor),
+    // The tracks the host's Environment window picks over the map's own
+    // beds, beside their volumes.
+    Row::Track(TrackEnvironment::Indoor),
+    Row::Track(TrackEnvironment::Outdoor),
 ];
 const ROW_HEIGHT: i32 = 28;
 /// The favourites slots' list (Add-On Settings keeps its favourites the
@@ -184,6 +194,22 @@ fn number_name(f: NumberField, page: &str) -> String {
 fn color_name(f: ColorField) -> String {
     format!("Env_{f:?}")
 }
+fn track_name(environment: TrackEnvironment) -> String {
+    format!("EnvA_{environment:?}Track")
+}
+fn track_label(environment: TrackEnvironment) -> &'static str {
+    match environment {
+        TrackEnvironment::Indoor => "Indoor Ambience Track",
+        TrackEnvironment::Outdoor => "Outdoor Ambience Track",
+    }
+}
+/// The slot a track's rows live in: Indoor first, Outdoor after.
+fn track_slot(environment: TrackEnvironment) -> usize {
+    match environment {
+        TrackEnvironment::Indoor => 0,
+        TrackEnvironment::Outdoor => 1,
+    }
+}
 
 pub struct Environment {
     view: View,
@@ -195,6 +221,10 @@ pub struct Environment {
     /// The revision last sent to the host: a change goes once, and a
     /// rejected one is not sent again until the rows change.
     sent_revision: u64,
+    /// The track pickers' entries as last filled (the content's tracks
+    /// for that environment and the pick shown), so a new list or pick
+    /// refills them and the pick maps back to its entry.
+    track_filled: [(Vec<String>, Option<String>); 2],
 }
 impl Environment {
     pub fn new(core: &mut Core) -> Self {
@@ -300,6 +330,7 @@ impl Environment {
                 Row::Number(f) => f.label(),
                 Row::Color(f) => f.label(),
                 Row::VignetteMultiply => "Vignette Multiply",
+                Row::Track(e) => track_label(*e),
             };
             rows.children
                 .push(text("GuiTextProfile", Rect::new(6, y, 130, 20), label));
@@ -326,6 +357,10 @@ impl Environment {
                 Row::Color(f) => rows
                     .children
                     .push(color_button(Rect::new(140, y - 2, 80, 24), &color_name(f))),
+                Row::Track(e) => {
+                    let name = track_name(e);
+                    rows.children.push(popup(Rect::new(140, y, 252, 20), &name));
+                }
             }
         }
         advanced.children.push(rows);
@@ -379,6 +414,7 @@ impl Environment {
             last_revision: revision,
             idle_ms: 0,
             sent_revision: revision,
+            track_filled: [(Vec::new(), None), (Vec::new(), None)],
         };
         screen.fill_favorites(core);
         screen.refresh(core);
@@ -418,6 +454,46 @@ impl Environment {
         core.save_settings();
         self.fill_favorites(core);
         core.admin.status = format!("Saved in slot {}.", slot + 1);
+    }
+    /// Refill a track picker when the content's list or the pick
+    /// changed, and point it at the pick: "Map default" for none, the
+    /// track's entry for one the content does not list (another
+    /// server's pick still shows itself).
+    fn fill_track(&mut self, core: &Core, environment: TrackEnvironment) {
+        let slot = track_slot(environment);
+        let name = track_name(environment);
+        let Some(n) = self.view.id(&name) else {
+            return;
+        };
+        let pick = core.environment.track(environment);
+        let offered = core.ambient_tracks.list(environment).to_vec();
+        if self.track_filled[slot].0 != offered || self.track_filled[slot].1 != pick {
+            let mut ids = offered;
+            if let Some(p) = pick.clone()
+                && !ids.contains(&p)
+            {
+                ids.push(p);
+            }
+            self.view.state(n).items = std::iter::once(("Map default".to_string(), 0i64))
+                .chain(
+                    ids.iter()
+                        .enumerate()
+                        .map(|(i, id)| (id.clone(), i as i64 + 1)),
+                )
+                .collect();
+            self.track_filled[slot] = (ids, pick.clone());
+        }
+        let current = match &pick {
+            None => Some(0),
+            Some(p) => self.track_filled[slot]
+                .0
+                .iter()
+                .position(|id| id == p)
+                .map(|i| i as i64 + 1),
+        };
+        if let Some(current) = current {
+            self.view.select(n, Some(current));
+        }
     }
     /// Send the rows to the host, once per change.
     fn send(&mut self, core: &mut Core) {
@@ -566,6 +642,9 @@ impl Environment {
         if let Some(n) = v.id("EnvStatus") {
             v.set_text(n, status.replace(['<', '>'], ""));
         }
+        for environment in TrackEnvironment::ALL {
+            self.fill_track(core, environment);
+        }
     }
     fn close(core: &mut Core) {
         core.environment.end();
@@ -648,6 +727,19 @@ impl Screen for Environment {
                 if let Some(i) = self.view.selected(ev.node) {
                     core.environment.look(i as usize);
                 }
+            } else if let Some(e) = TrackEnvironment::ALL
+                .into_iter()
+                .find(|e| name == track_name(*e))
+            {
+                // Entry 0 is the map's own beds; each after it is one of
+                // the picker's tracks.
+                let ids = &self.track_filled[track_slot(e)].0;
+                let id = match usize::try_from(self.view.selected(ev.node).unwrap_or(0)) {
+                    Ok(0) => None,
+                    Ok(i) => ids.get(i - 1).cloned(),
+                    Err(_) => None,
+                };
+                core.environment.set_track(e, id);
             } else if let Some(f) = NumberField::ALL
                 .into_iter()
                 .find(|f| name == number_name(*f, "S") || name == number_name(*f, "A"))

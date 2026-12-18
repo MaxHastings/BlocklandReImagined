@@ -1180,7 +1180,13 @@ fn environment_map(e: &bri_content::atmosphere::Settings, tick: u64) -> Dynamic 
         put("vignette_color", color_value(&v.color));
         put("vignette_multiply", v.multiply.into());
     }
-    for (k, name) in [("sky", &e.sky), ("ground", &e.ground), ("water", &e.water)] {
+    for (k, name) in [
+        ("sky", &e.sky),
+        ("ground", &e.ground),
+        ("water", &e.water),
+        ("ambience_indoor_track", &e.ambience_indoor_track),
+        ("ambience_outdoor_track", &e.ambience_outdoor_track),
+    ] {
         if let Some(name) = name {
             put(k, name.as_str().into());
         }
@@ -1195,6 +1201,14 @@ fn environment_map(e: &bri_content::atmosphere::Settings, tick: u64) -> Dynamic 
     ] {
         if let Some(c) = c {
             put(k, color_value(&c));
+        }
+    }
+    for (k, v) in [
+        ("ambience_indoor_volume", e.ambience_indoor_volume),
+        ("ambience_outdoor_volume", e.ambience_outdoor_volume),
+    ] {
+        if let Some(v) = v {
+            put(k, Dynamic::from_int(v as i64));
         }
     }
     Dynamic::from_map(m)
@@ -1320,13 +1334,43 @@ fn set_environment(options: Map) -> Fallible<INT> {
                 v.multiply = multiply;
                 vignette_set = true;
             }
+            "ambience_indoor_track" | "ambience_outdoor_track" if clear => remove(key.as_str()),
+            "ambience_indoor_track" | "ambience_outdoor_track" => {
+                // A sound id in place of the map's beds of that
+                // environment, as the Environment window's track pickers
+                // set it.
+                let track = value
+                    .into_string()
+                    .map_err(|_| format!("{key} is a track id (a string)"))?;
+                match key.as_str() {
+                    "ambience_indoor_track" => changes.ambience_indoor_track = Some(track),
+                    _ => changes.ambience_outdoor_track = Some(track),
+                }
+            }
+            "ambience_indoor_volume" | "ambience_outdoor_volume" if clear => remove(key.as_str()),
+            "ambience_indoor_volume" | "ambience_outdoor_volume" => {
+                // A whole percent of the beds' authored volume, as the
+                // Environment window's ambience sliders set it.
+                let percent = float(&value)?;
+                if !(0.0..=100.0).contains(&percent) || percent.fract() != 0.0 {
+                    return fail(format!("{key} is a whole percent from 0 to 100"));
+                }
+                match key.as_str() {
+                    "ambience_indoor_volume" => {
+                        changes.ambience_indoor_volume = Some(percent as u32)
+                    }
+                    _ => changes.ambience_outdoor_volume = Some(percent as u32),
+                }
+            }
             other => {
                 return fail(format!(
                     "set_environment has no setting `{other}` (day_cycle, day_length, time_of_day, \
                      time_passes, overcast, sun_azimuth, sun_elevation, direct_light, ambient_light, shadow_color, \
                      sun_flare_color, sun_flare_size, visible_distance, fog_distance, fog_height, \
                      fog_max, fog_color, sky_color, vignette_color, vignette_multiply, sky, ground, \
-                     ground_color, water, water_height, water_color, underwater_color)"
+                     ground_color, water, water_height, water_color, underwater_color, \
+                     ambience_indoor_volume, ambience_outdoor_volume, ambience_indoor_track, \
+                     ambience_outdoor_track)"
                 ));
             }
         }
@@ -3655,7 +3699,9 @@ fn register_presentation(engine: &mut Engine) {
     // play_ambient_all(key, track[, options]), stop_ambient(player, key[,
     // fade]) / stop_ambient_all(key[, fade]). Options: `volume` (0 to 1),
     // `fade` (seconds to fade in), `at` ([x, y, z] to place it in the
-    // world) and `range` (how far a placed one carries, default 60).
+    // world), `range` (how far a placed one carries, default 60) and
+    // `environment` ("interior" or "exterior": the ambience track the
+    // host's Environment window sets a volume for).
     fn ambient(player: Option<u64>, key: &str, track: &str, options: Map) -> Fallible<INT> {
         let mut op = ops::Ambient {
             player,
@@ -3665,12 +3711,27 @@ fn register_presentation(engine: &mut Engine) {
             fade: 0.0,
             at: None,
             range: 60.0,
+            environment: None,
         };
         for (name, value) in options {
             match name.as_str() {
                 "volume" => op.volume = float(&value)?,
                 "fade" => op.fade = float(&value)?,
                 "range" => op.range = float(&value)?,
+                "environment" => {
+                    let name = value
+                        .try_cast::<String>()
+                        .ok_or("play_ambient's `environment` is text")?;
+                    op.environment = match name.as_str() {
+                        "interior" => Some(bri_weapons::SoundEnvironment::Interior),
+                        "exterior" => Some(bri_weapons::SoundEnvironment::Exterior),
+                        _ => {
+                            return fail(format!(
+                                "play_ambient's `environment` is \"interior\" or \"exterior\", not `{name}`"
+                            ));
+                        }
+                    };
+                }
                 "at" => {
                     let at = value
                         .try_cast::<Array>()
@@ -3679,7 +3740,7 @@ fn register_presentation(engine: &mut Engine) {
                 }
                 other => {
                     return fail(format!(
-                        "play_ambient has no option `{other}` (volume, fade, at, range)"
+                        "play_ambient has no option `{other}` (volume, fade, at, range, environment)"
                     ));
                 }
             }
@@ -3695,6 +3756,7 @@ fn register_presentation(engine: &mut Engine) {
             fade,
             at: None,
             range: 60.0,
+            environment: None,
         }))
     }
     engine.register_fn("play_ambient", |p: Dynamic, key: &str, track: &str| {

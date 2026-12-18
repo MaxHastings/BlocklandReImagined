@@ -25,6 +25,35 @@ pub(super) fn tool_range(direction: Vec3) -> f32 {
     }
 }
 
+/// One ambient bed at the share of its authored volume the host's
+/// Environment window ambience volumes allow for its track.
+pub(in crate::session) fn scaled_ambient(
+    play: super::AmbientPlay,
+    gain: f32,
+) -> super::AmbientPlay {
+    super::AmbientPlay {
+        volume: play.volume * gain,
+        ..play
+    }
+}
+
+/// The bed key a track the host's Environment window picked over an
+/// environment plays under: one bed per environment, whatever the map's
+/// own keys are, so a new pick replaces the old one. Rules' own keys
+/// stay clear of these.
+pub(in crate::session) fn track_override_key(
+    environment: bri_weapons::SoundEnvironment,
+) -> &'static str {
+    match environment {
+        bri_weapons::SoundEnvironment::Interior => "bri/env-indoor",
+        bri_weapons::SoundEnvironment::Exterior => "bri/env-outdoor",
+    }
+}
+
+/// The fade a track pick's own bed changes over, seconds: the same
+/// gentle crossfade the map ambience rules announce their beds with.
+pub(in crate::session) const TRACK_OVERRIDE_FADE: f32 = 2.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InspectMode {
@@ -438,7 +467,9 @@ impl Session {
             self.notify(owner, super::Notice::Music(play));
         }
         for play in self.ambient.values().cloned().collect::<Vec<_>>() {
-            self.notify(owner, super::Notice::Ambient(play));
+            for announcement in self.ambient_announcements(&play) {
+                self.notify(owner, super::Notice::Ambient(announcement));
+            }
         }
     }
     /// Play (or stop) a rule's ambient bed for everyone, and for later
@@ -455,10 +486,182 @@ impl Session {
             self.ambient.remove(&play.key);
         }
         let owners: Vec<_> = self.peers.keys().copied().collect();
+        // A bed a rule starts announces through a track the host's
+        // Environment window picked over its environment, in the bed's
+        // place; a stop stops the bed itself whatever a pick says, so
+        // the picked one plays on until the pick changes.
+        let announcements: Vec<super::AmbientPlay> = if play.track.is_some() {
+            self.ambient_announcements(&play)
+        } else {
+            vec![scaled_ambient(
+                play.clone(),
+                self.ambient_gain(play.environment),
+            )]
+        };
         for owner in owners {
-            self.notify(owner, super::Notice::Ambient(play.clone()));
+            for announcement in &announcements {
+                self.notify(owner, super::Notice::Ambient(announcement.clone()));
+            }
         }
         true
+    }
+    /// The track the host's Environment window picked over an
+    /// environment, `None` for the map's own beds.
+    pub(in crate::session) fn environment_track(
+        &self,
+        environment: bri_weapons::SoundEnvironment,
+    ) -> Option<String> {
+        let track = match environment {
+            bri_weapons::SoundEnvironment::Interior => &self.environment.ambience_indoor_track,
+            bri_weapons::SoundEnvironment::Exterior => &self.environment.ambience_outdoor_track,
+        };
+        track.clone()
+    }
+    /// What a recorded bed announces: itself at its track's volume, or,
+    /// with a track picked over its environment, the bed stopped under
+    /// its own key and the picked one playing under a key of its own at
+    /// the same volume.
+    pub(in crate::session) fn ambient_announcements(
+        &self,
+        play: &super::AmbientPlay,
+    ) -> Vec<super::AmbientPlay> {
+        let Some(environment) = play.environment else {
+            return vec![scaled_ambient(play.clone(), self.ambient_gain(None))];
+        };
+        let gain = self.ambient_gain(Some(environment));
+        let Some(track) = self.environment_track(environment) else {
+            return vec![scaled_ambient(play.clone(), gain)];
+        };
+        vec![
+            super::AmbientPlay {
+                track: None,
+                volume: 0.0,
+                ..play.clone()
+            },
+            scaled_ambient(
+                super::AmbientPlay {
+                    key: track_override_key(environment).into(),
+                    track: Some(track),
+                    volume: 1.0,
+                    environment: play.environment,
+                    ..play.clone()
+                },
+                gain,
+            ),
+        ]
+    }
+    /// The track's own bed: an environment whose recorded beds a track
+    /// pick replaces but the map has none of plays the pick as a bed of
+    /// its own, at the environment's volume.
+    pub(in crate::session) fn announce_track_override(
+        &mut self,
+        environment: bri_weapons::SoundEnvironment,
+    ) {
+        let Some(track) = self.environment_track(environment) else {
+            return;
+        };
+        let play = super::AmbientPlay {
+            key: track_override_key(environment).into(),
+            track: Some(track),
+            volume: 1.0,
+            fade: TRACK_OVERRIDE_FADE,
+            at: None,
+            range: 1.0,
+            environment: Some(environment),
+        };
+        let gain = self.ambient_gain(Some(environment));
+        let owners: Vec<_> = self.peers.keys().copied().collect();
+        for owner in owners {
+            self.notify(
+                owner,
+                super::Notice::Ambient(scaled_ambient(play.clone(), gain)),
+            );
+        }
+    }
+    /// The host's Environment window changed a track pick: the picks it
+    /// changed stop, every recorded bed re-announces through the new
+    /// picks, and an environment no recorded bed covers plays its new
+    /// pick on its own.
+    pub(in crate::session) fn change_track_picks(
+        &mut self,
+        before: (Option<String>, Option<String>),
+    ) {
+        let owners: Vec<_> = self.peers.keys().copied().collect();
+        for (environment, old) in [
+            (bri_weapons::SoundEnvironment::Interior, before.0.clone()),
+            (bri_weapons::SoundEnvironment::Exterior, before.1.clone()),
+        ] {
+            if old == self.environment_track(environment) {
+                continue;
+            }
+            // The pick's bed stops under its own key; a re-announcement
+            // with another pick starts it afresh whatever this says.
+            let stop = super::AmbientPlay {
+                key: track_override_key(environment).into(),
+                track: None,
+                volume: 0.0,
+                fade: TRACK_OVERRIDE_FADE,
+                at: None,
+                range: 1.0,
+                environment: None,
+            };
+            for owner in &owners {
+                self.notify(*owner, super::Notice::Ambient(stop.clone()));
+            }
+        }
+        self.reannounce_ambient();
+        for environment in [
+            bri_weapons::SoundEnvironment::Interior,
+            bri_weapons::SoundEnvironment::Exterior,
+        ] {
+            if self.environment_track(environment).is_some()
+                && !self
+                    .ambient
+                    .values()
+                    .any(|play| play.environment == Some(environment))
+            {
+                self.announce_track_override(environment);
+            }
+        }
+    }
+    /// The gain from 0 to 1 the host's Environment window ambience
+    /// volumes allow a bed of `track`: each track's percent of the
+    /// authored volume, applied as a bed is announced, at joiners'
+    /// catch-up and at live changes included. A bed of no track keeps
+    /// its authored volume.
+    pub(in crate::session) fn ambient_gain(
+        &self,
+        track: Option<bri_weapons::SoundEnvironment>,
+    ) -> f32 {
+        let percent = match track {
+            Some(bri_weapons::SoundEnvironment::Interior) => {
+                self.environment.ambience_indoor_volume
+            }
+            Some(bri_weapons::SoundEnvironment::Exterior) => {
+                self.environment.ambience_outdoor_volume
+            }
+            None => return 1.0,
+        };
+        percent.map_or(1.0, |p| (p.min(100) as f32) / 100.0)
+    }
+    /// Re-announce every recorded bed — through the track picks and
+    /// volumes the host's Environment window sets for them — for a
+    /// change that must reach the beds already playing.
+    pub(in crate::session) fn reannounce_ambient(&mut self) {
+        let plays: Vec<_> = self
+            .ambient
+            .values()
+            .cloned()
+            .collect::<Vec<_>>()
+            .iter()
+            .flat_map(|play| self.ambient_announcements(play))
+            .collect();
+        let owners: Vec<_> = self.peers.keys().copied().collect();
+        for owner in owners {
+            for play in &plays {
+                self.notify(owner, super::Notice::Ambient(play.clone()));
+            }
+        }
     }
     /// Play (or stop) rule music for everyone, and for later joiners.
     pub(super) fn play_music_all(&mut self, play: super::MusicPlay) {

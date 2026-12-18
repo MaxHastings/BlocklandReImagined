@@ -416,6 +416,28 @@ fn packages_for<'a>(
         Some(&view.mods)
     }
 }
+/// The looping sounds the merged pack classifies indoor and outdoor, by
+/// environment: what the Environment window's ambience track pickers offer
+/// beside the map's own beds. A sound classifies with `"environment"` in
+/// its definition; one that loops without it (a fridge, a click) stays out.
+pub(super) fn ambient_track_lists(
+    pack: &bri_weapons::Pack,
+) -> bri_ui::models::environment::AmbientTracks {
+    let mut lists = bri_ui::models::environment::AmbientTracks::default();
+    for (id, def) in &pack.sounds {
+        if !def.looping {
+            continue;
+        }
+        match def.environment {
+            Some(bri_weapons::SoundEnvironment::Interior) => lists.indoor.push(id.clone()),
+            Some(bri_weapons::SoundEnvironment::Exterior) => lists.outdoor.push(id.clone()),
+            None => {}
+        }
+    }
+    lists.indoor.sort();
+    lists.outdoor.sort();
+    lists
+}
 fn load_visual_map(
     root: &Path,
     id: &str,

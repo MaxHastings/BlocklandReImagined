@@ -575,6 +575,11 @@ pub struct AmbientPlay {
     pub at: Option<[f32; 3]>,
     /// How far a placed bed carries, units.
     pub range: f32,
+    /// The ambience track the bed belongs to: the host's Environment
+    /// window sets a volume for each, and a bed of neither keeps its
+    /// authored volume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<bri_weapons::SoundEnvironment>,
 }
 
 /// A message for one player only (minigame chat, prints, invitations).

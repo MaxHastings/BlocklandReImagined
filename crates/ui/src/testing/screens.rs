@@ -843,6 +843,7 @@ fn options() -> Control {
                     ("$Pref::Audio::MenuSounds", "Menu sounds"),
                     ("$Pref::Audio::PlayBrickPlantSound", "Brick plant sound"),
                     ("$Pref::Audio::PlayBrickMoveSound", "Brick move sound"),
+                    ("$Pref::Audio::PlantErrorSound", "Brick plant error sound"),
                 ]
                 .iter()
                 .enumerate()

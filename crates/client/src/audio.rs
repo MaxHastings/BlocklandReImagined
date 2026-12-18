@@ -4,7 +4,7 @@ use anyhow::Result;
 use bri_audio::*;
 use bri_console::Clamp;
 use bri_sim::presentation::{Cue, CueKind};
-use bri_ui::screens::options::{MUSIC_VOLUME, MUTE_IN_BACKGROUND, volume};
+use bri_ui::screens::options::{MUSIC_VOLUME, MUTE_IN_BACKGROUND, PLAY_AMBIENT, volume};
 use bri_ui::{api::Settings, prefs::Prefs};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -624,6 +624,12 @@ pub struct ClientAudio {
     master: f32,
     mute_in_background: bool,
     focused: bool,
+    /// The ambient beds' gain under the client's [`PLAY_AMBIENT`] toggle:
+    /// 1 while they play, 0 while the toggle is off.
+    ambient_gain: f32,
+    /// A running ease of [`ClientAudio::ambient_gain`]: from, to, and the
+    /// seconds elapsed so far; see [`AMBIENT_TOGGLE_FADE`].
+    ambient_ramp: Option<(f32, f32, f32)>,
     /// Tick of the last brick break heard; see [`BREAK_SOUND_GAP_MS`].
     last_break: Option<u64>,
     /// Sounds Add-On weapons packs ship, by lower-case profile, with their
@@ -723,6 +729,8 @@ struct HeldVoice {
     position: [f32; 3],
 }
 /// A rule's music track as it plays, fading in over `fade` seconds.
+/// Seconds an ambient bed takes to ease under the client's toggle.
+const AMBIENT_TOGGLE_FADE: f32 = 0.4;
 struct RuleMusic {
     handle: SoundHandle,
     volume: f32,
@@ -869,6 +877,8 @@ impl ClientAudio {
             master: 1.,
             mute_in_background: false,
             focused: true,
+            ambient_gain: 1.0,
+            ambient_ramp: None,
             last_break: None,
             pack_sounds: BTreeMap::new(),
             pack_sound_variants: BTreeMap::new(),
@@ -901,6 +911,16 @@ impl ClientAudio {
         self.prefs = Prefs::new(&BTreeMap::new(), &settings.prefs);
         self.master = volume(&self.prefs, "$pref::Audio::masterVolume");
         self.mute_in_background = self.prefs.bool_or(MUTE_IN_BACKGROUND, false);
+        let wanted = if self.prefs.bool_or(PLAY_AMBIENT, true) {
+            1.0
+        } else {
+            0.0
+        };
+        if (wanted - self.ambient_gain).abs() > f32::EPSILON {
+            self.ambient_ramp = Some((self.ambient_gain, wanted, 0.0));
+        } else {
+            self.ambient_ramp = None;
+        }
         self.apply_master();
         for (key, channel) in [
             ("$pref::Audio::channelVolume1", "shell"),
@@ -1452,7 +1472,9 @@ impl ClientAudio {
     /// Play an Add-On rule's ambient bed under its key on the effects bus,
     /// looping at the ears or at a point in the world, replacing the bed
     /// under that key, or stop it (`track` none); either fades over
-    /// `fade` seconds.
+    /// `fade` seconds. The bed's gain follows the client's [`PLAY_AMBIENT`]
+    /// toggle: a bed started while it is off plays silently until the
+    /// toggle eases back on.
     pub fn play_ambient(&mut self, play: &bri_sim::session::AmbientPlay) {
         if let Some(old) = self.rule_ambient.remove(&play.key) {
             if let Some(voice) = self.acoustic_voices.get_mut(&old.handle) {
@@ -1488,7 +1510,10 @@ impl ClientAudio {
         };
         let asset = Arc::new(asset.as_ambient(range));
         let profile = asset.id.to_string();
-        match self.runtime.play_asset(asset, placement, volume * start) {
+        match self
+            .runtime
+            .play_asset(asset, placement, volume * start * self.ambient_gain)
+        {
             Ok(handle) => {
                 self.track_acoustics(handle, &profile, play.at, None);
                 self.rule_ambient.insert(
@@ -2293,16 +2318,35 @@ impl ClientAudio {
                 .set_volume(bri_audio::VolumeControl::World, gain);
             self.record(result);
         }
-        let fading: Vec<(SoundHandle, f32)> = self
+        // The client's toggle eases every ambient bed; one still fading in
+        // takes the ease on top of its fade. Rule music is unaffected.
+        let ramping = self.ambient_ramp.is_some();
+        if let Some((from, to, mut elapsed)) = self.ambient_ramp {
+            elapsed += seconds;
+            let t = (elapsed / AMBIENT_TOGGLE_FADE).min(1.0);
+            self.ambient_gain = from + (to - from) * t;
+            self.ambient_ramp = (t < 1.0).then_some((from, to, elapsed));
+        }
+        let mut fading: Vec<(SoundHandle, f32)> = self
             .rule_music
             .iter_mut()
-            .chain(self.rule_ambient.values_mut())
             .filter(|m| m.elapsed < m.fade)
             .map(|m| {
                 m.elapsed += seconds;
                 (m.handle, m.volume * (m.elapsed / m.fade).min(1.0))
             })
             .collect();
+        for m in self.rule_ambient.values_mut() {
+            if m.elapsed < m.fade {
+                m.elapsed += seconds;
+                fading.push((
+                    m.handle,
+                    m.volume * self.ambient_gain * (m.elapsed / m.fade).min(1.0),
+                ));
+            } else if ramping {
+                fading.push((m.handle, m.volume * self.ambient_gain));
+            }
+        }
         for (handle, gain) in fading {
             let result = self.runtime.set_voice_params(handle, gain, 1.0);
             self.record(result);
@@ -4156,6 +4200,7 @@ mod tests {
                 fade: 0.,
                 at: Some([0.; 3]),
                 range: 100.,
+                environment: None,
             });
             let handle = audio.rule_ambient["local"].handle;
             let measure = |audio: &mut ClientAudio, distance| {
@@ -4219,6 +4264,7 @@ mod tests {
                     fade: 0.,
                     at: None,
                     range: 100.,
+                    environment: None,
                 });
                 audio.exposure = exposure;
                 audio.hear_world(|_| Hearing::CLEAR, room);
@@ -4272,6 +4318,74 @@ mod tests {
     }
 
     #[test]
+    fn the_ambient_toggle_eases_beds_out_and_back() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut settings = Settings::default();
+        let mut audio = ClientAudio::load(&fx.root, &mut settings, OutputKind::Offline)?;
+        let pack: bri_weapons::Pack = serde_json::from_value(serde_json::json!({
+            "schema_version":1, "id":"ambient-toggle-test", "sounds": {
+                "test:ambient": {"file":crate::testing::audio::TONE_PATH,"stock":true,"looping":true}
+            }
+        }))?;
+        audio.set_pack_sounds(&fx.root, &pack, &fx.root);
+        audio.play_ambient(&bri_sim::session::AmbientPlay {
+            key: "bed".into(),
+            track: Some("test:ambient".into()),
+            volume: 1.,
+            fade: 0.,
+            at: None,
+            range: 100.,
+            environment: None,
+        });
+        let measure = |audio: &mut ClientAudio| {
+            audio.hear_world(|_| Hearing::CLEAR, Room::DRY);
+            audio.tick(0.5, Listener::default());
+            let pcm = audio.take_capture();
+            assert!(pcm.len() >= 9600 && pcm.iter().all(|v| v.is_finite()));
+            (pcm[pcm.len() - 9600..]
+                .iter()
+                .map(|v| f64::from(*v).powi(2))
+                .sum::<f64>()
+                / 9600.)
+                .sqrt()
+        };
+        let on = measure(&mut audio);
+        assert!(on > 1e-5, "the bed plays by default: {on}");
+        settings.prefs.insert(PLAY_AMBIENT.into(), "0".into());
+        audio.apply_settings(&settings);
+        let off = measure(&mut audio);
+        assert!(off < 1e-8, "the toggle silences the bed: {off}");
+        settings.prefs.insert(PLAY_AMBIENT.into(), "1".into());
+        audio.apply_settings(&settings);
+        let back = measure(&mut audio);
+        assert!(
+            (back - on).abs() < on * 0.02,
+            "on {on}, off {off}, back {back}"
+        );
+        // A bed started while the toggle is off starts silent and joins the
+        // ease when it comes back on.
+        settings.prefs.insert(PLAY_AMBIENT.into(), "0".into());
+        audio.apply_settings(&settings);
+        audio.tick(0.5, Listener::default());
+        audio.play_ambient(&bri_sim::session::AmbientPlay {
+            key: "late".into(),
+            track: Some("test:ambient".into()),
+            volume: 1.,
+            fade: 0.,
+            at: None,
+            range: 100.,
+            environment: None,
+        });
+        let quiet = measure(&mut audio);
+        assert!(quiet < 1e-8, "a late bed stays silent: {quiet}");
+        settings.prefs.insert(PLAY_AMBIENT.into(), "1".into());
+        audio.apply_settings(&settings);
+        let heard = measure(&mut audio);
+        assert!(heard > 1e-5, "the ease brings the late bed back: {heard}");
+        Ok(())
+    }
+
+    #[test]
     fn authored_ambient_profile_reaches_existing_handles_and_queue_pressure_retries() -> Result<()>
     {
         let fx = Pack::synthetic()?;
@@ -4300,6 +4414,7 @@ mod tests {
                 fade: 0.0,
                 at: None,
                 range: 100.0,
+                environment: None,
             });
         }
         audio.tick(0.05, Listener::default());

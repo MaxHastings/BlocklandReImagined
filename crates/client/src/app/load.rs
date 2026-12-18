@@ -161,6 +161,7 @@ impl App {
             &content.paint,
         )));
         ui.core.music_tracks = content.music.iter().map(|(_, name)| name.clone()).collect();
+        ui.core.ambient_tracks = ambient_track_lists(&content.weapons.pack);
         ui.apply(UiUpdate::GameModes(crate::packages::modes(
             server_packages.as_ref(),
             &content.paths.maps,

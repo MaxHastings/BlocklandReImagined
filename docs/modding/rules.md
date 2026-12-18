@@ -956,10 +956,14 @@ to 16 for everyone). `play_ambient_all(key, track)` plays it for everyone
 on the server, players who join later included, until
 `stop_ambient_all(key)` or a new map; `play_ambient(p, key, track)` for one
 player. Options go in a map, `play_ambient_all("wind", "your-id:wind", #{
-volume: 0.6, fade: 3.0, at: [10.0, 4.0, -20.0], range: 80.0 })`: `volume`
+volume: 0.6, fade: 3.0, at: [10.0, 4.0, -20.0], range: 80.0,
+environment: "exterior" })`: `volume`
 0 to 1 (1), `fade` seconds in, up to 30 (0), and `at` places it in the
 world, heard out to `range` units (up to 2000; 100 by default); without
-`at` it plays at the ears. `stop_ambient(p, key, fade)` and
+`at` it plays at the ears. `environment` is `"interior"` or `"exterior"`,
+which of the two ambience volumes the host's Environment window sets
+applies to the bed; one that names neither keeps its authored volume.
+`stop_ambient(p, key, fade)` and
 `stop_ambient_all(key, fade)` fade it out. The track is any sound your
 Add-On declares, `"music": true` for long ones, or a game sound by name.
 Each call spends one of the 64 prints and sounds a second.
@@ -1003,6 +1007,8 @@ map starts with none set.
 | `ground`, `ground_color` | a flat map's floor: a Steam ground by name (`"add-ons/ground_tt/grass.ground"`), and `[r, g, b, a]` over it (alpha 0 hides it) |
 | `water`, `water_height` | a sea over a flat map: a Steam water by name (`"add-ons/water_lava/lava.water"`) or `"none"`, and its surface's height over the plate, 0 to 100 |
 | `water_color`, `underwater_color` | `[r, g, b, a]`: the sea's surface, and the screen's colour under it |
+| `ambience_indoor_volume`, `ambience_outdoor_volume` | whole percents 0 to 100: the volume the indoor and outdoor ambience beds play at, as the Environment window's ambience sliders set it; a bed whose rule names no ambience keeps its authored volume |
+| `ambience_indoor_track`, `ambience_outdoor_track` | a sound id in place of the map's indoor or outdoor ambience beds (`"map_ambience:rain"`): every bed of that environment stops and the picked one plays as it, at the environment's volume, on maps that have beds and as the bed on maps that have none. `false` gives the map's own beds back, as the pickers' "Map default" does |
 
 `environment()` reads what is set, as the same keys; unset keys are absent,
 `time_of_day` is where the sun is now and `time_passes` whether it moves. A cycle runs on every player's

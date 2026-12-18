@@ -797,11 +797,12 @@ fn the_environment_window_applies_a_draft_through_the_host() {
         binds::Platform,
         geom::Rect,
         input::{InputEvent, MouseButton},
-        models::environment::EnvironmentView,
+        models::environment::{EnvironmentView, TrackEnvironment},
         pack::Pack,
         schema::UiPack,
         screens::{ScreenId, ctrl},
         ui::{Ui, UiConfig},
+        view::{EventKind, ViewEvent},
     };
     use std::{path::PathBuf, rc::Rc};
     let mut pack = UiPack::default();
@@ -848,6 +849,13 @@ fn the_environment_window_applies_a_draft_through_the_host() {
         settings: Settings::default(),
         tick: 0,
     }));
+    // The content's classified ambience tracks, as the client fills them
+    // when the packages load: the Environment window's track pickers
+    // offer them beside the map's own beds.
+    ui.core.ambient_tracks.indoor = vec![
+        "map_ambience:indoor-base".to_string(),
+        "map_ambience:rain".to_string(),
+    ];
     let click = |ui: &mut Ui, screen: ScreenId, key: &str| {
         let (x, y) = ui.control_center(screen, key).unwrap();
         ui.handle_input(InputEvent::MouseMove { x, y });
@@ -933,6 +941,44 @@ fn the_environment_window_applies_a_draft_through_the_host() {
     );
     click(&mut ui, ScreenId::AdminEnvironment, "EnvVignetteMultiply");
     assert!(ui.core.environment.vignette_multiply());
+    // The Advanced tab's ambience track pickers offer "Map default"
+    // beside the loaded content's classified tracks, and the picked
+    // entry lands in the draft as the track pick.
+    let env_dialog = ui
+        .dialogs
+        .iter()
+        .rposition(|s| s.id() == ScreenId::AdminEnvironment)
+        .unwrap();
+    let track_node = {
+        let v = ui.dialogs[env_dialog].view_mut();
+        let n = v
+            .id("EnvA_IndoorTrack")
+            .expect("the Advanced tab has an indoor track picker");
+        let items = &v.state(n).items;
+        assert_eq!(
+            items[0].0, "Map default",
+            "the picker starts on the map's own beds"
+        );
+        assert_eq!(items[1].0, "map_ambience:indoor-base");
+        assert_eq!(items[2].0, "map_ambience:rain");
+        v.select(n, Some(2));
+        n
+    };
+    ui.dialogs[env_dialog].on_event(
+        &ViewEvent {
+            node: track_node,
+            kind: EventKind::Changed,
+        },
+        &mut ui.core,
+    );
+    assert_eq!(
+        ui.core
+            .environment
+            .track(TrackEnvironment::Indoor)
+            .as_deref(),
+        Some("map_ambience:rain"),
+        "the pick lands in the draft"
+    );
     ui.core.environment.reset();
     ui.handle_input(InputEvent::Wheel { delta: 10.0 });
     ui.update(16);

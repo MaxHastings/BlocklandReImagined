@@ -243,6 +243,8 @@ pub fn voice_device(p: &Prefs) -> Option<String> {
 pub const MUTE_IN_BACKGROUND: &str = "$pref::Audio::MuteInBackground";
 /// Not a v20 setting: short captions for game sounds ("[Explosion]").
 pub const CAPTIONS: &str = "$pref::Audio::Captions";
+/// Not a v20 setting: the map's ambient beds play unless turned off here.
+pub const PLAY_AMBIENT: &str = "$pref::Audio::PlayAmbient";
 /// v20's Advanced "Max Draw Distance" (`SliderGraphicsDistanceMax`): caps a
 /// map's visible distance, 110 to 1000 units, 1000 by default.
 pub const VISIBLE_DISTANCE_MAX: &str = "$pref::visibleDistanceMax";
@@ -397,6 +399,7 @@ const DEFAULT_ON: &[&str] = &[
     BLOOM,
     PRECIPITATION,
     CHECK_FOR_UPDATES,
+    PLAY_AMBIENT,
 ];
 /// Checkbox preferences the native game honours.
 const CHECKBOX_PREFS: &[&str] = &[
@@ -1002,8 +1005,14 @@ fn audio_rows(v: &mut View) {
     captions.name = Some("OptAudioCaptions".into());
     captions.variable = Some(CAPTIONS.into());
     captions.text = Some("Show captions for sounds".into());
+    let mut ambient = captions.clone();
+    ambient.position[1] += step;
+    ambient.name = Some("OptAudioPlayAmbient".into());
+    ambient.variable = Some(PLAY_AMBIENT.into());
+    ambient.text = Some("Play ambient sounds".into());
     v.add(parent, mute);
     v.add(parent, captions);
+    v.add(parent, ambient);
 }
 
 /// The steering toggles ship in the Advanced pane, but they are input
@@ -1271,10 +1280,12 @@ fn audio_pane(v: &mut View) {
     // One compact game-audio column, one full voice column. Voice controls
     // have a stable home and do not squeeze into whichever gap remains.
     voice_section(v, pane, options);
+    // Volume stops short of its full stretch so Audio Options keeps the
+    // room every checkbox needs down to the pane's bottom.
     v.nodes[volume].ctrl.position = [6, 7];
-    v.nodes[volume].ctrl.extent = [304, 158];
-    v.nodes[options].ctrl.position = [6, 171];
-    v.nodes[options].ctrl.extent = [304, PANE_BOTTOM - 171];
+    v.nodes[volume].ctrl.extent = [304, 146];
+    v.nodes[options].ctrl.position = [6, 156];
+    v.nodes[options].ctrl.extent = [304, PANE_BOTTOM - 156];
     for section in [volume, options] {
         for child in v.node(section).children.clone() {
             let c = &mut v.nodes[child].ctrl;
@@ -1305,8 +1316,13 @@ fn audio_pane(v: &mut View) {
             }
         }
     }
-    // Background/caption choices belong with the other game-audio choices.
-    for name in ["OptAudioMuteInBackground", "OptAudioCaptions"] {
+    // Background/caption/ambient choices belong with the other game-audio
+    // choices.
+    for name in [
+        "OptAudioMuteInBackground",
+        "OptAudioCaptions",
+        "OptAudioPlayAmbient",
+    ] {
         if let Some(n) = v.id(name) {
             if let Some(parent) = v.node(n).parent {
                 v.nodes[parent].children.retain(|&c| c != n);
@@ -1322,9 +1338,23 @@ fn audio_pane(v: &mut View) {
         .copied()
         .filter(|&n| v.node(n).ctrl.class == "GuiCheckBoxCtrl" && v.node(n).state.visible)
         .collect();
+    // The rows tile from under the section's title at a 23-pixel pitch.
+    // A list long enough to overshoot the box — the five the base game
+    // declares plus the three moved in above — closes the pitch up and
+    // takes the row height with it, like the Controls pane's rows, so
+    // the last one stays inside the box.
+    let height = v.node(options).ctrl.extent[1];
+    let (mut pitch, mut row) = (23, 22);
+    if checks.len() > 1 {
+        let room = height - 27 - 22;
+        if 23 * (checks.len() as i32 - 1) > room {
+            pitch = (room / (checks.len() as i32 - 1)).max(CHECKBOX_ROW);
+            row = pitch;
+        }
+    }
     for (i, n) in checks.into_iter().enumerate() {
-        v.nodes[n].ctrl.position = [12, 27 + i as i32 * 23];
-        v.nodes[n].ctrl.extent = [280, 22];
+        v.nodes[n].ctrl.position = [12, 27 + i as i32 * pitch];
+        v.nodes[n].ctrl.extent = [280, row];
     }
 }
 
@@ -4618,6 +4648,36 @@ mod tests {
         }
     }
 
+    /// The eight game-audio choices — the five the pack declares plus the
+    /// three the pane moves in — all tile inside the Audio Options box,
+    /// none of them spilling past its bottom edge.
+    #[test]
+    fn the_audio_options_rows_fit_inside_their_section() {
+        let ui = sectioned();
+        let s = Options::new(&ui.core);
+        let options = find_section(&s.view, "Audio Options").unwrap();
+        let section = s.view.node(options).ctrl.clone();
+        let rows: Vec<_> = s
+            .view
+            .node(options)
+            .children
+            .iter()
+            .copied()
+            .filter(|&n| {
+                s.view.node(n).ctrl.class == "GuiCheckBoxCtrl" && s.view.node(n).state.visible
+            })
+            .map(|n| s.view.node(n).ctrl.clone())
+            .collect();
+        assert_eq!(rows.len(), 8, "five declared, three moved in");
+        for c in &rows {
+            assert!(
+                c.position[1] + c.extent[1] <= section.extent[1],
+                "{:?} stays inside the box",
+                c.text
+            );
+        }
+    }
+
     #[test]
     fn max_draw_distance_slider_saves_the_cap() {
         let mut ui = fixture();
@@ -4684,6 +4744,26 @@ mod tests {
         change(&mut s, &mut ui, n);
         click(&mut s, "done", &mut ui);
         assert!(saved_prefs(&mut ui).bool_or(CAPTIONS, false));
+    }
+    #[test]
+    fn play_ambient_is_an_audio_checkbox_on_by_default_and_saved_on_done() {
+        let mut ui = fixture();
+        let mut s = Options::new(&ui.core);
+        let n = s.view.id("OptAudioPlayAmbient").unwrap();
+        assert!(s.view.bool_value(n), "on unless turned off");
+        s.view.set_bool(n, false);
+        change(&mut s, &mut ui, n);
+        click(&mut s, "done", &mut ui);
+        assert!(!saved_prefs(&mut ui).bool_or(PLAY_AMBIENT, true));
+        // A saved-off preference keeps the pane's checkbox off on reopen.
+        let mut seeded = fixture();
+        seeded.core.prefs.set_bool(PLAY_AMBIENT, false);
+        let reopened = Options::new(&seeded.core);
+        assert!(
+            !reopened
+                .view
+                .bool_value(reopened.view.id("OptAudioPlayAmbient").unwrap())
+        );
     }
     #[test]
     fn invert_mouse_in_vehicles_shows_on_by_default_and_saves_on_done() {

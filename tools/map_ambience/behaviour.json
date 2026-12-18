@@ -5,6 +5,7 @@
     "palette.rhai"
   ],
   "tick_interval": 120,
+  "settings": [],
   "state": {
     "global": {
       "started": {

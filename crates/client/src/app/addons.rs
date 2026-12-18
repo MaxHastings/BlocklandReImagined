@@ -308,6 +308,7 @@ impl App {
         problems.extend(casing_problems);
         self.content_problems = problems;
         self.ui.core.pack = content.ui_pack.clone();
+        self.ui.core.ambient_tracks = ambient_track_lists(&content.weapons.pack);
         self.audio.install_pack_sounds(sounds);
         let debris_audio = content.weapons.pack.effects.brick_debris_audio.clone();
         // Add-On bodies speak with the ragdoll pack's own audio when it

@@ -23,6 +23,18 @@ import prepare_map_ambience_audition as beds
 REPO = Path(__file__).resolve().parent.parent
 HERE = REPO / 'tools/map_ambience'
 
+# 0.5.1 report item 2 (Cream Tea via Discord, decided by Maxwell
+# 2026-12-17): the car-park outdoor bed reads as traffic noise on the
+# maps documented as empty or deliberately quiet building space, so
+# that family keeps the indoor base alone. The bed, its 2026-10-31
+# approval and every other non-Storm map are unchanged.
+EMPTY_SPACE_MAPS = frozenset({
+    'map_construct:map/map_construct',
+    'map_destruct:map/map_destruct',
+    'map_halloween_slate:map/map_halloween_slate',
+    'map_slate:map/map_slate',
+})
+
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
@@ -89,9 +101,14 @@ def selection(repo=REPO):
     if {r['key'] for r in user} != {'indoor-base','outdoor-base'} or len(user)!=2:
         raise ValueError('exactly the two Maxwell-selected base recordings are required')
     for m in palette['maps']:
-        expected=['rain'] if m['map']=='map_slate_storm_revised:map/map_slate_storm_revised' else ['indoor-base','outdoor-base']
+        if m['map']=='map_slate_storm_revised:map/map_slate_storm_revised':
+            expected=['rain']
+        elif m['map'] in EMPTY_SPACE_MAPS:
+            expected=['indoor-base']
+        else:
+            expected=['indoor-base','outdoor-base']
         if m['beds'] != expected or m['details'] or m['anchors']:
-            raise ValueError('only universal bases and unchanged Storm are active; no random extra layers')
+            raise ValueError('only universal bases, unchanged Storm and the indoor-only empty-space family are active; no random extra layers')
         if len(m.get('locals',[])) > 1:
             raise ValueError('palette exceeds one local loop per map')
         for local in m.get('locals',[]):

@@ -118,9 +118,11 @@ pub enum NumberField {
     VisibleDistance,
     FogDistance,
     WaterHeight,
+    AmbienceIndoor,
+    AmbienceOutdoor,
 }
 impl NumberField {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::DayLength,
         Self::TimeOfDay,
         Self::SunAzimuth,
@@ -130,6 +132,8 @@ impl NumberField {
         Self::VisibleDistance,
         Self::FogDistance,
         Self::WaterHeight,
+        Self::AmbienceIndoor,
+        Self::AmbienceOutdoor,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -142,6 +146,8 @@ impl NumberField {
             Self::VisibleDistance => "Visible Distance",
             Self::FogDistance => "Fog Distance",
             Self::WaterHeight => "Water Height",
+            Self::AmbienceIndoor => "Indoor Ambience",
+            Self::AmbienceOutdoor => "Outdoor Ambience",
         }
     }
     /// The setting it is part of (as in [`atmosphere::KEYS`]).
@@ -155,6 +161,8 @@ impl NumberField {
             Self::VisibleDistance => "visible_distance",
             Self::FogDistance => "fog_distance",
             Self::WaterHeight => "water_height",
+            Self::AmbienceIndoor => "ambience_indoor_volume",
+            Self::AmbienceOutdoor => "ambience_outdoor_volume",
         }
     }
     /// Slider range. The day length slider stops at an hour; Add-Ons may
@@ -173,6 +181,7 @@ impl NumberField {
             Self::VisibleDistance => (atmosphere::MIN_VISIBLE_DISTANCE, atmosphere::MAX_DISTANCE),
             Self::FogDistance => (0.0, atmosphere::MAX_DISTANCE),
             Self::WaterHeight => (0.0, atmosphere::MAX_WATER_HEIGHT),
+            Self::AmbienceIndoor | Self::AmbienceOutdoor => (0.0, 100.0),
         }
     }
     /// Values snap to this.
@@ -185,6 +194,7 @@ impl NumberField {
             }
             Self::FlareSize | Self::Overcast => 0.05,
             Self::WaterHeight => 0.5,
+            Self::AmbienceIndoor | Self::AmbienceOutdoor => 1.0,
         }
     }
     /// The value as the row shows it.
@@ -204,6 +214,7 @@ impl NumberField {
             Self::Overcast => format!("{:.0}%", v * 100.0),
             Self::VisibleDistance | Self::FogDistance => format!("{v:.0}"),
             Self::WaterHeight => format!("{v:.1}"),
+            Self::AmbienceIndoor | Self::AmbienceOutdoor => format!("{v:.0}%"),
         }
     }
     pub fn snap(self, v: f32) -> f32 {
@@ -319,6 +330,40 @@ impl ChoiceKind {
             Self::Sky => "Sky",
             Self::Ground => "Ground",
             Self::Water => "Water",
+        }
+    }
+}
+
+/// Which ambience track a row of the Environment window edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackEnvironment {
+    Indoor,
+    Outdoor,
+}
+impl TrackEnvironment {
+    pub const ALL: [Self; 2] = [Self::Indoor, Self::Outdoor];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Indoor => "Indoor",
+            Self::Outdoor => "Outdoor",
+        }
+    }
+}
+
+/// The looping ambience tracks the loaded content classifies, by
+/// environment: what the Environment window's Indoor and Outdoor Ambience
+/// Track pickers offer beside the map's own beds. The client fills it from
+/// its content when the packages load.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AmbientTracks {
+    pub indoor: Vec<String>,
+    pub outdoor: Vec<String>,
+}
+impl AmbientTracks {
+    pub fn list(&self, environment: TrackEnvironment) -> &[String] {
+        match environment {
+            TrackEnvironment::Indoor => &self.indoor,
+            TrackEnvironment::Outdoor => &self.outdoor,
         }
     }
 }
@@ -497,6 +542,26 @@ impl EnvironmentModel {
         match self.choice(kind) {
             None => "Map's own".into(),
             Some(id) => self.choices.find(kind, &id).map_or(id, |c| c.label.clone()),
+        }
+    }
+    /// The ambience track the settings pick over an environment's beds;
+    /// None keeps the map's own.
+    pub fn track(&self, environment: TrackEnvironment) -> Option<String> {
+        let s = self.settings();
+        match environment {
+            TrackEnvironment::Indoor => s.ambience_indoor_track.clone(),
+            TrackEnvironment::Outdoor => s.ambience_outdoor_track.clone(),
+        }
+    }
+    /// Pick a track over an environment's beds, or None for the map's
+    /// own. The pick replaces them for everyone on maps that have any and
+    /// plays as the bed on maps that have none.
+    pub fn set_track(&mut self, environment: TrackEnvironment, id: Option<String>) {
+        self.revision += 1;
+        let s = self.draft.get_or_insert_with(Settings::default);
+        match environment {
+            TrackEnvironment::Indoor => s.ambience_indoor_track = id,
+            TrackEnvironment::Outdoor => s.ambience_outdoor_track = id,
         }
     }
     pub fn apply(&mut self, view: EnvironmentView) {
@@ -744,6 +809,8 @@ impl EnvironmentModel {
                 .water_height
                 .or_else(|| self.picked_look(ChoiceKind::Water)?.water_height)
                 .unwrap_or(0.0),
+            NumberField::AmbienceIndoor => s.ambience_indoor_volume.unwrap_or(100) as f32,
+            NumberField::AmbienceOutdoor => s.ambience_outdoor_volume.unwrap_or(100) as f32,
         }
         .clamped(field.range().0, field.range().1.max(field.range().0))
     }
@@ -787,6 +854,8 @@ impl EnvironmentModel {
             }
             NumberField::FogDistance => s.fog_distance = Some(v),
             NumberField::WaterHeight => s.water_height = Some(v),
+            NumberField::AmbienceIndoor => s.ambience_indoor_volume = Some(v as u32),
+            NumberField::AmbienceOutdoor => s.ambience_outdoor_volume = Some(v as u32),
         }
     }
     pub fn vignette_multiply(&self) -> bool {

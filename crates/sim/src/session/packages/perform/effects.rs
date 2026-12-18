@@ -274,6 +274,7 @@ impl Perform for ops::Ambient {
             fade,
             at,
             range,
+            environment,
         } = self;
         session.take_cue(package)?;
         let play = crate::session::AmbientPlay {
@@ -283,11 +284,18 @@ impl Perform for ops::Ambient {
             fade,
             at,
             range,
+            environment,
         };
         match player {
             Some(player) => {
                 ensure!(session.peers.contains_key(&player), "No such player");
-                session.notify(player, Notice::Ambient(play));
+                // The host's environment volumes scale every bed of the
+                // track it names, the player's own included.
+                let gain = session.ambient_gain(play.environment);
+                session.notify(
+                    player,
+                    Notice::Ambient(crate::session::tools::scaled_ambient(play, gain)),
+                );
             }
             None => ensure!(
                 session.play_ambient_all(play),
