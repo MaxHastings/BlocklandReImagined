@@ -4960,7 +4960,7 @@ impl SceneRenderer {
         let mut reach = ShadowReach::default();
         if self.shadows.settings.is_some() {
             // The far coverage's reach: the square fit of the paged
-            // content's extent under the latched sun the pages are drawn
+            // content's extent under the sun the pages are drawn
             // with, still wherever the eye is. Bodies inside it stay built:
             // the pages rasterize only static geometry, but the far coverage
             // answers the receivers past the last cascade.
@@ -5851,7 +5851,7 @@ impl SceneRenderer {
         // hundreds of fine cells - on a coarse grid with a reserved share
         // of the pages, so distant ground keeps casting instead of piling
         // up wants no budget can page. Pages redraw under a budget (nearest
-        // first) as content moves; a latched-sun step redraws every page at once.
+        // first) as content moves; a moved sun redraws every page at once.
         // The pages rasterize the map and the static casters (the replicated
         // bricks' chunks, when bricks cast); moving casters stay out, as
         // UE's virtual shadow maps keep them out.
@@ -5878,10 +5878,11 @@ impl SceneRenderer {
             // range: a page never changes size with the sun alone.
             let mut y_ranges: std::collections::HashMap<crate::far_tiles::FarCell, (f32, f32)> =
                 std::collections::HashMap::new();
-            // The latched sun the pages are fitted to, not the live one:
-            // the sweep below marks the cells a page's casters land on, so
-            // it must match the fit or a step's drift could leave a cell
-            // unfired. The sun's horizontal reach per unit of height: a
+            // The sun the pages are fitted to (tracked bit-exactly from the
+            // live one in `ShadowMaps::update`): the sweep below marks the
+            // cells a page's casters land on, so it must match the fit or a
+            // moved sun could leave a cell unfired. The sun's horizontal
+            // reach per unit of height: a
             // caster's top shadows ground this far downwind of it, so its
             // version folds into the cells its shadow lands on as well
             // (capped, so a sun near the horizon cannot flood the grid).

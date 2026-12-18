@@ -850,13 +850,12 @@ pub(crate) struct ShadowMaps {
     /// sun, which the cascades track exactly - they refit and snap every
     /// frame anyway.
     pub sun: Vec3,
-    /// The far grid's latched sun ([`crate::far_tiles::latch_far_sun`]):
-    /// what the far pages are fitted to, stepping toward the live sun only
-    /// in [`crate::far_tiles::FAR_SUN_LATCH_DEGREES`] increments so a day
-    /// cycle cannot redraw every far page every frame.
+    /// The far grid's sun: the live sun, tracked bit-exactly like the
+    /// cascades', so a day cycle moves the distant shadows at the same
+    /// framerate as the near ones. What the far pages are fitted to.
     pub far_sun: Vec3,
-    /// Bumped every time the latched far sun steps: the far pages'
-    /// redraw-all signal (`crate::far_tiles::FarTiles::due`).
+    /// Bumped every time the far sun moves: the far pages' redraw-all
+    /// signal (`crate::far_tiles::FarTiles::due`).
     sun_version: u64,
     /// Per slot, the lamp casting there (a lamp keeps its slot while it
     /// casts, so its kept faces stay valid).
@@ -1379,18 +1378,17 @@ impl ShadowMaps {
         // Bit-exact, so no sub-ulp drift leaks into a redraw.
         if sun.to_array().map(f32::to_bits) != self.sun.to_array().map(f32::to_bits) {
             self.sun = sun;
-            // The far grid's sun latches instead of tracking: a day cycle
-            // turns the sun every frame, and a bit-exact version bump per
-            // frame would redraw every resident far page every frame -
-            // emptying the cache exactly when it should pay off. The latch
-            // steps to the live sun once it has moved a whole
-            // [`crate::far_tiles::FAR_SUN_LATCH_DEGREES`] from it, and each
-            // step redraws every page at once (pages drawn under different
-            // suns would seam where they meet).
-            let latched = crate::far_tiles::latch_far_sun(self.far_sun, sun);
-            if latched.to_array().map(f32::to_bits) != self.far_sun.to_array().map(f32::to_bits) {
+            // The far grid's sun tracks the live one bit-exactly, like the
+            // cascades': a day cycle must move the distant shadows at the
+            // same framerate as the near ones. (Latching it in degree steps
+            // once saved the redraw-all burst but froze the distant shadows
+            // between steps, which read as a lower framerate beside the near
+            // ones.) The cost of the match: a moved sun redraws every
+            // resident page at once - pages drawn under different suns would
+            // seam where they meet.
+            if sun.to_array().map(f32::to_bits) != self.far_sun.to_array().map(f32::to_bits) {
                 self.sun_version += 1;
-                self.far_sun = latched;
+                self.far_sun = sun;
             }
         }
         if let (Some(settings), Some((cascades, forward))) = (self.settings, fitted) {
@@ -1756,7 +1754,7 @@ impl ShadowMaps {
     }
     /// Plans this frame's far pages: assigns the wanted cells (priority,
     /// then distance from the eye), redraws the due ones - every one when
-    /// the latched sun stepped, at most
+    /// the sun moved, at most
     /// [`crate::far_tiles::FAR_REDRAW_BUDGET`] nearest first otherwise -
     /// fits each redrawn page to its cell, writes its
     /// matrix to the page's own caster slot, and refreshes the receiver's
