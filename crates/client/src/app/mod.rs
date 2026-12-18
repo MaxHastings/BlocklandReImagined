@@ -1959,6 +1959,7 @@ impl PlatformApp for App {
         // A pending Unified bake can also temporarily draw as Classic.
         let modern = effective.lighting != 0 || self.graphics.lighting != 0;
         let occlusion = self.graphics.ambient_occlusion;
+        let soft_shading = effective.soft_shading;
         let use_specialization = SceneRenderer::prefer_lighting_specialization(device);
         self.gpu.pipelines_requested = None;
         self.gpu.renderer = Some(crate::gpu_build::Building::spawn(
@@ -1974,8 +1975,9 @@ impl PlatformApp for App {
                     pipeline_cache,
                 );
                 if modern {
-                    // Soft shading is always on.
-                    renderer.prepare_lighting_pipelines(true, occlusion);
+                    // Soft shading follows the Shadow Quality menu: the
+                    // Best and High qualities warm the sky-tinted ambient.
+                    renderer.prepare_lighting_pipelines(soft_shading, occlusion);
                 }
                 // From here a game never waits on a compile: what a scene needs later builds on workers.
                 renderer.set_background_pipelines(true);
