@@ -3465,6 +3465,10 @@ struct WorldPipelines {
     samples: u32,
     layout: wgpu::PipelineLayout,
     shader: wgpu::ShaderModule,
+    /// The device's pipeline cache, when the client gave one: every
+    /// pipeline created here is remembered by the driver and reused by
+    /// the next renderer on the same device.
+    cache: Option<Arc<wgpu::PipelineCache>>,
     constants: Vec<(&'static str, f64)>,
     slots: Vec<std::sync::OnceLock<wgpu::RenderPipeline>>,
     /// Slots a worker has been asked to build (or has).
@@ -3474,6 +3478,7 @@ struct WorldPipelines {
 }
 
 impl WorldPipelines {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         device: &wgpu::Device,
         color_format: wgpu::TextureFormat,
@@ -3482,6 +3487,7 @@ impl WorldPipelines {
         shader: wgpu::ShaderModule,
         modern: bool,
         lighting_mode: Option<i32>,
+        cache: Option<Arc<wgpu::PipelineCache>>,
     ) -> Self {
         let mut constants = crate::color::output_constants(color_format).to_vec();
         if modern {
@@ -3501,6 +3507,7 @@ impl WorldPipelines {
             samples,
             layout,
             shader,
+            cache,
             constants,
             slots: (0..SURFACE_GROUPS * GROUP_SLOTS)
                 .map(|_| std::sync::OnceLock::new())
@@ -3685,7 +3692,7 @@ impl WorldPipelines {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: self.cache.as_deref(),
         })
     }
 }
@@ -3723,6 +3730,10 @@ pub struct SceneRenderer {
     /// family per lighting mode. Other vendors draw the pristine shaders,
     /// which read lighting_mode from the runtime uniform.
     use_specialization: bool,
+    /// The device's pipeline cache, when the caller gave one: the scene,
+    /// lighting and shadow pipelines are all created through it, so the
+    /// next renderer on this device reuses what the driver compiled.
+    pipeline_cache: Option<Arc<wgpu::PipelineCache>>,
     /// Every (background, blend, sidedness) a scene uploaded here draws with, so a set made later is warmed for them.
     used_modes: std::cell::RefCell<std::collections::BTreeSet<MaterialMode>>,
     /// Compile what a scene needs on workers and skip its draws until it is built (a game), rather than wait for it (tests, tools).
@@ -3789,6 +3800,27 @@ impl SceneRenderer {
         samples: u32,
         shadows: Option<crate::shadow::ShadowSettings>,
         use_specialization: bool,
+    ) -> Self {
+        Self::with_settings_and_cache(
+            device,
+            color_format,
+            samples,
+            shadows,
+            use_specialization,
+            None,
+        )
+    }
+    /// As [`with_settings`](Self::with_settings), with the device's pipeline
+    /// cache: every pipeline built from here on is remembered by the driver
+    /// and reused by the next renderer (a settings rebuild, a map load, the
+    /// next run where the driver serializes caches).
+    pub fn with_settings_and_cache(
+        device: &wgpu::Device,
+        color_format: wgpu::TextureFormat,
+        samples: u32,
+        shadows: Option<crate::shadow::ShadowSettings>,
+        use_specialization: bool,
+        pipeline_cache: Option<Arc<wgpu::PipelineCache>>,
     ) -> Self {
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("scene camera"),
@@ -4004,6 +4036,7 @@ impl SceneRenderer {
             shader,
             false,
             use_specialization.then_some(0),
+            pipeline_cache.clone(),
         ));
         pipelines.warm_basics();
         let light_buffer = device.buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -4021,8 +4054,13 @@ impl SceneRenderer {
             mapped_at_creation: false,
         });
         let filtering = TextureFiltering::default();
-        let shadows =
-            crate::shadow::ShadowMaps::new(device, shadows, &material_layout, &vertex_layouts());
+        let shadows = crate::shadow::ShadowMaps::new(
+            device,
+            shadows,
+            &material_layout,
+            &vertex_layouts(),
+            pipeline_cache.clone(),
+        );
         let volume = VolumeBinding::new(device, None);
         let map_lights = MapLightBinding::new(device, None, None);
         let mut renderer = Self {
@@ -4049,6 +4087,7 @@ impl SceneRenderer {
             pipelines,
             modern_pipelines: [None, None],
             use_specialization,
+            pipeline_cache,
             used_modes: Default::default(),
             background_pipelines: std::cell::Cell::new(false),
             color_format,
@@ -4151,6 +4190,21 @@ impl SceneRenderer {
         for i in 0..self.views.len() {
             self.views[i].group = self.view_group(device, i, &self.views[i].camera);
         }
+    }
+    /// Change the shadow quality in place (a real-time option): the shadow
+    /// maps follow the new settings, the view groups rebind their new array
+    /// view, and the kept brick layers - sized for the old cascades and
+    /// resolution - are let go to be made again from the new ones. Nothing
+    /// else is rebuilt; a change that alters which pipelines exist (a
+    /// lighting-mode switch through `light_cubes`) still rebuilds.
+    pub fn set_shadow_settings(
+        &mut self,
+        device: &wgpu::Device,
+        settings: Option<crate::shadow::ShadowSettings>,
+    ) {
+        self.shadows.set_settings(device, settings);
+        self.rebuild_view_groups(device);
+        *self.kept.borrow_mut() = None;
     }
     /// Draw the scenes `old` uploaded, so a renderer rebuilt on the same
     /// device for other settings (sample count, shadows, colour vision)
@@ -5094,6 +5148,7 @@ impl SceneRenderer {
             shader,
             true,
             self.use_specialization.then_some(lighting_mode),
+            self.pipeline_cache.clone(),
         ));
         let used: Vec<_> = self.used_modes.borrow().iter().copied().collect();
         if !self.background_pipelines.get() {
@@ -5621,6 +5676,7 @@ impl SceneRenderer {
                     &self.device,
                     settings.cascades,
                     settings.resolution,
+                    self.pipeline_cache.clone(),
                 );
             }
         }
@@ -6669,7 +6725,7 @@ impl SceneRenderer {
                             })],
                         }),
                         multiview_mask: None,
-                        cache: None,
+                        cache: self.pipeline_cache.as_deref(),
                     }),
             );
         }

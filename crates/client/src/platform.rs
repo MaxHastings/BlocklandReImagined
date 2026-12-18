@@ -198,9 +198,13 @@ fn request_device(
         ..Default::default()
     }))
     .context("no compatible adapter")?;
-    // Timestamps, where the GPU has them, time Add-On code's layers.
+    // Timestamps, where the GPU has them, time Add-On code's layers. The
+    // pipeline cache, where the adapter has it, lets the driver serialize
+    // compiled pipelines across runs (see `App::gpu_ready`).
+    let features = bri_client_sandbox::gpu::timing_features(&adapter)
+        | (wgpu::Features::PIPELINE_CACHE & adapter.features());
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: bri_client_sandbox::gpu::timing_features(&adapter),
+        required_features: features,
         ..Default::default()
     }))
     .context("creating the GPU device")?;

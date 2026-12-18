@@ -63,6 +63,15 @@ pub(super) struct GpuState {
     /// next frame: a window that draws no frames (minimized) still
     /// finishes the change, and the compile starts as early as it can.
     pub(super) device: Option<(wgpu::Device, wgpu::Queue, wgpu::TextureFormat)>,
+    /// The device's pipeline cache, kept with the device it was created on:
+    /// compiled pipelines the renderers ask the driver to remember, saved
+    /// to `state_dir` when the device stops (only Vulkan serializes them)
+    /// and loaded again at the next `gpu_ready`, so a restart or a map
+    /// load does not recompile every pipeline from scratch.
+    pub(super) pipeline_cache: Option<(wgpu::Device, Arc<wgpu::PipelineCache>)>,
+    /// The device was lost (`gpu_lost`): it serializes no pipeline cache,
+    /// so the save at stop skips it. A new device clears it (`gpu_ready`).
+    pub(super) device_lost: bool,
     /// The ghost built at the origin and the one transform that places it.
     pub(super) ghost_gpu: Option<(GpuScene, bri_render::scene::GpuInstances)>,
     /// What `ghost_gpu` was built from: moving the ghost only moves it.

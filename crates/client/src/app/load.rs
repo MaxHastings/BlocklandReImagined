@@ -210,6 +210,8 @@ impl App {
                 chunk_uploads: BTreeSet::new(),
                 gpu_restart: false,
                 device: None,
+                pipeline_cache: None,
+                device_lost: false,
                 ghost_gpu: None,
                 ghost_look: None,
                 ghost_uploaded: u64::MAX,

@@ -22,6 +22,7 @@ use crate::shadow::{CASTER_REACH, Cascade, SHADOW_FORMAT};
 use glam::{Mat4, Vec3};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A kept layer's width in cascade widths.
 const WIDTH_FACTOR: u32 = 2;
@@ -153,8 +154,14 @@ struct State {
 
 impl KeptShadows {
     /// Layers for `cascades` cascades of `resolution` texels; None when the
-    /// device cannot hold them.
-    pub fn new(device: &wgpu::Device, cascades: u32, resolution: u32) -> Option<Self> {
+    /// device cannot hold them. `cache` is the device's pipeline cache, when
+    /// the caller has one: the blit pipeline is created through it.
+    pub fn new(
+        device: &wgpu::Device,
+        cascades: u32,
+        resolution: u32,
+        cache: Option<Arc<wgpu::PipelineCache>>,
+    ) -> Option<Self> {
         let size = resolution * WIDTH_FACTOR;
         if size > device.limits().max_texture_dimension_2d || cascades == 0 {
             return None;
@@ -272,7 +279,7 @@ impl KeptShadows {
                 targets: &[],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: cache.as_deref(),
         });
         Some(Self {
             size,
