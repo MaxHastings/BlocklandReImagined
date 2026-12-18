@@ -135,9 +135,9 @@ pub use admin::{
 };
 pub use bri_world::authority::WrenchProperties;
 pub use combat::{
-    AmbientPlay, DEATH_PROJECTILE, DeathHit, DeathPose, HeldAmmo, HitSide, InventoryAmmo,
-    InventoryAmmoSlots, KillLine, MAX_HEALTH, MiniGameRequest, MiniGameView, MusicPlay, Notice,
-    SPAWN_PROJECTILE, Vitals, WorldVolumeSet,
+    AmbientPlay, DEATH_PROJECTILE, DeathHit, DeathPose, GIB_IMPACT_SPEED_DEFAULT, HeldAmmo,
+    HitSide, InventoryAmmo, InventoryAmmoSlots, KillLine, MAX_HEALTH, MiniGameRequest,
+    MiniGameView, MusicPlay, Notice, SPAWN_PROJECTILE, Vitals, WorldVolumeSet,
 };
 pub use inventory::{TOOL_SLOTS, ToolInventory};
 pub use packages::{

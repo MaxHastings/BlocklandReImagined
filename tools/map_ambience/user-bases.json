@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "scope": "Two universal base recordings on all20nonstorm maps, including brick interiors. SlateStorm unchanged. Onlylocalizedfridge/waterfall/waves additional; no birds/frogs/crickets/oldglobalbeds. Toolswings explicitly retained (separate owner).",
+  "scope_amendment": "2026-12-17 Maxwell (0.5.1 report item 2, Cream Tea's feedback via Discord): the empty-space family (Slate, Halloween Slate, Construct, Destruct) keeps indoor-base alone; Cream Tea heard the car-park outdoor bed — selected 2026-10-31 with the Afghan DM build in mind — as traffic noise on empty building space. The bed, its approval and the other 16 non-Storm maps are unchanged.",
   "base_recordings": [
     {
       "key": "indoor-base",

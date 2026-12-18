@@ -1,17 +1,14 @@
 //! Player graphics options. Each reads v20's own option pref where v20 had
-//! one, so the authored Graphics options drive the modern renderer.
+//! one, so the authored Graphics options drive the modern renderer. Brick
+//! shadows and soft shading are always on, and soft sun shadows come with
+//! the Best shadow quality; none of the three is a pref any more.
 use bri_render::{reflection::ReflectionSettings, scene::TextureFiltering, shadow::ShadowSettings};
 use bri_ui::{api::Settings, prefs::Prefs};
 use std::collections::BTreeMap;
 
 /// Native anti-aliasing pref (v20 had none): world-pass MSAA on or off.
 pub const ANTI_ALIASING: &str = "$pref::Video::AntiAliasing";
-/// Native pref: bricks cast sun shadows too (default off). v20's projected
-/// shape shadows came from players, vehicles and items, never bricks.
-pub const BRICK_SHADOWS: &str = "$pref::Video::BrickShadows";
-pub use bri_ui::screens::options::{
-    AMBIENT_OCCLUSION, BLOOM, LIGHTING, PCSS_SUN_SHADOWS, REFLECTIONS, RENDER_SCALE, SOFT_SHADING,
-};
+pub use bri_ui::screens::options::{AMBIENT_OCCLUSION, BLOOM, LIGHTING, REFLECTIONS, RENDER_SCALE};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Graphics {
@@ -20,9 +17,9 @@ pub struct Graphics {
     /// for the swapchain formats and depth.
     pub samples: u32,
     /// Sun shadows from v20's Shadow Quality radios (`$pref::ShadowQuality`,
-    /// 0 Best .. 4 Minimum, v20 default 0). Minimum turns them off.
+    /// 0 Best .. 4 Minimum, v20 default 0). Minimum turns them off; Best
+    /// alone draws them soft (`pcss`).
     pub shadows: Option<ShadowSettings>,
-    pub brick_shadows: bool,
     /// Mirrors an Add-On's bricks carry.
     pub reflections: ReflectionSettings,
     /// Native `$pref::Video::Lighting`: 0 Classic (v20's look: baked maps,
@@ -36,9 +33,6 @@ pub struct Graphics {
     /// of the window's width and height (100: every pixel), stretched over
     /// it; the interface always draws at full size.
     pub render_scale: u32,
-    /// Native `$pref::Video::SoftShading` (on unless turned off): sky-tinted
-    /// ambient in Unified and Dynamic lighting only.
-    pub soft_shading: bool,
     /// Native `$pref::Video::AmbientOcclusion` (on unless turned off): the
     /// contact-shading pass, in Unified and Dynamic lighting only.
     pub ambient_occlusion: bool,
@@ -84,7 +78,8 @@ impl Graphics {
             .trim()
             .parse::<f32>()
             .unwrap_or((f32::from(default.anisotropy) - 1.0) / 15.0);
-        let shadows = shadow_settings(prefs.i64_or("$pref::ShadowQuality", 0));
+        let shadow_quality = prefs.i64_or("$pref::ShadowQuality", 0);
+        let shadows = shadow_settings(shadow_quality);
         // Shadow quality never changes the lighting model. Dynamic with
         // shadows disabled is the same live model, explicitly unshadowed.
         let lighting = bri_ui::screens::options::lighting(&prefs) as u8;
@@ -101,14 +96,13 @@ impl Graphics {
             },
             shadows: shadows.map(|s| ShadowSettings {
                 light_cubes: lighting == 3,
-                pcss: prefs.bool_or(PCSS_SUN_SHADOWS, false),
+                // Soft sun shadows only at the Best quality.
+                pcss: shadow_quality <= 0,
                 ..s
             }),
-            brick_shadows: prefs.bool_or(BRICK_SHADOWS, false),
             reflections: reflection_settings(bri_ui::screens::options::reflections(&prefs)),
             lighting,
             render_scale: bri_ui::screens::options::render_scale(&prefs),
-            soft_shading: prefs.bool_or(SOFT_SHADING, true),
             ambient_occlusion: prefs.bool_or(AMBIENT_OCCLUSION, true),
             bloom: prefs.bool_or(BLOOM, true),
         }
@@ -135,12 +129,49 @@ mod tests {
         );
     }
 
+    /// "Brick shadows appear even when disabled" (v0.5.0's report): the
+    /// engine then forced bricks to cast in Dynamic lighting - and in its
+    /// compatibility fallback - whatever the player chose. Minimum now means
+    /// no shadows at all, in every lighting mode, and no mode may resurrect
+    /// them; every softer quality keeps drawing them, bricks included (the
+    /// client hands the chunks over as casters whenever settings exist).
+    #[test]
+    fn minimum_shadows_stay_off_in_every_lighting_mode() {
+        for mode in ["0", "2", "3"] {
+            let g = graphics(&[("$pref::ShadowQuality", "4"), (LIGHTING, mode)]);
+            assert_eq!(
+                g.shadows, None,
+                "lighting {mode} resurrected Minimum's shadows"
+            );
+            assert_eq!(
+                g.with_lighting(mode.parse().unwrap()).shadows,
+                None,
+                "lighting {mode} resurrected Minimum's shadows"
+            );
+        }
+        for level in ["0", "1", "2", "3"] {
+            assert!(
+                graphics(&[("$pref::ShadowQuality", level)])
+                    .shadows
+                    .is_some(),
+                "quality {level} draws no shadows"
+            );
+        }
+    }
+
     #[test]
     fn v20_filtering_prefs_select_sampler_state() {
         assert_eq!(graphics(&[]).filtering, TextureFiltering::default());
         assert_eq!(graphics(&[]).samples, 4);
         assert_eq!(graphics(&[(ANTI_ALIASING, "0")]).samples, 1);
-        assert_eq!(graphics(&[]).shadows, Some(ShadowSettings::BEST));
+        // The v20 default quality is Best, and Best draws soft sun shadows.
+        assert_eq!(
+            graphics(&[]).shadows,
+            Some(ShadowSettings {
+                pcss: true,
+                ..ShadowSettings::BEST
+            })
+        );
         assert_eq!(
             graphics(&[("$pref::ShadowQuality", "3")]).shadows,
             Some(ShadowSettings::LOW)
@@ -164,31 +195,15 @@ mod tests {
         assert_eq!(graphics(&[(RENDER_SCALE, "70")]).render_scale, 70);
         assert_eq!(graphics(&[(RENDER_SCALE, "5")]).render_scale, 25);
         assert_eq!(graphics(&[(RENDER_SCALE, "400")]).render_scale, 100);
-        assert!(!graphics(&[]).brick_shadows);
-        assert!(graphics(&[(BRICK_SHADOWS, "1")]).brick_shadows);
-        assert_eq!(graphics(&[]).shadows, Some(ShadowSettings::BEST));
-        let pcss = graphics(&[(PCSS_SUN_SHADOWS, "1")]).shadows.unwrap();
-        assert!(pcss.pcss);
-        assert_eq!(
-            pcss,
-            ShadowSettings {
-                pcss: true,
-                ..ShadowSettings::BEST
-            }
-        );
-        // Soft sun shadows survive a lighting-mode change.
+        // A softer shadow quality keeps hard edges.
         assert!(
-            graphics(&[(PCSS_SUN_SHADOWS, "1")])
-                .with_lighting(3)
+            !graphics(&[("$pref::ShadowQuality", "1")])
                 .shadows
                 .unwrap()
                 .pcss
         );
-        // With shadows off there is nothing to soften.
-        assert_eq!(
-            graphics(&[("$pref::ShadowQuality", "4"), (PCSS_SUN_SHADOWS, "1")]).shadows,
-            None
-        );
+        // Soft sun shadows survive a lighting-mode change.
+        assert!(graphics(&[]).with_lighting(3).shadows.unwrap().pcss);
         assert_eq!(graphics(&[]).reflections, ReflectionSettings::MEDIUM);
         assert_eq!(
             graphics(&[(REFLECTIONS, "0")]).reflections,

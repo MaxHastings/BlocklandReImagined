@@ -1,5 +1,5 @@
 //! Kept brick layers for the sun's cascades. Bricks hardly ever move, yet
-//! with Brick Shadows on every brick chunk in reach of a cascade was drawn
+//! with bricks casting, every brick chunk in reach of a cascade was drawn
 //! into it again each frame, four cascades at Best: in a large build that
 //! was most of the frame. As engines cache static shadow casters, each
 //! cascade now keeps its static chunks' depth in a layer of its own that

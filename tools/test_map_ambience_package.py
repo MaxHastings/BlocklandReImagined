@@ -115,19 +115,25 @@ class Palette(unittest.TestCase):
         self.assertTrue(sound['music'] and sound['looping'],'local loop uses existing streaming path')
         self.assertEqual(build_map_ambience.sound_definition(clips['indoor-base'])['environment'],'interior')
 
-    def test_all_nonstorm_maps_pair_user_contexts_without_random_layers(self):
+    def test_maps_carry_their_decided_beds_without_random_layers(self):
         palette,clips=build_map_ambience.selection()
         storm=[]
+        family=[]
         for m in palette['maps']:
             self.assertFalse(m['details'])
             self.assertFalse(m['anchors'])
             if m['name']=='Slate Storm Revised':
                 storm.append(m)
                 self.assertEqual(m['beds'],['rain'])
+            elif m['map'] in build_map_ambience.EMPTY_SPACE_MAPS:
+                family.append(m)
+                self.assertEqual(m['beds'],['indoor-base'])
+                self.assertEqual(build_map_ambience.sound_definition(clips['indoor-base'])['environment'],'interior')
             else:
                 self.assertEqual(m['beds'],['indoor-base','outdoor-base'])
                 self.assertEqual({build_map_ambience.sound_definition(clips[key])['environment'] for key in m['beds']},{'interior','exterior'})
         self.assertEqual(len(storm),1)
+        self.assertEqual({m['name'] for m in family},{'Slate','Halloween Slate','Construct','Destruct'})
 
     def test_audition_marker_is_rejected_by_public_generated_recipe_dispatch(self):
         with tempfile.TemporaryDirectory() as folder:

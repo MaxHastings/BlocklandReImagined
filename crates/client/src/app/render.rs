@@ -926,7 +926,7 @@ impl App {
         camera.ambient[3] = f32::from(self.lighting.light_volume.mode(self.graphics.lighting));
         // Classic stays exactly v20's flat shade.
         let modern = camera.ambient[3] >= 0.5;
-        camera.set_sky_ambient(self.graphics.soft_shading && modern);
+        camera.set_sky_ambient(modern);
         camera.set_lightmap_scale(self.lighting.lightmap_scale);
         let occlusion_on = self.graphics.ambient_occlusion && modern;
         camera.atmosphere[2] = (self.avatar.animation_time % 86400.0) as f32;
@@ -1852,22 +1852,16 @@ impl App {
         // own sun shadows from them.
         let (bodies, cast_models, blockers, blocking) = {
             // Players, vehicles and items (dropped and held) cast, like v20's
-            // projected shape shadows; bricks only with the BrickShadows pref,
-            // and bricks that do not cast still stop shadows passing through
-            // them. Dynamic includes current bricks and terrain independently
-            // of compatibility preferences, even while a mode switch is pending.
+            // projected shape shadows; bricks always cast too, so every chunk
+            // is a caster and none merely blocks.
             let chunks: Vec<&GpuScene> = self
                 .gpu
                 .gpu_chunks
                 .values()
                 .chain(self.fx.fade_models.scenes())
                 .collect();
-            let (bodies, blockers) = if self.graphics.brick_shadows || effective.lighting == 3 {
-                (chunks, Vec::new())
-            } else {
-                (Vec::new(), chunks)
-            };
-            let mut blocking = Vec::new();
+            let (bodies, blockers) = (chunks, Vec::new());
+            let blocking = Vec::new();
 
             // Rigged mounts cast through the same clipped body instances
             // as their main, portal, mirror and probe views.
@@ -1887,13 +1881,9 @@ impl App {
             {
                 models.push((scene, instances));
             }
-            // Debris is bricks, so it follows the same setting as the bricks
-            // it broke from; Add-On models cast like items.
-            if self.graphics.brick_shadows || effective.lighting == 3 {
-                models.extend(self.fx.debris_models.draws());
-            } else {
-                blocking.extend(self.fx.debris_models.draws());
-            }
+            // Debris is bricks, so it casts with them; Add-On models cast
+            // like items.
+            models.extend(self.fx.debris_models.draws());
             models.extend(self.addons.package_models.draws());
             models.extend(self.addons.package_models.own_draws());
             (bodies, models, blockers, blocking)

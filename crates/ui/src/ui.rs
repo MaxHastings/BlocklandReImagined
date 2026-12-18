@@ -418,6 +418,10 @@ pub struct Core {
     pub admin: crate::models::admin::AdminModel,
     /// The host's environment and the Environment window's draft.
     pub environment: crate::models::environment::EnvironmentModel,
+    /// The ambience tracks the loaded content classifies indoor and
+    /// outdoor: what the Environment window's track pickers offer beside
+    /// the map's own beds.
+    pub ambient_tracks: crate::models::environment::AmbientTracks,
     pub minigames: MiniGameUiState,
     /// The game the Mini-Game window opens on, picked in the Mini-Game
     /// list; the window takes it as it opens.
@@ -1709,6 +1713,7 @@ impl Ui {
             voice_speakers: Vec::new(),
             admin: Default::default(),
             environment: Default::default(),
+            ambient_tracks: Default::default(),
             minigames: MiniGameUiState::default(),
             minigame_addons: None,
             minigame_addons_teams: false,

@@ -117,6 +117,9 @@ fn cmd_env_unset(p) { set_environment(#{ sun_azimuth: (), day_cycle: false, sky:
 fn cmd_env_bad(p) { set_environment(#{ sun_elevation: 120.0 }); }
 fn cmd_env_bad_sky(p) { set_environment(#{ sky: "Base\\Sky" }); }
 fn cmd_env_bad_water(p) { set_environment(#{ water_height: 500.0 }); }
+fn cmd_env_bad_track(p) { set_environment(#{ ambience_indoor_track: "Base\\Sky" }); }
+fn cmd_env_ambience(p) { set_environment(#{ ambience_indoor_track: "map_ambience:rain", ambience_outdoor_volume: 40.0 }); }
+fn cmd_env_ambience_clear(p) { set_environment(#{ ambience_indoor_track: () }); }
 fn cmd_env_reset(p) { reset_environment(); }
 // A negative scale is a share under the key "lock" instead: -1 is 0, -1.5 is 0.5, -2 is 1.
 fn cmd_speed(p, scale) { if scale < 0.0 { set_speed_modifier(p, "lock", -1.0 - scale); } else { set_speed_scale(p, scale); } }
@@ -228,6 +231,8 @@ fn behaviour() -> Value {
             command("env_hold", &[]),
             command("env_unset", &[]),
             command("env_bad", &[]),
+            command("env_ambience", &[]),
+            command("env_ambience_clear", &[]),
             command("env_reset", &[]),
             command("speed", &["float"]),
             command("rifle", &[]),
@@ -1028,9 +1033,19 @@ fn scripts_change_the_environment_for_everyone() {
     assert_eq!((e.sun_azimuth, e.day_cycle, e.sky), (None, None, None));
     assert_eq!((e.water, e.water_height), (None, Some(8.0)));
     assert_eq!(e.fog_color, Some([0.2, 0.3, 0.4]));
+    // The Environment window's ambience keys: a track is a sound id and
+    // a volume a whole percent, as the window's pickers and sliders set
+    // them; `()` clears a track.
+    g.run(a, "env_ambience", vec![]);
+    let e = g.s.environment();
+    assert_eq!(
+        e.ambience_indoor_track.as_deref(),
+        Some("map_ambience:rain")
+    );
+    assert_eq!(e.ambience_outdoor_volume, Some(40));
     // Out-of-range values and malformed names change nothing.
     let before = g.s.environment();
-    for command in ["env_bad", "env_bad_sky", "env_bad_water"] {
+    for command in ["env_bad", "env_bad_sky", "env_bad_water", "env_bad_track"] {
         let _ = g.send(
             a,
             Command::Package(PackageCommand {
@@ -1041,6 +1056,12 @@ fn scripts_change_the_environment_for_everyone() {
         );
         assert_eq!(g.s.environment(), before, "{command}");
     }
+    g.run(a, "env_ambience_clear", vec![]);
+    assert_eq!(
+        g.s.environment().ambience_indoor_track,
+        None,
+        "clearing a track leaves the rest"
+    );
     g.run(a, "env_reset", vec![]);
     assert!(g.s.environment().is_empty());
 }
@@ -2388,6 +2409,7 @@ fn rules_play_ambient_beds_for_everyone_until_stopped() {
         fade: 1.0,
         at: Some([1.0, 2.0, 3.0]),
         range: 40.0,
+        environment: None,
     };
     assert_eq!(beds(&mut g, a), vec![wind.clone()]);
     let b = g.join(Vec3::new(2.0, 0.05, 0.0));

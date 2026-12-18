@@ -399,6 +399,55 @@ fn intents_guard_patrol_and_follow_are_carried_out_by_the_brain() {
     g.steps(120);
 }
 
+/// A rules bot that died holding an anchored order comes back where its
+/// game's members do, not at the anchor: the anchor keeps the bot's
+/// stroll and chase, but a follow's anchor is its leader's feet —
+/// frozen where the leader last stood when the leader died — and a
+/// respawn there read as the bot coming back at the spot of the last
+/// fight, its ragdoll or tumble, instead of at its spawn.
+#[test]
+fn a_bot_that_died_under_an_order_respawns_at_its_spawn_not_its_anchor() {
+    let spawn = Vec3::new(0.0, 0.05, 0.0);
+    let post = Vec3::new(20.0, 0.0, 10.0);
+    let mut g = Game::new(vec![], AWAY, spawn);
+    let bot = g.add("probe:bot/walker", "Guard");
+    // Past its spawn protection.
+    g.steps(600);
+    g.run(
+        "guard",
+        vec![int(bot), float(post.x), float(post.z), float(3.0)],
+    );
+    // It walks to its post and dies there.
+    for _ in 0..30 {
+        g.steps(120);
+        if flat(g.feet(bot) - post) < 1.0 {
+            break;
+        }
+    }
+    assert!(flat(g.feet(bot) - post) < 3.0, "the guard reached its post");
+    g.run("hurt", vec![int(bot), float(1000.0)]);
+    g.steps(2);
+    assert_eq!(g.health(bot), 0.0, "the blow killed it");
+    // Its wait is its game's respawn time plus its own spread: a few
+    // seconds at most. The order survives the death and walks the new
+    // body toward its post at once, so the check happens the tick it
+    // appears: at the spawn, not at its anchor.
+    let mut came_back = false;
+    for _ in 0..720 {
+        g.steps(1);
+        if g.health(bot) > 0.0 {
+            came_back = true;
+            break;
+        }
+    }
+    assert!(came_back, "the bot came back");
+    assert!(
+        flat(g.feet(bot) - spawn) < 1.5,
+        "it respawned at its game's spawn, not at its anchor: {:?}",
+        g.feet(bot)
+    );
+}
+
 /// Explicit guard orders remain a combat boundary, unlike a spawn home.
 #[test]
 fn an_explicit_guard_radius_still_limits_pursuit_and_clearing_it_allows_attack() {

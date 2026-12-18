@@ -1,7 +1,7 @@
 //! Running well on the player's PC without asking: the first run picks a
 //! graphics quality from the GPU, and every session logs its frame times so
 //! a player on a weak PC can send numbers, not "it's laggy".
-use crate::graphics::{ANTI_ALIASING, BRICK_SHADOWS, LIGHTING, REFLECTIONS};
+use crate::graphics::{ANTI_ALIASING, LIGHTING, REFLECTIONS};
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -12,10 +12,9 @@ const ANISOTROPY: &str = "$pref::OpenGL::anisotropy";
 const PRECIPITATION: &str = "$pref::precipitationOn";
 /// The options a quality choice sets. The values match Options' Graphics
 /// Quality presets, so Options shows the chosen name, not Custom.
-const QUALITY_PREFS: [&str; 7] = [
+const QUALITY_PREFS: [&str; 6] = [
     SHADOW_QUALITY,
     ANTI_ALIASING,
-    BRICK_SHADOWS,
     ANISOTROPY,
     PRECIPITATION,
     REFLECTIONS,
@@ -49,7 +48,6 @@ impl Quality {
         [
             (SHADOW_QUALITY, shadows),
             (ANTI_ALIASING, aa),
-            (BRICK_SHADOWS, "0"),
             (ANISOTROPY, anisotropy),
             (PRECIPITATION, rain),
             (REFLECTIONS, reflections),

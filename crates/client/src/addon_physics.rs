@@ -18,6 +18,7 @@ use crate::local_physics::{
 use anyhow::{Result, ensure};
 use bri_client_sandbox::bodies::{BodySpec, BodyState, JointSpec, PhysicsCommand, Shape};
 use bri_console::Clamp;
+use bri_sim::session::GIB_IMPACT_SPEED_DEFAULT;
 use glam::{Quat, Vec3};
 use rapier3d::prelude::*;
 use std::collections::{BTreeMap, HashMap};
@@ -28,16 +29,6 @@ use std::sync::{Arc, Mutex};
 const PROJECTILE_MASS: f32 = 0.2;
 /// Fastest a shot or a push leaves a body.
 const MAX_SPEED: f32 = 40.0;
-/// The hardest push a body takes whole: a push at least this fast (a
-/// blast's, a throw's) makes every joint on the body it lands on give way,
-/// and what they held flies free. A death's gentle shove stays under it.
-const GIB_PUSH_SPEED: f32 = 15.0;
-/// The hardest motion a jointed body may have when something strikes it:
-/// a body moving at least this fast when a contact finds it — a very hard
-/// slam — comes apart where it was struck. At this world's gravity that
-/// takes a fall of better than twenty units, so an ordinary tumble, or a
-/// fall off any roof, stays joined and is only heard.
-const GIB_CONTACT_SPEED: f32 = 30.0;
 /// How fast a jointed body must spin (radians per second) for the air it
 /// cuts to be heard: the woosh foley, per body at the policy's cooldown,
 /// for as long as it keeps turning that fast. A gib's own tumble runs up
@@ -199,6 +190,9 @@ struct SoftJoint {
 /// fixed steps, as the debris foley's are.
 struct RagdollContacts {
     min_speed: f32,
+    /// The host's gib impact speed: a contact that finds a body moving at
+    /// least this fast before its step comes apart where it was struck.
+    gib_speed: f32,
     /// Each ragdoll body's speed as its step began — the honest measure of
     /// how hard a contact found it. The force event's own speed carries
     /// the solver's penetration correction too, far more than the fall,
@@ -243,7 +237,7 @@ impl EventHandler for RagdollContacts {
         let hard = self
             .pre
             .lock()
-            .is_ok_and(|pre| pre.get(&h).is_some_and(|v| *v >= GIB_CONTACT_SPEED));
+            .is_ok_and(|pre| pre.get(&h).is_some_and(|v| *v >= self.gib_speed));
         hits.push((h, point, speed, hard));
     }
 }
@@ -265,6 +259,16 @@ pub struct AddOnPhysics {
     /// jointed bodies around, but their joints never give way — no
     /// Add-On ragdoll comes apart.
     gibbing: bool,
+    /// The host's gib impact speed (the Ragdoll Add-On's server setting,
+    /// replicated per frame): how fast a jointed body may move when
+    /// something strikes it before it comes apart. A body moving at least
+    /// this fast when a contact finds it — a very hard slam — comes apart
+    /// where it was struck, and a blast's push of at least half this pops
+    /// every joint at once; a death's gentle shove stays under it. At the
+    /// default of thirty, this world's gravity takes a fall of better than
+    /// twenty units, so an ordinary tumble, or a fall off any roof, stays
+    /// joined and is only heard.
+    gib_impact_speed: f32,
 }
 
 impl Default for AddOnPhysics {
@@ -289,6 +293,9 @@ impl Default for AddOnPhysics {
             // On until the host says otherwise: the toggle rides every
             // frame's world view, and this stands in for the first frame.
             gibbing: true,
+            // As fragile as ever until the host says otherwise: the
+            // speed rides every frame's world view too.
+            gib_impact_speed: GIB_IMPACT_SPEED_DEFAULT,
         }
     }
 }
@@ -330,6 +337,28 @@ impl AddOnPhysics {
     pub fn set_gibbing(&mut self, gibbing: bool) {
         self.gibbing = gibbing;
     }
+    /// The host's gib impact speed, as the frame's world says: how fast a
+    /// jointed body may move when something strikes it before it comes
+    /// apart; a blast's push pops its joints at half of it. Set every
+    /// frame — the host changes it while playing. When it moves, the
+    /// jointed bodies' colliders are re-armed at the new sensitivity:
+    /// they hear (and feel) everything over the softer of the foley
+    /// policy's threshold and this one.
+    pub fn set_gib_impact_speed(&mut self, speed: f32) {
+        if speed == self.gib_impact_speed {
+            return;
+        }
+        self.gib_impact_speed = speed;
+        let jointed: Vec<u32> = self
+            .bodies
+            .iter()
+            .filter(|(_, b)| b.ragdoll)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in jointed {
+            self.arm_contacts(id);
+        }
+    }
     /// What its foley heard this frame, to play.
     pub fn take_audio(&mut self) -> Vec<foley::Playback> {
         self.foley.take()
@@ -361,10 +390,15 @@ impl AddOnPhysics {
                             });
                         }
                         // A blast's push: the body's joints give way under
-                        // it and what they held flies free.
-                        if change.length() >= GIB_PUSH_SPEED {
+                        // it and what they held flies free — at half the
+                        // host's gib impact speed. The push is applied
+                        // between physics frames: the snap waits for the
+                        // window to open.
+                        if change.length() >= self.gib_impact_speed * 0.5 {
                             let speed = (self.world.bodies[handle].linvel() + change).length();
-                            self.give_way(body, speed);
+                            if let Some(hit) = self.give_way(body, speed) {
+                                self.foley.report_early(hit);
+                            }
                         }
                     }
                 }
@@ -383,9 +417,11 @@ impl AddOnPhysics {
                                 point: Some(Vec3::from(point)),
                             });
                         }
-                        if change.length() >= GIB_PUSH_SPEED {
+                        if change.length() >= self.gib_impact_speed * 0.5 {
                             let speed = (self.world.bodies[handle].linvel() + change).length();
-                            self.give_way(body, speed);
+                            if let Some(hit) = self.give_way(body, speed) {
+                                self.foley.report_early(hit);
+                            }
                         }
                     }
                 }
@@ -469,18 +505,25 @@ impl AddOnPhysics {
     }
     /// A very hard hit on a ragdoll: every joint on it gives way and what
     /// they held flies free. The foley hears the snap where it came apart,
-    /// at `speed` — what the hit gave the body. A body without joints
+    /// at `speed` — what the hit gave the body — and hands the Hit back:
+    /// a caller inside the physics frame reports it at once
+    /// ([`foley::Foley::report`]), a caller between frames (an Add-On's
+    /// push, applied at draw time) reports it early
+    /// ([`foley::Foley::report_early`]) so the window opening does not
+    /// clear it away unplayed. A body without joints
     /// left (already given way) passes; it is still heard where it lands.
     /// The host's gibbing toggle off: the joint holds however hard the
     /// hit, and no snap is heard — every way-in (a blast's push, a hard
     /// contact) passes through here.
-    fn give_way(&mut self, id: u32, speed: f32) {
+    fn give_way(&mut self, id: u32, speed: f32) -> Option<foley::Hit> {
         if !self.gibbing {
-            return;
+            return None;
         }
-        let Some(handle) = self.bodies.get(&id).filter(|b| b.ragdoll).map(|b| b.handle) else {
-            return;
-        };
+        let handle = self
+            .bodies
+            .get(&id)
+            .filter(|b| b.ragdoll)
+            .map(|b| b.handle)?;
         let removed: Vec<_> = self
             .world
             .impulse_joints
@@ -488,7 +531,7 @@ impl AddOnPhysics {
             .map(|(_, _, joint, _)| joint)
             .collect();
         if removed.is_empty() {
-            return;
+            return None;
         }
         for joint in removed {
             // One at a time: each `remove` invalidates the solver's cached
@@ -496,16 +539,16 @@ impl AddOnPhysics {
             self.world.impulse_joints.remove(joint, true);
         }
         let rb = &self.world.bodies[handle];
-        self.foley.report(foley::Hit {
+        Some(foley::Hit {
             source: foley::Source::Body(foley::body_key(handle)),
             kind: foley::Kind::Snap,
             point: rb.translation(),
             speed,
-        });
+        })
     }
     /// Let a jointed body's colliders report their contacts: the foley
     /// hears everything over the softer of its two thresholds, and a
-    /// contact over [`GIB_CONTACT_SPEED`] comes apart.
+    /// contact over the host's gib impact speed comes apart.
     fn arm_contacts(&mut self, id: u32) {
         let Some(handle) = self.bodies.get(&id).map(|b| b.handle) else {
             return;
@@ -515,7 +558,9 @@ impl AddOnPhysics {
             .foley
             .policy
             .as_ref()
-            .map_or(GIB_CONTACT_SPEED, |p| p.min_speed.min(GIB_CONTACT_SPEED));
+            .map_or(self.gib_impact_speed, |p| {
+                p.min_speed.min(self.gib_impact_speed)
+            });
         let colliders = self.world.bodies[handle].colliders().to_vec();
         for h in colliders {
             let c = &mut self.world.colliders[h];
@@ -535,9 +580,12 @@ impl AddOnPhysics {
             .foley
             .policy
             .as_ref()
-            .map_or(GIB_CONTACT_SPEED, |p| p.min_speed.min(GIB_CONTACT_SPEED));
+            .map_or(self.gib_impact_speed, |p| {
+                p.min_speed.min(self.gib_impact_speed)
+            });
         Some(RagdollContacts {
             min_speed,
+            gib_speed: self.gib_impact_speed,
             pre: Mutex::new(HashMap::new()),
             hits: Mutex::new(Vec::new()),
         })
@@ -881,6 +929,9 @@ impl AddOnPhysics {
             self.accumulator = 0.0;
             self.surroundings.clear(&mut self.world);
             self.pushers.clear(&mut self.world);
+            // Nothing of its own is left to hear: what was queued
+            // unplayed does not wait for the next body.
+            self.foley.hush();
             if !self.snapshot.is_empty() {
                 self.snapshot = Arc::default();
             }
@@ -1013,7 +1064,11 @@ impl AddOnPhysics {
                         continue;
                     };
                     if hard {
-                        self.give_way(id, speed);
+                        // Inside the physics frame: the snap is heard
+                        // with this frame's contacts.
+                        if let Some(hit) = self.give_way(id, speed) {
+                            self.foley.report(hit);
+                        }
                     }
                     self.foley.report(foley::Hit {
                         source: foley::Source::Body(foley::body_key(handle)),
@@ -2021,6 +2076,58 @@ mod tests {
         assert!(slowest > 10.0, "the blow threw every limb up: {slowest}");
     }
 
+    /// A killing blow that takes the body apart is heard coming apart.
+    /// The script's pushes are applied at draw time — between two
+    /// physics frames — so the snaps wait for the window to open: the
+    /// frame that hears the gib is the next tick's, as in the game.
+    #[test]
+    fn a_killing_blow_is_heard_taking_the_ragdoll_apart() {
+        use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/showcase/ragdoll/content");
+        let code = AddOnCode::load(&dir).unwrap().unwrap();
+        let mut addon = Sandbox::new()
+            .unwrap()
+            .start_in(&code, Budgets::untimed(), TrustLevel::Sandboxed, 0)
+            .unwrap();
+        let feet = [0.0, 0.0, 0.0];
+        let world = Arc::new(World {
+            local: 1,
+            players: vec![bri_client_sandbox::world::Player {
+                id: 7,
+                alive: false,
+                feet,
+                gib: true,
+                gibbing: true,
+                ..Default::default()
+            }],
+            skeletons: [(7, blockhead::blockhead(feet))].into(),
+            ..Default::default()
+        });
+        let policy = ragdoll_test_policy();
+        let snap_profile = policy.snap.clone().unwrap().profile;
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        physics.set_audio_policy(Some(&policy));
+        physics.set_audio_listener(Vec3::ZERO);
+        let out = addon
+            .frame(FrameInput {
+                dt: 1.0 / 60.0,
+                world,
+                bodies: physics.snapshot(),
+                ..Default::default()
+            })
+            .unwrap();
+        physics.apply(&out.physics);
+        physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+        let snaps = physics
+            .take_audio()
+            .iter()
+            .filter(|sound| sound.profile == snap_profile)
+            .count();
+        assert!(snaps > 0, "the gibbed death was not heard coming apart");
+    }
+
     /// A hatted player killed by a blow of twice their max health, as the
     /// game plays it: the ragdoll is born apart and the hat flies with
     /// the limbs — a body of its own that soars with them, lands on the
@@ -2741,6 +2848,81 @@ mod tests {
     }
 
     #[test]
+    fn a_host_asking_for_fragile_corpses_breaks_a_roof_fall_apart() {
+        // The host turns the fragility knob down: the five-story fall
+        // that stays joined at the default now comes apart where a limb
+        // meets the ground. The knob arrived after the bodies were made —
+        // the setter re-armed their colliders at the host's word.
+        let policy = ragdoll_test_policy();
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        physics.set_audio_policy(Some(&policy));
+        physics.set_audio_listener(Vec3::ZERO);
+        physics.apply(&chain(3, 15.0, 3));
+        physics.set_gib_impact_speed(15.0);
+        for _ in 0..240 {
+            physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+        }
+        assert!(
+            physics.world.impulse_joints.len() < 2,
+            "the host's fragile corpses stayed joined"
+        );
+        assert_eq!(physics.snapshot().len(), 3, "gibbing kept every bone");
+    }
+
+    #[test]
+    fn a_host_asking_for_tough_corpses_holds_a_slam_together() {
+        // The host turns the fragility knob up: the forty-unit slam that
+        // comes apart at the default now holds — every joint stays
+        // through the landing, and the bones are all still there.
+        let policy = ragdoll_test_policy();
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        physics.set_audio_policy(Some(&policy));
+        physics.set_audio_listener(Vec3::ZERO);
+        physics.apply(&chain(2, 40.0, 2));
+        physics.set_gib_impact_speed(120.0);
+        for _ in 0..300 {
+            physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+        }
+        assert_eq!(
+            physics.world.impulse_joints.len(),
+            2,
+            "the host's tough corpses came apart anyway"
+        );
+        assert_eq!(physics.snapshot().len(), 3, "gibbing kept every bone");
+    }
+
+    #[test]
+    fn the_blasts_push_threshold_follows_the_hosts_gib_impact_speed() {
+        // A blast's push pops the joints at half the host's fragility:
+        // the same rocket-hard shove (near thirty units a second) gibs
+        // at the default — a threshold of fifteen — while a host asking
+        // for tough corpses (a threshold of fifty) takes it whole.
+        let shove = [PhysicsCommand::Push {
+            body: 1,
+            velocity: [0.0, 25.0, 15.0],
+        }];
+        let mut fragile = AddOnPhysics::default();
+        fragile.apply(&chain(1, 2.0, 1));
+        fragile.apply(&shove);
+        assert_eq!(
+            fragile.world.impulse_joints.len(),
+            1,
+            "the default blast threshold left the pushed limb's joint holding"
+        );
+        let mut tough = AddOnPhysics::default();
+        tough.set_gib_impact_speed(100.0);
+        tough.apply(&chain(1, 2.0, 1));
+        tough.apply(&shove);
+        assert_eq!(
+            tough.world.impulse_joints.len(),
+            2,
+            "the tougher corpses gave way to the shove anyway"
+        );
+    }
+
+    #[test]
     fn a_body_spinning_fast_enough_is_heard_as_a_woosh() {
         // The woosh foley: a jointed body turning fast enough to cut the
         // air is heard while it turns, at the policy's cooldown; the same
@@ -2785,5 +2967,148 @@ mod tests {
                 .count();
         }
         assert_eq!(wooshes, 0, "a gentle fall wooshed: {wooshes}");
+    }
+
+    /// The live game's whole ragdoll chain, heard offline: the content
+    /// root's merged pack (the Ragdoll Add-On's own policy and sounds,
+    /// merged and installed exactly as the app does), the live Add-On's
+    /// wasm driving this world's physics, the foley, and the game's audio
+    /// starting what the foley spoke. A gibbed death is heard coming
+    /// apart; a roof-fall landing is heard as the pack's own clicks. The
+    /// workspace content (BRI_CONTENT, else `content/`) answers; without
+    /// it the test passes trivially, as the audio pack tests do.
+    #[test]
+    fn the_live_content_ragdoll_chain_is_heard_end_to_end() {
+        use bri_client_sandbox::{AddOnCode, Budgets, FrameInput, Sandbox, TrustLevel, World};
+        let content = crate::testing::content_root::ContentRoot::content().unwrap();
+        let root = &content.root;
+        if !root.join("packages.json").exists() {
+            eprintln!("no live content at {root:?}; skipping");
+            return;
+        }
+        // The set and the merged pack as the app builds them.
+        let packages = bri_package::packages::PackageSet::load_root(root).unwrap();
+        let pkg = packages
+            .packages
+            .iter()
+            .find(|p| p.id == "ragdoll")
+            .expect("the live set carries the ragdoll Add-On");
+        let paths = crate::content::ContentPaths::resolve(root, &packages).unwrap();
+        let weapons = paths.weapon_content().unwrap();
+        for problem in &weapons.problems {
+            assert!(
+                !problem.add_on.to_lowercase().contains("ragdoll"),
+                "the ragdoll pack broke loading: {problem:?}"
+            );
+        }
+        // The merged pack's own ragdoll policy: what `body_audio` speaks with.
+        let policy = weapons
+            .pack
+            .effects
+            .ragdoll_audio
+            .clone()
+            .expect("the live ragdoll pack brings audio");
+        let snap = policy.snap.clone().expect("the policy snaps").profile;
+        let impact = policy.impact.clone().expect("the policy clicks").profile;
+        let woosh = policy.woosh.as_ref().map(|w| w.profile.clone());
+        // The game's audio, offline: the native bank from the content root,
+        // the merged pack's sounds installed as `PreparedPackages` installs them.
+        let mut settings = bri_ui::api::Settings::default();
+        let mut audio = crate::audio::ClientAudio::load_with_root(
+            &paths.audio,
+            Some(root),
+            &mut settings,
+            bri_audio::OutputKind::Offline,
+        )
+        .unwrap();
+        audio.set_pack_sounds(root, &weapons.pack, &paths.weapons);
+        let known = |profile: &str| {
+            profile == snap || profile == impact || woosh.as_deref() == Some(profile)
+        };
+
+        // A killing blow on a live player, as the game plays its first frame:
+        // the Add-On's wasm, the physics, the foley — one death, one tick.
+        let code = AddOnCode::load(&root.join(&pkg.dir)).unwrap().unwrap();
+        let mut addon = Sandbox::new()
+            .unwrap()
+            .start_in(&code, Budgets::untimed(), TrustLevel::Sandboxed, 0)
+            .unwrap();
+        let feet = [0.0, 0.0, 0.0];
+        let world = Arc::new(World {
+            local: 1,
+            players: vec![bri_client_sandbox::world::Player {
+                id: 7,
+                alive: false,
+                feet,
+                gib: true,
+                gibbing: true,
+                ..Default::default()
+            }],
+            skeletons: [(7, blockhead::blockhead(feet))].into(),
+            ..Default::default()
+        });
+        let building = floor();
+        let mut physics = AddOnPhysics::default();
+        physics.set_audio_policy(Some(&policy));
+        physics.set_audio_listener(Vec3::ZERO);
+        let out = addon
+            .frame(FrameInput {
+                dt: 1.0 / 60.0,
+                world,
+                bodies: physics.snapshot(),
+                ..Default::default()
+            })
+            .unwrap();
+        physics.apply(&out.physics);
+        physics.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+        let sounds = physics.take_audio();
+        assert!(!sounds.is_empty(), "the gibbed death spoke no word at all");
+        for sound in &sounds {
+            assert!(
+                known(&sound.profile),
+                "a profile the pack does not carry escaped: {}",
+                sound.profile
+            );
+        }
+        assert!(
+            sounds.iter().any(|s| s.profile == snap),
+            "the gibbed death was not heard coming apart"
+        );
+        // Every word the foley spoke, started by the game's own audio: the
+        // installed pack sounds carry them, or the drain drops them and the
+        // death is heard as silence.
+        for sound in &sounds {
+            audio.contact_shaped(&sound.profile, sound.point, sound.seed, sound.voice);
+        }
+        audio.tick(0.3, bri_audio::Listener::default());
+        let pcm = audio.take_capture();
+        assert!(
+            pcm.iter().any(|s| s.abs() > 1e-5),
+            "the gibbed death was heard as silence"
+        );
+
+        // The roof-fall the user tried: five stories down onto the floor,
+        // heard as the pack's clicks through the same installed sounds.
+        audio.clear();
+        let mut fallen = AddOnPhysics::default();
+        fallen.set_audio_policy(Some(&policy));
+        fallen.set_audio_listener(Vec3::ZERO);
+        fallen.apply(&chain(3, 15.0, 3));
+        let mut heard = 0;
+        for _ in 0..240 {
+            fallen.advance(1.0 / 60.0, &building, &[], &[]).unwrap();
+            for sound in fallen.take_audio() {
+                assert!(known(&sound.profile), "{} escaped the pack", sound.profile);
+                heard += 1;
+                audio.contact_shaped(&sound.profile, sound.point, sound.seed, sound.voice);
+            }
+        }
+        assert!(heard > 0, "the roof-fall was not heard at all");
+        audio.tick(0.3, bri_audio::Listener::default());
+        let pcm = audio.take_capture();
+        assert!(
+            pcm.iter().any(|s| s.abs() > 1e-5),
+            "the fall was heard as silence"
+        );
     }
 }

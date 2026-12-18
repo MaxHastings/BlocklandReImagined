@@ -372,12 +372,12 @@ fn palette_only(library: &Library, entry: &LibraryEntry) -> bool {
     let Ok(dir) = bri_package::packages::package_dir(library.root(), &entry.package) else {
         return false;
     };
-    // The chooser discovers direct folders in addons, not arbitrary library
-    // locations. Never hide a palette it cannot discover there.
+    // The chooser discovers colorset folders anywhere under addons, not
+    // arbitrary library locations. Never hide a palette it cannot discover.
     let Ok(addons) = library.root().join("addons").canonicalize() else {
         return false;
     };
-    if dir.parent() != Some(addons.as_path()) {
+    if !dir.starts_with(addons.as_path()) {
         return false;
     }
     if crate::colorsets::read(&dir.join("colorSet.txt")).is_err() {
@@ -928,6 +928,24 @@ mod tests {
             .to_string(),
         )
         .unwrap();
+        // A palette-only Add-On packed inside a pack folder is discovered by
+        // the chooser there too, so its row stays out of the Add-On switches.
+        let packed = root.join("addons/pack/sub/packed_palette");
+        std::fs::create_dir_all(packed.join("assets")).unwrap();
+        std::fs::write(
+            packed.join("package.json"),
+            json!({"schema_version": 1, "id": "packed_palette", "version": "1.0.0",
+                "api": 1, "name": "Packed", "provides": [], "capabilities": []})
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(packed.join("colorSet.txt"), "1 1 0 255").unwrap();
+        std::fs::write(
+            packed.join("assets/content.json"),
+            json!({"schema_version": 1, "content": [{"file": "colorSet.txt", "kind": "asset"}]})
+                .to_string(),
+        )
+        .unwrap();
         let rows = view(&root).rows;
         assert!(!rows.iter().any(|r| r.id == "unfamiliar_palette"));
         for id in [
@@ -940,6 +958,11 @@ mod tests {
         }
         let choices = crate::colorsets::discover(&root, &root.join("player"));
         assert!(choices.iter().any(|c| c.id == "addon:unfamiliar_palette"));
+        assert!(
+            !rows.iter().any(|r| r.id == "packed_palette"),
+            "a palette the chooser discovers in a pack has no Add-On row"
+        );
+        assert!(choices.iter().any(|c| c.id == "addon:packed_palette"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

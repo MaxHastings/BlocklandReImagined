@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "status": "Two user-selected universal bases; Storm retained; only localized fridge/waterfall/shore extras",
+  "status": "Two user-selected universal bases; Storm retained; the empty-space family keeps indoor alone; only localized fridge/waterfall/shore extras",
   "detail_gap_seconds": [
     35,
     85
@@ -32,8 +32,7 @@
       "map": "map_construct:map/map_construct",
       "name": "Construct",
       "beds": [
-        "indoor-base",
-        "outdoor-base"
+        "indoor-base"
       ],
       "details": [],
       "anchors": [],
@@ -43,8 +42,7 @@
       "map": "map_destruct:map/map_destruct",
       "name": "Destruct",
       "beds": [
-        "indoor-base",
-        "outdoor-base"
+        "indoor-base"
       ],
       "details": [],
       "anchors": [],
@@ -54,8 +52,7 @@
       "map": "map_halloween_slate:map/map_halloween_slate",
       "name": "Halloween Slate",
       "beds": [
-        "indoor-base",
-        "outdoor-base"
+        "indoor-base"
       ],
       "details": [],
       "anchors": [],
@@ -130,8 +127,7 @@
       "map": "map_slate:map/map_slate",
       "name": "Slate",
       "beds": [
-        "indoor-base",
-        "outdoor-base"
+        "indoor-base"
       ],
       "details": [],
       "anchors": [],

@@ -1086,7 +1086,6 @@ mod tests {
                 assert_eq!(intent.lighting, requested);
                 assert_eq!(effective.lighting, 3);
                 assert!(effective.shadows.unwrap().light_cubes);
-                assert!(effective.brick_shadows || effective.lighting == 3);
                 assert_ne!(effective.lighting, 0, "current map geometry still casts");
                 assert_eq!(effective.lighting, 3, "current terrain still casts");
                 assert_eq!(state.recovered, vec![descriptor]);

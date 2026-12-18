@@ -61,15 +61,8 @@ const ANISOTROPY: &str = "$pref::OpenGL::anisotropy";
 const SHADOW_QUALITY: &str = "$pref::ShadowQuality";
 /// Not a v20 setting: 4x MSAA, on unless turned off.
 const ANTI_ALIASING: &str = "$pref::Video::AntiAliasing";
-/// Not a v20 setting (v20 shadowed only players, vehicles and items): bricks
-/// cast sun shadows too, off unless turned on.
-const BRICK_SHADOWS: &str = "$pref::Video::BrickShadows";
-/// Not a v20 setting: percentage-closer soft shadows for the sun, whose edges
-/// widen with the distance from their caster. Off unless turned on.
-pub const PCSS_SUN_SHADOWS: &str = "$pref::Video::PcssSunShadows";
-/// Not a v20 setting: sky-tinted shade in Unified and Dynamic lighting
-/// (Classic never draws it), on unless turned off.
-pub const SOFT_SHADING: &str = "$pref::Video::SoftShading";
+// Brick shadows and soft shading are always on, and soft sun shadows come
+// with the Best shadow quality; the three prefs have no controls.
 /// Not a v20 setting: ambient occlusion, a contact-shading pass over the
 /// world in Unified and Dynamic lighting, on unless turned off.
 pub const AMBIENT_OCCLUSION: &str = "$pref::Video::AmbientOcclusion";
@@ -243,6 +236,8 @@ pub fn voice_device(p: &Prefs) -> Option<String> {
 pub const MUTE_IN_BACKGROUND: &str = "$pref::Audio::MuteInBackground";
 /// Not a v20 setting: short captions for game sounds ("[Explosion]").
 pub const CAPTIONS: &str = "$pref::Audio::Captions";
+/// Not a v20 setting: the map's ambient beds play unless turned off here.
+pub const PLAY_AMBIENT: &str = "$pref::Audio::PlayAmbient";
 /// v20's Advanced "Max Draw Distance" (`SliderGraphicsDistanceMax`): caps a
 /// map's visible distance, 110 to 1000 units, 1000 by default.
 pub const VISIBLE_DISTANCE_MAX: &str = "$pref::visibleDistanceMax";
@@ -270,8 +265,6 @@ struct Preset {
     name: &'static str,
     shadows: i64,
     anti_aliasing: bool,
-    brick_shadows: bool,
-    soft_sun_shadows: bool,
     anisotropy: f32,
     precipitation: bool,
     reflections: i64,
@@ -285,8 +278,6 @@ const PRESETS: &[Preset] = &[
         name: "Low",
         shadows: 4,
         anti_aliasing: false,
-        brick_shadows: false,
-        soft_sun_shadows: false,
         anisotropy: 0.0,
         precipitation: false,
         reflections: 0,
@@ -296,8 +287,6 @@ const PRESETS: &[Preset] = &[
         name: "Medium",
         shadows: 2,
         anti_aliasing: true,
-        brick_shadows: false,
-        soft_sun_shadows: false,
         anisotropy: 3.0 / 15.0,
         precipitation: true,
         reflections: 1,
@@ -307,8 +296,6 @@ const PRESETS: &[Preset] = &[
         name: "High",
         shadows: 0,
         anti_aliasing: true,
-        brick_shadows: false,
-        soft_sun_shadows: false,
         anisotropy: DEFAULT_ANISOTROPY,
         precipitation: true,
         reflections: 2,
@@ -318,8 +305,6 @@ const PRESETS: &[Preset] = &[
         name: "Ultra",
         shadows: 0,
         anti_aliasing: true,
-        brick_shadows: true,
-        soft_sun_shadows: true,
         anisotropy: 1.0,
         precipitation: true,
         reflections: 3,
@@ -333,8 +318,6 @@ const CUSTOM_QUALITY: i64 = PRESETS.len() as i64;
 const PRESET_PREFS: &[&str] = &[
     SHADOW_QUALITY,
     ANTI_ALIASING,
-    BRICK_SHADOWS,
-    PCSS_SUN_SHADOWS,
     ANISOTROPY,
     PRECIPITATION,
     REFLECTIONS,
@@ -392,11 +375,11 @@ const DEFAULT_ON: &[&str] = &[
     "$pref::OpenGL::textureTrilinear",
     VEHICLE_MOUSE_INVERT,
     ANTI_ALIASING,
-    SOFT_SHADING,
     AMBIENT_OCCLUSION,
     BLOOM,
     PRECIPITATION,
     CHECK_FOR_UPDATES,
+    PLAY_AMBIENT,
 ];
 /// Checkbox preferences the native game honours.
 const CHECKBOX_PREFS: &[&str] = &[
@@ -408,9 +391,6 @@ const CHECKBOX_PREFS: &[&str] = &[
     "$pref::OpenGL::textureTrilinear",
     "$pref::OpenGL::useGLNearest",
     ANTI_ALIASING,
-    BRICK_SHADOWS,
-    PCSS_SUN_SHADOWS,
-    SOFT_SHADING,
     AMBIENT_OCCLUSION,
     BLOOM,
     CHECK_FOR_UPDATES,
@@ -1002,8 +982,14 @@ fn audio_rows(v: &mut View) {
     captions.name = Some("OptAudioCaptions".into());
     captions.variable = Some(CAPTIONS.into());
     captions.text = Some("Show captions for sounds".into());
+    let mut ambient = captions.clone();
+    ambient.position[1] += step;
+    ambient.name = Some("OptAudioPlayAmbient".into());
+    ambient.variable = Some(PLAY_AMBIENT.into());
+    ambient.text = Some("Play ambient sounds".into());
     v.add(parent, mute);
     v.add(parent, captions);
+    v.add(parent, ambient);
 }
 
 /// The steering toggles ship in the Advanced pane, but they are input
@@ -1271,10 +1257,12 @@ fn audio_pane(v: &mut View) {
     // One compact game-audio column, one full voice column. Voice controls
     // have a stable home and do not squeeze into whichever gap remains.
     voice_section(v, pane, options);
+    // Volume stops short of its full stretch so Audio Options keeps the
+    // room every checkbox needs down to the pane's bottom.
     v.nodes[volume].ctrl.position = [6, 7];
-    v.nodes[volume].ctrl.extent = [304, 158];
-    v.nodes[options].ctrl.position = [6, 171];
-    v.nodes[options].ctrl.extent = [304, PANE_BOTTOM - 171];
+    v.nodes[volume].ctrl.extent = [304, 146];
+    v.nodes[options].ctrl.position = [6, 156];
+    v.nodes[options].ctrl.extent = [304, PANE_BOTTOM - 156];
     for section in [volume, options] {
         for child in v.node(section).children.clone() {
             let c = &mut v.nodes[child].ctrl;
@@ -1305,8 +1293,13 @@ fn audio_pane(v: &mut View) {
             }
         }
     }
-    // Background/caption choices belong with the other game-audio choices.
-    for name in ["OptAudioMuteInBackground", "OptAudioCaptions"] {
+    // Background/caption/ambient choices belong with the other game-audio
+    // choices.
+    for name in [
+        "OptAudioMuteInBackground",
+        "OptAudioCaptions",
+        "OptAudioPlayAmbient",
+    ] {
         if let Some(n) = v.id(name) {
             if let Some(parent) = v.node(n).parent {
                 v.nodes[parent].children.retain(|&c| c != n);
@@ -1322,9 +1315,23 @@ fn audio_pane(v: &mut View) {
         .copied()
         .filter(|&n| v.node(n).ctrl.class == "GuiCheckBoxCtrl" && v.node(n).state.visible)
         .collect();
+    // The rows tile from under the section's title at a 23-pixel pitch.
+    // A list long enough to overshoot the box — the five the base game
+    // declares plus the three moved in above — closes the pitch up and
+    // takes the row height with it, like the Controls pane's rows, so
+    // the last one stays inside the box.
+    let height = v.node(options).ctrl.extent[1];
+    let (mut pitch, mut row) = (23, 22);
+    if checks.len() > 1 {
+        let room = height - 27 - 22;
+        if 23 * (checks.len() as i32 - 1) > room {
+            pitch = (room / (checks.len() as i32 - 1)).max(CHECKBOX_ROW);
+            row = pitch;
+        }
+    }
     for (i, n) in checks.into_iter().enumerate() {
-        v.nodes[n].ctrl.position = [12, 27 + i as i32 * 23];
-        v.nodes[n].ctrl.extent = [280, 22];
+        v.nodes[n].ctrl.position = [12, 27 + i as i32 * pitch];
+        v.nodes[n].ctrl.extent = [280, row];
     }
 }
 
@@ -2207,8 +2214,8 @@ impl Options {
             v.nodes[label].ctrl.position[1] = v.node(slider).ctrl.position[1];
         }
         widen_resolution_menu(v);
-        // Anti-aliasing and brick shadows have no v20 control; they join
-        // Display Settings.
+        // Anti-aliasing, ambient occlusion and bloom have no v20 control;
+        // they join Display Settings.
         let vsync = v.walk().find(|&n| {
             v.node(n)
                 .ctrl
@@ -2223,7 +2230,9 @@ impl Options {
                 .id("OptGraphicsResolutionMenu")
                 .map(|m| v.node(m).ctrl.clone());
             // Two columns of effect toggles under the Resolution row and
-            // the Apply button: shadows on the left, shading on the right.
+            // the Apply button. Brick shadows and soft shading are always
+            // on and soft sun shadows follow the Best shadow quality, so
+            // none of the three gets a control here.
             let apply_bottom = v
                 .node(parent)
                 .children
@@ -2247,21 +2256,10 @@ impl Options {
                     ANTI_ALIASING,
                     "Anti-Aliasing",
                 ),
-                ("OptGraphicsSoftShadingToggle", SOFT_SHADING, "Soft Shading"),
-                (
-                    "OptGraphicsBrickShadowsToggle",
-                    BRICK_SHADOWS,
-                    "Brick Shadows",
-                ),
                 (
                     "OptGraphicsAmbientOcclusionToggle",
                     AMBIENT_OCCLUSION,
                     "Ambient Occlusion",
-                ),
-                (
-                    "OptGraphicsPcssSunShadowsToggle",
-                    PCSS_SUN_SHADOWS,
-                    "Soft Sun Shadows",
                 ),
                 ("OptGraphicsBloomToggle", BLOOM, "Bloom"),
             ]
@@ -2530,8 +2528,6 @@ impl Options {
                     && p.reflections == mirrors
                     && p.lighting == mode
                     && p.anti_aliasing == on(ANTI_ALIASING)
-                    && p.brick_shadows == on(BRICK_SHADOWS)
-                    && p.soft_sun_shadows == on(PCSS_SUN_SHADOWS)
                     && p.precipitation == on(PRECIPITATION)
                     && (p.anisotropy - anisotropy).abs() < 0.02
             })
@@ -2556,8 +2552,6 @@ impl Options {
         };
         self.set_shadow_quality(p.shadows);
         self.check(ANTI_ALIASING, p.anti_aliasing);
-        self.check(BRICK_SHADOWS, p.brick_shadows);
-        self.check(PCSS_SUN_SHADOWS, p.soft_sun_shadows);
         self.check(PRECIPITATION, p.precipitation);
         self.set_reflections(p.reflections);
         self.set_lighting(p.lighting);
@@ -4052,14 +4046,7 @@ mod tests {
             .find(|&n| s.view.node(n).children.contains(&menu))
             .unwrap();
         let section = s.view.node(parent).ctrl.extent;
-        let ours = [
-            ANTI_ALIASING,
-            SOFT_SHADING,
-            BRICK_SHADOWS,
-            AMBIENT_OCCLUSION,
-            PCSS_SUN_SHADOWS,
-            BLOOM,
-        ];
+        let ours = [ANTI_ALIASING, AMBIENT_OCCLUSION, BLOOM];
         let rects: Vec<(i32, i32, i32, i32)> = s
             .view
             .node(parent)
@@ -4336,7 +4323,6 @@ mod tests {
         click(&mut s, "done", &mut ui);
         let saved = saved_prefs(&mut ui);
         assert_eq!(saved.get(SHADOW_QUALITY), Some("0"));
-        assert!(saved.bool_or(BRICK_SHADOWS, false));
         assert!(saved.bool_or(ANTI_ALIASING, false));
         assert!(saved.bool_or(PRECIPITATION, false));
         assert_eq!(saved.f32_or(ANISOTROPY, 0.0), 1.0);
@@ -4618,6 +4604,36 @@ mod tests {
         }
     }
 
+    /// The eight game-audio choices — the five the pack declares plus the
+    /// three the pane moves in — all tile inside the Audio Options box,
+    /// none of them spilling past its bottom edge.
+    #[test]
+    fn the_audio_options_rows_fit_inside_their_section() {
+        let ui = sectioned();
+        let s = Options::new(&ui.core);
+        let options = find_section(&s.view, "Audio Options").unwrap();
+        let section = s.view.node(options).ctrl.clone();
+        let rows: Vec<_> = s
+            .view
+            .node(options)
+            .children
+            .iter()
+            .copied()
+            .filter(|&n| {
+                s.view.node(n).ctrl.class == "GuiCheckBoxCtrl" && s.view.node(n).state.visible
+            })
+            .map(|n| s.view.node(n).ctrl.clone())
+            .collect();
+        assert_eq!(rows.len(), 8, "five declared, three moved in");
+        for c in &rows {
+            assert!(
+                c.position[1] + c.extent[1] <= section.extent[1],
+                "{:?} stays inside the box",
+                c.text
+            );
+        }
+    }
+
     #[test]
     fn max_draw_distance_slider_saves_the_cap() {
         let mut ui = fixture();
@@ -4684,6 +4700,26 @@ mod tests {
         change(&mut s, &mut ui, n);
         click(&mut s, "done", &mut ui);
         assert!(saved_prefs(&mut ui).bool_or(CAPTIONS, false));
+    }
+    #[test]
+    fn play_ambient_is_an_audio_checkbox_on_by_default_and_saved_on_done() {
+        let mut ui = fixture();
+        let mut s = Options::new(&ui.core);
+        let n = s.view.id("OptAudioPlayAmbient").unwrap();
+        assert!(s.view.bool_value(n), "on unless turned off");
+        s.view.set_bool(n, false);
+        change(&mut s, &mut ui, n);
+        click(&mut s, "done", &mut ui);
+        assert!(!saved_prefs(&mut ui).bool_or(PLAY_AMBIENT, true));
+        // A saved-off preference keeps the pane's checkbox off on reopen.
+        let mut seeded = fixture();
+        seeded.core.prefs.set_bool(PLAY_AMBIENT, false);
+        let reopened = Options::new(&seeded.core);
+        assert!(
+            !reopened
+                .view
+                .bool_value(reopened.view.id("OptAudioPlayAmbient").unwrap())
+        );
     }
     #[test]
     fn invert_mouse_in_vehicles_shows_on_by_default_and_saves_on_done() {
@@ -5238,9 +5274,6 @@ mod tests {
         }
         let sharp = audio_node(&s, "$pref::OpenGL::useGLNearest");
         assert!(s.view.node(sharp).state.visible && !s.view.bool_value(sharp));
-        let bricks = audio_node(&s, BRICK_SHADOWS);
-        assert!(s.view.node(bricks).state.visible && !s.view.bool_value(bricks));
-        toggle_audio(&mut s, &mut ui, BRICK_SHADOWS, true);
         toggle_audio(&mut s, &mut ui, ANTI_ALIASING, false);
         toggle_audio(&mut s, &mut ui, "$pref::OpenGL::useGLNearest", true);
         s.slider("SliderGraphicsAnisotropy", 0.5);
@@ -5250,10 +5283,44 @@ mod tests {
         let p = &ui.core.prefs;
         assert_eq!(p.i64_or(SHADOW_QUALITY, 0), 3);
         assert!(!p.bool_or(ANTI_ALIASING, true));
-        assert!(p.bool_or(BRICK_SHADOWS, false));
         assert!(p.bool_or("$pref::OpenGL::useGLNearest", false));
         assert!(p.bool_or("$pref::OpenGL::textureTrilinear", false));
         assert_eq!(p.f32_or(ANISOTROPY, 0.0), 0.5);
+    }
+    /// The Shadow Quality radios run 0 (Best) through 4 (Minimum), and the
+    /// client reads 4 as "no shadows at all". Pin that each level the radios
+    /// offer saves its own value - above all Minimum, which must stay 4 so
+    /// the client turns every shadow off - and that picking one does not
+    /// commit before Done. A renumbered or dropped level would resurrect the
+    /// "brick shadows appear even when disabled" report. (The fixture's
+    /// minimal layout carries only radios 0 and 3; the rest are driven
+    /// through the same `setShadowQuality` handler the radios call.)
+    #[test]
+    fn every_shadow_quality_level_saves_its_own_value() {
+        for quality in 0..=4 {
+            let mut ui = fixture();
+            let mut s = Options::new(&ui.core);
+            // The two radios the fixture layout does carry go through a
+            // real click; the others through the handler they invoke.
+            let radio = format!("{SHADOW_RADIO}{quality}");
+            if s.view.id(&radio).is_some() {
+                click(&mut s, &radio, &mut ui);
+                assert!(s.view.bool_value(s.view.id(&radio).unwrap()));
+            } else {
+                s.set_shadow_quality(quality);
+            }
+            assert_eq!(
+                ui.core.prefs.get(SHADOW_QUALITY),
+                None,
+                "level {quality} wrote before Done"
+            );
+            click(&mut s, "done", &mut ui);
+            assert_eq!(
+                ui.core.prefs.i64_or(SHADOW_QUALITY, -1),
+                quality,
+                "level {quality} saved the wrong value"
+            );
+        }
     }
     #[test]
     fn physics_quality_picks_the_debris_limit_and_the_console_any_other() {

@@ -1,8 +1,9 @@
 //! Actual package rule consumers with synthetic media, never a gameplay driver.
+use bri_admin::{Action, Request};
 use bri_sim::{
     definitions::Definitions,
     presentation::CueKind,
-    session::{Notice, Session},
+    session::{Command, Notice, Session},
     simulation::Simulation,
 };
 use glam::Vec3;
@@ -342,4 +343,282 @@ fn universal_bases_do_not_emit_random_detail_events_over_time() {
             s.package_diagnostics()
         );
     }
+}
+
+/// The Environment window's per-track ambience volumes scale every bed of
+/// their track's announcement: unset keeps beds at their authored volume,
+/// a host's edit re-announces the beds already playing, joiners catch up at
+/// the set volumes, and zero silences a track without disturbing the keys.
+/// The placed locals name no track and keep their authored volume.
+#[test]
+fn the_environment_ambience_volumes_scale_every_bed_announcement() {
+    let f = Fixture::new();
+    // The Kitchen map: an indoor and an outdoor bed plus the fridge loop.
+    let kitchen = f
+        .maps
+        .iter()
+        .find(|m| m["name"].as_str() == Some("Kitchen"))
+        .expect("the palette keeps the Kitchen map");
+    let mut s = f.session(kitchen["map"].as_str().unwrap());
+    let host = s.join("Host".into(), Vec3::new(0., 84., 0.), true).unwrap();
+    let mut seq = 0;
+    let mut set_ambience = |s: &mut Session, indoor: Option<u32>, outdoor: Option<u32>| {
+        let mut settings = s.environment();
+        settings.ambience_indoor_volume = indoor;
+        settings.ambience_outdoor_volume = outdoor;
+        seq += 1;
+        s.command(
+            host,
+            seq,
+            Command::Admin(Request::new(Action::SetEnvironment {
+                settings: Box::new(settings),
+            })),
+        )
+        .unwrap();
+    };
+    let volume = |plays: &[bri_sim::session::AmbientPlay], key: &str| -> f32 {
+        plays
+            .iter()
+            .find(|bed| bed.key == key)
+            .map_or(f32::NAN, |bed| bed.volume)
+    };
+    for _ in 0..121 {
+        s.step().unwrap();
+    }
+    let full = beds(&mut s, host);
+    assert!(!full.is_empty(), "the map's beds play");
+    assert!(
+        full.iter().all(|bed| bed.volume == 1.0),
+        "with no volume set every bed keeps its authored one: {full:?}"
+    );
+
+    set_ambience(&mut s, Some(50), None);
+    let half = beds(&mut s, host);
+    assert_eq!(half.len(), full.len(), "the same keys re-announce");
+    assert_eq!(
+        volume(&half, "ma/indoor-base"),
+        0.5,
+        "the indoor track halves: {half:?}"
+    );
+    assert_eq!(
+        volume(&half, "ma/outdoor-base"),
+        1.0,
+        "the outdoor track keeps its volume: {half:?}"
+    );
+    assert_eq!(
+        volume(&half, "ma/fridge-loop"),
+        1.0,
+        "the placed fridge loop names no track: {half:?}"
+    );
+
+    set_ambience(&mut s, Some(50), Some(0));
+    let quiet = beds(&mut s, host);
+    let keys = |plays: &[bri_sim::session::AmbientPlay]| {
+        let mut keys: Vec<_> = plays.iter().map(|b| b.key.clone()).collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(keys(&quiet), keys(&half), "zero silences the same keys");
+    assert_eq!(
+        volume(&quiet, "ma/outdoor-base"),
+        0.0,
+        "zero silences the outdoor track: {quiet:?}"
+    );
+    assert_eq!(
+        volume(&quiet, "ma/indoor-base"),
+        0.5,
+        "the indoor track keeps its half: {quiet:?}"
+    );
+
+    let guest = s
+        .join("Guest".into(), Vec3::new(2., 84., 0.), false)
+        .unwrap();
+    let joined = beds(&mut s, guest);
+    assert!(!joined.is_empty());
+    assert_eq!(
+        volume(&joined, "ma/indoor-base"),
+        0.5,
+        "joiners catch up at the set volumes: {joined:?}"
+    );
+    assert_eq!(
+        volume(&joined, "ma/outdoor-base"),
+        0.0,
+        "the caught-up beds carry the set volumes: {joined:?}"
+    );
+    assert!(
+        s.package_diagnostics().is_empty(),
+        "{:?}",
+        s.package_diagnostics()
+    );
+}
+
+/// The Environment window's whole-settings apply: edit the live settings
+/// and send them as the host's.
+fn edit_environment(
+    s: &mut Session,
+    host: u64,
+    seq: &mut u64,
+    edit: impl FnOnce(&mut bri_content::atmosphere::Settings),
+) {
+    let mut settings = s.environment();
+    edit(&mut settings);
+    *seq += 1;
+    s.command(
+        host,
+        *seq,
+        Command::Admin(Request::new(Action::SetEnvironment {
+            settings: Box::new(settings),
+        })),
+    )
+    .unwrap();
+}
+
+/// The Environment window's track pickers replace an environment's beds
+/// with the picked track: the map's beds of it stop under their own keys,
+/// the pick plays under a key of its own at the environment's volume,
+/// joiners catch up with it, and clearing the pick gives the map's beds
+/// back. A map with no bed of an environment plays the pick as its bed.
+#[test]
+fn the_environment_track_pickers_replace_the_beds_of_their_environment() {
+    let f = Fixture::new();
+    let kitchen = f
+        .maps
+        .iter()
+        .find(|m| m["name"].as_str() == Some("Kitchen"))
+        .expect("the palette keeps the Kitchen map");
+    let mut s = f.session(kitchen["map"].as_str().unwrap());
+    let host = s.join("Host".into(), Vec3::new(0., 84., 0.), true).unwrap();
+    let mut seq = 0u64;
+    // The last announcement of a key is what plays: a stop carries no
+    // track, a pick's bed one.
+    let last = |plays: &[bri_sim::session::AmbientPlay], key: &str| {
+        plays
+            .iter()
+            .rev()
+            .find(|bed| bed.key == key)
+            .cloned()
+            .unwrap_or_else(|| panic!("no announcement of {key} in {plays:?}"))
+    };
+    for _ in 0..121 {
+        s.step().unwrap();
+    }
+    let plain = beds(&mut s, host);
+    assert_eq!(
+        last(&plain, "ma/indoor-base").track.as_deref(),
+        Some("map_ambience:indoor-base"),
+        "the map's own indoor bed plays first: {plain:?}"
+    );
+
+    // A pick replaces the indoor bed: it stops under its own key and the
+    // pick plays under a key of its own, at the indoor volume.
+    edit_environment(&mut s, host, &mut seq, |e| {
+        e.ambience_indoor_track = Some("map_ambience:rain".into());
+        e.ambience_outdoor_track = None;
+    });
+    let picked = beds(&mut s, host);
+    assert_eq!(
+        last(&picked, "ma/indoor-base").track,
+        None,
+        "the map's indoor bed stops under its own key: {picked:?}"
+    );
+    assert_eq!(last(&picked, "ma/indoor-base").volume, 0.0);
+    let override_bed = last(&picked, "bri/env-indoor");
+    assert_eq!(
+        override_bed.track.as_deref(),
+        Some("map_ambience:rain"),
+        "the pick plays in the bed's place: {picked:?}"
+    );
+    assert_eq!(override_bed.volume, 1.0, "at the indoor volume");
+    assert_eq!(
+        last(&picked, "ma/outdoor-base").track.as_deref(),
+        Some("map_ambience:outdoor-base"),
+        "the outdoor track keeps the map's bed: {picked:?}"
+    );
+    assert_eq!(
+        last(&picked, "ma/fridge-loop").volume,
+        1.0,
+        "the placed fridge loop names no track: {picked:?}"
+    );
+
+    // A volume change alone keeps the pick playing: the same keys
+    // re-announce at the new share, nothing stops.
+    edit_environment(&mut s, host, &mut seq, |e| {
+        e.ambience_indoor_volume = Some(50)
+    });
+    let quiet = beds(&mut s, host);
+    assert_eq!(last(&quiet, "bri/env-indoor").volume, 0.5);
+    assert_eq!(last(&quiet, "ma/indoor-base").volume, 0.0);
+
+    // A joiner catches up with the pick in place of the bed.
+    let guest = s
+        .join("Guest".into(), Vec3::new(2., 84., 0.), false)
+        .unwrap();
+    let joined = beds(&mut s, guest);
+    assert_eq!(
+        last(&joined, "bri/env-indoor").track.as_deref(),
+        Some("map_ambience:rain"),
+        "joiners catch up with the pick: {joined:?}"
+    );
+
+    // Clearing the pick gives the map's own bed back and stops the
+    // pick's; the volumes stay as they are.
+    edit_environment(&mut s, host, &mut seq, |e| {
+        e.ambience_indoor_track = None;
+        e.ambience_outdoor_track = None;
+    });
+    let restored = beds(&mut s, host);
+    assert_eq!(
+        last(&restored, "bri/env-indoor").track,
+        None,
+        "the pick's bed stops when the pick goes: {restored:?}"
+    );
+    assert_eq!(
+        last(&restored, "ma/indoor-base").track.as_deref(),
+        Some("map_ambience:indoor-base"),
+        "the map's bed plays again: {restored:?}"
+    );
+    assert_eq!(
+        last(&restored, "ma/indoor-base").volume,
+        0.5,
+        "at the volume the sliders set: {restored:?}"
+    );
+    assert!(
+        s.package_diagnostics().is_empty(),
+        "{:?}",
+        s.package_diagnostics()
+    );
+
+    // Slate Storm Revised has an outdoor bed but no indoor one: there the
+    // indoor pick plays as the map's bed itself.
+    let storm = f
+        .maps
+        .iter()
+        .find(|m| m["name"].as_str() == Some("Slate Storm Revised"))
+        .expect("the palette keeps Slate Storm Revised");
+    let mut s = f.session(storm["map"].as_str().unwrap());
+    let host = s.join("Host".into(), Vec3::new(0., 84., 0.), true).unwrap();
+    for _ in 0..121 {
+        s.step().unwrap();
+    }
+    let before = beds(&mut s, host);
+    assert!(
+        !before.iter().any(|bed| bed.key == "ma/indoor-base"),
+        "the map has no indoor bed: {before:?}"
+    );
+    edit_environment(&mut s, host, &mut seq, |e| {
+        e.ambience_indoor_track = Some("map_ambience:rain".into());
+    });
+    let direct = beds(&mut s, host);
+    let played = last(&direct, "bri/env-indoor");
+    assert_eq!(
+        played.track.as_deref(),
+        Some("map_ambience:rain"),
+        "the pick plays as the bed on a map without one: {direct:?}"
+    );
+    assert_eq!(played.volume, 1.0);
+    assert!(
+        s.package_diagnostics().is_empty(),
+        "{:?}",
+        s.package_diagnostics()
+    );
 }

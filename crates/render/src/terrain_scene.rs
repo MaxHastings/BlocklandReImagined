@@ -537,4 +537,97 @@ mod tests {
         let low = parameters(&s.field, [-1.0, -0.1, 0.0], None, true);
         assert!(low[1][1] > 0.0);
     }
+
+    /// The ground detail must not depend on the lighting mode. Dynamic once
+    /// bypassed the emboss bump as "tied to the old baked sun", which left
+    /// every bump-bound map (Slopes among them) visibly smoother than
+    /// Classic/Unified - the camera sun is the map's own sun, so the
+    /// offset is no more stale in Dynamic than anywhere else. Both classic
+    /// passes run identically in every mode; a mode gate in
+    /// `terrain_passes` is this report coming back.
+    #[test]
+    fn terrain_detail_passes_ignore_the_lighting_mode() {
+        for (name, source) in [
+            ("scene.wgsl", include_str!("scene.wgsl")),
+            (
+                "scene_specialized.wgsl",
+                include_str!("scene_specialized.wgsl"),
+            ),
+            ("scene_original.wgsl", include_str!("scene_original.wgsl")),
+            (
+                "scene_original_specialized.wgsl",
+                include_str!("scene_original_specialized.wgsl"),
+            ),
+        ] {
+            let start = source
+                .find("fn terrain_passes")
+                .unwrap_or_else(|| panic!("{name} lost terrain_passes"));
+            let end = start
+                + source[start..]
+                    .find("\n}\n")
+                    .unwrap_or_else(|| panic!("{name}'s terrain_passes never closes"));
+            let body = &source[start..end];
+            assert!(
+                !body.contains("lighting_mode"),
+                "{name} gates the terrain passes by lighting mode"
+            );
+            assert!(
+                body.contains("(flags&2u)!=0u && distance<zero_bump"),
+                "{name} lost the emboss bump gate"
+            );
+            assert!(
+                body.contains("(flags&1u)!=0u && distance<zero_detail"),
+                "{name} lost the detail gate"
+            );
+        }
+    }
+
+    /// The ground detail pictures sample through the filtered repeat sampler
+    /// with explicit screen gradients. Level-0-only bilinear sampling of a
+    /// minified bump or detail texture - the `tiled_exact`/`textureSampleLevel`
+    /// pairing this replaced - grains the ground, and the passes branch per
+    /// pixel, so implicit derivatives would be undefined there: the gradients
+    /// must stay hoisted into the uniform flow above the branches.
+    #[test]
+    fn terrain_detail_passes_filter_their_samples() {
+        for (name, source) in [
+            ("scene.wgsl", include_str!("scene.wgsl")),
+            (
+                "scene_specialized.wgsl",
+                include_str!("scene_specialized.wgsl"),
+            ),
+            ("scene_original.wgsl", include_str!("scene_original.wgsl")),
+            (
+                "scene_original_specialized.wgsl",
+                include_str!("scene_original_specialized.wgsl"),
+            ),
+        ] {
+            let start = source
+                .find("fn terrain_passes")
+                .unwrap_or_else(|| panic!("{name} lost terrain_passes"));
+            let end = start
+                + source[start..]
+                    .find("\n}\n")
+                    .unwrap_or_else(|| panic!("{name}'s terrain_passes never closes"));
+            let body = &source[start..end];
+            assert!(
+                !body.contains("textureSampleLevel") && !body.contains("tiled_exact"),
+                "{name} samples the terrain passes at level 0 with the exact sampler"
+            );
+            assert!(
+                body.contains("textureSampleGrad(bump,tiled,bump_uv,bump_dx,bump_dy)")
+                    && body
+                        .contains("textureSampleGrad(detail,tiled,detail_uv,detail_dx,detail_dy)"),
+                "{name} lost the filtered terrain sampling"
+            );
+            let branch = body
+                .find("if (flags&2u)!=0u")
+                .unwrap_or_else(|| panic!("{name} lost the emboss branch"));
+            assert!(
+                body[..branch].contains("dpdx(bump_uv)")
+                    && body[..branch].contains("dpdx(detail_uv)"),
+                "{name} takes the sample gradients inside a branch"
+            );
+        }
+    }
 }

@@ -11,7 +11,7 @@
 //! Lightmapped surfaces (which cannot separate their baked sun from other
 //! light) darken by a bounded fixed share, as v20's projected shadows did.
 //!
-//! Bricks that do not cast (Brick Shadows off) still stop a shadow: they
+//! Bricks that do not cast still stop a shadow: they
 //! render into a second, occluder depth map, and a caster's shadow is
 //! dropped wherever an occluder lies between the caster and the receiving
 //! surface. A player on a brick tower shades the tower top, not the floor
@@ -28,7 +28,8 @@
 //! sun, the receiver is in the map's shadow anyway, so the caster's shadow
 //! continuing there is what a fully lit scene would show.
 //!
-//! PCSS Sun Shadows (`ShadowSettings::pcss`, off unless chosen): the shader
+//! PCSS Sun Shadows (`ShadowSettings::pcss`, on only at the Best shadow
+//! quality): the shader
 //! searches the caster layer around a receiver for blockers, takes the
 //! average blocker's distance along the sun, and filters over a disc whose
 //! radius grows with it (`PCSS_SUN_TAN`), so a shadow is sharp where its
@@ -212,10 +213,11 @@ pub struct ShadowSettings {
     /// that only shows far away. Every light stays shadowed at any quality.
     pub soft_cubes: u32,
     /// Percentage-closer soft shadows for the sun (the PCSS Sun Shadows
-    /// option): the edge of a sun shadow widens with the distance from its
+    /// look): the edge of a sun shadow widens with the distance from its
     /// caster to the surface it lands on, sharp at contact and soft far
     /// away, instead of one fixed-width filter. Costs several times the
-    /// sun-shadow texture reads, so it is off unless chosen.
+    /// sun-shadow texture reads, so the client enables it only at the Best
+    /// shadow quality.
     pub pcss: bool,
 }
 impl ShadowSettings {
@@ -1860,6 +1862,39 @@ mod tests {
         offsets.dedup();
         assert_eq!(offsets.len(), count, "two caster matrices share a slot");
         assert_eq!(count as u64 * CASTER_STRIDE, size, "no slot left unused");
+    }
+
+    /// Shadow Quality Minimum stores no settings at all, and every frame
+    /// writes this zeroed uniform to the receivers. Each of its fields is a
+    /// gate the shader reads, and every gate must answer "fully lit": no
+    /// cascades (`forward_count.w`), no paged far map (`far_params.x`), no
+    /// PCSS (`params.z`), no lamp shadows (`lamp_params.x`, `light_slots`,
+    /// the lamps' zero reach) and no map layer claiming a draw
+    /// (`map_params.x`). A gate left open here is a shadow drawn although
+    /// the player disabled them.
+    #[test]
+    fn the_disabled_uniform_answers_lit_at_every_gate() {
+        let d = ShadowUniform::zeroed_disabled();
+        assert_eq!(d.forward_count[3], 0.0, "a receiver would fit a cascade");
+        assert_eq!(d.far_params[0], 0.0, "the paged far map would answer");
+        assert_eq!(d.params[2], 0.0, "PCSS would run without casters");
+        assert_eq!(d.lamp_params[0], 0.0, "a lamp shadow would sample");
+        assert!(
+            d.light_slots.iter().flatten().all(|&slot| slot < 0.0),
+            "a lamp slot would answer"
+        );
+        assert!(
+            d.lamp_centers.iter().all(|c| c[3] <= 0.0),
+            "a lamp's reach would shade"
+        );
+        assert!(
+            d.splits.iter().all(|&split| split == 0.0),
+            "a cascade split would remain"
+        );
+        assert!(
+            d.map_params.iter().all(|&v| v == 0.0),
+            "the map layer would claim a draw"
+        );
     }
 
     /// Two mirrors facing each other bounce into each other's views: on

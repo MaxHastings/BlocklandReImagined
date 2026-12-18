@@ -9,7 +9,38 @@
       "scope": "server",
       "type": "bool",
       "default": true,
-      "help": "When on, a player who dies from a hard impact or explosion (damage at least twice max health) falls apart at the joints instead of lying down whole. When off, bodies always stay in one piece. Only the host can change this."
+      "help": "When on, a player who dies from a killing blow hitting at least the gib damage percent of max health — or whose ragdoll later takes a hard enough impact or explosion — falls apart at the joints instead of lying down whole. When off, bodies always stay in one piece. Only the host can change this."
+    },
+    {
+      "key": "gib_percent",
+      "title": "Gib damage percent",
+      "category": "Settings",
+      "scope": "server",
+      "type": "int",
+      "default": 200,
+      "min": 0,
+      "max": 1000,
+      "help": "A killing blow takes the body apart when it hits for at least this percent of the victim's max health: 200 is twice max health (the default), 50 is half a health bar. Only the host can change this."
+    },
+    {
+      "key": "gib_impact_speed",
+      "title": "Gib impact speed",
+      "category": "Settings",
+      "scope": "server",
+      "type": "int",
+      "default": 30,
+      "min": 0,
+      "max": 200,
+      "help": "How fragile a corpse is, in units per second: a jointed body moving at least this fast when something strikes it comes apart where it hit, and an explosion pops its joints at half this speed. Lower is more fragile — at this gravity a fall of better than twenty units lands at thirty. Only the host can change this."
+    },
+    {
+      "key": "bodies_stay",
+      "title": "Bodies stay until respawn",
+      "category": "Settings",
+      "scope": "server",
+      "type": "bool",
+      "default": true,
+      "help": "When on, a body lies where it fell until its player respawns, however long that takes — the corpse timeout does not apply. When off, bodies time out as usual. Only the host can change this."
     }
   ]
 }

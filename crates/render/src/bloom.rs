@@ -1,18 +1,25 @@
 //! Bloom: the brightest parts of the world (glowing lamps, a muzzle flash,
 //! the sun off chrome) bleed a soft halo onto what is around them. The world
-//! draws into a texture; its pixels past a brightness threshold are copied
-//! at a quarter of its size, blurred both ways, and added back over the
-//! world as it is copied out. The frame is display encoded, so the
-//! threshold is on display luminance: only what is drawn near white glows.
-//! Luminance, not the brightest channel, so sunlit red sand or an orange
-//! fire (one channel near full, the others well below) stays unbloomed.
+//! draws into a texture; its pixels past a brightness threshold contribute
+//! only the part of their colour over the threshold, copied at a quarter of
+//! its size, blurred both ways, and added back over the world as it is
+//! copied out. The frame is sRGB encoded, so sampling reads linear light:
+//! the threshold sits at display luminance near 0.96 and only what is drawn
+//! near white glows at all. Luminance, not the brightest channel, so sunlit
+//! red sand or an orange fire (one channel near full, the others well below)
+//! stays unbloomed. The glow carries the excess over the threshold, not the
+//! whole colour, so a large pale area hazes softly instead of smearing into
+//! a blown-out cloud.
 
-/// Display luminance (0 to 1) past which a pixel glows.
+/// Luminance (0 to 1) past which a pixel glows. The world texture is sRGB,
+/// so in game this is linear luminance: 0.9 sits at display luminance near
+/// 0.96, and only near-white pixels glow.
 pub const THRESHOLD: f32 = 0.9;
-/// How strongly the halo adds back over the world: enough that a small lamp
-/// still shows a halo, but at 2.5 a white fire or a sunlit pale patch smears
-/// into a blown-out cloud.
-pub const INTENSITY: f32 = 1.5;
+/// How strongly the halo adds back over the world. A pixel only ever
+/// contributes its excess over the threshold (at most a tenth of its colour
+/// here), so the halo stays a soft glow around lamps and flashes rather than
+/// the wash a full-colour halo at this strength made.
+pub const INTENSITY: f32 = 2.5;
 
 pub struct Bloom {
     format: wgpu::TextureFormat,
@@ -291,13 +298,16 @@ struct Out { @builtin(position) position:vec4<f32>, @location(0) uv:vec2<f32> };
     let uv=vec2<f32>(f32((i<<1u)&2u),f32(i&2u));
     return Out(vec4<f32>(uv.x*2.0-1.0,1.0-uv.y*2.0,0.0,1.0),uv);
 }
-// What of a pixel glows: its luminance past the threshold, with a soft
-// knee so the halo does not switch on at an edge.
+// What of a pixel glows: the part of its colour over the threshold. The
+// weight is the excess over the threshold relative to the luminance, so a
+// white pixel (luminance 1) contributes a tenth of its colour at a 0.9
+// threshold and the glow rises smoothly from nothing at the threshold --
+// no switch-on edge, and no full-colour halo to wash the world out.
 fn glow(c:vec3<f32>)->vec3<f32> {
     let brightness=dot(c,vec3<f32>(0.2126,0.7152,0.0722));
     let t=pass_values.z;
-    let over=clamp((brightness-t)/max(1.0-t,0.0001),0.0,1.0);
-    return c*over*over;
+    let over=max(brightness-t,0.0)/max(brightness,0.0001);
+    return c*over;
 }
 @fragment fn fs_bright(in:Out)->@location(0) vec4<f32> {
     // Four bilinear taps, each between four of the world's pixels,

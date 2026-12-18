@@ -143,12 +143,17 @@ pub struct Player {
     pub look: [f32; 3],
     pub velocity: [f32; 3],
     pub crouched: bool,
-    /// A lethal blow hit for at least twice their max health took this body
-    /// apart: an Add-On ragdoll's limbs fly free of their joints with it.
+    /// A lethal blow hit for at least the host's gib damage percent of
+    /// their max health took this body apart: an Add-On ragdoll's limbs
+    /// fly free of their joints with it.
     pub gib: bool,
     /// The host's gibbing toggle (`Vitals::gibbing`): off, no Add-On
     /// ragdoll comes apart however hard it falls or is hit.
     pub gibbing: bool,
+    /// The host's ragdoll fragility (`Vitals::gib_impact_speed`): how
+    /// fast a jointed body must be moving when something strikes it
+    /// before it comes apart, in units per second.
+    pub gib_impact_speed: f32,
     /// Their archetype's id (`namespace:archetype/name` or
     /// `v20.player.<datablock>`).
     pub archetype: String,
@@ -239,7 +244,7 @@ fn kind(kinds: &[String], name: &str) -> f32 {
 
 impl World {
     /// The `players` records: id, flags (1 the viewer, 2 alive, 4 crouched,
-    /// 8 a killing blow of at least twice their max health took them
+    /// 8 a killing blow of at least the host's gib damage percent took them
     /// apart, 16 the host's gibbing toggle on), feet, eye, look, velocity,
     /// then their archetype and held image as indexes into `archetypes` and
     /// `images` (the Add-On's `archetype_kind` and `image_kind` names; -1
@@ -422,6 +427,9 @@ mod tests {
                 crouched: true,
                 gib: false,
                 gibbing: false,
+                // A distinctive value that must NOT ride the records:
+                // packing enumerates its fields, and this is not one.
+                gib_impact_speed: 42.0,
                 archetype: "zoo:archetype/cow".into(),
                 image: String::new(),
                 held: Vec::new(),

@@ -50,6 +50,11 @@ pub(crate) struct Foley {
     now: f64,
     tokens: f64,
     pending: Vec<Hit>,
+    /// Hits heard outside the window (`begin`..`take`): an Add-On's frame
+    /// applies its requests between two physics frames, so what it broke
+    /// apart there waits here for the window to open instead of being
+    /// cleared away unplayed.
+    early: Vec<Hit>,
     history: BTreeMap<(Source, Kind), (f64, u64)>,
     cells: BTreeMap<[i32; 3], f64>,
     pub dropped: u64,
@@ -66,8 +71,18 @@ impl Foley {
         self.now += f64::from(dt);
         self.tokens = (self.tokens + f64::from(dt) * RATE).min(BURST);
         self.pending.clear();
+        // The window opens with what was heard before it: a ragdoll born
+        // apart by an Add-On's push is heard with this frame's sounds.
+        self.pending.append(&mut self.early);
         self.history.retain(|_, (at, _)| self.now < *at + 2.);
         self.cells.retain(|_, at| self.now < *at + 2.);
+    }
+    /// What was heard but never played is dropped: the world moved on
+    /// (its last body is gone) and old snaps do not replay where some
+    /// new body might one day be born.
+    pub fn hush(&mut self) {
+        self.pending.clear();
+        self.early.clear();
     }
     pub fn born(&mut self, handle: RigidBodyHandle, grace: f64) {
         if self.policy.is_some() && self.history.len() < HISTORY {
@@ -84,6 +99,18 @@ impl Foley {
             && hit.speed.is_finite()
         {
             self.pending.push(hit);
+        }
+    }
+    /// A hit heard outside the window: kept until `begin` opens one.
+    /// The gates are `report`'s, and so is the ceiling — an early hit
+    /// is a hit.
+    pub fn report_early(&mut self, hit: Hit) {
+        if self.policy.is_some()
+            && self.early.len() < REPORTS
+            && hit.point.is_finite()
+            && hit.speed.is_finite()
+        {
+            self.early.push(hit);
         }
     }
     pub fn take(&mut self) -> Vec<Playback> {
@@ -374,6 +401,45 @@ mod tests {
         });
         f.set_policy(None);
         assert!(f.take().is_empty());
+    }
+    #[test]
+    fn an_early_hit_is_heard_when_the_window_opens_and_unplayed_ones_never_replay() {
+        let policy = policy();
+        let snap = policy.snap.clone().unwrap().profile;
+        let mut f = Foley::default();
+        f.set_policy(Some(&policy));
+        f.ear = Vec3::ZERO;
+        let hit = |id: u64, at: [f32; 3]| Hit {
+            source: Source::Body(id),
+            kind: Kind::Snap,
+            point: Vec3::from_array(at),
+            speed: 16.,
+        };
+        // Heard between frames: it waits for a window to open.
+        f.report_early(hit(1, [6., 0., 0.]));
+        assert!(f.take().is_empty(), "an early hit played before the window");
+        f.begin(1. / 60.);
+        let sounds = f.take();
+        assert!(
+            sounds.iter().any(|s| s.profile == snap),
+            "the early hit was not heard when the window opened"
+        );
+        // Hushed (its world moved on): never replayed.
+        f.report_early(hit(2, [0., 0., 6.]));
+        f.hush();
+        f.begin(1. / 60.);
+        assert!(f.take().is_empty(), "a hushed hit replayed");
+        // A window opened but never taken: cleared when the next opens.
+        f.report_early(hit(3, [6., 0., 6.]));
+        f.begin(1. / 60.);
+        f.begin(1. / 60.);
+        assert!(f.take().is_empty(), "an unplayed window replayed");
+        // Early and in-window hits share one window: both heard.
+        f.report_early(hit(4, [0., 6., 0.]));
+        f.begin(1. / 60.);
+        f.report(hit(5, [0., 6., 6.]));
+        let sounds = f.take();
+        assert_eq!(sounds.len(), 2, "early and in-window hits share a window");
     }
     #[test]
     fn real_impacts_use_world_contact_points_and_sleeping_rubble_stays_quiet() {

@@ -416,6 +416,28 @@ fn packages_for<'a>(
         Some(&view.mods)
     }
 }
+/// The looping sounds the merged pack classifies indoor and outdoor, by
+/// environment: what the Environment window's ambience track pickers offer
+/// beside the map's own beds. A sound classifies with `"environment"` in
+/// its definition; one that loops without it (a fridge, a click) stays out.
+pub(super) fn ambient_track_lists(
+    pack: &bri_weapons::Pack,
+) -> bri_ui::models::environment::AmbientTracks {
+    let mut lists = bri_ui::models::environment::AmbientTracks::default();
+    for (id, def) in &pack.sounds {
+        if !def.looping {
+            continue;
+        }
+        match def.environment {
+            Some(bri_weapons::SoundEnvironment::Interior) => lists.indoor.push(id.clone()),
+            Some(bri_weapons::SoundEnvironment::Exterior) => lists.outdoor.push(id.clone()),
+            None => {}
+        }
+    }
+    lists.indoor.sort();
+    lists.outdoor.sort();
+    lists
+}
 fn load_visual_map(
     root: &Path,
     id: &str,
@@ -1892,8 +1914,8 @@ impl PlatformApp for App {
         bri_render::color::set_display_ramp(self.display_ramp());
         let samples = self.graphics.samples;
         bri_console::echo(format!(
-            "World renderer: format {format:?}, samples {samples}, lighting {}, soft shading {}, ambient occlusion {}",
-            self.graphics.lighting, self.graphics.soft_shading, self.graphics.ambient_occlusion,
+            "World renderer: format {format:?}, samples {samples}, lighting {}, ambient occlusion {}",
+            self.graphics.lighting, self.graphics.ambient_occlusion,
         ));
         let effective = self
             .graphics
@@ -1902,7 +1924,6 @@ impl PlatformApp for App {
         // A live map can require Dynamic despite a Classic preference.
         // A pending Unified bake can also temporarily draw as Classic.
         let modern = effective.lighting != 0 || self.graphics.lighting != 0;
-        let soft_shading = self.graphics.soft_shading;
         let occlusion = self.graphics.ambient_occlusion;
         let use_specialization = SceneRenderer::prefer_lighting_specialization(device);
         self.gpu.pipelines_requested = None;
@@ -1918,7 +1939,8 @@ impl PlatformApp for App {
                     use_specialization,
                 );
                 if modern {
-                    renderer.prepare_lighting_pipelines(soft_shading, occlusion);
+                    // Soft shading is always on.
+                    renderer.prepare_lighting_pipelines(true, occlusion);
                 }
                 // From here a game never waits on a compile: what a scene needs later builds on workers.
                 renderer.set_background_pipelines(true);

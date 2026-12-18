@@ -24,7 +24,7 @@
 //! Dynamic (no baked lightmaps) and draws it with a renderer of its own.
 //! `BRI_VARIANTS="name:soft=1,ao=1,sun=0.5;..."`
 //! draws every view once per variant as `{view}-{mode}-{name}.png`: soft
-//! (Graphics.soft_shading), ao (Graphics.ambient_occlusion),
+//! (the client's always-on sky ambient), ao (Graphics.ambient_occlusion),
 //! sun (sun height -1..1 on a day cycle; this
 //! applies a live environment, otherwise the map draws as authored).
 //! `BRI_SHADOWS=best|high|medium|low` picks the Shadow Quality level (Best
@@ -1333,9 +1333,8 @@ fn main() -> Result<()> {
             u.dynamic.len()
         );
     }
-    // Brick Shadows on unless BRI_BRICK_SHADOWS=0 (the client's default is
-    // off: bricks then only stop other casters' shadows). Dynamic always
-    // casts from bricks, as the client does.
+    // Brick Shadows on unless BRI_BRICK_SHADOWS=0. The client always casts
+    // from bricks now, so the off case remains only for comparison shots.
     let brick_shadows = std::env::var("BRI_BRICK_SHADOWS").map_or(true, |v| v != "0");
     let mode_names = std::env::var("BRI_MODES").ok();
     let modes: Vec<(u8, String)> = match &mode_names {

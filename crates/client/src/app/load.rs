@@ -161,6 +161,7 @@ impl App {
             &content.paint,
         )));
         ui.core.music_tracks = content.music.iter().map(|(_, name)| name.clone()).collect();
+        ui.core.ambient_tracks = ambient_track_lists(&content.weapons.pack);
         ui.apply(UiUpdate::GameModes(crate::packages::modes(
             server_packages.as_ref(),
             &content.paths.maps,
@@ -437,6 +438,8 @@ impl App {
                 rider_overlays: BTreeMap::new(),
                 posed_eye: None,
                 tumble: None,
+                tumble_seats: BTreeMap::new(),
+                tumble_releases: BTreeMap::new(),
             },
             perf: Perf {
                 net_sampler: Default::default(),

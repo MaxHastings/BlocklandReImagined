@@ -84,7 +84,7 @@ pub struct Vignette {
 }
 
 /// Every setting's name, as [`Settings::unset`] takes them.
-pub const KEYS: [&str; 22] = [
+pub const KEYS: [&str; 26] = [
     "day_cycle",
     "sun_azimuth",
     "sun_elevation",
@@ -107,6 +107,10 @@ pub const KEYS: [&str; 22] = [
     "water_height",
     "water_color",
     "underwater_color",
+    "ambience_indoor_volume",
+    "ambience_outdoor_volume",
+    "ambience_indoor_track",
+    "ambience_outdoor_track",
 ];
 /// Longest sky, ground or water name, bytes.
 pub const MAX_CHOICE_ID: usize = 160;
@@ -189,6 +193,24 @@ pub struct Settings {
     /// The colour over the screen under the sea, in place of the water's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub underwater_color: Option<[f32; 4]>,
+    /// The indoor ambience beds' volume, a percent of their authored
+    /// volume (0 to 100): the host's Environment window sets it for
+    /// everyone. A bed a rule declares for no ambience keeps its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ambience_indoor_volume: Option<u32>,
+    /// The outdoor ambience beds' volume, as [`ambience_indoor_volume`]
+    /// is indoors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ambience_outdoor_volume: Option<u32>,
+    /// A sound in place of the map's indoor ambience beds: its id as the
+    /// beds' rules name tracks (`"pack:sound"`), played as the indoor bed
+    /// on every map. `None` keeps the map's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ambience_indoor_track: Option<String>,
+    /// The outdoor bed in place of the map's own, as
+    /// [`ambience_indoor_track`] is indoors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ambience_outdoor_track: Option<String>,
 }
 /// The sky with one plain colour all round, which Sky Color tints.
 pub const PLAIN_SKY: &str = "plain";
@@ -203,6 +225,16 @@ fn choice_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"/_-. ".contains(&b))
+}
+
+/// An ambience track's id: a [`choice_id`] plus the `:` a sound id's
+/// package prefix takes (`"map_ambience:indoor-base"`).
+fn track_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_CHOICE_ID
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"/_-.: ".contains(&b))
 }
 
 fn unit(c: &[f32]) -> bool {
@@ -296,6 +328,22 @@ impl Settings {
         {
             ensure!(unit(c), "Colours must be 0 to 1");
         }
+        ensure!(
+            self.ambience_indoor_volume.is_none_or(|v| v <= 100),
+            "Indoor ambience volume must be 0 to 100"
+        );
+        ensure!(
+            self.ambience_outdoor_volume.is_none_or(|v| v <= 100),
+            "Outdoor ambience volume must be 0 to 100"
+        );
+        ensure!(
+            self.ambience_indoor_track.as_deref().is_none_or(track_id),
+            "Invalid indoor ambience track"
+        );
+        ensure!(
+            self.ambience_outdoor_track.as_deref().is_none_or(track_id),
+            "Invalid outdoor ambience track"
+        );
         Ok(())
     }
     /// Every setting of `other` that is set replaces this one's.
@@ -325,7 +373,11 @@ impl Settings {
             water,
             water_height,
             water_color,
-            underwater_color
+            underwater_color,
+            ambience_indoor_volume,
+            ambience_outdoor_volume,
+            ambience_indoor_track,
+            ambience_outdoor_track
         );
     }
     /// Put setting `name` (a field name, as in [`KEYS`]) back to the map's
@@ -354,6 +406,10 @@ impl Settings {
             "water_height" => self.water_height = None,
             "water_color" => self.water_color = None,
             "underwater_color" => self.underwater_color = None,
+            "ambience_indoor_volume" => self.ambience_indoor_volume = None,
+            "ambience_outdoor_volume" => self.ambience_outdoor_volume = None,
+            "ambience_indoor_track" => self.ambience_indoor_track = None,
+            "ambience_outdoor_track" => self.ambience_outdoor_track = None,
             _ => return false,
         }
         true
@@ -394,7 +450,11 @@ impl Settings {
             water,
             water_height,
             water_color,
-            underwater_color
+            underwater_color,
+            ambience_indoor_volume,
+            ambience_outdoor_volume,
+            ambience_indoor_track,
+            ambience_outdoor_track
         );
         true
     }
@@ -965,5 +1025,43 @@ mod tests {
         ] {
             assert!(bad.validate().is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn ambience_tracks_are_sound_ids_that_merge_and_unset() {
+        let mut s = Settings::default();
+        s.merge(&Settings {
+            ambience_indoor_track: Some("map_ambience:indoor-base".into()),
+            ambience_outdoor_track: Some("map_ambience:rain".into()),
+            ..Default::default()
+        });
+        s.validate().unwrap();
+        assert_eq!(
+            s.ambience_indoor_track.as_deref(),
+            Some("map_ambience:indoor-base")
+        );
+        // A track id takes the `:` a sound id's package prefix has, which
+        // a sky, ground or water name does not.
+        for bad in [
+            "",
+            "Base\\Sky",
+            "map_ambience:Base",
+            "map_ambience\\indoor",
+            &"a".repeat(MAX_CHOICE_ID + 1),
+        ] {
+            let track = Settings {
+                ambience_indoor_track: Some(bad.into()),
+                ambience_outdoor_track: Some(bad.into()),
+                ..Default::default()
+            };
+            assert!(track.validate().is_err(), "{bad:?}");
+        }
+        for key in ["ambience_indoor_track", "ambience_outdoor_track"] {
+            assert!(s.unset(key), "{key}");
+        }
+        assert!(s.is_empty());
+        // Older settings files and messages without them still read.
+        let old: Settings = serde_json::from_str(r#"{"sun_azimuth":90.0}"#).unwrap();
+        assert_eq!(old.ambience_indoor_track, None);
     }
 }

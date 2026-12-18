@@ -1044,13 +1044,38 @@ impl Session {
             }
         }
     }
-    /// What a `Dismounted` intent clears of the ride, for a rider who leaves
-    /// with no intent at all (a reset respawns them out of their seat).
+    /// Clears a rider's ride the way a `Dismounted` intent would, for a
+    /// rider who leaves with no intent of their own (a reset respawns them
+    /// out of their seat): out of the vehicle world and out of the session's
+    /// map, with the intent it queues applied at once.
     pub(super) fn clear_vehicle_ride(&mut self, owner: OwnerId) {
+        // Out of the vehicle world itself, not only the session's map: a
+        // ghost occupant keeps `follow_seats` seating the rider (or the
+        // fresh body a respawn puts in their place) at the seat with the
+        // vehicle's velocity every tick, and the wreck's late `Dismounted`
+        // intent would fling them with it.
+        if let Some(world) = &mut self.vehicles.world
+            && self.vehicles.mounted.contains_key(&owner)
+        {
+            let _ = world.dismount(
+                &self.simulation.physics,
+                veh::OwnerId(owner),
+                OccupantId(owner),
+                true,
+            );
+            // The intents this queues (their own `Dismounted`, and any other
+            // rider's) apply now, as for an eject: a respawn's spawn teleport
+            // lands after them and has the last word.
+            let intents = world.drain_intents();
+            let _ = self.apply_vehicle_intents(intents);
+        }
         if self.vehicles.mounted.remove(&owner).is_some() {
             let tick = self.simulation.state().tick;
             self.vehicles.last_dismount.insert(owner, tick);
         }
+        // A tumble mark outlives no body: whatever the world made of the
+        // dismount, the rider is not tumbling anymore.
+        self.vehicles.tumbling.remove(&owner);
     }
     pub(super) fn remove_vehicle(&mut self, id: VehicleId) -> Result<()> {
         if let Some(world) = &mut self.vehicles.world {

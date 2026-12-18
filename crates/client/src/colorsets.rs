@@ -99,16 +99,20 @@ pub(super) fn read(path: &Path) -> Result<Vec<PaintDivision>> {
     parse(std::str::from_utf8(&bytes).context("Colorset is not UTF-8")?)
 }
 
+/// Discovery budgets for the addon walk: folders visited under addons and
+/// the nesting depth a colorset folder may sit at. The folder budget is
+/// generous because it counts every folder of every pack (a busy install is
+/// already near a thousand), not only palette-bearing ones.
+const MAX_FOLDERS: usize = 4096;
+const MAX_DEPTH: usize = 6;
+
 /// Only catalog IDs can be selected. Caller-provided strings are never paths.
 pub fn discover(content: &Path, state: &Path) -> Vec<HostColorset> {
     let mut sets = Vec::new();
-    for (prefix, root, plain) in [
-        ("user", state.join("colorsets"), true),
-        ("addon", content.join("addons"), false),
-    ] {
-        let Ok(entries) = fs::read_dir(&root) else {
-            continue;
-        };
+    // User palettes: plain .txt files or folders directly in the stable state
+    // folder.
+    let root = state.join("colorsets");
+    if let Ok(entries) = fs::read_dir(&root) {
         let mut entries: Vec<_> = entries.flatten().take(512).collect();
         entries.sort_by_key(|e| e.file_name());
         for entry in entries.into_iter().take(512) {
@@ -129,8 +133,7 @@ pub fn discover(content: &Path, state: &Path) -> Vec<HostColorset> {
             };
             let path = if kind.is_dir() {
                 entry.path().join("colorSet.txt")
-            } else if plain
-                && kind.is_file()
+            } else if kind.is_file()
                 && entry
                     .path()
                     .extension()
@@ -145,10 +148,8 @@ pub fn discover(content: &Path, state: &Path) -> Vec<HostColorset> {
             }
             match read(&path) {
                 Ok(divisions) => sets.push(HostColorset {
-                    id: format!("{prefix}:{name}"),
-                    name: if prefix == "addon" {
-                        addon_name(&entry.path()).unwrap_or_else(|| name.replace('_', " "))
-                    } else if kind.is_dir() {
+                    id: format!("user:{name}"),
+                    name: if kind.is_dir() {
                         name.replace('_', " ")
                     } else {
                         Path::new(&name)
@@ -163,6 +164,7 @@ pub fn discover(content: &Path, state: &Path) -> Vec<HostColorset> {
             }
         }
     }
+    discover_addons(&content.join("addons"), &mut sets);
     sets.sort_by(|a, b| {
         a.name
             .to_lowercase()
@@ -170,6 +172,123 @@ pub fn discover(content: &Path, state: &Path) -> Vec<HostColorset> {
             .then(a.id.cmp(&b.id))
     });
     sets
+}
+
+/// Add-Ons unpack into packs: `addons/<folder>/colorSet.txt` as much as
+/// `addons/<pack>/<pack>/.../<folder>/colorSet.txt`. Walk the tree in sorted
+/// order, bounded in folders and depth, so a palette is selectable wherever
+/// its Add-On was unpacked. Symlinked folders are not followed: the entry
+/// type reports the link, and a link cycle must not hang the chooser.
+fn discover_addons(root: &Path, sets: &mut Vec<HostColorset>) {
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut budget = FolderBudget {
+        folders: MAX_FOLDERS,
+        warned: false,
+    };
+    walk(root, 0, sets, &mut used, &mut budget);
+}
+
+/// A folder offers a selectable palette only when its Add-On is palette-only,
+/// or carries no manifest at all (a hand-copied folder). A mixed Add-On keeps
+/// its colorSet.txt out of Colorsets: a gamemode shipping a theme palette is
+/// not a colorset Add-On, and Slayer's is merely the stock default list.
+fn offers_palette(folder: &Path) -> bool {
+    let Ok(file) = fs::File::open(folder.join("package.json")) else {
+        return true;
+    };
+    let mut bytes = Vec::new();
+    if file.take(MAX_BYTES + 1).read_to_end(&mut bytes).is_err() || bytes.len() > MAX_BYTES as usize
+    {
+        return true;
+    }
+    let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return true;
+    };
+    let empty = |key: &str| {
+        manifest[key]
+            .as_array()
+            .is_none_or(|items| items.is_empty())
+    };
+    empty("provides") && empty("capabilities")
+}
+
+struct FolderBudget {
+    folders: usize,
+    warned: bool,
+}
+
+fn walk(
+    dir: &Path,
+    depth: usize,
+    sets: &mut Vec<HostColorset>,
+    used: &mut std::collections::HashSet<String>,
+    budget: &mut FolderBudget,
+) {
+    if sets.len() >= MAX_SETS {
+        return;
+    }
+    if budget.folders == 0 {
+        if !budget.warned {
+            budget.warned = true;
+            bri_console::warn(format!(
+                "Colorset discovery stopped early: the {MAX_FOLDERS}-folder budget under addons is spent; some Add-Ons may not be listed"
+            ));
+        }
+        return;
+    }
+    budget.folders -= 1;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().take(512).collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries.into_iter().take(512) {
+        if sets.len() >= MAX_SETS {
+            return;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_dir() {
+            continue;
+        }
+        let folder = entry.path();
+        // IDs must preserve folder identity. Lossy conversion can merge
+        // distinct Unix filenames into the same selectable catalog entry.
+        let Ok(name) = entry.file_name().into_string() else {
+            bri_console::warn(format!(
+                "Colorset folder name is not UTF-8: {}",
+                folder.display()
+            ));
+            continue;
+        };
+        let level = depth + 1;
+        let palette = folder.join("colorSet.txt");
+        if level <= MAX_DEPTH && palette.is_file() && offers_palette(&folder) {
+            match read(&palette) {
+                Ok(divisions) => {
+                    if !used.insert(format!("addon:{name}")) {
+                        bri_console::warn(format!(
+                            "Colorset folder {} reuses a name another Add-On already offers; the first one wins",
+                            folder.display()
+                        ));
+                        continue;
+                    }
+                    sets.push(HostColorset {
+                        id: format!("addon:{name}"),
+                        name: addon_name(&folder).unwrap_or_else(|| name.replace('_', " ")),
+                        divisions,
+                    });
+                }
+                Err(error) => {
+                    bri_console::warn(format!("Colorset {}: {error:#}", palette.display()))
+                }
+            }
+        }
+        if level < MAX_DEPTH {
+            walk(&folder, level, sets, used, budget);
+        }
+    }
 }
 
 fn addon_name(folder: &Path) -> Option<String> {
@@ -279,6 +398,73 @@ mod tests {
             "fresh launch rejects changed files"
         );
         assert_eq!(selected(&content, &state, "").unwrap(), None);
+    }
+
+    #[test]
+    fn palettes_inside_packs_are_discovered_wherever_they_lie() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let content = root.path().join("content");
+        // Packs nest: addons/<pack>/<sub-pack>/<folder>/colorSet.txt.
+        let nested = content.join("addons/extra-pack/misc-pack/colorset_nested");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("colorSet.txt"), "1 0 0 1").unwrap();
+        // Another Add-On reusing the folder name: the sorted walk offers the
+        // first one it meets and warns about the second.
+        let twin = content.join("addons/other-pack/colorset_nested");
+        fs::create_dir_all(&twin).unwrap();
+        fs::write(twin.join("colorSet.txt"), "0 1 0 1").unwrap();
+        // Seven levels down, past the depth budget: not selectable.
+        let mut deep = content.join("addons/deep");
+        for part in ["a", "b", "c", "d", "e", "f"] {
+            deep = deep.join(part);
+        }
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("colorSet.txt"), "0 0 1 1").unwrap();
+        let sets = discover(&content, &state);
+        let ids: Vec<_> = sets.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["addon:colorset_nested"]);
+        assert_eq!(
+            sets[0].divisions[0].colors[0],
+            [1., 0., 0., 1.],
+            "the sorted walk's first folder wins the name"
+        );
+        assert!(
+            selected(&content, &state, "addon:colorset_nested")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn mixed_addons_keep_their_colorset_out_of_the_chooser() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("state");
+        let content = root.path().join("content");
+        // A gamemode-like Add-On shipping a theme palette: not a colorset.
+        let mixed = content.join("addons/pack/gamemode_theme");
+        fs::create_dir_all(&mixed).unwrap();
+        fs::write(
+            mixed.join("package.json"),
+            r#"{"schema_version":1,"id":"gamemode_theme","name":"Theme",
+                 "provides":[{"kind":"weapons","id":"x","file":"w.json"}],
+                 "capabilities":[]}"#,
+        )
+        .unwrap();
+        fs::write(mixed.join("colorSet.txt"), "1 0 0 1").unwrap();
+        // A palette-only Add-On beside it: a colorset.
+        let pure = content.join("addons/pack/colorset_pure");
+        fs::create_dir_all(&pure).unwrap();
+        fs::write(
+            pure.join("package.json"),
+            r#"{"schema_version":1,"id":"colorset_pure","name":"Pure",
+                 "provides":[],"capabilities":[]}"#,
+        )
+        .unwrap();
+        fs::write(pure.join("colorSet.txt"), "0 1 0 1").unwrap();
+        let sets = discover(&content, &state);
+        let ids: Vec<_> = sets.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["addon:colorset_pure"]);
     }
 
     // macOS rejects these filenames at creation (EILSEQ); Linux accepts them

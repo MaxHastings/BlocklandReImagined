@@ -289,6 +289,8 @@ impl App {
         self.mounts.rider_overlays.clear();
         self.mounts.posed_eye = None;
         self.mounts.tumble = None;
+        self.mounts.tumble_seats.clear();
+        self.mounts.tumble_releases.clear();
         self.view.observer_eye = None;
         self.view.rendered_camera = None;
         self.view.addon_camera = false;

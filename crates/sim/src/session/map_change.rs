@@ -195,6 +195,7 @@ impl Session {
                 fade: 0.0,
                 at: None,
                 range: 1.0,
+                environment: None,
             });
         }
         let owners: Vec<_> = self.peers.keys().copied().collect();
