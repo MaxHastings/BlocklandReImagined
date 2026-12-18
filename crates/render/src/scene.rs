@@ -5608,9 +5608,9 @@ impl SceneRenderer {
         // occluder layer), the texels it may change, and the kept brick
         // layer it starts from (see `TargetExtra`).
         let mut extras: Vec<TargetExtra> = Vec::new();
-        // Bricks casting (Brick Shadows on) keep their depth per cascade
-        // around the player: what each cascade does with its kept layer
-        // this frame. A view's own cascades draw them directly.
+        // Bricks casting keep their depth per cascade around the player:
+        // what each cascade does with its kept layer this frame. A view's
+        // own cascades draw them directly.
         if player {
             if static_scenes.is_empty() || cascades.is_empty() || !self.keep_brick_shadows.get() {
                 *self.kept.borrow_mut() = None;

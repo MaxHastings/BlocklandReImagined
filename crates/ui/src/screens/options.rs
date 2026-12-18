@@ -61,15 +61,8 @@ const ANISOTROPY: &str = "$pref::OpenGL::anisotropy";
 const SHADOW_QUALITY: &str = "$pref::ShadowQuality";
 /// Not a v20 setting: 4x MSAA, on unless turned off.
 const ANTI_ALIASING: &str = "$pref::Video::AntiAliasing";
-/// Not a v20 setting (v20 shadowed only players, vehicles and items): bricks
-/// cast sun shadows too, off unless turned on.
-const BRICK_SHADOWS: &str = "$pref::Video::BrickShadows";
-/// Not a v20 setting: percentage-closer soft shadows for the sun, whose edges
-/// widen with the distance from their caster. Off unless turned on.
-pub const PCSS_SUN_SHADOWS: &str = "$pref::Video::PcssSunShadows";
-/// Not a v20 setting: sky-tinted shade in Unified and Dynamic lighting
-/// (Classic never draws it), on unless turned off.
-pub const SOFT_SHADING: &str = "$pref::Video::SoftShading";
+// Brick shadows and soft shading are always on, and soft sun shadows come
+// with the Best shadow quality; the three prefs have no controls.
 /// Not a v20 setting: ambient occlusion, a contact-shading pass over the
 /// world in Unified and Dynamic lighting, on unless turned off.
 pub const AMBIENT_OCCLUSION: &str = "$pref::Video::AmbientOcclusion";
@@ -272,8 +265,6 @@ struct Preset {
     name: &'static str,
     shadows: i64,
     anti_aliasing: bool,
-    brick_shadows: bool,
-    soft_sun_shadows: bool,
     anisotropy: f32,
     precipitation: bool,
     reflections: i64,
@@ -287,8 +278,6 @@ const PRESETS: &[Preset] = &[
         name: "Low",
         shadows: 4,
         anti_aliasing: false,
-        brick_shadows: false,
-        soft_sun_shadows: false,
         anisotropy: 0.0,
         precipitation: false,
         reflections: 0,
@@ -298,8 +287,6 @@ const PRESETS: &[Preset] = &[
         name: "Medium",
         shadows: 2,
         anti_aliasing: true,
-        brick_shadows: false,
-        soft_sun_shadows: false,
         anisotropy: 3.0 / 15.0,
         precipitation: true,
         reflections: 1,
@@ -309,8 +296,6 @@ const PRESETS: &[Preset] = &[
         name: "High",
         shadows: 0,
         anti_aliasing: true,
-        brick_shadows: false,
-        soft_sun_shadows: false,
         anisotropy: DEFAULT_ANISOTROPY,
         precipitation: true,
         reflections: 2,
@@ -320,8 +305,6 @@ const PRESETS: &[Preset] = &[
         name: "Ultra",
         shadows: 0,
         anti_aliasing: true,
-        brick_shadows: true,
-        soft_sun_shadows: true,
         anisotropy: 1.0,
         precipitation: true,
         reflections: 3,
@@ -335,8 +318,6 @@ const CUSTOM_QUALITY: i64 = PRESETS.len() as i64;
 const PRESET_PREFS: &[&str] = &[
     SHADOW_QUALITY,
     ANTI_ALIASING,
-    BRICK_SHADOWS,
-    PCSS_SUN_SHADOWS,
     ANISOTROPY,
     PRECIPITATION,
     REFLECTIONS,
@@ -394,7 +375,6 @@ const DEFAULT_ON: &[&str] = &[
     "$pref::OpenGL::textureTrilinear",
     VEHICLE_MOUSE_INVERT,
     ANTI_ALIASING,
-    SOFT_SHADING,
     AMBIENT_OCCLUSION,
     BLOOM,
     PRECIPITATION,
@@ -411,9 +391,6 @@ const CHECKBOX_PREFS: &[&str] = &[
     "$pref::OpenGL::textureTrilinear",
     "$pref::OpenGL::useGLNearest",
     ANTI_ALIASING,
-    BRICK_SHADOWS,
-    PCSS_SUN_SHADOWS,
-    SOFT_SHADING,
     AMBIENT_OCCLUSION,
     BLOOM,
     CHECK_FOR_UPDATES,
@@ -2237,8 +2214,8 @@ impl Options {
             v.nodes[label].ctrl.position[1] = v.node(slider).ctrl.position[1];
         }
         widen_resolution_menu(v);
-        // Anti-aliasing and brick shadows have no v20 control; they join
-        // Display Settings.
+        // Anti-aliasing, ambient occlusion and bloom have no v20 control;
+        // they join Display Settings.
         let vsync = v.walk().find(|&n| {
             v.node(n)
                 .ctrl
@@ -2253,7 +2230,9 @@ impl Options {
                 .id("OptGraphicsResolutionMenu")
                 .map(|m| v.node(m).ctrl.clone());
             // Two columns of effect toggles under the Resolution row and
-            // the Apply button: shadows on the left, shading on the right.
+            // the Apply button. Brick shadows and soft shading are always
+            // on and soft sun shadows follow the Best shadow quality, so
+            // none of the three gets a control here.
             let apply_bottom = v
                 .node(parent)
                 .children
@@ -2277,21 +2256,10 @@ impl Options {
                     ANTI_ALIASING,
                     "Anti-Aliasing",
                 ),
-                ("OptGraphicsSoftShadingToggle", SOFT_SHADING, "Soft Shading"),
-                (
-                    "OptGraphicsBrickShadowsToggle",
-                    BRICK_SHADOWS,
-                    "Brick Shadows",
-                ),
                 (
                     "OptGraphicsAmbientOcclusionToggle",
                     AMBIENT_OCCLUSION,
                     "Ambient Occlusion",
-                ),
-                (
-                    "OptGraphicsPcssSunShadowsToggle",
-                    PCSS_SUN_SHADOWS,
-                    "Soft Sun Shadows",
                 ),
                 ("OptGraphicsBloomToggle", BLOOM, "Bloom"),
             ]
@@ -2560,8 +2528,6 @@ impl Options {
                     && p.reflections == mirrors
                     && p.lighting == mode
                     && p.anti_aliasing == on(ANTI_ALIASING)
-                    && p.brick_shadows == on(BRICK_SHADOWS)
-                    && p.soft_sun_shadows == on(PCSS_SUN_SHADOWS)
                     && p.precipitation == on(PRECIPITATION)
                     && (p.anisotropy - anisotropy).abs() < 0.02
             })
@@ -2586,8 +2552,6 @@ impl Options {
         };
         self.set_shadow_quality(p.shadows);
         self.check(ANTI_ALIASING, p.anti_aliasing);
-        self.check(BRICK_SHADOWS, p.brick_shadows);
-        self.check(PCSS_SUN_SHADOWS, p.soft_sun_shadows);
         self.check(PRECIPITATION, p.precipitation);
         self.set_reflections(p.reflections);
         self.set_lighting(p.lighting);
@@ -4082,14 +4046,7 @@ mod tests {
             .find(|&n| s.view.node(n).children.contains(&menu))
             .unwrap();
         let section = s.view.node(parent).ctrl.extent;
-        let ours = [
-            ANTI_ALIASING,
-            SOFT_SHADING,
-            BRICK_SHADOWS,
-            AMBIENT_OCCLUSION,
-            PCSS_SUN_SHADOWS,
-            BLOOM,
-        ];
+        let ours = [ANTI_ALIASING, AMBIENT_OCCLUSION, BLOOM];
         let rects: Vec<(i32, i32, i32, i32)> = s
             .view
             .node(parent)
@@ -4366,7 +4323,6 @@ mod tests {
         click(&mut s, "done", &mut ui);
         let saved = saved_prefs(&mut ui);
         assert_eq!(saved.get(SHADOW_QUALITY), Some("0"));
-        assert!(saved.bool_or(BRICK_SHADOWS, false));
         assert!(saved.bool_or(ANTI_ALIASING, false));
         assert!(saved.bool_or(PRECIPITATION, false));
         assert_eq!(saved.f32_or(ANISOTROPY, 0.0), 1.0);
@@ -5318,9 +5274,6 @@ mod tests {
         }
         let sharp = audio_node(&s, "$pref::OpenGL::useGLNearest");
         assert!(s.view.node(sharp).state.visible && !s.view.bool_value(sharp));
-        let bricks = audio_node(&s, BRICK_SHADOWS);
-        assert!(s.view.node(bricks).state.visible && !s.view.bool_value(bricks));
-        toggle_audio(&mut s, &mut ui, BRICK_SHADOWS, true);
         toggle_audio(&mut s, &mut ui, ANTI_ALIASING, false);
         toggle_audio(&mut s, &mut ui, "$pref::OpenGL::useGLNearest", true);
         s.slider("SliderGraphicsAnisotropy", 0.5);
@@ -5330,7 +5283,6 @@ mod tests {
         let p = &ui.core.prefs;
         assert_eq!(p.i64_or(SHADOW_QUALITY, 0), 3);
         assert!(!p.bool_or(ANTI_ALIASING, true));
-        assert!(p.bool_or(BRICK_SHADOWS, false));
         assert!(p.bool_or("$pref::OpenGL::useGLNearest", false));
         assert!(p.bool_or("$pref::OpenGL::textureTrilinear", false));
         assert_eq!(p.f32_or(ANISOTROPY, 0.0), 0.5);

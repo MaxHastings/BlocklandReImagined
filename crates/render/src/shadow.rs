@@ -11,7 +11,7 @@
 //! Lightmapped surfaces (which cannot separate their baked sun from other
 //! light) darken by a bounded fixed share, as v20's projected shadows did.
 //!
-//! Bricks that do not cast (Brick Shadows off) still stop a shadow: they
+//! Bricks that do not cast still stop a shadow: they
 //! render into a second, occluder depth map, and a caster's shadow is
 //! dropped wherever an occluder lies between the caster and the receiving
 //! surface. A player on a brick tower shades the tower top, not the floor
@@ -28,7 +28,8 @@
 //! sun, the receiver is in the map's shadow anyway, so the caster's shadow
 //! continuing there is what a fully lit scene would show.
 //!
-//! PCSS Sun Shadows (`ShadowSettings::pcss`, off unless chosen): the shader
+//! PCSS Sun Shadows (`ShadowSettings::pcss`, on only at the Best shadow
+//! quality): the shader
 //! searches the caster layer around a receiver for blockers, takes the
 //! average blocker's distance along the sun, and filters over a disc whose
 //! radius grows with it (`PCSS_SUN_TAN`), so a shadow is sharp where its
@@ -212,10 +213,11 @@ pub struct ShadowSettings {
     /// that only shows far away. Every light stays shadowed at any quality.
     pub soft_cubes: u32,
     /// Percentage-closer soft shadows for the sun (the PCSS Sun Shadows
-    /// option): the edge of a sun shadow widens with the distance from its
+    /// look): the edge of a sun shadow widens with the distance from its
     /// caster to the surface it lands on, sharp at contact and soft far
     /// away, instead of one fixed-width filter. Costs several times the
-    /// sun-shadow texture reads, so it is off unless chosen.
+    /// sun-shadow texture reads, so the client enables it only at the Best
+    /// shadow quality.
     pub pcss: bool,
 }
 impl ShadowSettings {
