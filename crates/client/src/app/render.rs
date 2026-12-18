@@ -114,23 +114,44 @@ impl App {
             .renderer
             .as_mut()
             .context("Scene GPU not initialized")?;
-        if building.ready().is_none() {
-            crate::frame_trace::note("waited for the world's pipelines to compile");
+        let ready = building.ready().is_some();
+        // A settings change rebuilds the renderer while the game keeps
+        // running. Until the worker finishes, draw with the retired
+        // renderer, which already holds the world, instead of freezing the
+        // frame on the wait; the new renderer takes the scenes over once it
+        // is ready (below).
+        if ready && self.gpu.retired_renderer.is_some() {
+            let renderer = building.wait();
+            if let Some(mut owner) = self.gpu.retired_renderer.take()
+                && let Err(error) = renderer.adopt_scenes(&mut owner)
+            {
+                bri_console::warn(format!("Uploading the world again: {error:#}"));
+                crate::frame_trace::note(format!("kept no world: {error:#}"));
+                self.gpu.gpu_scene = None;
+                self.gpu.gpu_terrain.clear();
+                self.gpu.gpu_water.clear();
+                self.gpu.gpu_palette = None;
+                self.gpu.gpu_chunks.clear();
+            }
+            // The new renderer binds no light volume or probe yet: whatever
+            // the retired one held does not carry over.
+            self.lighting.light_volume.uploaded = false;
+            self.lighting.environment_probe = None;
         }
-        let span = crate::frame_trace::span("pipelines wait");
-        let renderer = building.wait();
-        drop(span);
-        if let Some(mut owner) = self.gpu.retired_renderer.take()
-            && let Err(error) = renderer.adopt_scenes(&mut owner)
-        {
-            bri_console::warn(format!("Uploading the world again: {error:#}"));
-            crate::frame_trace::note(format!("kept no world: {error:#}"));
-            self.gpu.gpu_scene = None;
-            self.gpu.gpu_terrain.clear();
-            self.gpu.gpu_water.clear();
-            self.gpu.gpu_palette = None;
-            self.gpu.gpu_chunks.clear();
-        }
+        let renderer = if ready {
+            building.wait()
+        } else if let Some(retired) = self.gpu.retired_renderer.as_mut() {
+            crate::frame_trace::note("drawing the retired renderer while the rebuild compiles");
+            retired
+        } else {
+            if building.ready().is_none() {
+                crate::frame_trace::note("waited for the world's pipelines to compile");
+            }
+            let span = crate::frame_trace::span("pipelines wait");
+            let renderer = building.wait();
+            drop(span);
+            renderer
+        };
         renderer.set_filtering(frame.device, self.graphics.filtering);
         // Player sessions time the passes all the time, for the session
         // log's GPU line (`crate::quality::FrameLog::gpu`).
@@ -605,12 +626,11 @@ impl App {
                 materials,
             )?;
         }
-        if self
-            .gpu
-            .depth
-            .as_ref()
-            .is_none_or(|(_, _, size)| *size != frame.size)
-        {
+        // The depth belongs to the renderer that draws now: a rebuild that
+        // changed anti-aliasing leaves the old sample count behind.
+        if self.gpu.depth.as_ref().is_none_or(|(depth, _, size)| {
+            *size != frame.size || depth.sample_count() != renderer.samples()
+        }) {
             let samples = renderer.samples();
             let color = (samples > 1).then(|| {
                 frame.device.create_texture(&wgpu::TextureDescriptor {
@@ -2326,73 +2346,124 @@ impl App {
         let vision = bri_ui::screens::options::color_vision(&self.ui.core.prefs);
         let ramp = self.display_ramp();
         let restart = std::mem::take(&mut self.gpu.gpu_restart);
+        // What the ready renderer was built with, if it is one.
+        let stored = self
+            .gpu
+            .renderer
+            .as_mut()
+            .and_then(|r| r.ready())
+            .map(|r| (r.samples(), r.shadow_settings()));
+        let option_changed = stored.is_some_and(|(samples, shadows)| {
+            samples != self.graphics.samples || shadows != effective.shadows
+        });
         if restart
             || bri_render::color::color_vision() != vision
             || bri_render::color::display_ramp() != ramp
-            || self
-                .gpu
-                .renderer
-                .as_mut()
-                .and_then(|r| r.ready())
-                .is_some_and(|r| {
-                    r.samples() != self.graphics.samples || r.shadow_settings() != effective.shadows
-                })
+            || option_changed
         {
-            crate::frame_trace::note("renderers rebuilt for a graphics option or a new map");
-            let _span = crate::frame_trace::span("graphics rebuild");
-            // A graphics option on the same device and map keeps the world
-            // uploaded: sending every chunk again took 0.5-1 s on a
-            // 190,000-brick build. The new renderer draws them once it takes
-            // them from the one that uploaded them (`adopt_scenes`).
             let same_device = self.gpu.device.as_ref().is_some_and(|(device, _, format)| {
                 device == frame.device && *format == frame.format
             });
-            let kept = if restart || !same_device {
-                crate::frame_trace::note(if restart {
-                    "kept no world: the map changed with no device open"
-                } else {
-                    "kept no world: another device or format"
+            // Shadow quality is texture sizes, layers and uniform values:
+            // no pipeline exists differently for any of them - the cascades,
+            // lamps, cubes and pcss are all read from the shadow uniform -
+            // so the renderer takes the new settings in place instead of
+            // recompiling every scene pipeline, which froze the game for
+            // seconds. Only what swaps which pipelines exist still rebuilds:
+            // a lighting-mode switch through `light_cubes`, anti-aliasing's
+            // samples, colour vision, the ramp, the map or the device.
+            let in_place = same_device
+                && !restart
+                && bri_render::color::color_vision() == vision
+                && bri_render::color::display_ramp() == ramp
+                && stored.is_some_and(|(samples, shadows)| {
+                    samples == self.graphics.samples
+                        && match (shadows, effective.shadows) {
+                            (Some(old), Some(new)) => old.light_cubes == new.light_cubes,
+                            // Minimum turns shadows off entirely: no
+                            // light cubes to compare, and none to draw.
+                            (None, Some(_)) | (Some(_), None) => true,
+                            (None, None) => false,
+                        }
                 });
-                None
-            } else {
-                // Until the newest renderer has taken the scenes, the one it
-                // would take them from still owns them.
-                let owner = match self.gpu.retired_renderer.take() {
-                    Some(owner) => Some(owner),
-                    None => self
-                        .gpu
-                        .renderer
-                        .take()
-                        .and_then(crate::gpu_build::Building::into_ready),
-                };
-                if owner.is_none() {
-                    crate::frame_trace::note("kept no world: no finished renderer owned it");
-                } else if self.gpu.gpu_scene.is_none() {
-                    crate::frame_trace::note("kept no world: the map was not uploaded");
+            if in_place {
+                crate::frame_trace::note("shadow quality changed without recompiling");
+                let _span = crate::frame_trace::span("shadow quality");
+                if let Some(renderer) = self.gpu.renderer.as_mut().and_then(|r| r.ready()) {
+                    renderer.set_shadow_settings(frame.device, effective.shadows);
                 }
-                owner.map(|owner| {
-                    (
-                        owner,
-                        self.gpu.gpu_scene.take(),
-                        std::mem::take(&mut self.gpu.gpu_terrain),
-                        std::mem::take(&mut self.gpu.gpu_water),
-                        self.gpu.gpu_palette.take(),
-                        std::mem::take(&mut self.gpu.gpu_chunks),
-                    )
-                })
-            };
-            self.gpu_ready(frame.device, frame.queue, frame.format)?;
-            if let Some((owner, scene, terrain, water, palette, chunks)) = kept {
-                self.gpu.retired_renderer = Some(owner);
-                self.gpu.gpu_scene = scene;
-                self.gpu.gpu_terrain = terrain;
-                self.gpu.gpu_water = water;
-                self.gpu.gpu_palette = palette;
-                self.gpu.gpu_chunks = chunks;
-                // The new renderer binds no light volume or map lights yet,
-                // and its environment probe faces are drawn again as before.
-                self.lighting.light_volume.uploaded = false;
-                self.lighting.environment_probe = None;
+            } else {
+                crate::frame_trace::note("renderers rebuilt for a graphics option or a new map");
+                let _span = crate::frame_trace::span("graphics rebuild");
+                // A graphics option on the same device and map keeps the world
+                // uploaded: sending every chunk again took 0.5-1 s on a
+                // 190,000-brick build. The new renderer draws them once it takes
+                // them from the one that uploaded them (`adopt_scenes`). While
+                // the new renderer's pipelines compile the game keeps drawing
+                // with the retired one (`render_frame`).
+                // Anti-aliasing is the one option that cannot: its sample
+                // count is baked into every renderer kept beside the scene one
+                // - the weather, the lines, the decals, the occlusion, the
+                // vignette, the effects - and `gpu_ready` has just rebuilt all
+                // of them for the new count. The retired renderer would draw
+                // its world into their attachments at the old count, which
+                // validation rejects; this rebuild waits for the new renderer
+                // and re-uploads the world instead, as it did before the
+                // retired renderer drew through rebuilds.
+                let samples_change =
+                    stored.is_some_and(|(samples, _)| samples != self.graphics.samples);
+                let kept = if restart || !same_device {
+                    crate::frame_trace::note(if restart {
+                        "kept no world: the map changed with no device open"
+                    } else {
+                        "kept no world: another device or format"
+                    });
+                    None
+                } else if samples_change {
+                    crate::frame_trace::note(
+                        "kept no world: anti-aliasing changed under the drawing renderer",
+                    );
+                    None
+                } else {
+                    // Until the newest renderer has taken the scenes, the one it
+                    // would take them from still owns them.
+                    let owner = match self.gpu.retired_renderer.take() {
+                        Some(owner) => Some(owner),
+                        None => self
+                            .gpu
+                            .renderer
+                            .take()
+                            .and_then(crate::gpu_build::Building::into_ready),
+                    };
+                    if owner.is_none() {
+                        crate::frame_trace::note("kept no world: no finished renderer owned it");
+                    } else if self.gpu.gpu_scene.is_none() {
+                        crate::frame_trace::note("kept no world: the map was not uploaded");
+                    }
+                    owner.map(|owner| {
+                        (
+                            owner,
+                            self.gpu.gpu_scene.take(),
+                            std::mem::take(&mut self.gpu.gpu_terrain),
+                            std::mem::take(&mut self.gpu.gpu_water),
+                            self.gpu.gpu_palette.take(),
+                            std::mem::take(&mut self.gpu.gpu_chunks),
+                        )
+                    })
+                };
+                self.gpu_ready(frame.device, frame.queue, frame.format)?;
+                if let Some((owner, scene, terrain, water, palette, chunks)) = kept {
+                    self.gpu.retired_renderer = Some(owner);
+                    self.gpu.gpu_scene = scene;
+                    self.gpu.gpu_terrain = terrain;
+                    self.gpu.gpu_water = water;
+                    self.gpu.gpu_palette = palette;
+                    self.gpu.gpu_chunks = chunks;
+                    // The new renderer binds no light volume or map lights yet,
+                    // and its environment probe faces are drawn again as before.
+                    self.lighting.light_volume.uploaded = false;
+                    self.lighting.environment_probe = None;
+                }
             }
         }
         // A successful Add-On reload replaces the CPU effects worlds without

@@ -323,6 +323,28 @@ const PRESET_PREFS: &[&str] = &[
     REFLECTIONS,
     LIGHTING,
 ];
+/// The graphics options mirrored into the live prefs as their controls
+/// change ([`Options::mirror_graphics`]), so they apply at once instead of
+/// at Done: the client reads them every frame. Only the in-memory prefs
+/// change - Done or Apply still saves them, and leaving without committing
+/// undoes them (`Options::on_sleep`). UI scale and visible distance stay
+/// out (the interface re-layouts, and the distance is read between maps),
+/// as does colour vision: it is a pipeline constant, where a rebuild is
+/// the answer, not a live value.
+const GRAPHICS_MIRROR: &[&str] = &[
+    SHADOW_QUALITY,
+    ANTI_ALIASING,
+    ANISOTROPY,
+    PRECIPITATION,
+    REFLECTIONS,
+    LIGHTING,
+    "$pref::OpenGL::textureTrilinear",
+    "$pref::OpenGL::useGLNearest",
+    RENDER_SCALE,
+    AMBIENT_OCCLUSION,
+    BLOOM,
+    MAX_FPS,
+];
 /// `$pref::Player::defaultFov`, the normal camera FOV in degrees (v20
 /// default 90). The B4v21 patch of the reference v20 install adds its slider.
 pub const DEFAULT_FOV: &str = "$pref::Player::defaultFov";
@@ -2957,6 +2979,47 @@ impl Options {
         core.save_settings();
         core.pop(ScreenId::Options);
     }
+    /// Mirror the named graphics options from the draft into the live prefs
+    /// as their controls change, so the game applies them at once (a
+    /// real-time setting) instead of at Done. Collects the widgets first -
+    /// a preset moves several at once - and writes only what actually
+    /// differs, so untouched options stay out of the prefs' overrides.
+    /// Nothing is saved: Done or Apply still writes the file, and leaving
+    /// without committing undoes the mirror (`on_sleep`).
+    fn mirror_graphics(&mut self, core: &mut Core, keys: &[&str]) {
+        if self.collect().is_err() {
+            return;
+        }
+        for key in keys {
+            if let Some(value) = self.draft.get(key)
+                && core.prefs.get(key) != Some(value)
+            {
+                core.prefs.set(key, value);
+            }
+        }
+    }
+    /// The live graphics pref a changed control writes, if any: checkboxes
+    /// carry their variable, and the sliders and menus map by name as
+    /// `collect` reads them. A control outside the mirror (audio, binds,
+    /// UI scale, visible distance, colour vision) has none and waits for
+    /// Done like the rest.
+    fn mirrored_key(&self, node: NodeId) -> Option<&'static str> {
+        let c = &self.view.node(node).ctrl;
+        if let Some(var) = c.variable.as_deref().filter(|v| v.starts_with('$')) {
+            return GRAPHICS_MIRROR
+                .iter()
+                .copied()
+                .find(|k| k.eq_ignore_ascii_case(var));
+        }
+        match c.name.as_deref().unwrap_or_default() {
+            "SliderGraphicsAnisotropy" => Some(ANISOTROPY),
+            MAX_FPS_MENU => Some(MAX_FPS),
+            REFLECTIONS_MENU => Some(REFLECTIONS),
+            LIGHTING_MENU => Some(LIGHTING),
+            RENDER_SCALE_MENU => Some(RENDER_SCALE),
+            _ => None,
+        }
+    }
     /// The name of the viewed game when it is not Blockland (whose controls
     /// the buttons' own wording already describes).
     fn viewed_game(&self, core: &Core) -> Option<String> {
@@ -3027,6 +3090,18 @@ impl Screen for Options {
                     channel: channel.into(),
                     value: volume(&self.initial, pref),
                 });
+            }
+            // Graphics options mirrored live while the dialog was open:
+            // put back what was in force before it. The client reads them
+            // every frame, so an uncommitted change must not linger.
+            for key in GRAPHICS_MIRROR {
+                if self.initial.is_set(key) {
+                    if let Some(value) = self.initial.get(key) {
+                        core.prefs.set(key, value);
+                    }
+                } else {
+                    core.prefs.reset(key);
+                }
             }
             core.binds = self.saved_binds.clone();
             core.profiles.restore(self.saved_profiles.clone());
@@ -3147,6 +3222,7 @@ impl Screen for Options {
                 {
                     self.apply_preset(i);
                 }
+                self.mirror_graphics(core, PRESET_PREFS);
                 self.refresh_quality();
                 return;
             }
@@ -3172,6 +3248,11 @@ impl Screen for Options {
                     );
                     self.resolution_menu(keep);
                 }
+            }
+            // Only the pref this control writes goes live; the rest of
+            // the dialog still applies at Done.
+            if let Some(key) = self.mirrored_key(ev.node) {
+                self.mirror_graphics(core, &[key]);
             }
             self.refresh_quality();
             return;
@@ -3208,6 +3289,7 @@ impl Screen for Options {
             .and_then(|c| c.parse().ok())
         {
             self.set_shadow_quality(quality);
+            self.mirror_graphics(core, &[SHADOW_QUALITY]);
             self.refresh_quality();
             return;
         }
@@ -5278,7 +5360,11 @@ mod tests {
         toggle_audio(&mut s, &mut ui, "$pref::OpenGL::useGLNearest", true);
         s.slider("SliderGraphicsAnisotropy", 0.5);
         click(&mut s, "OPT_ShadowQuality3", &mut ui);
-        assert_eq!(ui.core.prefs.get(SHADOW_QUALITY), None);
+        // Real time: the controls reach the live prefs as they move (the
+        // client reads them every frame), while the file still waits for
+        // Done.
+        assert_eq!(ui.core.prefs.i64_or(SHADOW_QUALITY, 0), 3);
+        assert!(!ui.core.prefs.bool_or(ANTI_ALIASING, true));
         click(&mut s, "done", &mut ui);
         let p = &ui.core.prefs;
         assert_eq!(p.i64_or(SHADOW_QUALITY, 0), 3);
@@ -5290,11 +5376,12 @@ mod tests {
     /// The Shadow Quality radios run 0 (Best) through 4 (Minimum), and the
     /// client reads 4 as "no shadows at all". Pin that each level the radios
     /// offer saves its own value - above all Minimum, which must stay 4 so
-    /// the client turns every shadow off - and that picking one does not
-    /// commit before Done. A renumbered or dropped level would resurrect the
-    /// "brick shadows appear even when disabled" report. (The fixture's
-    /// minimal layout carries only radios 0 and 3; the rest are driven
-    /// through the same `setShadowQuality` handler the radios call.)
+    /// the client turns every shadow off - and that picking one applies at
+    /// once (the live prefs mirror it) while the file still waits for Done.
+    /// A renumbered or dropped level would resurrect the "brick shadows
+    /// appear even when disabled" report. (The fixture's minimal layout
+    /// carries only radios 0 and 3; the rest are driven through the same
+    /// `setShadowQuality` handler the radios call.)
     #[test]
     fn every_shadow_quality_level_saves_its_own_value() {
         for quality in 0..=4 {
@@ -5306,14 +5393,19 @@ mod tests {
             if s.view.id(&radio).is_some() {
                 click(&mut s, &radio, &mut ui);
                 assert!(s.view.bool_value(s.view.id(&radio).unwrap()));
+                // Real time: the click mirrors the level into the live
+                // prefs at once.
+                assert_eq!(
+                    ui.core.prefs.i64_or(SHADOW_QUALITY, -1),
+                    quality,
+                    "level {quality} did not apply at once"
+                );
             } else {
                 s.set_shadow_quality(quality);
+                // The handler the radios call mirrors as it runs.
+                s.mirror_graphics(&mut ui.core, &[SHADOW_QUALITY]);
+                assert_eq!(ui.core.prefs.i64_or(SHADOW_QUALITY, -1), quality);
             }
-            assert_eq!(
-                ui.core.prefs.get(SHADOW_QUALITY),
-                None,
-                "level {quality} wrote before Done"
-            );
             click(&mut s, "done", &mut ui);
             assert_eq!(
                 ui.core.prefs.i64_or(SHADOW_QUALITY, -1),

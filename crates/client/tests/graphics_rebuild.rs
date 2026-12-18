@@ -1,7 +1,9 @@
-//! A graphics option that rebuilds the world's renderers (Shadow Quality
-//! here) keeps the world as uploaded: no brick chunk or map is sent to the
-//! GPU again, and the frame matches one drawn from a fresh upload. Sending
-//! them all again took 0.5-1 s in one frame on a 190,000-brick build
+//! A Shadow Quality change updates the shadow maps in place - no pipeline
+//! recompiles, no renderer rebuild - and keeps the world as uploaded: no
+//! brick chunk or map is sent to the GPU again, and the frame matches one
+//! drawn from a fresh upload. Rebuilding the renderers for it froze the
+//! game for seconds while every scene pipeline recompiled, and sending the
+//! world again took 0.5-1 s in one frame on a 190,000-brick build
 //! (docs/progress/2026-10-11-frame-instrumentation.md).
 //! Runs on the made-up content root; the ignored variant runs on the
 //! generated v20 content (`--release -- --ignored`, BRI_CONTENT or
@@ -254,7 +256,8 @@ fn a_shadow_quality_change_keeps_the_world_uploaded(f: &ContentRoot) -> Result<(
     let shown = before.chunks_exact(4).filter(|p| red(p)).count();
     ensure!(shown > 500, "the bricks are not in view ({shown} px)");
 
-    // Low shadows: the renderers are rebuilt, the world stays uploaded.
+    // Low shadows: the shadow maps take the new settings in place (no
+    // pipeline differs between shadow settings), the world stays uploaded.
     save_settings(&mut app, &[("$pref::ShadowQuality", "3")])?;
     let lighting = app
         .ui
@@ -270,8 +273,13 @@ fn a_shadow_quality_change_keeps_the_world_uploaded(f: &ContentRoot) -> Result<(
     capture(&mut app, &gpu, &mut renderer)?;
     let change = frame_trace::finish(Duration::ZERO, false);
     ensure!(
-        change.spans.iter().any(|s| s.name == "graphics rebuild"),
-        "Shadow Quality did not rebuild the renderers: {}",
+        change.spans.iter().any(|s| s.name == "shadow quality"),
+        "Shadow Quality did not update the shadows in place: {}",
+        change.describe()
+    );
+    ensure!(
+        !change.spans.iter().any(|s| s.name == "graphics rebuild"),
+        "Shadow Quality recompiled the pipelines: {}",
         change.describe()
     );
     let after = settled(&mut app, &gpu, &mut renderer)?;
@@ -288,9 +296,11 @@ fn a_shadow_quality_change_keeps_the_world_uploaded(f: &ContentRoot) -> Result<(
         "the map was uploaded again: {}",
         change.describe()
     );
+    // The in-place update keeps the same renderer, so its counts stay what
+    // they were before the change: nothing uploaded again.
     ensure!(
-        rebuilt.palette_geometry == 0,
-        "brick chunks were uploaded again ({rebuilt:?}): {}",
+        rebuilt.palette_geometry == loaded.palette_geometry,
+        "brick chunks were uploaded again ({rebuilt:?} after {loaded:?}): {}",
         change.describe()
     );
 

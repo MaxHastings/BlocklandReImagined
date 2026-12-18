@@ -1871,6 +1871,40 @@ impl PlatformApp for App {
         self.gpu.gpu_name = device.adapter_info().name;
         self.gpu.opened = true;
         self.gpu.device = Some((device.clone(), queue.clone(), format));
+        // Whatever device this is, it is sound: cache saving may proceed.
+        self.gpu.device_lost = false;
+        // Pipelines the renderers compile are remembered by the driver: a
+        // cache created once per device (a settings rebuild calls gpu_ready
+        // again on the same device and keeps what it holds), seeded from the
+        // file an earlier run saved where the driver serializes caches
+        // (Vulkan), and saved back when the device stops. A restart, a map
+        // load or a renderer rebuild then compiles far less from scratch.
+        if device.features().contains(wgpu::Features::PIPELINE_CACHE)
+            && self
+                .gpu
+                .pipeline_cache
+                .as_ref()
+                .is_none_or(|(cached, _)| cached != device)
+        {
+            let data = self.pipeline_cache_data();
+            // Safety: the data is what a previous run's `get_data` returned,
+            // saved under this adapter's `pipeline_cache_key` - the
+            // documented workflow. Data the driver cannot use (an update
+            // changed the format, say) is discarded by `fallback`.
+            let cache = unsafe {
+                device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
+                    label: Some("world pipelines"),
+                    data: data.as_deref(),
+                    fallback: true,
+                })
+            };
+            self.gpu.pipeline_cache = Some((device.clone(), Arc::new(cache)));
+        }
+        let pipeline_cache = self
+            .gpu
+            .pipeline_cache
+            .as_ref()
+            .map(|(_, cache)| Arc::clone(cache));
         self.item_ui.gpu_stopped();
         self.menu_backgrounds.gpu_stopped();
         self.addons.hud_regions.gpu_stopped();
@@ -1931,12 +1965,13 @@ impl PlatformApp for App {
             "scene pipelines",
             move || {
                 let _opens_the_gate = scene_done;
-                let mut renderer = SceneRenderer::with_settings(
+                let mut renderer = SceneRenderer::with_settings_and_cache(
                     &scene_device,
                     format,
                     samples,
                     shadows,
                     use_specialization,
+                    pipeline_cache,
                 );
                 if modern {
                     // Soft shading is always on.
@@ -2056,9 +2091,17 @@ impl PlatformApp for App {
         false
     }
     fn gpu_lost(&mut self) {
+        // A lost device serializes no pipeline cache: the save at stop
+        // skips it until a new device arrives (`gpu_ready` clears this).
+        self.gpu.device_lost = true;
         self.addons.client_code.device_lost();
     }
     fn gpu_stopped(&mut self) {
+        // Save the pipeline cache while the device still knows its adapter
+        // (a lost device serializes nothing). The cache itself stays: a map
+        // change stops and readies the same device, and its compiled
+        // pipelines are worth keeping in memory meanwhile.
+        self.save_pipeline_cache();
         self.gpu.device = None;
         self.addons.client_code.gpu_stopped();
         self.addons.item_skins.gpu_stopped();
@@ -2371,6 +2414,40 @@ fn body_straddle(
 }
 
 impl App {
+    /// The saved pipeline cache of the device's adapter, if the driver
+    /// serializes one (Vulkan) and an earlier run left it behind. A file
+    /// that no longer matches the driver is handed over with `fallback`,
+    /// which discards what it cannot use.
+    fn pipeline_cache_data(&self) -> Option<Vec<u8>> {
+        let (device, _, _) = self.gpu.device.as_ref()?;
+        let key = wgpu::util::pipeline_cache_key(&device.adapter_info())?;
+        std::fs::read(self.state_dir.join(key))
+            .ok()
+            .filter(|data| !data.is_empty())
+    }
+    /// Write the cache back for the next run: atomically, so a crash
+    /// mid-write leaves the previous file whole. Backends that do not
+    /// serialize (`get_data` None) simply save nothing, and a device
+    /// already lost (`gpu_lost`) serializes nothing either.
+    fn save_pipeline_cache(&mut self) {
+        if self.gpu.device_lost {
+            return;
+        }
+        let Some((device, cache)) = self.gpu.pipeline_cache.as_ref() else {
+            return;
+        };
+        let Some(key) = wgpu::util::pipeline_cache_key(&device.adapter_info()) else {
+            return;
+        };
+        let Some(data) = cache.get_data() else {
+            return;
+        };
+        let path = self.state_dir.join(key);
+        let temp = path.with_extension("temp");
+        if std::fs::write(&temp, &data).is_ok() {
+            let _ = std::fs::rename(&temp, &path);
+        }
+    }
     /// Tell the player about state files found damaged (kept aside).
     pub(super) fn show_damaged_files(&mut self) {
         for (file, copy) in take_damaged_files(&self.state_dir) {

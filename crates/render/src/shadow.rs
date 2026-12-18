@@ -89,6 +89,7 @@ use crate::map_lighting::MAX_LIGHTS;
 use crate::scene::{FAR_DEPTH, NEAR_DEPTH};
 use anyhow::{Result, ensure};
 use glam::{Mat4, Vec3, Vec4};
+use std::sync::Arc;
 
 pub const MAX_CASCADES: usize = 4;
 /// Lamps that may cast live shadows at once (Best quality).
@@ -826,6 +827,10 @@ pub(crate) struct ShadowMaps {
     caster: wgpu::Buffer,
     pub caster_group: wgpu::BindGroup,
     pub caster_layout: wgpu::BindGroupLayout,
+    /// The occluder groups' layout and mask sampler: settings-independent,
+    /// kept so [`ShadowMaps::set_settings`] rebinds without recreating them.
+    occluder_layout: wgpu::BindGroupLayout,
+    mask_sampler: wgpu::Sampler,
     /// Per cascade: the caster group plus that cascade's caster depth, which
     /// occluders test against.
     pub occluder_groups: Vec<wgpu::BindGroup>,
@@ -845,13 +850,12 @@ pub(crate) struct ShadowMaps {
     /// sun, which the cascades track exactly - they refit and snap every
     /// frame anyway.
     pub sun: Vec3,
-    /// The far grid's latched sun ([`crate::far_tiles::latch_far_sun`]):
-    /// what the far pages are fitted to, stepping toward the live sun only
-    /// in [`crate::far_tiles::FAR_SUN_LATCH_DEGREES`] increments so a day
-    /// cycle cannot redraw every far page every frame.
+    /// The far grid's sun: the live sun, tracked bit-exactly like the
+    /// cascades', so a day cycle moves the distant shadows at the same
+    /// framerate as the near ones. What the far pages are fitted to.
     pub far_sun: Vec3,
-    /// Bumped every time the latched far sun steps: the far pages'
-    /// redraw-all signal (`crate::far_tiles::FarTiles::due`).
+    /// Bumped every time the far sun moves: the far pages' redraw-all
+    /// signal (`crate::far_tiles::FarTiles::due`).
     sun_version: u64,
     /// Per slot, the lamp casting there (a lamp keeps its slot while it
     /// casts, so its kept faces stay valid).
@@ -898,6 +902,7 @@ impl ShadowMaps {
         settings: Option<ShadowSettings>,
         material_layout: &wgpu::BindGroupLayout,
         vertex_layouts: &[Option<wgpu::VertexBufferLayout<'_>>],
+        cache: Option<Arc<wgpu::PipelineCache>>,
     ) -> Self {
         // Per cascade: caster depth, then (after all cascades) occluder
         // depth, then map depth, then the lamp faces' layers.
@@ -1152,7 +1157,7 @@ impl ShadowMaps {
                     targets: &[],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: cache.as_deref(),
             })
         };
         let clear_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1180,7 +1185,7 @@ impl ShadowMaps {
             multisample: Default::default(),
             fragment: None,
             multiview_mask: None,
-            cache: None,
+            cache: cache.as_deref(),
         });
         Self {
             settings,
@@ -1192,6 +1197,8 @@ impl ShadowMaps {
             caster,
             caster_group,
             caster_layout,
+            occluder_layout,
+            mask_sampler,
             occluder_groups,
             pipelines: [
                 pipeline("sun shadow casters", &opaque_layout, None),
@@ -1249,6 +1256,107 @@ impl ShadowMaps {
             cubes: Default::default(),
         }
     }
+    /// Change the shadow quality in place (a real-time option): recreate
+    /// what the settings decide - the map's texture and views, the
+    /// per-cascade occluder groups and the far grid's capacity - reset what
+    /// a fitted frame carried, and reuse what they cannot change: the
+    /// layouts, samplers, uniform buffers and pipelines. Same device and
+    /// format; the caller rebuilds its view groups (which bind the array
+    /// view) afterwards.
+    pub fn set_settings(&mut self, device: &wgpu::Device, settings: Option<ShadowSettings>) {
+        // Per cascade: caster depth, then (after all cascades) occluder
+        // depth, then map depth, then the lamp faces' layers.
+        let (size, layers) = settings.map_or((1, 3), |s| {
+            (
+                s.resolution,
+                s.cascade_layers() + s.lamp_layers() + s.cube_layers() + s.far_layers(),
+            )
+        });
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sun shadow maps"),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: layers,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SHADOW_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        self.array_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        self.layer_views = (0..layers)
+            .map(|layer| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        // Caster layers come first, so layer i is cascade i's caster depth.
+        let cascade_count = settings.map_or(1, |s| s.cascades as usize);
+        let groups = (0..cascade_count)
+            .map(|cascade| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("sun shadow occluder"),
+                    layout: &self.occluder_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &self.caster,
+                                offset: 0,
+                                size: wgpu::BufferSize::new(CASTER_SIZE),
+                            }),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.mask_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(
+                                &self.layer_views[cascade],
+                            ),
+                        },
+                    ],
+                })
+            })
+            .collect();
+        self.occluder_groups = groups;
+        // The tier's page count: its far layer holds
+        // `(resolution / FAR_PAGE_TEXELS)^2` tiles and never grows, so
+        // lower qualities simply page less (16 at 1024, 64 at 2048).
+        let mut tiles = FarTiles::default();
+        tiles.set_capacity(settings.map_or(MAX_FAR_PAGES, |s| {
+            let tiles = s.tiles_of(FAR_PAGE_TEXELS) as usize;
+            (tiles * tiles).clamp(1, MAX_FAR_PAGES)
+        }));
+        self.far_tiles = std::cell::RefCell::new(tiles);
+        // Everything a fitted frame carried belongs to the old settings.
+        self.settings = settings;
+        self.cascades = Vec::new();
+        self.player = ShadowUniform::zeroed_disabled();
+        self.views = vec![(false, Vec::new()); FITTED_VIEWS - 1];
+        self.sun = Vec3::ZERO;
+        self.far_sun = Vec3::ZERO;
+        self.sun_version = 0;
+        self.lamps = Vec::new();
+        self.drawn = Vec::new();
+        self.stale = Vec::new();
+        self.kept_casters = Default::default();
+        self.kept_layers = Default::default();
+        self.dynamic_tiles = Default::default();
+        self.map_faces = Default::default();
+        self.cubes = Default::default();
+    }
     /// Fit cascades to this frame's camera, pick the lamps that cast (from
     /// `lamps`; none outside the Unified modes) and upload caster/receiver
     /// data.
@@ -1270,18 +1378,17 @@ impl ShadowMaps {
         // Bit-exact, so no sub-ulp drift leaks into a redraw.
         if sun.to_array().map(f32::to_bits) != self.sun.to_array().map(f32::to_bits) {
             self.sun = sun;
-            // The far grid's sun latches instead of tracking: a day cycle
-            // turns the sun every frame, and a bit-exact version bump per
-            // frame would redraw every resident far page every frame -
-            // emptying the cache exactly when it should pay off. The latch
-            // steps to the live sun once it has moved a whole
-            // [`crate::far_tiles::FAR_SUN_LATCH_DEGREES`] from it, and each
-            // step redraws every page at once (pages drawn under different
-            // suns would seam where they meet).
-            let latched = crate::far_tiles::latch_far_sun(self.far_sun, sun);
-            if latched.to_array().map(f32::to_bits) != self.far_sun.to_array().map(f32::to_bits) {
+            // The far grid's sun tracks the live one bit-exactly, like the
+            // cascades': a day cycle must move the distant shadows at the
+            // same framerate as the near ones. (Latching it in degree steps
+            // once saved the redraw-all burst but froze the distant shadows
+            // between steps, which read as a lower framerate beside the near
+            // ones.) The cost of the match: a moved sun redraws every
+            // resident page at once - pages drawn under different suns would
+            // seam where they meet.
+            if sun.to_array().map(f32::to_bits) != self.far_sun.to_array().map(f32::to_bits) {
                 self.sun_version += 1;
-                self.far_sun = latched;
+                self.far_sun = sun;
             }
         }
         if let (Some(settings), Some((cascades, forward))) = (self.settings, fitted) {
@@ -1647,7 +1754,7 @@ impl ShadowMaps {
     }
     /// Plans this frame's far pages: assigns the wanted cells (priority,
     /// then distance from the eye), redraws the due ones - every one when
-    /// the latched sun stepped, at most
+    /// the sun moved, at most
     /// [`crate::far_tiles::FAR_REDRAW_BUDGET`] nearest first otherwise -
     /// fits each redrawn page to its cell, writes its
     /// matrix to the page's own caster slot, and refreshes the receiver's
