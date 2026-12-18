@@ -265,6 +265,7 @@ fn base(id: &str, name: &str, family: Family) -> Definition {
         impact_threshold: 0.,
         impact_damage: 0.,
         strafe_steering: false,
+        rider_lean: false,
         throttle_brakes: false,
         throttle_brake_share: None,
         reverse_limited: false,

@@ -5755,6 +5755,7 @@ mod tests {
             death: None,
             gib: false,
             gibbing: true,
+            gib_impact_speed: 30.0,
             firing: false,
             fired_tick: None,
             score: 0,
@@ -5777,6 +5778,7 @@ mod tests {
             ghost: None,
             base_body: None,
             held: false,
+            bodies_stay: false,
         }
     }
     #[test]

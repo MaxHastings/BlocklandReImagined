@@ -1,6 +1,8 @@
 /// The SpeedKart karts the game ships must load, and every one of them
 /// keeps its V21 handling: the horn on the trigger, the inverted pitch lean
-/// (push the mouse away to dive) and strafe-key turn roll.
+/// (push the mouse away to dive), strafe-key turn roll and the rider lean
+/// into the turns — the engine's `rider_lean`, which every other vehicle
+/// leaves out.
 #[test]
 fn the_shipped_speedkart_karts_load_with_their_v21_controls() {
     let pack = bri_vehicles::Pack::load(concat!(
@@ -15,6 +17,12 @@ fn the_shipped_speedkart_karts_load_with_their_v21_controls() {
         assert!(
             d.steering.strafe_roll,
             "{} does not roll into its turns",
+            d.id
+        );
+        assert!(
+            d.rider_lean,
+            "{}'s rider no longer leans into its turns: the lean is the \
+             SpeedKart's and every kart carries the flag",
             d.id
         );
     }

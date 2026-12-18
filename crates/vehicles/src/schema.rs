@@ -1049,6 +1049,13 @@ pub struct Definition {
     /// `steeringUseStrafeSteering`: the strafe keys steer. Otherwise the
     /// mouse steers and pitches the vehicle (Torque `mSteering`).
     pub strafe_steering: bool,
+    /// A control-seat driver's body leans into the steering like v21's
+    /// SpeedKart rider: it rolls about the seat's forward by the steer
+    /// angle, and a mouse-steered driver pitches forward with the nose.
+    /// Off by default — the lean was the SpeedKart's — so a jeep's or a
+    /// plane's rider sits still in the seat.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rider_lean: bool,
     /// Pulling the throttle against the way the vehicle rolls brakes it
     /// (with `brake_force`) until it stops, then drives the other way, as
     /// Halo's Warthog stops hard when you pull back. Off, v20's: the
@@ -2666,5 +2673,31 @@ mod tests {
         // Left out, every surface holds v20's whole circle.
         pack.definitions[0].surface_grip = None;
         pack.validate().unwrap();
+    }
+
+    /// The rider lean is the SpeedKart's: a definition left alone carries
+    /// none, the flag rides the definition both ways, and a pack written
+    /// before the field loads without it.
+    #[test]
+    fn the_rider_lean_is_opt_in_and_rides_the_definition() {
+        let mut pack = crate::testing::pack();
+        let d = &mut pack.definitions[0];
+        assert!(!d.rider_lean, "a definition left alone carries no lean");
+        let plain = serde_json::to_string(d).unwrap();
+        assert!(
+            !plain.contains("rider_lean"),
+            "the default never writes: {plain}"
+        );
+        d.rider_lean = true;
+        let set = serde_json::to_string(d).unwrap();
+        let back: Definition = serde_json::from_str(&set).unwrap();
+        assert!(back.rider_lean, "the flag rides the definition");
+        let mut older: serde_json::Value = serde_json::from_str(&set).unwrap();
+        older.as_object_mut().unwrap().remove("rider_lean");
+        let before: Definition = serde_json::from_str(&older.to_string()).unwrap();
+        assert!(
+            !before.rider_lean,
+            "a pack from before the field loads without it"
+        );
     }
 }

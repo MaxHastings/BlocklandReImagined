@@ -341,3 +341,271 @@ fn the_ragdoll_gibbing_toggle_rides_the_vitals_and_the_verdict() {
     assert!(!vitals[&a].gibbing, "still off through the kill");
     assert!(!vitals[&a].gib, "the toggle-off blow lies down whole");
 }
+
+/// The Ragdoll Add-On's `bodies_stay` toggle, as the Add-On declares it: on
+/// by default, riding `Vitals::bodies_stay` to every client; the host turns
+/// it off in Add-On Settings and the ride follows, and back on again. The
+/// body itself lying until respawn is the sim's own combat test, which can
+/// see the corpse.
+#[test]
+fn the_ragdoll_bodies_stay_toggle_rides_the_vitals() {
+    let root = Root(std::env::temp_dir().join(format!(
+        "bri-server-settings-{}-bodies-stay",
+        std::process::id()
+    )));
+    // The toggle as the Ragdoll Add-On declares it, beside gibbing.
+    let dir = root.0.join("ragdoll-rules");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("package.json"),
+        json!({
+            "schema_version": 1, "id": "ragdoll-rules", "version": "1.0.0", "api": 1,
+            "name": "Ragdoll (host rules)", "license": "CC0-1.0", "capabilities": [],
+            "provides": [
+                { "kind": "behaviour", "id": "ragdoll-rules:behaviour/main", "file": "behaviour.json" },
+                { "kind": "script", "id": "ragdoll-rules:script/main", "file": "main.rhai" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("behaviour.json"),
+        json!({
+            "schema_version": 1,
+            "script": "main.rhai",
+            "settings": [
+                { "key": "gibbing", "title": "Ragdoll gibbing", "scope": "server",
+                  "type": "bool", "default": true },
+                { "key": "bodies_stay", "title": "Bodies stay until respawn", "scope": "server",
+                  "type": "bool", "default": true }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.rhai"), "").unwrap();
+    let catalog = Arc::new(
+        Catalog::load(
+            &root.0,
+            &PackageSet {
+                schema_version: 1,
+                packages: vec![PackageEntry {
+                    id: "ragdoll-rules".into(),
+                    version: "1.0.0".into(),
+                    side: Side::Server,
+                    dir: "ragdoll-rules".into(),
+                    role: None,
+                }],
+            },
+            true,
+        )
+        .unwrap_or_else(|e| panic!("{e:#?}")),
+    );
+    let mut s = Session::new(
+        Simulation::new(
+            World::new("Bodies".into(), "bodies".into(), vec![[1.0; 4]]),
+            Definitions::default(),
+            vec![
+                rapier3d::prelude::ColliderBuilder::cuboid(200.0, 0.5, 200.0)
+                    .translation(rapier3d::prelude::Vector::new(0.0, -0.5, 0.0)),
+            ],
+        )
+        .unwrap(),
+    );
+    s.set_spawn_points(vec![Vec3::new(0.0, 0.05, 0.0)]).unwrap();
+    s.install_packages(catalog, None).unwrap();
+    let a = s
+        .join("Alpha".into(), Vec3::new(0.0, 0.05, 0.0), true)
+        .unwrap();
+    // Past spawn protection.
+    for _ in 0..320 {
+        s.step().unwrap();
+    }
+    // Declared and untouched: on, and riding to every client.
+    assert!(s.vitals()[&a].bodies_stay, "bodies stay on by default");
+    // The host turns it off in Add-On Settings.
+    let mut settings = s.server_settings().clone();
+    settings
+        .addon_settings
+        .insert("ragdoll-rules:bodies_stay".into(), V::Bool(false));
+    s.command(
+        a,
+        1,
+        Command::Admin(Request::new(Action::HostConfigure { settings })),
+    )
+    .unwrap();
+    assert!(!s.vitals()[&a].bodies_stay, "the toggle rides off");
+    // And back on again.
+    let mut settings = s.server_settings().clone();
+    settings
+        .addon_settings
+        .insert("ragdoll-rules:bodies_stay".into(), V::Bool(true));
+    s.command(
+        a,
+        2,
+        Command::Admin(Request::new(Action::HostConfigure { settings })),
+    )
+    .unwrap();
+    assert!(s.vitals()[&a].bodies_stay, "the toggle rides back on");
+}
+
+/// The Ragdoll Add-On's gib limits, as the Add-On declares them: the
+/// fragility knob (`gib_impact_speed`) rides `Vitals::gib_impact_speed`
+/// to every client, and the damage percent (`gib_percent`) moves the
+/// killing blow's verdict — the host raises it and a blast that gibbed
+/// at the default lies the body down whole, lowers it and the body
+/// comes apart again.
+#[test]
+fn the_ragdoll_gib_limits_ride_the_vitals_and_move_the_verdict() {
+    let root = Root(std::env::temp_dir().join(format!(
+        "bri-server-settings-{}-gib-limits",
+        std::process::id()
+    )));
+    // The settings as the Ragdoll Add-On declares them.
+    let dir = root.0.join("ragdoll-rules");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("package.json"),
+        json!({
+            "schema_version": 1, "id": "ragdoll-rules", "version": "1.0.0", "api": 1,
+            "name": "Ragdoll (host rules)", "license": "CC0-1.0", "capabilities": [],
+            "provides": [
+                { "kind": "behaviour", "id": "ragdoll-rules:behaviour/main", "file": "behaviour.json" },
+                { "kind": "script", "id": "ragdoll-rules:script/main", "file": "main.rhai" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("behaviour.json"),
+        json!({
+            "schema_version": 1,
+            "script": "main.rhai",
+            "settings": [
+                { "key": "gibbing", "title": "Ragdoll gibbing", "scope": "server",
+                  "type": "bool", "default": true },
+                { "key": "gib_percent", "title": "Gib damage percent", "scope": "server",
+                  "type": "int", "default": 200, "min": 0, "max": 1000 },
+                { "key": "gib_impact_speed", "title": "Gib impact speed", "scope": "server",
+                  "type": "int", "default": 30, "min": 0, "max": 200 },
+                { "key": "bodies_stay", "title": "Bodies stay until respawn", "scope": "server",
+                  "type": "bool", "default": true }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("main.rhai"), "").unwrap();
+    let catalog = Arc::new(
+        Catalog::load(
+            &root.0,
+            &PackageSet {
+                schema_version: 1,
+                packages: vec![PackageEntry {
+                    id: "ragdoll-rules".into(),
+                    version: "1.0.0".into(),
+                    side: Side::Server,
+                    dir: "ragdoll-rules".into(),
+                    role: None,
+                }],
+            },
+            true,
+        )
+        .unwrap_or_else(|e| panic!("{e:#?}")),
+    );
+    let mut s = Session::new(
+        Simulation::new(
+            World::new("Limits".into(), "limits".into(), vec![[1.0; 4]]),
+            Definitions::default(),
+            vec![
+                rapier3d::prelude::ColliderBuilder::cuboid(200.0, 0.5, 200.0)
+                    .translation(rapier3d::prelude::Vector::new(0.0, -0.5, 0.0)),
+            ],
+        )
+        .unwrap(),
+    );
+    s.set_spawn_points(vec![Vec3::new(0.0, 0.05, 0.0)]).unwrap();
+    s.install_packages(catalog, None).unwrap();
+    let a = s
+        .join("Alpha".into(), Vec3::new(0.0, 0.05, 0.0), true)
+        .unwrap();
+    // Past spawn protection.
+    for _ in 0..320 {
+        s.step().unwrap();
+    }
+    let centre = Vec3::new(0.0, 1.05, 0.0);
+    // Declared and untouched: the fragility rides at its default, and a
+    // blow of 450 on 100 — over the default 200 percent — takes the body
+    // apart.
+    assert_eq!(
+        s.vitals()[&a].gib_impact_speed,
+        30.0,
+        "the fragility rides at its default"
+    );
+    s.explode(centre, 4.0, 450.0, 0.0, None, 0.0, None, "test", None)
+        .unwrap();
+    assert!(s.vitals()[&a].gib, "450 on 100 gibs at the default percent");
+    // The host asks for tougher corpses: 600 percent, fragility 60.
+    let mut settings = s.server_settings().clone();
+    settings
+        .addon_settings
+        .insert("ragdoll-rules:gib_percent".into(), V::Int(600));
+    settings
+        .addon_settings
+        .insert("ragdoll-rules:gib_impact_speed".into(), V::Int(60));
+    s.command(
+        a,
+        1,
+        Command::Admin(Request::new(Action::HostConfigure { settings })),
+    )
+    .unwrap();
+    assert_eq!(
+        s.vitals()[&a].gib_impact_speed,
+        60.0,
+        "the host's fragility rides"
+    );
+    // A fresh life, and the same blow lies down whole: 450 is under 600
+    // percent of 100.
+    for _ in 0..125 {
+        s.step().unwrap();
+    }
+    s.command(a, 2, Command::Respawn).unwrap();
+    assert!(s.vitals()[&a].alive);
+    for _ in 0..320 {
+        s.step().unwrap();
+    }
+    s.explode(centre, 4.0, 450.0, 0.0, None, 0.0, None, "test", None)
+        .unwrap();
+    let vitals = s.vitals();
+    assert!(!vitals[&a].alive);
+    assert!(
+        !vitals[&a].gib,
+        "the 600-percent host's blow lies down whole"
+    );
+    // And back down: 400 percent, and the same blow comes apart again.
+    let mut settings = s.server_settings().clone();
+    settings
+        .addon_settings
+        .insert("ragdoll-rules:gib_percent".into(), V::Int(400));
+    s.command(
+        a,
+        3,
+        Command::Admin(Request::new(Action::HostConfigure { settings })),
+    )
+    .unwrap();
+    for _ in 0..125 {
+        s.step().unwrap();
+    }
+    s.command(a, 4, Command::Respawn).unwrap();
+    for _ in 0..320 {
+        s.step().unwrap();
+    }
+    s.explode(centre, 4.0, 450.0, 0.0, None, 0.0, None, "test", None)
+        .unwrap();
+    assert!(
+        s.vitals()[&a].gib,
+        "the 400-percent host's blow comes apart"
+    );
+}

@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "api": 1,
   "name": "Ragdoll",
-  "description": "When a player dies, their Blockhead goes floppy instead of playing the death animation: arms and legs flail, it tumbles down stairs, blasts throw it and you can kick it around. It is drawn on each player's screen. An admin turns ragdoll gibbing on or off in the server's settings.",
+  "description": "When a player dies, their Blockhead goes floppy instead of playing the death animation: arms and legs flail, it tumbles down stairs, blasts throw it and you can kick it around. It is drawn on each player's screen. An admin sets how gibbing works and whether bodies stay until their player respawns, in the server's settings.",
   "authors": [
     "Blockland ReImagined"
   ],

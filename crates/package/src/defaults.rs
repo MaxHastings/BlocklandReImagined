@@ -719,8 +719,8 @@ mod tests {
         // On by default: the Stunt Plane and the Mirror, recorded brick
         // audio, the Treasure Chest port, the brick packs
         // (the_bundled_brick_packs_are_the_chosen_ones_in_v20_order),
-        // the Modular Terrain prints their ModTer bricks wear and the
-        // community maps the game comes with.
+        // the Modular Terrain prints their ModTer bricks wear, Trueno's
+        // colorset and the community maps the game comes with.
         let on: Vec<&str> = listed()
             .iter()
             .filter(|a| {
@@ -743,6 +743,7 @@ mod tests {
                 "map_ambience",
                 "gravity-gun",
                 "steel-ball",
+                "colorset_trueno",
                 "print_modter_default",
                 "map_arcticchallenge3",
                 "map_avp",

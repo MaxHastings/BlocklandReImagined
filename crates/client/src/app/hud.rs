@@ -106,7 +106,9 @@ impl CombatPresentation {
     }
     /// How much of each dead body still shows, by owner: `None` when its
     /// archetype's `corpse_seconds` are up, below 1 while it fades out
-    /// (`Look::corpse_fade`). Living bodies are not listed.
+    /// (`Look::corpse_fade`), and `Some(1.0)` however long it lies while
+    /// the host's bodies-stay toggle keeps it. Living bodies are not
+    /// listed.
     pub(super) fn corpse_opacities(
         view: &crate::network::View,
     ) -> std::collections::BTreeMap<bri_world::OwnerId, Option<f32>> {
@@ -117,13 +119,17 @@ impl CombatPresentation {
                 let died = vitals.died_tick?;
                 let archetype = view.poses.get(owner)?.player.archetype;
                 let lying = view.tick.saturating_sub(died) as f32 / bri_weapons::TICK_HZ as f32;
-                Some((
-                    *owner,
+                let opacity = if vitals.bodies_stay {
+                    // The host's toggle: the body lies until its player
+                    // respawns, drawn whole however long that takes.
+                    Some(1.0)
+                } else {
                     view.archetypes
                         .resolve(archetype)
                         .look
-                        .corpse_opacity(lying),
-                ))
+                        .corpse_opacity(lying)
+                };
+                Some((*owner, opacity))
             })
             .collect()
     }

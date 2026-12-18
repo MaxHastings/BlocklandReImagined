@@ -1,1 +1,1 @@
-// Ragdoll rules: no script hooks, only the gibbing setting declared above.
+// Ragdoll rules: no script hooks, only the settings declared above.

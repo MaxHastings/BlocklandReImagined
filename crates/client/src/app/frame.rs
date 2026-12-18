@@ -708,11 +708,10 @@ impl App {
                         };
                         rotation *= glam::Quat::from_rotation_y(-turn);
                         yaw += turn;
-                        // A control-seat driver leans into a turn like v21's
-                        // SpeedKart rider: the body rolls about the seat's
-                        // forward by its steer angle. Positive steer turns
-                        // right (the host yaws it nose-right), so a negative
-                        // local-z roll tips the head over to the right with it.
+                        // A control-seat driver of a definition that asks for
+                        // the lean (`rider_lean`) leans into its turns like
+                        // v21's SpeedKart rider did; every other vehicle's
+                        // rider sits still in the seat.
                         if vitals.alive
                             && let Some(d) = self.vehicle_assets.definition(&info.definition)
                             && !d.is_actor()
@@ -726,21 +725,14 @@ impl App {
                                 d.seat_role_for(usize::from(seat), strafe),
                                 SeatRole::MouseDriver | SeatRole::StrafeDriver
                             ) && let Some(frame) = self.vehicles.frame(vehicle)
+                                && let Some(lean) = rider_lean_rotation(
+                                    d,
+                                    strafe,
+                                    frame.steering,
+                                    pose.mouse_steering[1],
+                                )
                             {
-                                let limit = d.max_steering.max(0.01);
-                                rotation *= glam::Quat::from_rotation_z(
-                                    -RIDER_LEAN_MAX * (frame.steering / limit).clamped(-1., 1.),
-                                );
-                                // Mouse-steered karts also dip their nose by the
-                                // pitch steer (the host's `pitchForce`), so lean
-                                // forward with it: a positive pitch steer dips the
-                                // nose, which is a positive local-x rotation of the
-                                // rider; strafe-steered karts never pitch.
-                                if !strafe {
-                                    let pitch = (pose.mouse_steering[1] / limit).clamped(-1., 1.);
-                                    rotation *=
-                                        glam::Quat::from_rotation_x(RIDER_PITCH_LEAN_MAX * pitch);
-                                }
+                                rotation *= lean;
                             }
                         }
                         self.mounts.rider_rotations.insert(*owner, rotation);
@@ -2488,6 +2480,36 @@ const RIDER_PITCH_LEAN_MAX: f32 = 0.25;
 /// How near its source a sound's line may be stopped and still count as clear: the surface the source stands in or on.
 const SOUND_LINE_SLACK: f32 = 0.5;
 
+/// A control-seat driver's body lean, when the definition asks for it
+/// (`rider_lean`): v21's SpeedKart rider leaned into its turns and the lean
+/// stays the SpeedKart's, so a jeep's or a plane's rider sits still. The
+/// body rolls about the seat's forward by its steer angle — positive steer
+/// turns right (the host yaws it nose-right), so a negative local-z roll
+/// tips the head over to the right with it — and a mouse-steered driver
+/// leans forward with the nose too: a positive pitch steer dips the nose
+/// (the host's `pitchForce`), which is a positive local-x rotation of the
+/// rider; strafe-steered drivers never pitch. Each runs by its steer's
+/// share of the lock, clamped to a full steer's lean.
+fn rider_lean_rotation(
+    d: &bri_vehicles::schema::Definition,
+    strafe: bool,
+    steering: f32,
+    pitch_steer: f32,
+) -> Option<glam::Quat> {
+    if !d.rider_lean {
+        return None;
+    }
+    let limit = d.max_steering.max(0.01);
+    let mut rotation =
+        glam::Quat::from_rotation_z(-RIDER_LEAN_MAX * (steering / limit).clamped(-1., 1.));
+    if !strafe {
+        rotation *= glam::Quat::from_rotation_x(
+            RIDER_PITCH_LEAN_MAX * (pitch_steer / limit).clamped(-1., 1.),
+        );
+    }
+    Some(rotation)
+}
+
 #[cfg(test)]
 mod seat_ready_wiring_tests {
     use super::seat_ready_matches;
@@ -2552,6 +2574,93 @@ mod seat_ready_wiring_tests {
         assert_eq!(
             seat_ready_matches(Some(&seat), Some(&images)),
             Default::default()
+        );
+    }
+}
+
+#[cfg(test)]
+mod rider_lean_tests {
+    use super::{RIDER_LEAN_MAX, RIDER_PITCH_LEAN_MAX, rider_lean_rotation};
+
+    fn kart() -> bri_vehicles::schema::Definition {
+        let mut d = bri_vehicles::testing::car();
+        d.rider_lean = true;
+        d
+    }
+
+    fn assert_same(got: glam::Quat, want: glam::Quat, what: &str) {
+        assert!(
+            (got.x - want.x).abs() < 1e-6
+                && (got.y - want.y).abs() < 1e-6
+                && (got.z - want.z).abs() < 1e-6
+                && (got.w - want.w).abs() < 1e-6,
+            "{what}: {got:?} is not {want:?}"
+        );
+    }
+
+    /// The lean was the SpeedKart's: a definition that leaves the flag out
+    /// — the jeep, the stunt plane, every vehicle but the karts — poses its
+    /// rider still however hard it is steered.
+    #[test]
+    fn the_rider_sits_still_unless_the_definition_asks_for_the_lean() {
+        let mut jeep = bri_vehicles::testing::car();
+        assert!(!jeep.rider_lean);
+        assert_eq!(
+            rider_lean_rotation(&jeep, false, 0.8, 0.8),
+            None,
+            "a definition left alone never leans"
+        );
+        jeep.rider_lean = true;
+        assert!(
+            rider_lean_rotation(&jeep, false, 0.8, 0.8).is_some(),
+            "the flag is all it takes"
+        );
+    }
+
+    /// The body rolls into the turn by its steer's share of the lock, and
+    /// a steer past the lock leans no further.
+    #[test]
+    fn full_steering_rolls_a_quarter_turn_and_past_the_lock_clamps() {
+        let d = kart();
+        let limit = d.max_steering;
+        assert_same(
+            rider_lean_rotation(&d, false, limit, 0.).unwrap(),
+            glam::Quat::from_rotation_z(-RIDER_LEAN_MAX),
+            "full steer right",
+        );
+        assert_same(
+            rider_lean_rotation(&d, false, 100. * limit, 0.).unwrap(),
+            glam::Quat::from_rotation_z(-RIDER_LEAN_MAX),
+            "past the lock",
+        );
+        assert_same(
+            rider_lean_rotation(&d, false, -0.5 * limit, 0.).unwrap(),
+            glam::Quat::from_rotation_z(RIDER_LEAN_MAX * 0.5),
+            "half steer left",
+        );
+    }
+
+    /// A mouse-steered driver leans forward with the nose the pitch steer
+    /// dips; a strafe-steered driver's mouse never pitches, so the roll
+    /// alone carries.
+    #[test]
+    fn the_mouse_pitch_leans_with_the_nose_and_strafe_steering_never_pitches() {
+        let d = kart();
+        let limit = d.max_steering;
+        assert_same(
+            rider_lean_rotation(&d, false, 0., limit).unwrap(),
+            glam::Quat::from_rotation_x(RIDER_PITCH_LEAN_MAX),
+            "full pull",
+        );
+        assert_same(
+            rider_lean_rotation(&d, false, 0., -100. * limit).unwrap(),
+            glam::Quat::from_rotation_x(-RIDER_PITCH_LEAN_MAX),
+            "push past the lock",
+        );
+        assert_same(
+            rider_lean_rotation(&d, true, 0., limit).unwrap(),
+            glam::Quat::IDENTITY,
+            "strafe steering holds the pitch",
         );
     }
 }

@@ -23,6 +23,7 @@ use bri_client_sandbox::{
 };
 use bri_console::Clamp;
 use bri_package::packages::{PackageSet, Side};
+use bri_sim::session::GIB_IMPACT_SPEED_DEFAULT;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -675,9 +676,14 @@ impl ClientCode {
             })
             .collect();
         let shared = Arc::new(shared);
-        // The host's gibbing toggle rides every body's vitals; the frame's
-        // world says it once, for every Add-On's physics to gate on.
+        // The host's gibbing toggle and ragdoll fragility ride every
+        // body's vitals; the frame's world says them once, for every
+        // Add-On's physics to gate on.
         let gibbing = world.players.first().is_none_or(|p| p.gibbing);
+        let gib_impact_speed = world
+            .players
+            .first()
+            .map_or(GIB_IMPACT_SPEED_DEFAULT, |p| p.gib_impact_speed);
         // Requests for another Add-On's bodies, applied once all have run.
         let mut elsewhere = Vec::new();
         let hud_owners = &self.hud_owners;
@@ -732,6 +738,7 @@ impl ClientCode {
                         })
                     });
                     r.physics.set_gibbing(gibbing);
+                    r.physics.set_gib_impact_speed(gib_impact_speed);
                     r.physics.apply(&own);
                     elsewhere.extend(others);
                     for pose in &frame.poses {
@@ -996,6 +1003,13 @@ pub fn world_view(
             // ragdoll comes apart however hard it is hit. No vitals yet,
             // the Add-On's word stands (its setting reads on by default).
             gibbing: view.vitals.get(owner).is_none_or(|v| v.gibbing),
+            // The host's fragility, replicated with every body: how fast
+            // a jointed body must move when something strikes it before
+            // it comes apart. No vitals yet, the Add-On's word stands.
+            gib_impact_speed: view
+                .vitals
+                .get(owner)
+                .map_or(GIB_IMPACT_SPEED_DEFAULT, |v| v.gib_impact_speed),
             archetype: view.archetypes.resolve(state.archetype).id.clone(),
             image: view
                 .weapons

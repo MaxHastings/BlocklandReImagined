@@ -645,6 +645,9 @@ pub fn lower(
         ),
         impact_damage: number(b, "collDamageMultiplier", 0.),
         strafe_steering,
+        // Native addition with no Add-On field to map: the imported kart
+        // rides still until its pack opts into the lean with rider_lean.
+        rider_lean: false,
         throttle_brakes: false,
         throttle_brake_share: None,
         reverse_limited: false,

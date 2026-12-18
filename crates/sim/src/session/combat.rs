@@ -113,6 +113,16 @@ impl DamagePolicy<'_> {
 
 /// `PlayerStandardArmor.maxDamage`.
 pub const MAX_HEALTH: f32 = 100.0;
+/// The Ragdoll Add-On's default gib damage percent: a killing blow must
+/// hit for at least this percent of the body's max health to take the
+/// Add-On ragdoll apart — twice it, as the verdict always was.
+const GIB_PERCENT_DEFAULT: f32 = 200.0;
+/// The Ragdoll Add-On's default gib impact speed (units/s): how fast a
+/// jointed body must be moving when something strikes it before it comes
+/// apart (a blast's push pops its joints at half of it). Stands in while
+/// the setting isn't declared (Add-On not running) or hasn't reached a
+/// client; every client's ragdoll physics gates on it.
+pub const GIB_IMPACT_SPEED_DEFAULT: f32 = 30.0;
 /// Ticks a dead body lies (`Look::corpse_seconds`: v20's
 /// `$CorpseTimeoutValue`, 5 s, unless its archetype sets it); then
 /// `Player::RemoveBody` deletes the corpse.
@@ -294,6 +304,12 @@ fn flicker_zero(v: &f32) -> bool {
     *v == 0.0
 }
 
+/// `gib_impact_speed`'s wire default: a vitals record that leaves it out
+/// (an older server) leaves the clients' ragdolls as fragile as ever.
+fn gib_impact_speed_default() -> f32 {
+    GIB_IMPACT_SPEED_DEFAULT
+}
+
 /// Replicated per-player status. Health drives the damage flash; the rest
 /// drives the death camera, respawn prompt, player list and lights.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -316,9 +332,10 @@ pub struct Vitals {
     /// How the body fell, while dead: picks its death clip.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub death: Option<DeathPose>,
-    /// A lethal blow hit for at least twice this body's max health: the
-    /// Add-On ragdoll the death leaves comes apart. False while alive (a
-    /// living body's last verdict is stale); off the wire while false.
+    /// A lethal blow hit for at least the host's gib damage percent of
+    /// this body's max health (twice it by default): the Add-On ragdoll
+    /// the death leaves comes apart. False while alive (a living body's
+    /// last verdict is stale); off the wire while false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gib: bool,
     /// The host's ragdoll gibbing toggle (`ragdoll-rules:gibbing`), as
@@ -327,6 +344,13 @@ pub struct Vitals {
     /// sending — so every client's ragdoll knows the server's word.
     #[serde(default)]
     pub gibbing: bool,
+    /// The host's ragdoll fragility (`ragdoll-rules:gib_impact_speed`):
+    /// how fast a jointed body must be moving when something strikes it
+    /// before it comes apart — a blast's push pops the joints at half of
+    /// it. Always sent, like `gibbing`: every client's ragdoll physics
+    /// gates on it.
+    #[serde(default = "gib_impact_speed_default")]
+    pub gib_impact_speed: f32,
     /// Holding the trigger now, and the tick they last pulled it: a
     /// motion tracker shows shooters.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -386,6 +410,12 @@ pub struct Vitals {
     /// drawn and no corpse lies (`Combat::held`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// The host's bodies-stay toggle (`ragdoll-rules:bodies_stay`): a
+    /// corpse lies where it fell until its player respawns, however long
+    /// that takes — the archetype's corpse timeout does not apply. Always
+    /// sent — like `gibbing`, its false is a state worth sending.
+    #[serde(default)]
+    pub bodies_stay: bool,
 }
 
 /// Replicated minigame listing for the Mini-Games dialog.
@@ -1252,6 +1282,23 @@ impl Session {
             Ok(SettingValue::Bool(b)) => b,
             _ => true,
         };
+        // The same Add-On's `bodies_stay` toggle, read once for every
+        // body: on, a corpse lies until its player respawns instead of
+        // timing out. Not declared (Add-On not running), bodies time out
+        // as their archetype says.
+        let bodies_stay = match self.setting_value("ragdoll-rules", None, None, "bodies_stay") {
+            Ok(SettingValue::Bool(b)) => b,
+            _ => false,
+        };
+        // The same Add-On's `gib_impact_speed`, read once for every body:
+        // how fragile the clients' ragdolls are — a jointed body moving
+        // at least this fast when something strikes it comes apart. Not
+        // declared (Add-On not running), the default stands.
+        let gib_impact_speed =
+            match self.setting_value("ragdoll-rules", None, None, "gib_impact_speed") {
+                Ok(SettingValue::Int(n)) => n as f32,
+                _ => GIB_IMPACT_SPEED_DEFAULT,
+            };
         self.peers
             .iter()
             .map(|(owner, peer)| {
@@ -1274,6 +1321,7 @@ impl Session {
                         // still carries its last verdict until it falls again.
                         gib: peer.combat.gib && !peer.combat.alive,
                         gibbing,
+                        gib_impact_speed,
                         firing: peer.combat.alive
                             && self
                                 .weapons
@@ -1308,6 +1356,7 @@ impl Session {
                         ghost: self.ghost_brick(*owner),
                         base_body: peer.overlays.as_ref().map(|o| o.base),
                         held: peer.combat.held,
+                        bodies_stay,
                     },
                 )
             })
@@ -1637,18 +1686,24 @@ impl Session {
             return Ok(());
         }
         self.kill(target, source, kind, at)?;
-        // A killing blow hitting for at least twice the body's max health
-        // takes an Add-On ragdoll apart as it falls — unless the Ragdoll
-        // Rules Add-On's `gibbing` server setting is off. Replicated health
+        // A killing blow hitting for at least the host's gib damage
+        // percent of the body's max health (twice it by default) takes an
+        // Add-On ragdoll apart as it falls — unless the Ragdoll Rules
+        // Add-On's `gibbing` server setting is off. Replicated health
         // can't tell which blow killed (a 250 on 20 and a 20 on 20 both
         // arrive as 20 to 0), so the verdict rides `Vitals::gib`: `kill`
-        // cleared it and this sets it either way. When the setting isn't
-        // declared (Add-On not running), gibbing stays on as before.
+        // cleared it and this sets it either way. When the settings aren't
+        // declared (Add-On not running), gibbing stays on and the percent
+        // stands at its default as before.
         let gib_enabled = match self.setting_value("ragdoll-rules", None, None, "gibbing") {
             Ok(SettingValue::Bool(b)) => b,
             _ => true,
         };
-        let gib = amount >= 2.0 * self.max_health(target) && gib_enabled;
+        let gib_percent = match self.setting_value("ragdoll-rules", None, None, "gib_percent") {
+            Ok(SettingValue::Int(n)) => n as f32,
+            _ => GIB_PERCENT_DEFAULT,
+        };
+        let gib = amount >= gib_percent / 100.0 * self.max_health(target) && gib_enabled;
         if let Some(peer) = self.peers.get_mut(&target) {
             peer.combat.gib = gib;
         }
@@ -3414,11 +3469,20 @@ impl Session {
             .map_err(|e| anyhow::anyhow!("Minigame clock: {e}"))?;
         self.apply_minigame_effects(effects)?;
         let tick = self.simulation.state().tick;
+        // The Ragdoll Add-On's `bodies_stay` toggle, read once for the
+        // tick: on, no corpse times out — it lies until its player
+        // respawns. Not declared (Add-On not running), the archetype's
+        // timeout still applies.
+        let bodies_stay = match self.setting_value("ragdoll-rules", None, None, "bodies_stay") {
+            Ok(SettingValue::Bool(b)) => b,
+            _ => false,
+        };
         let mut bodies = Vec::new();
         for (&owner, peer) in self.peers.iter_mut() {
             let look = &self.archetypes.resolve(peer.player.state().archetype).look;
             if !peer.combat.alive
                 && !peer.combat.corpse_cleared
+                && !bodies_stay
                 && tick.saturating_sub(peer.combat.died_tick) >= corpse_ticks(look)
             {
                 peer.player.set_solid(&mut self.simulation.physics, false);
@@ -3908,6 +3972,109 @@ mod tests {
             "past the longest timeout"
         );
         assert!(s.archetypes.resolve(stays).look.corpse_opacity(1.0e6) == Some(1.0));
+        Ok(())
+    }
+
+    /// A fake `ragdoll-rules` in the temp directory, declaring the settings
+    /// as the Ragdoll Add-On does, installed into `s` the way a server
+    /// running the Add-On would. Returns the directory, which stays until
+    /// the test ends.
+    fn install_ragdoll_rules(s: &mut Session) -> Result<std::path::PathBuf> {
+        let root = std::env::temp_dir().join(format!("bri-bodies-stay-{}", std::process::id()));
+        let dir = root.join("ragdoll-rules");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(
+            dir.join("package.json"),
+            serde_json::json!({
+                "schema_version": 1, "id": "ragdoll-rules", "version": "1.0.0", "api": 1,
+                "name": "Ragdoll (host rules)", "license": "CC0-1.0", "capabilities": [],
+                "provides": [
+                    { "kind": "behaviour", "id": "ragdoll-rules:behaviour/main", "file": "behaviour.json" },
+                    { "kind": "script", "id": "ragdoll-rules:script/main", "file": "main.rhai" }
+                ]
+            })
+            .to_string(),
+        )?;
+        std::fs::write(
+            dir.join("behaviour.json"),
+            serde_json::json!({
+                "schema_version": 1,
+                "script": "main.rhai",
+                "settings": [
+                    { "key": "gibbing", "title": "Ragdoll gibbing", "scope": "server",
+                      "type": "bool", "default": true },
+                    { "key": "gib_percent", "title": "Gib damage percent", "scope": "server",
+                      "type": "int", "default": 200, "min": 0, "max": 1000 },
+                    { "key": "gib_impact_speed", "title": "Gib impact speed", "scope": "server",
+                      "type": "int", "default": 30, "min": 0, "max": 200 },
+                    { "key": "bodies_stay", "title": "Bodies stay until respawn", "scope": "server",
+                      "type": "bool", "default": true }
+                ]
+            })
+            .to_string(),
+        )?;
+        std::fs::write(dir.join("main.rhai"), "")?;
+        let catalog = std::sync::Arc::new(
+            bri_package_runtime::Catalog::load(
+                &root,
+                &bri_package::packages::PackageSet {
+                    schema_version: 1,
+                    packages: vec![bri_package::packages::PackageEntry {
+                        id: "ragdoll-rules".into(),
+                        version: "1.0.0".into(),
+                        side: bri_package::packages::Side::Server,
+                        dir: "ragdoll-rules".into(),
+                        role: None,
+                    }],
+                },
+                true,
+            )
+            .map_err(|e| anyhow::anyhow!("{e:#?}"))?,
+        );
+        s.install_packages(catalog, None)?;
+        Ok(root)
+    }
+
+    /// The host's `bodies_stay` toggle, as the Ragdoll Add-On declares it:
+    /// on by default, a corpse lies well past its timeout; the host turns
+    /// it off in Add-On Settings and the stock timeout is back. Bots lie
+    /// through the same per-tick loop and respawn through the same path,
+    /// so they stay with it.
+    #[test]
+    fn bodies_stay_outlives_the_timeout_until_the_host_says_otherwise() -> Result<()> {
+        let mut s = session()?;
+        let root = install_ragdoll_rules(&mut s)?;
+        let who = s.join("Stayer".into(), Vec3::new(0.0, 0.1, 0.0), true)?;
+        s.damage_player(who, 1000.0, DamageKind::Event, None)?;
+        let hz = bri_weapons::TICK_HZ as usize;
+        assert!(s.vitals()[&who].bodies_stay, "on by default as declared");
+        for _ in 0..hz * 12 {
+            s.step()?;
+        }
+        assert!(
+            !s.peers[&who].combat.corpse_cleared,
+            "12 s past its death, well past the stock 5 s"
+        );
+        // The host turns the toggle off in Add-On Settings.
+        let mut settings = s.server_settings().clone();
+        settings.addon_settings.insert(
+            "ragdoll-rules:bodies_stay".into(),
+            SettingValue::Bool(false),
+        );
+        s.command(
+            who,
+            1,
+            Command::Admin(bri_admin::Request::new(bri_admin::Action::HostConfigure {
+                settings,
+            })),
+        )?;
+        assert!(!s.vitals()[&who].bodies_stay, "the toggle rides off");
+        // The body has been dead long past the stock timeout: it goes now.
+        for _ in 0..hz {
+            s.step()?;
+        }
+        assert!(s.peers[&who].combat.corpse_cleared, "the timeout is back");
+        let _ = std::fs::remove_dir_all(&root);
         Ok(())
     }
 

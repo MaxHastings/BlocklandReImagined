@@ -93,8 +93,12 @@ fn a_bright_spot_glows_onto_its_surroundings_and_nowhere_else() -> Result<()> {
     let out = readback.slice(..).get_mapped_range()?.to_vec();
     let red = |x: u32, y: u32| out[((y * SIDE + x) * 4) as usize];
     assert_eq!(red(31, 31), 255, "the spot itself stays white");
-    assert!(red(38, 32) > 10, "a halo beside the spot: {}", red(38, 32));
-    assert!(red(32, 26) > 10, "and above it: {}", red(32, 26));
+    // The glow carries only the excess over the threshold, so the halo is a
+    // faint soft light rather than the wash a full-colour halo made: present
+    // beside the spot, and bounded well out of wash-out range.
+    assert!(red(38, 32) > 0, "a halo beside the spot: {}", red(38, 32));
+    assert!(red(32, 26) > 0, "and above it: {}", red(32, 26));
+    assert!(red(38, 32) < 60, "the halo stays a glow: {}", red(38, 32));
     assert_eq!(red(64, 10), 0, "far away stays black");
     assert_eq!(red(95, 95), 120, "a dim spot does not glow");
     assert_eq!(red(102, 96), 0, "nor around it");
