@@ -944,9 +944,10 @@ impl App {
             }
         }
         camera.ambient[3] = f32::from(self.lighting.light_volume.mode(self.graphics.lighting));
-        // Classic stays exactly v20's flat shade.
+        // Classic stays exactly v20's flat shade, and soft shading runs
+        // only at the Shadow Quality menu's Best and High qualities.
         let modern = camera.ambient[3] >= 0.5;
-        camera.set_sky_ambient(modern);
+        camera.set_sky_ambient(modern && self.graphics.soft_shading);
         camera.set_lightmap_scale(self.lighting.lightmap_scale);
         let occlusion_on = self.graphics.ambient_occlusion && modern;
         camera.atmosphere[2] = (self.avatar.animation_time % 86400.0) as f32;

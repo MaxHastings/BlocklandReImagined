@@ -1,7 +1,8 @@
 //! Player graphics options. Each reads v20's own option pref where v20 had
 //! one, so the authored Graphics options drive the modern renderer. Brick
-//! shadows and soft shading are always on, and soft sun shadows come with
-//! the Best shadow quality; none of the three is a pref any more.
+//! shadows are always on, soft shading follows the Shadow Quality menu (on
+//! at Best and High), and soft sun shadows come with the Best shadow
+//! quality; none of the three is a pref any more.
 use bri_render::{reflection::ReflectionSettings, scene::TextureFiltering, shadow::ShadowSettings};
 use bri_ui::{api::Settings, prefs::Prefs};
 use std::collections::BTreeMap;
@@ -20,6 +21,10 @@ pub struct Graphics {
     /// 0 Best .. 4 Minimum, v20 default 0). Minimum turns them off; Best
     /// alone draws them soft (`pcss`).
     pub shadows: Option<ShadowSettings>,
+    /// Soft shading - the sky-tinted ambient of Unified and Dynamic
+    /// lighting - follows the same menu: on at Best and High, off at the
+    /// softer qualities. Classic never draws it either way.
+    pub soft_shading: bool,
     /// Mirrors an Add-On's bricks carry.
     pub reflections: ReflectionSettings,
     /// Native `$pref::Video::Lighting`: 0 Classic (v20's look: baked maps,
@@ -100,6 +105,8 @@ impl Graphics {
                 pcss: shadow_quality <= 0,
                 ..s
             }),
+            // Soft shading runs at the Best and High shadow qualities.
+            soft_shading: shadow_quality <= 1,
             reflections: reflection_settings(bri_ui::screens::options::reflections(&prefs)),
             lighting,
             render_scale: bri_ui::screens::options::render_scale(&prefs),
@@ -157,6 +164,39 @@ mod tests {
                 "quality {level} draws no shadows"
             );
         }
+    }
+
+    /// Soft shading (the sky-tinted ambient) follows the Shadow Quality
+    /// menu: the Best and High qualities draw it, the softer ones leave it
+    /// off. The gate is the quality alone - lighting modes, shadow levels
+    /// and the `with_lighting` mirror leave it be.
+    #[test]
+    fn soft_shading_runs_only_at_shadow_quality_high_or_above() {
+        assert!(graphics(&[]).soft_shading, "the v20 default is Best");
+        for quality in ["0", "1"] {
+            assert!(
+                graphics(&[("$pref::ShadowQuality", quality)]).soft_shading,
+                "quality {quality} is at least High"
+            );
+        }
+        for quality in ["2", "3", "4"] {
+            assert!(
+                !graphics(&[("$pref::ShadowQuality", quality)]).soft_shading,
+                "quality {quality} is softer than High"
+            );
+        }
+        assert!(
+            graphics(&[(LIGHTING, "3"), ("$pref::ShadowQuality", "1")])
+                .with_lighting(3)
+                .soft_shading,
+            "a lighting-mode change dropped Best's soft shading"
+        );
+        assert!(
+            !graphics(&[("$pref::ShadowQuality", "2")])
+                .with_lighting(2)
+                .soft_shading,
+            "Medium drew soft shading"
+        );
     }
 
     #[test]
