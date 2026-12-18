@@ -1116,7 +1116,9 @@ fn fogged(display:vec3<f32>,position:vec3<f32>)->vec3<f32> {
     return output_color(mix(display,fog_target(position),fog_amount(position)));
 }
 // Classic TerrainRender frame-buffer passes, evaluated per pixel in display
-// space. material[1]: zero-detail distance, zero-bump distance, detail texture
+// space in every lighting mode: the emboss offset's sun is the map's own,
+// which is also the live camera sun, so no mode bypasses the ground detail.
+// material[1]: zero-detail distance, zero-bump distance, detail texture
 // repeats per unit (s,t). material[2]: bump repeats per cell, sun-derived
 // emboss offset (s,t), flags (1 detail, 2 bump). material[3].xyz: cell size,
 // terrain origin x/z (texture generation is in terrain object space).
@@ -1126,20 +1128,29 @@ fn terrain_passes(lit:vec3<f32>,position:vec3<f32>)->vec3<f32> {
     let local=vec2<f32>(position.x-material[3].y,material[3].z-position.z);
     let flags=u32(material[2].w);
     var color=clamp(mix(lit,fog_target(position),fog),vec3<f32>(0.0),vec3<f32>(1.0));
+    // The diffuse sampler and explicit screen gradients: both passes branch
+    // per pixel, where implicit derivatives are undefined, and level-0-only
+    // bilinear sampling of a minified bump or detail picture grains the
+    // ground. The gradients are taken here, in the terrain branch's uniform
+    // flow; the sampler carries the option's trilinear and anisotropy state
+    // like every other repeating terrain texture.
+    let bump_uv=local/material[3].x*material[2].x;
+    let bump_dx=dpdx(bump_uv);let bump_dy=dpdy(bump_uv);
+    let detail_uv=local*material[1].zw;
+    let detail_dx=dpdx(detail_uv);let detail_dy=dpdy(detail_uv);
     let zero_bump=material[1].y;
-    if lighting_mode()!=3 && (flags&2u)!=0u && distance<zero_bump {
+    if (flags&2u)!=0u && distance<zero_bump {
         // Halved bump plus halved-inverted bump shifted toward the sun,
         // faded to neutral grey over the last quarter, then modulate-2x.
-        let uv=local/material[3].x*material[2].x;
-        let b0=textureSampleLevel(bump,tiled_exact,uv,0.0).rgb;
-        let b1=textureSampleLevel(bump,tiled_exact,uv+material[2].yz,0.0).rgb;
+        let b0=textureSampleGrad(bump,tiled,bump_uv,bump_dx,bump_dy).rgb;
+        let b1=textureSampleGrad(bump,tiled,bump_uv+material[2].yz,bump_dx,bump_dy).rgb;
         let emboss=clamp(vec3<f32>(127.0/255.0)+(b0-b1)*0.5,vec3<f32>(0.0),vec3<f32>(1.0));
         let fade=clamp((distance/zero_bump-0.75)*4.0,0.0,1.0);
         color=clamp(color*2.0*mix(emboss,vec3<f32>(127.0/255.0),fade),vec3<f32>(0.0),vec3<f32>(1.0));
     }
     let zero_detail=material[1].x;
     if (flags&1u)!=0u && distance<zero_detail {
-        let d=textureSampleLevel(detail,tiled_exact,local*material[1].zw,0.0);
+        let d=textureSampleGrad(detail,tiled,detail_uv,detail_dx,detail_dy);
         let c=(1.0-fog)*clamp((zero_detail-distance)/zero_detail,0.0,1.0);
         color=color*(d.rgb*c+vec3<f32>(1.0-d.a*c));
     }
