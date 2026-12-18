@@ -5287,6 +5287,41 @@ mod tests {
         assert!(p.bool_or("$pref::OpenGL::textureTrilinear", false));
         assert_eq!(p.f32_or(ANISOTROPY, 0.0), 0.5);
     }
+    /// The Shadow Quality radios run 0 (Best) through 4 (Minimum), and the
+    /// client reads 4 as "no shadows at all". Pin that each level the radios
+    /// offer saves its own value - above all Minimum, which must stay 4 so
+    /// the client turns every shadow off - and that picking one does not
+    /// commit before Done. A renumbered or dropped level would resurrect the
+    /// "brick shadows appear even when disabled" report. (The fixture's
+    /// minimal layout carries only radios 0 and 3; the rest are driven
+    /// through the same `setShadowQuality` handler the radios call.)
+    #[test]
+    fn every_shadow_quality_level_saves_its_own_value() {
+        for quality in 0..=4 {
+            let mut ui = fixture();
+            let mut s = Options::new(&ui.core);
+            // The two radios the fixture layout does carry go through a
+            // real click; the others through the handler they invoke.
+            let radio = format!("{SHADOW_RADIO}{quality}");
+            if s.view.id(&radio).is_some() {
+                click(&mut s, &radio, &mut ui);
+                assert!(s.view.bool_value(s.view.id(&radio).unwrap()));
+            } else {
+                s.set_shadow_quality(quality);
+            }
+            assert_eq!(
+                ui.core.prefs.get(SHADOW_QUALITY),
+                None,
+                "level {quality} wrote before Done"
+            );
+            click(&mut s, "done", &mut ui);
+            assert_eq!(
+                ui.core.prefs.i64_or(SHADOW_QUALITY, -1),
+                quality,
+                "level {quality} saved the wrong value"
+            );
+        }
+    }
     #[test]
     fn physics_quality_picks_the_debris_limit_and_the_console_any_other() {
         let mut ui = fixture();

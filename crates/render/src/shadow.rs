@@ -1864,6 +1864,39 @@ mod tests {
         assert_eq!(count as u64 * CASTER_STRIDE, size, "no slot left unused");
     }
 
+    /// Shadow Quality Minimum stores no settings at all, and every frame
+    /// writes this zeroed uniform to the receivers. Each of its fields is a
+    /// gate the shader reads, and every gate must answer "fully lit": no
+    /// cascades (`forward_count.w`), no paged far map (`far_params.x`), no
+    /// PCSS (`params.z`), no lamp shadows (`lamp_params.x`, `light_slots`,
+    /// the lamps' zero reach) and no map layer claiming a draw
+    /// (`map_params.x`). A gate left open here is a shadow drawn although
+    /// the player disabled them.
+    #[test]
+    fn the_disabled_uniform_answers_lit_at_every_gate() {
+        let d = ShadowUniform::zeroed_disabled();
+        assert_eq!(d.forward_count[3], 0.0, "a receiver would fit a cascade");
+        assert_eq!(d.far_params[0], 0.0, "the paged far map would answer");
+        assert_eq!(d.params[2], 0.0, "PCSS would run without casters");
+        assert_eq!(d.lamp_params[0], 0.0, "a lamp shadow would sample");
+        assert!(
+            d.light_slots.iter().flatten().all(|&slot| slot < 0.0),
+            "a lamp slot would answer"
+        );
+        assert!(
+            d.lamp_centers.iter().all(|c| c[3] <= 0.0),
+            "a lamp's reach would shade"
+        );
+        assert!(
+            d.splits.iter().all(|&split| split == 0.0),
+            "a cascade split would remain"
+        );
+        assert!(
+            d.map_params.iter().all(|&v| v == 0.0),
+            "the map layer would claim a draw"
+        );
+    }
+
     /// Two mirrors facing each other bounce into each other's views: on
     /// High every pass goes to them, one plane seen in another, so the
     /// third plane is a reflection of a reflection. Each live plane's own

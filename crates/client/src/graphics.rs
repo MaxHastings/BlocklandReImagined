@@ -129,6 +129,36 @@ mod tests {
         );
     }
 
+    /// "Brick shadows appear even when disabled" (v0.5.0's report): the
+    /// engine then forced bricks to cast in Dynamic lighting - and in its
+    /// compatibility fallback - whatever the player chose. Minimum now means
+    /// no shadows at all, in every lighting mode, and no mode may resurrect
+    /// them; every softer quality keeps drawing them, bricks included (the
+    /// client hands the chunks over as casters whenever settings exist).
+    #[test]
+    fn minimum_shadows_stay_off_in_every_lighting_mode() {
+        for mode in ["0", "2", "3"] {
+            let g = graphics(&[("$pref::ShadowQuality", "4"), (LIGHTING, mode)]);
+            assert_eq!(
+                g.shadows, None,
+                "lighting {mode} resurrected Minimum's shadows"
+            );
+            assert_eq!(
+                g.with_lighting(mode.parse().unwrap()).shadows,
+                None,
+                "lighting {mode} resurrected Minimum's shadows"
+            );
+        }
+        for level in ["0", "1", "2", "3"] {
+            assert!(
+                graphics(&[("$pref::ShadowQuality", level)])
+                    .shadows
+                    .is_some(),
+                "quality {level} draws no shadows"
+            );
+        }
+    }
+
     #[test]
     fn v20_filtering_prefs_select_sampler_state() {
         assert_eq!(graphics(&[]).filtering, TextureFiltering::default());
