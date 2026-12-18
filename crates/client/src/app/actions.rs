@@ -22,6 +22,29 @@ impl App {
                 ));
             }
         }
+        // Graphics options apply as they change: Options mirrors them into
+        // the live prefs while its controls move, and the renderer reads
+        // `self.graphics` from here (`prepare_render` acts on the change -
+        // a shadow-quality switch in place, the rest behind a rebuild that
+        // no longer freezes the frame). The frame cap and the precipitation
+        // follow at once; Done still saves the file.
+        let settings = self.ui.settings();
+        let graphics = crate::graphics::Graphics::from_settings(&settings);
+        if graphics != self.graphics {
+            self.graphics = graphics;
+        }
+        let max_fps = settings::startup_display(&settings).max_fps;
+        if max_fps != self.perf.frame_limit {
+            self.perf.frame_limit = max_fps;
+            platform.push(PlatformCommand::FrameLimit(max_fps));
+        }
+        let wet = bri_ui::prefs::Prefs::new(&BTreeMap::new(), &settings.prefs)
+            .bool_or("$pref::precipitationOn", true);
+        if wet != (self.weather.density != 0.)
+            && let Err(error) = self.weather.apply_settings(&settings)
+        {
+            bri_console::warn(format!("Weather: {error:#}"));
+        }
         Ok(platform)
     }
 

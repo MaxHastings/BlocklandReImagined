@@ -14,7 +14,10 @@ pub struct ClientWeather {
     base: std::sync::Arc<WeatherPack>,
     /// The sky whose rain or snow falls now, if any.
     sky: Option<String>,
-    density: f32,
+    /// 1 with precipitation on, 0 off (`apply_settings`). The client reads
+    /// it to apply the pref at once - Options mirrors it live - and skips
+    /// the work when the pref did not change.
+    pub density: f32,
     /// Changes whenever `world`'s pack does, so its GPU textures follow.
     pub revision: u64,
 }
