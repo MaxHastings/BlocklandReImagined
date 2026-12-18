@@ -438,6 +438,8 @@ impl App {
                 rider_overlays: BTreeMap::new(),
                 posed_eye: None,
                 tumble: None,
+                tumble_seats: BTreeMap::new(),
+                tumble_releases: BTreeMap::new(),
             },
             perf: Perf {
                 net_sampler: Default::default(),

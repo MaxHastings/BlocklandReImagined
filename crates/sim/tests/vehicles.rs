@@ -2879,6 +2879,95 @@ mod shovers {
         );
         Ok(())
     }
+
+    /// A player still tumbling when the game resets comes back on foot at
+    /// the spawn point: the wreck is a transient tied to no brick, so
+    /// nothing else dismounts them. The reset has to take them out of the
+    /// vehicle world itself, or the wreck keeps seating their fresh body at
+    /// its seat every tick, and its late `Dismounted` flings it with the
+    /// vehicle's velocity.
+    #[test]
+    fn a_reset_tumbles_a_still_tumbling_member_back_to_the_spawn_point() -> anyhow::Result<()> {
+        let f = &Fixture::synthetic();
+        let (mut s, driver, victim) = ram_setup(f, |d| {
+            kart_rules(d, 3.0);
+            // A harmless bowl-over: the tumble, no kill.
+            d.runover_damage = 0.;
+        })?;
+        let mut sequence = 0;
+        // The ram until the victim is tumbled and still alive.
+        let mut tumbled = false;
+        for _ in 0..120 * 9 {
+            sequence += 1;
+            s.movement(
+                driver,
+                sequence,
+                MoveInput {
+                    forward: 1.0,
+                    ..Default::default()
+                },
+            )?;
+            sequence += 1;
+            s.movement(
+                victim,
+                sequence,
+                MoveInput {
+                    forward: 1.0,
+                    yaw: std::f32::consts::PI,
+                    ..Default::default()
+                },
+            )?;
+            s.step()?;
+            if s.mounted(victim).is_some() {
+                tumbled = true;
+                break;
+            }
+        }
+        assert!(tumbled, "the ram bowls the victim over");
+        assert!(s.is_alive(victim), "a harmless ram only tumbles");
+        // The game resets while the wreck still rolls with its rider.
+        sequence += 1;
+        s.command(driver, sequence, Command::MiniGame(MiniGameRequest::Reset))?;
+        for _ in 0..30 {
+            s.step()?;
+        }
+        let state = |s: &Session| -> bri_sim::player::PlayerState {
+            s.motion_states()
+                .into_iter()
+                .find(|(p, _)| p.owner == victim)
+                .expect("the victim")
+                .0
+        };
+        let at_reset = state(&s);
+        assert!(s.is_alive(victim), "the reset respawns the tumbling member");
+        assert_eq!(s.mounted(victim), None, "the fresh body rides nothing");
+        let at_spawn = Vec3::from(at_reset.feet);
+        assert!(
+            at_spawn.distance(Vec3::new(0.0, 0.05, 0.0)) < 4.0,
+            "the fresh body stands at the spawn, not at the wreck: {at_spawn}"
+        );
+        assert!(
+            Vec3::from(at_reset.velocity).length() < 2.0,
+            "not carried at the wreck's speed: {:?}",
+            at_reset.velocity
+        );
+        // The wreck rolls on, settles and is removed with its rider long
+        // gone: no late `Dismounted` may yank the fresh body back to the
+        // seat or shove it with the vehicle's velocity.
+        for _ in 0..120 * 10 {
+            sequence += 1;
+            s.movement(victim, sequence, MoveInput::default())?;
+            s.step()?;
+        }
+        assert_eq!(s.mounted(victim), None, "still on foot");
+        let settled = Vec3::from(state(&s).feet);
+        assert!(
+            settled.distance(at_spawn) < 8.0,
+            "the wreck never dragged the fresh body: {at_spawn} to {settled}"
+        );
+        assert!(s.is_alive(victim));
+        Ok(())
+    }
 }
 
 /// `WheeledVehicleData::onCollision`: a player its builder does not trust

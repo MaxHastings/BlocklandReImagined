@@ -641,6 +641,9 @@ impl App {
                 self.mounts.rider_aims.clear();
                 self.mounts.rider_overlays.clear();
                 self.mounts.posed_eye = None;
+                // Last frame's tumble seats: the riders they no longer carry
+                // ease back to standing out of the rotation they last had.
+                let last_tumble_seats = std::mem::take(&mut self.mounts.tumble_seats);
                 for (owner, vitals) in &view.vitals {
                     let Some((vehicle, seat)) = vitals.mounted else {
                         continue;
@@ -736,6 +739,14 @@ impl App {
                             }
                         }
                         self.mounts.rider_rotations.insert(*owner, rotation);
+                        if vitals.alive
+                            && self
+                                .vehicle_assets
+                                .definition(&info.definition)
+                                .is_some_and(|d| d.family == bri_vehicles::Family::Tumble)
+                        {
+                            self.mounts.tumble_seats.insert(*owner, rotation);
+                        }
                         let hands =
                             self.vehicles
                                 .hand_holds(&self.vehicle_assets, info, usize::from(seat));
@@ -771,6 +782,19 @@ impl App {
                         );
                     }
                 }
+                // A tumble that has stopped carrying its rider: the body
+                // eases back to standing out of the seat rotation it last
+                // had, over the avatar's own stand-up transition, instead
+                // of snapping upright with the wreck gone.
+                self.mounts.tumble_releases = ease_tumble_releases(
+                    last_tumble_seats,
+                    &self.mounts.tumble_seats,
+                    std::mem::take(&mut self.mounts.tumble_releases),
+                    |owner| view.vitals.get(&owner).is_some_and(|v| v.alive),
+                    |owner| self.motion.presented().get(&owner).map(|p| p.body_yaw()),
+                    &mut self.mounts.rider_rotations,
+                    self.avatar.animation_time,
+                );
                 // Players riding players sit on the mount's mount node,
                 // rising and falling with its gait (`mountObject`).
                 for (owner, vitals) in &view.vitals {
@@ -1363,10 +1387,19 @@ impl App {
                 // A body whose archetype has a ragdoll goes limp where it
                 // died, in the pose it was drawn in the frame before.
                 let ragdoll = archetype.look.ragdoll.as_ref();
-                if !dead {
+                // A player-mount ride cannot outlive its rider's death
+                // (`eject` forces the rider off), so the vehicle's mounted
+                // seat is the whole carry (see [`ragdoll_goes_limp`]).
+                let carried = view.vitals.get(owner).is_some_and(|v| v.mounted.is_some());
+                if ragdoll_stops(dead, carried) {
                     self.fx.ragdolls.stop(*owner);
                 }
-                let limp = dead && ragdoll.is_some() && !self.fx.ragdolls.is_refused(*owner);
+                let limp = ragdoll_goes_limp(
+                    dead,
+                    carried,
+                    ragdoll.is_some(),
+                    self.fx.ragdolls.is_refused(*owner),
+                );
                 self.avatar.avatars.get_mut(owner).unwrap().set_dead(dead);
                 // A dead body fades out over its last `corpse_fade` seconds.
                 let opacity = corpses.get(owner).copied().flatten().unwrap_or(1.0);
@@ -2366,6 +2399,23 @@ fn seat_ready_matches(
     seat.ready_matches(&images)
 }
 
+/// Whether a body's live ragdoll must stop this frame: one that comes
+/// back to life, and one a vehicle now carries, keep no ragdoll running.
+fn ragdoll_stops(dead: bool, carried: bool) -> bool {
+    !dead || carried
+}
+
+/// Whether a body goes limp with its ragdoll this frame. The ragdoll is
+/// for a body falling where it lies: dead, on foot, its archetype
+/// owning one, and the Add-On accepting it. A vehicle that carries the
+/// body — the wreck that killed it launches the corpse onto its seat —
+/// moves the body itself: limp bones under the carry at once is not a
+/// way to lie, so the carried body is drawn dead in its seat instead,
+/// and ragdolls only once the wreck has let it go.
+fn ragdoll_goes_limp(dead: bool, carried: bool, has_ragdoll: bool, refused: bool) -> bool {
+    dead && !carried && has_ragdoll && !refused
+}
+
 impl App {
     /// Make `owner`'s dead body limp where it stands, from the pose it is
     /// drawn in, set moving by the death it died.
@@ -2662,5 +2712,50 @@ mod rider_lean_tests {
             glam::Quat::IDENTITY,
             "strafe steering holds the pitch",
         );
+    }
+}
+
+/// The ragdoll verdicts a corpse frame asks: never both the ragdoll and
+/// the carry, and the ragdoll only for a fatal blow on foot.
+#[cfg(test)]
+mod ragdoll_verdict_tests {
+    use super::{ragdoll_goes_limp, ragdoll_stops};
+
+    /// A living body is no ragdoll — the ragdoll is for fatal hits — and
+    /// a living rider tumbled in a vehicle stays posed by its seat.
+    #[test]
+    fn a_living_body_never_goes_limp_and_its_ragdoll_stops() {
+        assert!(!ragdoll_goes_limp(false, false, true, false));
+        assert!(!ragdoll_goes_limp(false, true, true, false));
+        assert!(ragdoll_stops(false, false));
+        assert!(ragdoll_stops(false, true));
+    }
+
+    /// A dead body on foot goes limp where it died: the ragdoll's one
+    /// job, and nothing stops it.
+    #[test]
+    fn a_dead_body_on_foot_goes_limp_and_keeps_its_ragdoll() {
+        assert!(ragdoll_goes_limp(true, false, true, false));
+        assert!(!ragdoll_stops(true, false));
+    }
+
+    /// A corpse whose archetype owns no ragdoll, or whose Add-On refused
+    /// one, never goes limp: it is drawn by the body's own death instead.
+    #[test]
+    fn a_corpse_without_an_accepted_ragdoll_never_goes_limp() {
+        assert!(!ragdoll_goes_limp(true, false, false, false));
+        assert!(!ragdoll_goes_limp(true, false, true, true));
+    }
+
+    /// A vehicle carries a corpse — the wreck that killed it launches the
+    /// corpse onto its seat: the ragdoll stops and the carried body is
+    /// never limp at once, limp bones under the carry being the double
+    /// state. Once the wreck lets it go, it ragdolls where it lands.
+    #[test]
+    fn a_carried_corpse_is_never_limp_and_its_ragdoll_stops() {
+        assert!(ragdoll_stops(true, true));
+        assert!(!ragdoll_goes_limp(true, true, true, false));
+        // Released from the wreck: limp where it lands again.
+        assert!(ragdoll_goes_limp(true, false, true, false));
     }
 }

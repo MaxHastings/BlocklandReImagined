@@ -838,8 +838,16 @@ impl Brain {
     /// is and follows gunfire it hears (`hear_fighting`).
     /// An intent from its rules (`bot_intent`) anchors it the same way.
     fn tethered(&self) -> bool {
+        self.spawn_tethered() || self.intent.as_ref().is_some_and(intents::Held::anchors)
+    }
+    /// Whether its spawn is its brick: a brick's bot that returns home
+    /// respawns by the brick. An intent's anchor is no spawn — a follow's
+    /// anchor is its leader's feet, frozen where the leader last stood —
+    /// or a bot that died holding one would respawn at the end of the
+    /// fight rather than at its game's spawn. The anchor still keeps the
+    /// bot's stroll and chase (`tethered`).
+    fn spawn_tethered(&self) -> bool {
         self.brick.is_some() && self.return_home
-            || self.intent.as_ref().is_some_and(intents::Held::anchors)
     }
     /// A rules-authored anchor can bound pursuit. A spawn brick only
     /// supplies the idle home: crossing its radius must not erase a seen
@@ -1309,11 +1317,12 @@ impl Bots {
         self.brains.get(&owner).and_then(|b| b.brick)
     }
     /// Where a brick's bot spawns: by its brick. A rules bot spawns where
-    /// its game's members do.
+    /// its game's members do — an intent's anchor is no spawn (see
+    /// [`Brain::spawn_tethered`]).
     pub(super) fn home(&self, owner: OwnerId) -> Option<Vec3> {
         self.brains
             .get(&owner)
-            .filter(|b| b.tethered())
+            .filter(|b| b.spawn_tethered())
             .map(|b| b.home)
     }
     /// A bot a mini-game's rules added, and the package that added it: it

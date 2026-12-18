@@ -32,6 +32,62 @@ pub(super) struct Mounts {
     pub(super) posed_eye: Option<Vec3>,
     /// The tumble vehicle the local player last started riding.
     pub(super) tumble: Option<u64>,
+    /// Every tumble rider's seat rotation this frame, refreshed while they
+    /// ride. The one a tumble leaves behind moves to `tumble_releases`.
+    pub(super) tumble_seats: BTreeMap<bri_world::OwnerId, glam::Quat>,
+    /// The seat rotation and the time of each rider whose tumble has just
+    /// stopped carrying them: their body eases back to standing out of that
+    /// rotation over [`TUMBLE_STAND_TIME`] instead of snapping upright.
+    pub(super) tumble_releases: BTreeMap<bri_world::OwnerId, (glam::Quat, f64)>,
+}
+
+/// How long a body eases out of its tumble's last seat rotation into
+/// standing once the tumble stops carrying it: the avatar's own action
+/// transition, so the rotation eases out with the sit-up.
+pub(super) const TUMBLE_STAND_TIME: f64 = 0.25;
+
+/// The riders whose tumble has just stopped carrying them (`last` without
+/// the rider among this frame's `riding`) start easing out of the seat
+/// rotation they last had; `running` holds the eases already under way.
+/// Every ease turns the body from its rotation back to standing —
+/// `yaw_of` its heading — over [`TUMBLE_STAND_TIME`], fed through
+/// `rotations` until it is through. A rider mounted again on any seat
+/// keeps its live rotation, and a body whose `alive_of` says no, or
+/// `yaw_of` no longer shows, leaves the map. Returns the eases to keep.
+pub(super) fn ease_tumble_releases(
+    last: BTreeMap<bri_world::OwnerId, glam::Quat>,
+    riding: &BTreeMap<bri_world::OwnerId, glam::Quat>,
+    running: BTreeMap<bri_world::OwnerId, (glam::Quat, f64)>,
+    alive_of: impl Fn(bri_world::OwnerId) -> bool,
+    yaw_of: impl Fn(bri_world::OwnerId) -> Option<f32>,
+    rotations: &mut BTreeMap<bri_world::OwnerId, glam::Quat>,
+    now: f64,
+) -> BTreeMap<bri_world::OwnerId, (glam::Quat, f64)> {
+    let mut easing = running;
+    for (owner, rotation) in last {
+        if !riding.contains_key(&owner) && alive_of(owner) {
+            easing.insert(owner, (rotation, now));
+        }
+    }
+    let mut keeps = BTreeMap::new();
+    for (owner, (rotation, started)) in easing {
+        // A rider mounted again on any seat keeps its live rotation, and
+        // a body gone from the view has nothing left to ease.
+        if rotations.contains_key(&owner) || riding.contains_key(&owner) {
+            continue;
+        }
+        let Some(yaw) = yaw_of(owner) else {
+            continue;
+        };
+        let progress = ((now - started) / TUMBLE_STAND_TIME) as f32;
+        if progress >= 1.0 {
+            continue;
+        }
+        let upright = glam::Quat::from_rotation_y(-yaw);
+        rotations.insert(owner, rotation.slerp(upright, progress));
+        keeps.insert(owner, (rotation, started));
+    }
+    keeps
 }
 
 /// Whether `owner` is held in the `sit` pose: `/sit`, or a vehicle seat or
@@ -227,5 +283,188 @@ impl App {
             mesh.pose_with_animation(avatar_assets, &state, animation_time, &input)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tumble's last seat rotation: spun well away from standing.
+    fn spun() -> glam::Quat {
+        (glam::Quat::from_rotation_y(2.5) * glam::Quat::from_rotation_x(1.0)).normalize()
+    }
+
+    /// The standing rotation an ease turns to: facing `yaw`.
+    fn standing(yaw: f32) -> glam::Quat {
+        glam::Quat::from_rotation_y(-yaw)
+    }
+
+    fn alive(_: bri_world::OwnerId) -> bool {
+        true
+    }
+
+    fn facing(yaw: f32) -> impl Fn(bri_world::OwnerId) -> Option<f32> {
+        move |_: bri_world::OwnerId| Some(yaw)
+    }
+
+    #[test]
+    fn a_released_tumble_rider_eases_from_the_seat_rotation_back_to_standing() {
+        let rider = 3;
+        let spin = spun();
+        let yaw = 0.7;
+        let none = BTreeMap::new();
+        let mut rotations = BTreeMap::new();
+        // The frame the tumble stops carrying them: the seat rotation
+        // holds, and the ease starts.
+        rotations.clear();
+        let mut releases = ease_tumble_releases(
+            BTreeMap::from([(rider, spin)]),
+            &none,
+            BTreeMap::new(),
+            alive,
+            facing(yaw),
+            &mut rotations,
+            10.0,
+        );
+        assert!(rotations[&rider].abs_diff_eq(spin, 1e-6));
+        assert_eq!(releases.len(), 1);
+        // Halfway through the quarter second: halfway between the two.
+        rotations.clear();
+        let running = std::mem::take(&mut releases);
+        releases = ease_tumble_releases(
+            BTreeMap::new(),
+            &none,
+            running,
+            alive,
+            facing(yaw),
+            &mut rotations,
+            10.0 + TUMBLE_STAND_TIME / 2.0,
+        );
+        let halfway = spin.slerp(standing(yaw), 0.5);
+        assert!(
+            rotations[&rider].abs_diff_eq(halfway, 1e-6),
+            "{:?} of {:?}",
+            rotations[&rider],
+            halfway
+        );
+        assert_eq!(releases.len(), 1, "the ease is still running");
+        // The quarter second is up: the body stands on its own yaw, and
+        // the ease is done with.
+        rotations.clear();
+        let running = std::mem::take(&mut releases);
+        let releases = ease_tumble_releases(
+            BTreeMap::new(),
+            &none,
+            running,
+            alive,
+            facing(yaw),
+            &mut rotations,
+            10.0 + TUMBLE_STAND_TIME,
+        );
+        assert!(!rotations.contains_key(&rider), "no seat rotation any more");
+        assert!(releases.is_empty());
+    }
+
+    #[test]
+    fn a_dead_rider_or_one_gone_from_the_view_does_not_ease() {
+        let rider = 3;
+        let spin = spun();
+        let none = BTreeMap::new();
+        let mut rotations = BTreeMap::new();
+        let releases = ease_tumble_releases(
+            BTreeMap::from([(rider, spin)]),
+            &none,
+            BTreeMap::new(),
+            |_| false,
+            facing(0.0),
+            &mut rotations,
+            10.0,
+        );
+        assert!(releases.is_empty(), "a corpse does not stand back up");
+        assert!(rotations.is_empty());
+        let releases = ease_tumble_releases(
+            BTreeMap::from([(rider, spin)]),
+            &none,
+            BTreeMap::new(),
+            alive,
+            |_| None,
+            &mut rotations,
+            10.0,
+        );
+        assert!(
+            releases.is_empty(),
+            "a body gone from the view does not ease"
+        );
+        assert!(rotations.is_empty());
+    }
+
+    #[test]
+    fn a_rider_back_on_a_seat_keeps_its_live_rotation() {
+        let rider = 3;
+        let spin = spun();
+        let car = glam::Quat::from_rotation_y(0.3);
+        let none = BTreeMap::new();
+        // Eased out of a tumble a moment, then mounted again on a seat:
+        // the rider loop seats them, and the seat's rotation draws them.
+        let mut rotations = BTreeMap::from([(rider, car)]);
+        let releases = ease_tumble_releases(
+            BTreeMap::new(),
+            &none,
+            BTreeMap::from([(rider, (spin, 10.0))]),
+            alive,
+            facing(0.0),
+            &mut rotations,
+            10.1,
+        );
+        assert!(releases.is_empty());
+        assert!(rotations[&rider].abs_diff_eq(car, 1e-6));
+    }
+
+    #[test]
+    fn a_second_tumble_eases_from_the_rotation_it_last_had() {
+        let rider = 3;
+        let first = spun();
+        let none = BTreeMap::new();
+        let mut rotations = BTreeMap::new();
+        // Released, then riding its tumble again: the old ease drops.
+        rotations.clear();
+        let releases = ease_tumble_releases(
+            BTreeMap::from([(rider, first)]),
+            &none,
+            BTreeMap::new(),
+            alive,
+            facing(0.0),
+            &mut rotations,
+            10.0,
+        );
+        assert_eq!(releases.len(), 1);
+        let riding = BTreeMap::from([(rider, first)]);
+        rotations.clear();
+        rotations.insert(rider, first);
+        let releases = ease_tumble_releases(
+            BTreeMap::new(),
+            &riding,
+            releases,
+            alive,
+            facing(0.0),
+            &mut rotations,
+            10.1,
+        );
+        assert!(releases.is_empty(), "riding again clears the ease");
+        // ... and out again: the ease starts fresh from the newest spin.
+        let again = (glam::Quat::from_rotation_z(1.4) * first).normalize();
+        rotations.clear();
+        let releases = ease_tumble_releases(
+            BTreeMap::from([(rider, again)]),
+            &none,
+            releases,
+            alive,
+            facing(0.0),
+            &mut rotations,
+            10.2,
+        );
+        assert_eq!(releases[&rider], (again, 10.2));
+        assert!(rotations[&rider].abs_diff_eq(again, 1e-6));
     }
 }
