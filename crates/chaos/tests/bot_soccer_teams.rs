@@ -478,29 +478,36 @@ fn set_brick_team(p: &mut Pitch, brick: &str, team: Option<u32>) {
         .unwrap();
 }
 
-/// The spawn bricks' bots, found by the name the Players list shows: the
-/// kind, then the brick's name.
+/// The two spawn bricks' bots, found by standing at their bricks: a bot's
+/// name is its own first name, never the brick's, so the place it
+/// deployed at is what tells west from east.
 fn bots_by_brick(p: &Pitch) -> [OwnerId; 2] {
-    let names = p.s.names();
-    ["(west", "(east"].map(|brick| {
-        let found: Vec<_> = names
-            .iter()
-            .filter(|(o, n)| p.s.is_bot(**o) && n.contains(brick))
-            .map(|(o, _)| *o)
-            .collect();
+    let near = |brick: &str| {
+        let at = Vec3::from(p.s.simulation().state().bricks[&p.brick(brick)].position);
+        let found: Vec<_> =
+            p.s.snapshot()
+                .players
+                .iter()
+                .filter(|q| p.s.is_bot(q.owner))
+                .filter(|q| (Vec3::from(q.feet) - at).length() < 3.0)
+                .map(|q| q.owner)
+                .collect();
         assert_eq!(
             found.len(),
             1,
-            "one bot is named after brick {brick}: {names:?}"
+            "one bot stands by brick {brick}: {:?}",
+            p.s.names()
         );
         found[0]
-    })
+    };
+    [near("west_bot"), near("east_bot")]
 }
 
 /// A bot spawn brick's Team choice puts its bot on that team when the bot
 /// joins, keeps it there across a reset, and after the build is saved and
 /// loaded each bot is back on its brick's team. Bots of one kind are told
-/// apart in the Players list by their brick.
+/// apart in the Players list by the first names their kind gives them,
+/// never by the brick's name.
 #[test]
 fn a_spawn_bricks_team_choice_puts_its_bot_on_that_team_across_save_and_load() {
     let mut p = Pitch::new(false, true);
@@ -517,11 +524,14 @@ fn a_spawn_bricks_team_choice_puts_its_bot_on_that_team_across_save_and_load() {
     let (blue, red) = (p.team("Blue"), p.team("Red"));
     let [west, east] = bots_by_brick(&p);
     let names = p.s.names();
-    assert_ne!(names[&west], names[&east]);
+    assert_ne!(
+        names[&west], names[&east],
+        "their own names tell them apart"
+    );
     for bot in [west, east] {
         assert!(
-            names[&bot].starts_with("Blockhead Bot ("),
-            "the kind comes first: {names:?}"
+            !names[&bot].contains("west") && !names[&bot].contains("east"),
+            "the brick's name never feeds the bot's: {names:?}"
         );
     }
     assert_eq!((p.team_of(west), p.team_of(east)), (None, None));

@@ -182,6 +182,10 @@ impl Session {
             } else {
                 self.fire_bot_spawn(bot);
             }
+            // V21's spawn reads `%spawnBrick.item`: the new life comes up
+            // holding what its brick names, over any loadout the brick's
+            // game just installed.
+            self.equip_brick_bot_item(bot);
         }
         Ok(())
     }
@@ -237,7 +241,132 @@ impl Session {
             .minigames
             .execute(bri_minigames::Command::ForceRespawn { target: player })
             .map_err(|e| anyhow::anyhow!("Respawn rejected: {e}"))?;
-        self.apply_minigame_effects(effects)
+        self.apply_minigame_effects(effects)?;
+        // The respawn's loadout emptied the hands; the brick's item
+        // comes back with the new life, as V21's `spawnHoleBot` does.
+        self.equip_brick_bot_item(bot);
+        Ok(())
+    }
+    /// Puts `item` in the bot's hands: carried already, it is simply held;
+    /// otherwise it fills the first free slot, and a minigame loadout that
+    /// fills every slot gives one up to it. A bot the weapons world does
+    /// not know leaves it be — V21's `setWeapon` mounts whatever the brick
+    /// names, and no life or wrench send is refused over an item.
+    fn hold_bot_item(&mut self, bot: OwnerId, item: &str) {
+        let actor = bri_weapons::ActorId(bot);
+        match self
+            .weapons
+            .actor(actor)
+            .and_then(|a| a.inventory.iter().position(|i| i.as_deref() == Some(item)))
+        {
+            Some(slot) => {
+                let _ = self.weapons.equip(actor, Some(slot));
+            }
+            None => match self.weapons.give(actor, item) {
+                Ok(slot) => {
+                    let _ = self.weapons.equip(actor, Some(slot));
+                }
+                // The game's loadout fills every slot and `give` only
+                // takes a free one: the brick's item replaces slot 0, so
+                // what its brick names beats the loadout.
+                Err(_) if self.weapons.contains_item(item) => {
+                    if let Some(mut slots) = self.weapons.actor(actor).map(|a| a.inventory.clone())
+                        && let Some(first) = slots.first_mut()
+                    {
+                        *first = Some(item.to_string());
+                        if self.weapons.set_inventory(actor, &slots).is_ok() {
+                            let _ = self.weapons.equip(actor, Some(0));
+                        }
+                    }
+                }
+                Err(_) => {}
+            },
+        }
+    }
+    /// Whether this bot's kind fights with weapons: an unarmed kind never
+    /// mounts one, as its own `weapons` flag already refuses.
+    fn armed_bot_kind(&self, bot: OwnerId) -> bool {
+        self.bots
+            .brains
+            .get(&bot)
+            .is_some_and(|b| b.born.as_ref().unwrap_or(&b.kind).weapons)
+    }
+    /// A hole brick's bot comes into life holding the item its brick
+    /// names (V21's spawn read of `%spawnBrick.item`), when its kind
+    /// fights with weapons and this server has the item.
+    pub(in crate::session) fn equip_brick_bot_item(&mut self, bot: OwnerId) {
+        if !self.armed_bot_kind(bot) {
+            return;
+        }
+        let item = self
+            .bots
+            .brains
+            .get(&bot)
+            .and_then(|b| b.brick)
+            .and_then(|brick| self.simulation.state().bricks.get(&brick))
+            .and_then(|brick| match &brick.item_spawn.item {
+                Some(ContentRef::Resolved(item)) => Some(item.clone()),
+                _ => None,
+            });
+        if let Some(item) = item.filter(|item| self.weapons.contains_item(item)) {
+            self.hold_bot_item(bot, &item);
+        }
+    }
+    /// A wrench send over a hole brick moves the brick's current item onto
+    /// its live bot's hands (`previous` being the item the inspected brick
+    /// named before the edit). A brick whose bot is dead or not yet
+    /// spawned keeps the edit alone; its next life spawns holding the item.
+    pub(in crate::session) fn sync_hole_brick_weapon(
+        &mut self,
+        brick: BrickId,
+        previous: Option<&ContentRef>,
+    ) {
+        let Some(bot) = self.bots.by_brick.get(&brick).copied() else {
+            return;
+        };
+        if !self.is_alive(bot) {
+            return;
+        }
+        let next = self
+            .simulation
+            .state()
+            .bricks
+            .get(&brick)
+            .and_then(|brick| brick.item_spawn.item.clone());
+        self.sync_bot_weapon(bot, previous, next.as_ref());
+    }
+    /// V21's `fxDTSBrick::setItem` override on a wrench send: the brick's
+    /// item moves onto its live bot's hands. A cleared item unarms the
+    /// bot, as `setItem` maps 0 to -1, and the old brick item leaves the
+    /// hands with a swap or a clear; anything the bot picked up stays.
+    pub(in crate::session) fn sync_bot_weapon(
+        &mut self,
+        bot: OwnerId,
+        previous: Option<&ContentRef>,
+        next: Option<&ContentRef>,
+    ) {
+        if !self.armed_bot_kind(bot) {
+            return;
+        }
+        let actor = bri_weapons::ActorId(bot);
+        // The brick's old item leaves with the change, so repeated sends
+        // cannot fill the bot's inventory with superseded brick items.
+        if let Some(ContentRef::Resolved(old)) = previous
+            && !matches!(
+                next,
+                Some(ContentRef::Resolved(item)) if item == old
+            )
+        {
+            let _ = self.weapons.take_item(actor, old);
+        }
+        match next {
+            Some(ContentRef::Resolved(item)) if self.weapons.contains_item(item) => {
+                self.hold_bot_item(bot, item);
+            }
+            // An item this server lacks (its Add-On is off) names nothing
+            // the bot can hold; the brick keeps naming it.
+            None | Some(_) => {}
+        }
     }
     /// A new bot takes its kind's body, and keeps it through respawns and
     /// mini-games as a body an Add-On chose does (`set_archetype`).
@@ -582,60 +711,73 @@ impl Session {
         let owner = self.simulation.state().bricks.get(&brick)?.owner;
         self.resource_game(owner)
     }
-    /// What a spawn brick's bot is called. A brick its builder named gives
-    /// "Kind (name)", so the Players list tells one brick's bot from
-    /// another's. Otherwise a first name of its kind no other player goes
-    /// by, kept while it lives (`looks`); a kind without a free one gives
-    /// its kind and the team its Team choice names ("Blockhead Bot (Red)").
+    /// What a brick's bot is called: the name the wrench gave it
+    /// (`name_override`), else a first name of its kind that no one here
+    /// goes by (its own bot excepted), else the kind's own name. The
+    /// brick's name never feeds it: a bot is not an extension of the
+    /// brick it deploys from.
     pub(super) fn brick_bot_name(
         &self,
         kind: &BotKind,
         brick: BrickId,
         bot: Option<OwnerId>,
     ) -> String {
-        let Some(b) = self.simulation.state().bricks.get(&brick) else {
-            return kind.name.clone();
-        };
         if let Some(name) = bot
             .and_then(|o| self.bots.brains.get(&o))
             .and_then(|b| b.name_override.as_ref())
         {
             return name.clone();
         }
-        let named = b
-            .name
-            .as_deref()
-            .map(|n| n.trim().trim_start_matches('_').trim())
-            .filter(|n| !n.is_empty())
-            .map(str::to_owned);
-        if named.is_none() {
-            if let Some(own) = bot
-                .and_then(|o| self.bots.brains.get(&o))
-                .map(|b| &b.named)
-                .filter(|n| kind.first_names.contains(n))
-            {
-                return own.clone();
-            }
-            if let Some(first) = self.bot_first_name(kind, brick, bot) {
-                return first;
-            }
+        // The bot keeps its own first name while the kind still lists it.
+        if let Some(own) = bot
+            .and_then(|o| self.bots.brains.get(&o))
+            .map(|b| &b.named)
+            .filter(|n| kind.first_names.contains(n))
+        {
+            return own.clone();
         }
-        let label = named.or_else(|| {
-            let team = bri_minigames::TeamId(b.vehicle.as_ref()?.team?);
-            let game = self.minigames.game(self.spawn_brick_game(brick)?).ok()?;
-            Some(game.teams.get(team)?.name.clone())
-        });
-        // The label is shortened, not the kind or the closing bracket.
-        let room = MAX_PLAYER_NAME.saturating_sub(kind.name.chars().count() + 3);
-        match label {
-            Some(label) if room > 0 => {
-                let label: String = label.chars().take(room).collect();
-                format!("{} ({})", kind.name, label.trim_end())
-            }
-            _ => kind.name.clone(),
+        if let Some(first) = self.bot_first_name(kind, brick, bot) {
+            return first;
         }
+        kind.name.clone()
     }
-    /// A brick bot takes the name its brick now gives it, without the
+    /// What the wrench shows as a brick's bot rows: a live bot's current
+    /// values, or the catalog kind's defaults while no bot is alive.
+    /// `None` for a brick with no bot kind — the wrench has no bot rows.
+    pub(in crate::session) fn brick_bot_state(
+        &self,
+        brick_id: BrickId,
+        brick: &bri_world::Brick,
+    ) -> Option<bri_events::bots::BotState> {
+        use bri_events::bots::BotState;
+        // A live brain on the brick: the bot as it is now, named as its
+        // Players-list entry names it.
+        if let Some(bot) = self.bots.by_brick.get(&brick_id)
+            && let Some(brain) = self.bots.brains.get(bot)
+        {
+            let born = brain.born.as_ref().unwrap_or(&brain.kind);
+            return Some(BotState {
+                powered: !brain.resting,
+                sight: brain.kind.sight,
+                wander: brain.kind.wander_radius,
+                name: self.brick_bot_name(born, brick_id, Some(*bot)),
+            });
+        }
+        // No live bot (never spawned, refused for room, or gone): the
+        // catalog kind's defaults, named as its kind deploys it.
+        let kind = self
+            .brick_spawn_kind(brick)
+            .as_deref()
+            .filter(|id| self.is_bot_kind(id))
+            .and_then(|id| self.bots.kind(id))?;
+        Some(BotState {
+            powered: true,
+            sight: kind.sight,
+            wander: kind.wander_radius,
+            name: self.brick_bot_name(kind, brick_id, None),
+        })
+    }
+    /// A brick bot takes the name it now goes by, without the
     /// announcement a player's own rename makes.
     pub(super) fn rename_brick_bot(&mut self, bot: OwnerId, wanted: String) -> Result<()> {
         let name = self.unique_name_except(&clean_player_name(&wanted), Some(bot));

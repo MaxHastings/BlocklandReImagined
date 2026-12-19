@@ -179,7 +179,7 @@ impl ChatModel {
 pub enum ChatSend {
     /// Close the input; nothing sent (empty text).
     Close,
-    Send(UiAction),
+    Send(Box<UiAction>),
     /// Blocked (looks like an auth key): show this warning box.
     Blocked {
         title: String,
@@ -195,10 +195,10 @@ pub fn chat_send(channel: ChatChannel, text: &str) -> ChatSend {
         let Some(name) = words.next() else {
             return ChatSend::Close;
         };
-        return ChatSend::Send(UiAction::ChatCommand {
+        return ChatSend::Send(Box::new(UiAction::ChatCommand {
             name: name.to_string(),
             args: words.map(str::to_string).collect(),
-        });
+        }));
     }
     if text.trim().is_empty() {
         return ChatSend::Close;
@@ -216,10 +216,10 @@ pub fn chat_send(channel: ChatChannel, text: &str) -> ChatSend {
             };
         }
     }
-    ChatSend::Send(UiAction::Chat {
+    ChatSend::Send(Box::new(UiAction::Chat {
         channel,
         text: text.to_string(),
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -262,10 +262,10 @@ mod tests {
         assert_eq!(chat_send(ChatChannel::Say, "   "), ChatSend::Close);
         assert_eq!(
             chat_send(ChatChannel::Say, "/sit now"),
-            ChatSend::Send(UiAction::ChatCommand {
+            ChatSend::Send(Box::new(UiAction::ChatCommand {
                 name: "sit".into(),
                 args: vec!["now".into()]
-            })
+            }))
         );
         assert!(matches!(
             chat_send(ChatChannel::Team, "ABCD-EFGH-IJKL"),

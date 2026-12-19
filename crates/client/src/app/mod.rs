@@ -1586,6 +1586,7 @@ fn building_action(action: &UiAction) -> bool {
             | UiAction::SendEvents { .. }
             | UiAction::CancelWrench { .. }
             | UiAction::RespawnVehicle { .. }
+            | UiAction::BotPower { .. }
             | UiAction::Game(
                 GameAction::Held {
                     control: HeldControl::Fire,

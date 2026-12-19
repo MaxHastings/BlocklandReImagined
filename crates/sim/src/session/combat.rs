@@ -317,6 +317,10 @@ fn gib_impact_speed_default() -> f32 {
 pub struct Vitals {
     pub health: f32,
     pub alive: bool,
+    /// The host runs this player as a bot: hidden from the human player
+    /// lists whatever its name, and never told apart by one.
+    #[serde(default)]
+    pub bot: bool,
     /// Earliest tick at which "click to respawn" is accepted while dead.
     pub respawn_tick: u64,
     /// A rule holds this player's respawn (out of lives, between rounds):
@@ -641,6 +645,11 @@ pub enum Notice {
         brick_id: bri_world::BrickId,
         brick: Box<bri_world::Brick>,
         mode: super::InspectMode,
+        /// The brick's bot as the server sees it when the dialog opened
+        /// (`None` for a brick without a bot kind): what the wrench's bot
+        /// rows read.
+        #[serde(default)]
+        bot: Option<bri_events::bots::BotState>,
     },
     /// Movement the player may use now; the client predicts with the same mask.
     Abilities(super::Abilities),
@@ -1313,6 +1322,7 @@ impl Session {
                     Vitals {
                         health: peer.combat.health,
                         alive: peer.combat.alive,
+                        bot: self.bots.is_bot(*owner),
                         respawn_tick: peer.combat.respawn_tick,
                         respawn_held: state.is_some_and(|s| s.respawn_held),
                         spawn_tick: peer.combat.spawn_tick,
@@ -1460,7 +1470,7 @@ impl Session {
         }
     }
 
-    /// Whether `game`'s chat and kill feed name bots
+    /// Whether `game`'s kill feed names bots
     /// ([`mg::Settings::announce_bots`]); outside a game, always.
     fn announces_bots(&self, game: Option<GameId>) -> bool {
         game.and_then(|g| self.minigames.game(g).ok())
@@ -2682,6 +2692,11 @@ impl Session {
                 } => {
                     if let Some(owner) = self.owner_of(player) {
                         self.respawn(owner, equipment)?;
+                        // V21's spawn reads `%spawnBrick.item`: the new
+                        // life comes up holding what its brick names,
+                        // over any loadout the game just installed. A
+                        // bot without a brick keeps its loadout.
+                        self.equip_brick_bot_item(owner);
                     }
                 }
                 mg::Effect::Held { player } => {
@@ -2706,6 +2721,9 @@ impl Session {
                         let max = self.max_health(owner);
                         self.peers.get_mut(&owner).unwrap().combat.health = max;
                         self.give_loadout(owner, None)?;
+                        // Out of any game the brick's item still outranks
+                        // the default tools on a brick bot's hands.
+                        self.equip_brick_bot_item(owner);
                     }
                 }
                 mg::Effect::ApplyEquipment {
@@ -2732,6 +2750,10 @@ impl Session {
                         }
                         if changed_slots.iter().any(|c| *c) {
                             self.give_loadout(owner, Some(&equipment))?;
+                            // The new loadout just went over the hands:
+                            // a brick bot's item comes back over it, as
+                            // it does at respawn.
+                            self.equip_brick_bot_item(owner);
                         }
                         // `updateEnableBuilding`/`updateEnablePainting`'s
                         // per-member cleanups, after the loadout: a stowed
@@ -2782,11 +2804,11 @@ impl Session {
                     {
                         peer.respawn_ms = None;
                     }
-                    // A bot the rules add comes and goes unannounced
-                    // (Slayer's `addMember` greets only connections).
-                    let quiet_in = |session: &Self, game: GameId| {
-                        session.bots.rules_package(owner).is_some()
-                            || session.bots.is_bot(owner) && !session.announces_bots(Some(game))
+                    // A bot comes and goes unannounced: the game's chat
+                    // is the players'. (Slayer's `addMember` greets only
+                    // connections; a rule bot never does either.)
+                    let quiet_in = |session: &Self, _game: GameId| {
+                        session.bots.rules_package(owner).is_some() || session.bots.is_bot(owner)
                     };
                     if let Some(Some(old)) = previous
                         && !quiet_in(self, old)

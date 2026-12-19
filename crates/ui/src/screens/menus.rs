@@ -662,7 +662,7 @@ impl NativeScreen {
         match chat_send(ch, &self.edit("NMH_Type")) {
             ChatSend::Close => core.pop(self.id),
             ChatSend::Send(a) => {
-                core.request(a);
+                core.request(*a);
                 core.pop(self.id);
             }
             ChatSend::Blocked { title, text } => core.message_ok(&title, &text),

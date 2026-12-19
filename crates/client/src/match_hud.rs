@@ -117,6 +117,7 @@ mod tests {
         Vitals {
             health: 100.0,
             alive: true,
+            bot: false,
             respawn_tick: 0,
             respawn_held: false,
             spawn_tick: 0,

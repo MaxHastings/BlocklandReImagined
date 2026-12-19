@@ -245,6 +245,10 @@ pub enum WrenchVariant {
     Normal,
     Sound,
     VehicleSpawn,
+    /// A hole brick's wrench (V21's `wrenchBotDlg`): the standard fields
+    /// behind V21's bot window, plus the brick bot's `< Respawn >` / OFF / ON
+    /// commands. The bot's radii stay server-side.
+    Bot,
 }
 
 /// Wrench fields (`SetWrenchData` N/LDB/EDB/EDIR/IDB/IPOS/IDIR/IRT/RC/C/R,
@@ -287,6 +291,10 @@ pub struct WrenchData {
     /// teams of the mini-game they play in.
     #[serde(default)]
     pub builder: Option<u64>,
+    /// A hole brick's bot as the server saw it when the dialog opened; only
+    /// the [`WrenchVariant::Bot`] dialog shows it.
+    #[serde(default)]
+    pub bot: Option<bri_events::bots::BotState>,
 }
 
 /// One event row as the dialog edits it.
@@ -937,6 +945,12 @@ pub enum UiAction {
     RespawnVehicle {
         brick: u64,
         vehicle: Option<String>,
+    },
+    /// The hole brick's wrench OFF/ON button: power the brick's bot now
+    /// (V21's `CurrentHoleBotOff`/`CurrentHoleBotOn`).
+    BotPower {
+        brick: u64,
+        powered: bool,
     },
     RequestEvents {
         brick: u64,

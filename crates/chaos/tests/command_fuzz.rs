@@ -142,6 +142,7 @@ fn examples() -> Vec<Command> {
                 visible: true,
                 ..Default::default()
             },
+            bot: None,
         }),
         Command::Tool(ToolAction::SetEvents {
             brick: 1,

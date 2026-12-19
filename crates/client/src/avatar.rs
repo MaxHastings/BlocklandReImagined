@@ -5748,6 +5748,7 @@ mod tests {
         bri_sim::session::Vitals {
             health: if alive { 100.0 } else { 0.0 },
             alive,
+            bot: false,
             respawn_tick: 0,
             respawn_held: false,
             spawn_tick,

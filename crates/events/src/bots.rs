@@ -17,6 +17,35 @@ pub enum BotOp {
     SeekPlayersWhenIdle(bool),
 }
 
+/// The bot controls a wrench shows for a hole brick: the brick's bot as the
+/// server sees it when the dialog opened — the live bot's current values, or
+/// the catalog kind's defaults while no bot is alive. `name` is the bot's
+/// effective name (what the brick label shows), not an override to apply.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BotState {
+    /// The bot is active (not resting).
+    pub powered: bool,
+    /// Sight radius in world units (0..=400).
+    pub sight: f32,
+    /// Wander radius in world units (0..=64).
+    pub wander: f32,
+    /// The bot's effective name.
+    pub name: String,
+}
+
+impl Default for BotState {
+    /// The base catalog's kind defaults (`setBotSightRadius` 80,
+    /// `setBotWanderRadius` 12); a dialog with no server state to show.
+    fn default() -> Self {
+        Self {
+            powered: true,
+            sight: 80.0,
+            wander: 12.0,
+            name: String::new(),
+        }
+    }
+}
+
 pub fn catalog(base: &Catalog) -> Result<Catalog> {
     let mut out = base.clone();
     // The bot lifecycle inputs the maps wire rows to, and the slots each may

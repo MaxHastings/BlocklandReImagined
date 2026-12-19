@@ -770,6 +770,7 @@ async fn wrench_an_add_on_brick(client: &mut Client, root: &Path, set: &PackageS
                 brick_id,
                 brick,
                 mode: InspectMode::Wrench,
+                ..
             }) = p.client.receive().await?
             {
                 return Result::<_>::Ok((brick_id, brick));
@@ -800,6 +801,7 @@ async fn wrench_an_add_on_brick(client: &mut Client, root: &Path, set: &PackageS
                 visible: true,
                 ..Default::default()
             },
+            bot: None,
         }))
         .await?;
     anyhow::ensure!(reply == Reply::Accepted, "wrench: {reply:?}");
@@ -815,7 +817,9 @@ async fn wrench_an_add_on_brick(client: &mut Client, root: &Path, set: &PackageS
 }
 
 /// A bundled hole brick (the Zombie Hole) planted in the game brings its
-/// bot, named as its kind, with nothing chosen in a wrench.
+/// bot out named — a first name of its kind, never the brick's — and
+/// flagged a bot in the replicated vitals, with nothing chosen in a
+/// wrench.
 async fn a_hole_brick_brings_its_bot(
     client: &mut Client,
     root: &Path,
@@ -831,15 +835,6 @@ async fn a_hole_brick_brings_its_bot(
     let Some(hole) = hole else {
         bail!("no bundled original adds a hole brick")
     };
-    let kind = hole.bot.clone().unwrap();
-    let name = std::fs::read_dir(root.join("addons"))?
-        .flatten()
-        .map(|e| e.path().join("assets/bots.json"))
-        .filter(|p| p.is_file())
-        .flat_map(|p| read(&p)["bots"].as_array().cloned().unwrap_or_default())
-        .find(|k| k["id"] == kind.as_str())
-        .and_then(|k| k["name"].as_str().map(str::to_owned))
-        .with_context(|| format!("no installed bots.json has {kind}"))?;
     let definitions = bri_sim::definitions::Definitions::load_with(
         &set.role_dir(root, "brick_catalog")?,
         &set.role_dir(root, "geometry")?,
@@ -851,6 +846,8 @@ async fn a_hole_brick_brings_its_bot(
         moves: 2000,
     };
     let feet = p.feet();
+    // Everyone in the game before the hole opens its bot.
+    let known: std::collections::BTreeSet<_> = p.client.replica.names.keys().copied().collect();
     let [w, d] = mesh.footprint_studs.map(|v| v as f32);
     let at = Vec3::new(
         ((feet.x - 6.0) * 2.0).round() / 2.0 + w * 0.25,
@@ -869,8 +866,12 @@ async fn a_hole_brick_brings_its_bot(
         Reply::Planted(_) => {}
         other => bail!("expected a plant of {}, got {other:?}", hole.id),
     }
-    p.until(&format!("{name} from its hole"), |p| {
-        p.client.replica.names.values().any(|n| *n == name)
+    p.until("a named bot from its hole", |p| {
+        p.client.replica.names.iter().any(|(owner, name)| {
+            !known.contains(owner)
+                && !name.is_empty()
+                && p.client.replica.vitals.get(owner).is_some_and(|v| v.bot)
+        })
     })
     .await
 }

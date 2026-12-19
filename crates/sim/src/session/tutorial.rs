@@ -394,7 +394,9 @@ impl Session {
         }
         #[allow(clippy::single_match)]
         match command {
-            Command::Tool(ToolAction::SetWrench { brick, properties }) => {
+            Command::Tool(ToolAction::SetWrench {
+                brick, properties, ..
+            }) => {
                 let name = self.brick_name(*brick);
                 let allowed = match name.as_deref() {
                     Some(n) if n.eq_ignore_ascii_case(HORSE_PAD) => Some(HORSE),

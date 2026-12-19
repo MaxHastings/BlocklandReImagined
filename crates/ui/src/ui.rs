@@ -2528,6 +2528,7 @@ impl Ui {
                     ScreenId::Wrench(WrenchVariant::Normal),
                     ScreenId::Wrench(WrenchVariant::Sound),
                     ScreenId::Wrench(WrenchVariant::VehicleSpawn),
+                    ScreenId::Wrench(WrenchVariant::Bot),
                 ] {
                     c.pop(id);
                 }
@@ -2544,6 +2545,7 @@ impl Ui {
                     ScreenId::Wrench(WrenchVariant::Normal),
                     ScreenId::Wrench(WrenchVariant::Sound),
                     ScreenId::Wrench(WrenchVariant::VehicleSpawn),
+                    ScreenId::Wrench(WrenchVariant::Bot),
                 ] {
                     c.pop(id);
                 }
@@ -2556,6 +2558,7 @@ impl Ui {
                     ScreenId::Wrench(WrenchVariant::Normal),
                     ScreenId::Wrench(WrenchVariant::Sound),
                     ScreenId::Wrench(WrenchVariant::VehicleSpawn),
+                    ScreenId::Wrench(WrenchVariant::Bot),
                 ] {
                     c.pop(id);
                 }

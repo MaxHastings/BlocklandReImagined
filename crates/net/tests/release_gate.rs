@@ -1250,6 +1250,7 @@ fn run(d: &mut dyn Driver, steps: &mut Steps) -> Result<(), String> {
                                 },
                                 ..visible()
                             },
+                            bot: None,
                         }),
                         None,
                     )?;
@@ -1400,6 +1401,7 @@ fn run(d: &mut dyn Driver, steps: &mut Steps) -> Result<(), String> {
                             vehicle: Some(WARTHOG.into()),
                             ..visible()
                         },
+                        bot: None,
                     }),
                     None,
                 )?;
@@ -1505,6 +1507,7 @@ fn run(d: &mut dyn Driver, steps: &mut Steps) -> Result<(), String> {
                         vehicle: Some(STOMPER.into()),
                         ..visible()
                     },
+                    bot: None,
                 }),
                 None,
             )?;

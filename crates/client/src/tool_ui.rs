@@ -19,6 +19,9 @@ struct Inspection {
     /// Rows the dialog cannot edit (preserved imports) are retained here.
     retained: BTreeMap<String, Row>,
     wrench_original: Option<Brick>,
+    /// The brick's bot as the server saw it when the wrench opened: the
+    /// Name field's text is compared against its effective name on send.
+    bot: Option<bri_events::bots::BotState>,
 }
 
 /// The print a player last applied, and every brick definition of its aspect.
@@ -424,6 +427,7 @@ impl ToolUi {
             brick_id,
             brick,
             mode,
+            bot,
         } = reply
         else {
             anyhow::bail!("Expected server tool inspection")
@@ -444,7 +448,16 @@ impl ToolUi {
             InspectMode::Wrench => {
                 let mut bound = (**brick).clone();
                 bound.item_spawn.resolve_item(&self.item_aliases)?;
-                let data = wrench_data(&bound)?;
+                let mut data = wrench_data(&bound)?;
+                if variant == WrenchVariant::Bot
+                    && let Some(bot) = bot
+                {
+                    // The Name field holds the bot's effective name (what
+                    // the Players list shows), not the brick's own, and the
+                    // bot rows read the bot as the server saw it.
+                    data.name = bot.name.clone();
+                    data.bot = Some(bot.clone());
+                }
                 validate_choice(data.light.as_deref(), &self.catalog.lights, "light")?;
                 validate_choice(data.emitter.as_deref(), &self.catalog.emitters, "emitter")?;
                 validate_choice(data.item.as_deref(), &self.catalog.items, "item")?;
@@ -544,6 +557,7 @@ impl ToolUi {
             rows,
             retained,
             wrench_original,
+            bot: bot.clone(),
         });
         Ok(vec![update])
     }
@@ -653,7 +667,7 @@ impl ToolUi {
                 variant,
                 data,
             } => {
-                self.inspection(InspectMode::Wrench, Some(*brick))?;
+                let inspection = self.inspection(InspectMode::Wrench, Some(*brick))?;
                 ensure!(
                     (*variant == WrenchVariant::Sound || data.sound.is_none())
                         && (*variant == WrenchVariant::VehicleSpawn
@@ -688,11 +702,37 @@ impl ToolUi {
                     name.len() <= 128 && !name.chars().any(char::is_control),
                     "Invalid brick name"
                 );
+                // The hole brick's bot rows: the dialog no longer shows the
+                // bot's radii, so the send echoes the inspected bot's (and
+                // the power the dialog's OFF/ON/Respawn tracked). The Name
+                // field holds the bot's name, not the brick's — the brick
+                // keeps the name it was inspected with, and the bot takes
+                // the field's text once it moves off the inspected bot's
+                // effective name.
+                let bot = (*variant == WrenchVariant::Bot).then(|| {
+                    let rows = data.bot.clone().unwrap_or_default();
+                    let displayed = inspection
+                        .bot
+                        .as_ref()
+                        .map(|state| state.name.as_str())
+                        .unwrap_or_default();
+                    bri_sim::session::BotWrench {
+                        powered: rows.powered,
+                        sight: rows.sight,
+                        wander: rows.wander,
+                        name: (name != displayed).then(|| name.to_owned()),
+                    }
+                });
                 ToolAction::SetWrench {
                     brick: *brick,
                     properties: WrenchProperties {
                         rule_region: data.rule_region,
-                        name: (!name.is_empty()).then(|| name.to_owned()),
+                        name: match variant {
+                            WrenchVariant::Bot => {
+                                inspection.brick.name.as_deref().map(str::to_owned)
+                            }
+                            _ => (!name.is_empty()).then(|| name.to_owned()),
+                        },
                         light: data.light.clone(),
                         emitter: data.emitter.clone(),
                         emitter_direction: data.emitter_dir,
@@ -705,6 +745,7 @@ impl ToolUi {
                         visible: data.rendering,
                         vehicle_team: data.vehicle_team,
                     },
+                    bot,
                 }
             }
             UiAction::SendEvents { brick, rows } => {
@@ -747,6 +788,13 @@ impl ToolUi {
             UiAction::RespawnVehicle { brick, .. } => {
                 self.inspection(InspectMode::Wrench, Some(*brick))?;
                 ToolAction::RespawnVehicle { brick: *brick }
+            }
+            UiAction::BotPower { brick, powered } => {
+                self.inspection(InspectMode::Wrench, Some(*brick))?;
+                ToolAction::BotPower {
+                    brick: *brick,
+                    powered: *powered,
+                }
             }
             _ => return Ok(None),
         };
@@ -832,6 +880,7 @@ fn wrench_data(brick: &Brick) -> Result<WrenchData> {
         recolor_vehicle: brick.vehicle.as_ref().is_some_and(|v| v.recolor),
         vehicle_team: brick.vehicle.as_ref().and_then(|v| v.team),
         builder: Some(brick.owner),
+        bot: None,
     })
 }
 
@@ -1017,6 +1066,9 @@ fn wrench_variants(catalog: &Catalog) -> BTreeMap<String, WrenchVariant> {
             let variant = match b.special_kind.as_deref() {
                 Some("Sound") => WrenchVariant::Sound,
                 Some("VehicleSpawn") => WrenchVariant::VehicleSpawn,
+                // A hole brick's wrench carries its bot's rows; a special
+                // kind keeps the dialog of its own.
+                _ if b.bot.is_some() => WrenchVariant::Bot,
                 _ => WrenchVariant::Normal,
             };
             (b.id.clone(), variant)
@@ -1567,6 +1619,7 @@ mod tests {
                 brick_id: 7,
                 brick: Box::new(brick.clone()),
                 mode,
+                bot: None,
             },
             mode,
             Some(7),
@@ -1889,7 +1942,8 @@ mod tests {
                 &Reply::Inspected {
                     brick_id: 7,
                     brick: Box::new(b.clone()),
-                    mode: InspectMode::Events
+                    mode: InspectMode::Events,
+                    bot: None,
                 },
                 InspectMode::Events,
                 Some(7),
@@ -2074,6 +2128,7 @@ mod tests {
             brick_id: 7,
             brick: Box::new(b.clone()),
             mode: InspectMode::Wrench,
+            bot: None,
         };
         assert!(
             ui.accept_inspection(
