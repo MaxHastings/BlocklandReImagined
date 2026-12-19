@@ -21,9 +21,9 @@ rather than repeating it. Two columns say where a seam stands:
   finished. It keeps the original branch and owner so earlier progress notes
   stay traceable, and it is often out of date: most `branch` rows below were
   merged long ago and their branches deleted.
-- *On main (checked 2026-12-16; yes = code integrated on main, not human-tested)*
-  rechecks source locations against main `b9db41b64`. The source audit covers
-  217 rows and 573 named items; generic native presentation and production GPU
+- *On main (checked 2026-12-18; yes = code integrated on main, not human-tested)*
+  rechecks source locations against main `90070024f`. The source audit covers
+  217 rows and 661 named items; generic native presentation and production GPU
   opening are available on main. Availability
   is distinct from consumer completeness and human acceptance. Where a row names
   code items in backticks (types, functions, fields), each was searched for in
@@ -43,7 +43,7 @@ mechanism, not complete v20 fidelity or human playtest acceptance; those limits
 belong in the feature/known-issue pages and dated evidence. Historical lane
 labels are retained so earlier progress notes remain traceable.
 
-| Seam | What it covers | Owner | Recorded state (history) | On main (checked 2026-11-04; yes = code integrated on main, not human-tested) |
+| Seam | What it covers | Owner | Recorded state (history) | On main (checked 2026-12-18; yes = code integrated on main, not human-tested) |
 |---|---|---|---|---|
 | Conditional native model presentation | Shared bounded named-fact conditions, per-object appearance variants and light-cone geometry; native vehicles consume the records, with existing mounted-image/effect light adapters sharing the cone contract | Root PR #433 review with Sirdelorus | Authored Speedkart transitions and shared cone consumers checked; interactive driving acceptance remains separate | yes: `Condition`, `ObjectAppearance`, `ObjectVariant` and `LightCone` in crates/content/src/presentation.rs; integrated by PR #433 |
 | Independent action look and control turn | One validated `ActionLook` for reliable action rays and optional continuous `MoveInput::action_look`; vehicle steering retains raw turn, while authoritative weapon frames use fresh action look without changing position or permission ownership | Root v0.4.4 mouse-driver shooting report | staged correction; controls, host continuous-fire, wire budget, net/session checks and changed-area clippy pass; host/guest offscreen App shots pass in both steering modes; preview.6 approved; exact-source gate and native release verification passed | yes: `ActionLook` (motor/src/player.rs), `Controls::action_angles`, `Peer::action_direction`; protocol marker `mounted-action-look.md` |
@@ -323,3 +323,22 @@ and `stream_only` tracks, the vehicle handling fields and the rules-declared
 ragdoll gibbing toggle — are noted in
 [../releases/v0.5.0.md](../releases/v0.5.0.md). These source checks do not
 establish interactive acceptance.
+
+Release recheck (2026-12-18): all **217 rows** were re-checked against main
+`90070024f` for the v0.5.1 candidate: the 661 named items — 524 verbatim code
+spans, 89 qualified or serde aliases, 37 source paths and 11 verified commit
+references — named across 214 rows were searched for under `crates/`,
+`packages/` and `tools/` (2,116 tracked source files), and every named item is
+present. No stale recorded state was found; the Sprint input and in-game
+terrain editing rows still record "not found" — no such engine code was
+added. Five sweep misses stand as documented by hand: `height_black` is the
+serde snake_case spelling of `OverlayFit::HeightBlack` (its row says so, in
+both cells that name it), the `bots.md#routes` link's heading exists in the
+document it points at, `BaseShellEmitter` names the AA2 lane source the Mesh
+casings row read, not main code, and `animated_uv` is the render test file
+`crates/render/tests/animated_uv.rs`. The seams new since v0.5.0 — the
+`rider_lean` vehicle flag with the `pitchForce`-signed pitch lean, the
+`play_ambient` track operations, the ragdoll Add-On's `gib_percent`,
+`gib_impact_speed` and `bodies_stay` settings, and the wrench's bot rows —
+are noted in [../releases/v0.5.1.md](../releases/v0.5.1.md). These source
+checks do not establish interactive acceptance.
