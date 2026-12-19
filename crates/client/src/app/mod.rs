@@ -1880,12 +1880,21 @@ impl PlatformApp for App {
         // file an earlier run saved where the driver serializes caches
         // (Vulkan), and saved back when the device stops. A restart, a map
         // load or a renderer rebuild then compiles far less from scratch.
+        //
+        // A cache belongs to the device that made it. One held from another
+        // device is dropped here: its handle names an entry in that device's
+        // registry, and handing it to this device's pipelines panics on a
+        // lookup that can never succeed.
+        if self
+            .gpu
+            .pipeline_cache
+            .as_ref()
+            .is_some_and(|(cached, _)| cached != device)
+        {
+            self.gpu.pipeline_cache = None;
+        }
         if device.features().contains(wgpu::Features::PIPELINE_CACHE)
-            && self
-                .gpu
-                .pipeline_cache
-                .as_ref()
-                .is_none_or(|(cached, _)| cached != device)
+            && self.gpu.pipeline_cache.is_none()
         {
             let data = self.pipeline_cache_data();
             // Safety: the data is what a previous run's `get_data` returned,
@@ -2096,6 +2105,14 @@ impl PlatformApp for App {
     fn gpu_lost(&mut self) {
         // A lost device serializes no pipeline cache: the save at stop
         // skips it until a new device arrives (`gpu_ready` clears this).
+        // The cache dies with the device too: its handle names an entry in
+        // a registry that is gone, and the replacement device's handles come
+        // from a fresh `wgpu::Instance` whose numbering can collide with the
+        // lost device's, so keeping it here would let `gpu_ready`'s handle
+        // comparison mistake the replacement for the original and hand the
+        // dead cache to the new device's pipelines. A fresh device seeds a
+        // fresh cache from the saved file.
+        self.gpu.pipeline_cache = None;
         self.gpu.device_lost = true;
         self.addons.client_code.device_lost();
     }
