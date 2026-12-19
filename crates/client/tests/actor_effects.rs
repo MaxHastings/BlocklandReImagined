@@ -473,9 +473,9 @@ fn froth_follows_the_surface_and_bubbles_follow_a_splash() -> Result<()> {
 fn original_emote_pain_burn_and_vehicle_images_resolve() -> Result<()> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     let pack = EffectsPack::load(bri_package::testing::pack_dir(&root, "effects_runtime"))?;
-    let weapons = Arc::new(Pack::from_json(&std::fs::read(
-        bri_package::testing::pack_dir(&root, "weapons").join("weapons.json"),
-    )?)?);
+    // Emote and vehicle images live in Add-On packs now, so the weapons
+    // side is the merged content pack, like the game's own.
+    let weapons = Arc::new(bri_weapons::testing::content(&root));
     let mut fx = ActorEffects::new(pack, weapons, Default::default())?;
     let mut id = 0;
     let mut next = |kind| {

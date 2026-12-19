@@ -893,6 +893,9 @@ fn hydro_shark_fountain() {
 #[test]
 #[ignore = "Requires BRI_SPEEDKART_CONTENT with the Red Raceway host preview"]
 fn race_drivers() {
+    if !pack_installed() {
+        return;
+    }
     const RULES: &str = "gamemode_speedkart-rules";
     let mut s = session_with_track("red-raceway");
     s.set_lan_host(true);

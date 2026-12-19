@@ -1137,12 +1137,14 @@ mod tests {
             ("1.0.0", "")
         );
         assert!(m.explanation.is_empty() && !m.base_game);
-        // The same version with different files is said in words.
+        // The same version with different files is said in words. The base
+        // package named here is one the base list still carries: the
+        // restructure dropped the dangling map bundle from it.
         let hash = |c: char| c.to_string().repeat(64);
         let m = mismatch(
             &root,
             &format!(
-                "Your content does not match the server: server has v20-map-bundle 16.0.0 ({}), you have v20-map-bundle 16.0.0 ({})",
+                "Your content does not match the server: server has v20-bricks 16.0.0 ({}), you have v20-bricks 16.0.0 ({})",
                 hash('a'),
                 hash('b')
             ),
@@ -1151,7 +1153,7 @@ mod tests {
         assert!(m.base_game);
         assert!(
             m.explanation.starts_with(
-                "v20-map-bundle has the same version on both computers but different files."
+                "v20-bricks has the same version on both computers but different files."
             ),
             "{}",
             m.explanation

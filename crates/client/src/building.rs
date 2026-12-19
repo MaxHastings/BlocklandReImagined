@@ -3174,7 +3174,7 @@ mod tests {
                     &bri_package::testing::pack_dir(&root.join("content"), "brick_catalog"),
                     &bri_package::testing::pack_dir(&root.join("content"), "geometry"),
                 )?,
-                count: 170,
+                count: 138,
                 evidence: Some(root.join("artifacts/native-camera")),
             })
         }

@@ -287,15 +287,32 @@ mod tests {
         }
         fn content() -> Result<Self> {
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+            // Production installs each Add-On's print icons into the UI
+            // schema (`crate::content` does), so the HUD's first-letter
+            // fallbacks resolve; mirror that merge rather than reading the
+            // base pack alone, whose letters moved to the cosmetics Add-On.
+            let packages = bri_package::packages::PackageSet::load_root(&root)?;
+            let paths = crate::content::ContentPaths::resolve(&root, &packages)?;
+            let mut schema = crate::content::load_ui_schema(&paths.ui_pack)?;
+            for (dir, assets) in &paths.print_extras {
+                crate::content::install_print_icons(&mut schema, dir, assets);
+            }
             Ok(Self {
                 items: Items::content()?,
-                ui: Rc::new(bri_ui::pack::Pack::load(&bri_package::testing::pack_dir(
-                    &root, "ui_pack",
-                ))?),
+                ui: Rc::new(bri_ui::pack::Pack::from_parts(
+                    schema,
+                    paths.ui_pack.clone(),
+                )),
             })
         }
         fn weapons(&self) -> Result<bri_net::content_identity::WeaponContent> {
-            bri_net::content_identity::WeaponContent::load(&self.items.weapons)
+            // The hosted look: the base pack merged with every registered
+            // Add-On's items, as production presents the catalog (the
+            // made-up fixture carries no extras).
+            bri_net::content_identity::WeaponContent::load_with(
+                &self.items.weapons,
+                &self.items.extras,
+            )
         }
     }
     crate::testing::synthetic_and_content!(
@@ -311,7 +328,8 @@ mod tests {
             first.unwrap_or_default()
         ))
     }
-    /// The real catalog: 21 items, 17 with icons, the rest balls showing
+    /// The real catalog: the stock 21 items plus the 3 Add-On-namespace
+    /// items the registry enables, 20 with icons, the rest balls showing
     /// the B print.
     #[test]
     #[ignore = "requires generated v20 content"]
@@ -319,8 +337,8 @@ mod tests {
         let fx = Hud::content()?;
         let weapons = fx.weapons()?;
         let ui = ItemUi::new(&fx.items.assets()?, &weapons.item_choices, &fx.ui)?;
-        assert_eq!(ui.catalog.len(), 21);
-        assert_eq!(ui.icons.len(), 17);
+        assert_eq!(ui.catalog.len(), 24);
+        assert_eq!(ui.icons.len(), 20);
         for (id, info) in &ui.catalog {
             if !matches!(info.icon, IconRef::External(_)) {
                 assert!(id.contains("ballitem"));
@@ -370,10 +388,15 @@ mod tests {
     }
     fn add_on_weapons_without_presentation_reuse_stock_icons(fx: &Hud) -> Result<()> {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let extras = vec![(
+        // The sample Add-On on top of everything the content itself
+        // merges: the stock art its icons name lives in the registered
+        // Add-Ons' presentations, which the restructure split across
+        // folders.
+        let mut extras = fx.items.extras.clone();
+        extras.push((
             "addons/sample-bubble-blaster/assets".to_string(),
             manifest.join("../../packages/samples/sample-bubble-blaster/assets"),
-        )];
+        ));
         let base: Vec<String> = fx
             .weapons()?
             .item_choices

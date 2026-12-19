@@ -268,8 +268,17 @@ fn a_bot_finishes_its_wind_ups_against_a_sidestepping_enemy() {
 #[ignore = "requires generated content with the bundled Add-Ons; set BRI_CONTENT"]
 fn a_bot_finishes_the_imported_butterfly_knifes_wind_ups() {
     let root = fixture::content_root().expect("set BRI_CONTENT to generated content");
+    // The knife Add-On sits in the extra pack's weapon folder and no list
+    // names it; library discovery finds it under the content root.
+    let knife = bri_package::library::Library::scan(&root)
+        .expect("content library")
+        .get("weapon_butterflyknife")
+        .expect("butterfly knife Add-On")
+        .package
+        .dir
+        .clone();
     let part = bri_weapons::Pack::from_json(
-        &std::fs::read(root.join("addons/weapon_butterflyknife/assets/weapons.json")).unwrap(),
+        &std::fs::read(root.join(knife).join("assets/weapons.json")).unwrap(),
     )
     .unwrap();
     let item = part.items.keys().next().unwrap().clone();

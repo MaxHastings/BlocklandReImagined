@@ -153,7 +153,17 @@ impl MapContent {
     /// Loads `world` on its map. Start Game and Change Map offer only
     /// [`MapCatalog`] maps; a saved world names its own.
     pub fn load(&self, mut world: bri_world::World) -> Result<LoadedMap> {
-        let map_id = world.map_id.clone();
+        // Old saves and menu rules name vanilla maps by their v20 mission
+        // ids. Since the restructure every stock map lives in its own
+        // Add-On folder whose bundle lists the catalog's exact id, so
+        // normalize here — the boundary the client's loader crosses before
+        // it ever gets here (its start_world canonicalizes the same way).
+        let requested = world.map_id.clone();
+        let map_id = self
+            .maps
+            .canonical_id(&requested)
+            .map(str::to_owned)
+            .unwrap_or(requested);
         let mut unresolved_items = self.weapons.resolve_world_items(&mut world)?;
         let definitions = self.definitions()?;
         let native = NativeMap::load(self.maps.root(&map_id)?, &map_id)

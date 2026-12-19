@@ -777,7 +777,9 @@ fn physical_capture(catalog: Arc<Catalog>, kind: bri_sim::bot_kind::BotKind, max
             let hole = &s.simulation().state().bricks[&2];
             assert!(
                 !hole.visible && !hole.colliding && !hole.raycast,
-                "the package hides its actual hole after load"
+                "the track's saved hidden hole survives the load: the rules \
+                 package zeroes the flags in onPlant only, and a map save \
+                 keeps its own state"
             );
             let body = s.archetypes().resolve(shark.archetype);
             eprintln!(
@@ -916,6 +918,13 @@ fn physical_scene(
         Brick::new(ContentRef::Resolved("pool".into()), [0.0, 8.2, 0.0], 1),
     );
     let mut hole = Brick::new(ContentRef::Resolved(HOLE.into()), [0.0, 0.1, 10.0], 1);
+    // A track's hole is saved hidden: its author planted it by hand, the
+    // rules package zeroed the three flags in onPlant, and the map save
+    // keeps that state — V21 zeroes them in onPlant only, and the tracks
+    // rely on a loaded brick keeping what it was saved with.
+    hole.visible = false;
+    hole.colliding = false;
+    hole.raycast = false;
     hole.vehicle = Some(Box::new(VehicleSpawn {
         vehicle: ContentRef::Resolved(kind_id.clone()),
         recolor: false,
@@ -987,23 +996,24 @@ fn physical_scene(
 #[ignore = "needs refreshed Bot_Shark and its companion; set BRI_CONTENT"]
 fn the_imported_shark_approaches_and_uses_its_actual_mouth_node() {
     let root = bri_chaos::fixture::content_root().expect("set BRI_CONTENT to generated content");
-    let addons = root.join("addons");
+    // The Shark Add-Ons live inside the bot pack's folder, so the library
+    // (both lists plus discovery) resolves their directories.
+    let library = bri_package::library::Library::scan(&root).expect("content library");
     let mut set = PackageSet::base();
-    set.packages
-        .extend(["bot_hole", "bot_shark", PACKAGE].map(|id| PackageEntry {
-            id: id.into(),
-            version: "1.0.0".into(),
-            side: if id == PACKAGE {
-                Side::Server
-            } else {
-                Side::Shared
-            },
-            dir: format!("addons/{id}"),
-            role: None,
-        }));
+    set.packages.extend(
+        ["bot_hole", "bot_shark", PACKAGE]
+            .iter()
+            .map(|id| library.get(id).expect("shark Add-On").package.clone()),
+    );
     let cat = Arc::new(Catalog::load(&root, &set, true).unwrap_or_else(|e| panic!("{e:#?}")));
+    let shark_dir = library
+        .get("bot_shark")
+        .expect("bot_shark Add-On")
+        .package
+        .dir
+        .clone();
     let pack = bri_sim::bot_kind::BotPack::from_json(
-        &std::fs::read(addons.join("bot_shark/assets/bots.json")).unwrap(),
+        &std::fs::read(root.join(shark_dir).join("assets/bots.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -1168,7 +1178,8 @@ fn body_contact_uses_the_authored_square_footprint_including_corners() {
 #[test]
 fn only_a_definition_provider_or_its_declared_companion_can_hide_untrusted_bricks() {
     use bri_sim::{session::Session, simulation::Simulation};
-    use bri_world::{Brick, ContentRef, World};
+    use bri_world::{Brick, ContentRef, World, authority::Edit};
+    use glam::Vec3;
     for (declared, own) in [(true, true), (false, true), (true, false)] {
         let kind = if own { HOLE } else { "unfamiliar:brick/panel" };
         let mut defs = bri_chaos::fixture::synthetic_definitions().unwrap();
@@ -1196,6 +1207,18 @@ fn only_a_definition_provider_or_its_declared_companion_can_hide_untrusted_brick
         // A wildcard subscriber is test-only: force the same production
         // setter against foreign definitions without manufacturing a caller.
         s.install_packages(catalog_fixture(declared, true), None)
+            .unwrap();
+        // The rules zero the three flags in onPlant only — a map save keeps
+        // the state a brick was saved with — so one already standing when
+        // the rules start is heard as "loaded" and left alone. To exercise
+        // the hide gate this brick must be heard as planted: the
+        // scripted-setup edit leaves the same actor note a manual plant
+        // does, turning the first delivery into "planted", and the admin
+        // editor clears the trust check on any standing brick.
+        let editor = s
+            .join("Editor".into(), Vec3::new(0.0, 0.05, 30.0), true)
+            .unwrap();
+        s.edit_brick(editor, 1, Edit::Name(Some("watched".into())))
             .unwrap();
         s.step().unwrap();
         let b = &s.simulation().state().bricks[&1];

@@ -2,7 +2,7 @@
 //! No bot tasks, positions or vehicle controls are injected. Reports stay local.
 use anyhow::{Context, Result, ensure};
 use bri_chaos::fixture;
-use bri_package::packages::{PackageEntry, PackageSet, Side};
+use bri_package::packages::PackageSet;
 use glam::Vec3;
 
 fn env_list(name: &str, default: &[&str]) -> Vec<String> {
@@ -28,21 +28,22 @@ fn env_num(name: &str, default: usize) -> Result<usize> {
 
 fn packages(root: &std::path::Path, addons: &[String]) -> Result<PackageSet> {
     let mut packages = PackageSet::load_root(root)?;
-    for id in addons {
-        if packages.packages.iter().any(|p| &p.id == id) {
-            continue;
+    let missing: Vec<&String> = addons
+        .iter()
+        .filter(|id| !packages.packages.iter().any(|p| &p.id == *id))
+        .collect();
+    if !missing.is_empty() {
+        // A disabled Add-On lives inside its pack folder (and an imported
+        // bundle nests one level deeper still), never at a flat
+        // `addons/<id>` path: the library knows every list's directory,
+        // and discovery finds packages no list names yet.
+        let library = bri_package::library::Library::scan(root)?;
+        for id in missing {
+            let entry = library
+                .get(id)
+                .with_context(|| format!("Add-On {id} is not in {}", root.display()))?;
+            packages.packages.push(entry.package.clone());
         }
-        let manifest: bri_package::library::PackageInfo = serde_json::from_slice(
-            &std::fs::read(root.join(format!("addons/{id}/package.json")))
-                .with_context(|| format!("Add-On {id} is not in {}", root.display()))?,
-        )?;
-        packages.packages.push(PackageEntry {
-            id: id.clone(),
-            version: manifest.version.clone(),
-            side: manifest.side().unwrap_or(Side::Shared),
-            dir: format!("addons/{id}"),
-            role: None,
-        });
     }
     bri_package::library::follow_manifest_sides(root, &mut packages);
     bri_package::library::follow_companions(root, &mut packages);

@@ -210,16 +210,37 @@ impl Fixture {
             .clone()
             .unwrap_or_else(bri_events::testing::catalog)
     }
-    /// The brick definitions: the stock catalog and map bricks, or
-    /// [`bri_sim::testing::definitions`].
+    /// The brick definitions: the stock catalog and map bricks merged with
+    /// every Add-On's own catalog, or [`bri_sim::testing::definitions`].
     pub fn bricks(&self) -> bri_sim::definitions::Definitions {
         self.bricks
             .get_or_init(|| {
                 if self.native {
                     let root = content_root().join("content");
-                    bri_sim::definitions::Definitions::load(
+                    // Production merges every registered Add-On's brick catalog
+                    // onto the base (see `bri_net::map_content::MapContent::
+                    // definitions`): stock saves and Add-On behavior place
+                    // Add-On bricks, so the check needs the same merge, or
+                    // those bricks count as lost.
+                    let set = bri_package::packages::PackageSet::load_root(&root)
+                        .expect("content packages: run the documented importer first");
+                    let extras: Vec<(String, std::path::PathBuf)> = set
+                        .packages
+                        .iter()
+                        .filter(|p| p.role.is_none())
+                        .filter_map(|p| {
+                            let dir = bri_package::packages::package_dir(&root, p)
+                                .ok()?
+                                .join("assets");
+                            dir.join("brick-catalog/stock-catalog.json")
+                                .is_file()
+                                .then(|| (format!("{}/assets", p.dir), dir.join("brick-catalog")))
+                        })
+                        .collect();
+                    bri_sim::definitions::Definitions::load_with(
                         &bri_package::testing::pack_dir(&root, "brick_catalog"),
                         &bri_package::testing::pack_dir(&root, "geometry"),
+                        &extras,
                     )
                     .expect("Run the documented importer first")
                 } else {

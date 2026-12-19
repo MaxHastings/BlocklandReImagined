@@ -1314,7 +1314,7 @@ fn base_icon(source: &str) -> String {
 /// them by (`ToolUi::new`): the original package and icon path, as the base
 /// game's are. An icon that does not load leaves its print without one
 /// (`crate::cosmetic`).
-fn install_print_icons(schema: &mut UiPack, dir: &str, assets: &Path) {
+pub(crate) fn install_print_icons(schema: &mut UiPack, dir: &str, assets: &Path) {
     let pack = file(assets, "prints.json", INDEX_LIMIT)
         .and_then(|path| read_json::<bri_content::brick_materials::PrintPack>(&path, INDEX_LIMIT));
     let pack = match pack {
@@ -1364,13 +1364,10 @@ fn install_print_icons(schema: &mut UiPack, dir: &str, assets: &Path) {
         }
     }
 }
-/// The UI pack key of a print's icon: its original package and file
-/// (`add-ons/print_letters_default/icons/a`).
-pub(crate) fn print_icon_key(icon: &bri_content::brick_materials::Image) -> Option<String> {
-    let archive = icon.source.archive.as_deref()?.strip_suffix(".zip")?;
-    let source = icon.source.path.strip_suffix(".png")?;
-    Some(format!("{archive}/{source}").to_ascii_lowercase())
-}
+// The key derivation lives with the print schema
+// (`bri_content::brick_materials::print_icon_key`), shared with the UI
+// tests that install Add-On print icons into their packs.
+pub(crate) use bri_content::brick_materials::print_icon_key;
 /// An Add-On's full-screen image pack (`assets/ui-images.json`): UI-pack keys
 /// for bitmaps the package stores on disk, so a rule's `screen_image` can name
 /// them. A frame that does not load leaves its key missing (the board shows
@@ -1517,7 +1514,7 @@ fn install_package_bricks(
     }
     Ok(())
 }
-fn load_ui_schema(root: &Path) -> Result<UiPack> {
+pub(crate) fn load_ui_schema(root: &Path) -> Result<UiPack> {
     let pack: UiPack = read_json(&file(root, "ui-pack.json", INDEX_LIMIT)?, INDEX_LIMIT)?;
     ensure!(
         pack.schema_version == PACK_SCHEMA_VERSION,
@@ -2115,7 +2112,7 @@ mod tests {
                     .count(),
                 content.worlds.len()
             ),
-            (14, 166, 35)
+            (14, 150, 35)
         );
         assert_eq!(content.datablocks["FxLightData"].len(), 13);
         assert_eq!(content.datablocks["ParticleEmitterData"].len(), 102);

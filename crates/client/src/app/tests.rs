@@ -1011,12 +1011,21 @@ fn app_weapon_effect_path_consumes_cues_once_and_syncs_projectile_trails(
     Ok(())
 }
 
-/// The base game's items (ids outside any Add-On's namespace) the
-/// root's base weapons package carries.
+/// The base game's items (ids outside any Add-On's namespace) the root's
+/// content carries: the base weapons package merged with every registered
+/// Add-On's items, as a hosted game presents them. The content
+/// restructure split the stock 21 across folders, but their ids stayed
+/// un-namespaced.
 fn base_weapon_items(root: &std::path::Path) -> anyhow::Result<usize> {
     let dir = bri_package::packages::PackageSet::load_root(root)?.role_dir(root, "weapons")?;
-    let pack = bri_weapons::Pack::from_json(&std::fs::read(dir.join("weapons.json"))?)?;
-    Ok(pack.items.keys().filter(|id| !id.contains(':')).count())
+    let extras = crate::testing::content_root::weapon_extras(root)?;
+    let pack = bri_net::content_identity::WeaponContent::load_with(&dir, &extras)?;
+    Ok(pack
+        .pack
+        .items
+        .keys()
+        .filter(|id| !id.contains(':'))
+        .count())
 }
 
 #[test]

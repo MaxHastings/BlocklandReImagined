@@ -48,7 +48,14 @@ fn the_pack_types_wheeled_flight_and_steering() {
         ),
         (0.1, true, 0.9, 10.)
     );
-    assert!(p.definitions.iter().all(|d| d.threads.is_empty()));
+    // The stunt plane Add-On is the one exception: its propellers animate
+    // through threads (propslow/propfast), which the schema carries.
+    assert!(
+        p.definitions
+            .iter()
+            .filter(|d| d.datablock != "stuntplaneVehicle")
+            .all(|d| d.threads.is_empty())
+    );
 }
 
 /// A mounted carpet high above the floor with its nose `pitch` radians

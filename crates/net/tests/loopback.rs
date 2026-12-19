@@ -592,13 +592,12 @@ impl GunPack {
         Self { pack, shot_sound }
     }
     fn content() -> Result<Self> {
-        let root = bri_package::testing::pack_dir(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-            "weapons",
-        )
-        .join("weapons.json");
+        // The gun the native tests fire is an Add-On item now, so the pack
+        // is the merged content one: the base plus every enabled Add-On's
+        // weapons, exactly as the game itself loads them.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         Ok(Self {
-            pack: bri_weapons::Pack::from_json(&std::fs::read(root)?)?,
+            pack: bri_weapons::testing::content(&root),
             shot_sound: "gunShot1Sound".into(),
         })
     }

@@ -1,7 +1,7 @@
 //! Real converted Shark body evidence; no window, GPU, audio or gameplay input.
 use anyhow::{Context, Result, ensure};
 use bri_client::avatar::{AvatarAnimationInput, AvatarAssets, HeldToolPose};
-use bri_package::packages::{PackageEntry, PackageSet, Side};
+use bri_package::packages::PackageSet;
 use std::path::PathBuf;
 
 const MODEL: &str = "bot_shark:asset/shark.dts";
@@ -10,6 +10,14 @@ const MODEL: &str = "bot_shark:asset/shark.dts";
 #[ignore = "requires generated v20 content including Bot_Shark; set BRI_CONTENT"]
 fn converted_shark_body_loads_its_textures_and_finite_scaled_geometry() -> Result<()> {
     let root = PathBuf::from(std::env::var_os("BRI_CONTENT").context("set BRI_CONTENT")?);
+    // The Shark Add-On lives inside the bot pack's folder, so the library
+    // (both lists plus discovery) resolves its directory.
+    let library = bri_package::library::Library::scan(&root)?;
+    let shark = library
+        .get("bot_shark")
+        .context("bot_shark Add-On not in the library")?
+        .package
+        .clone();
     let mut packages = PackageSet::load_root(&root)?;
     packages.packages.retain(|p| p.id != "bot_shark");
     let avatar = packages.role_dir(&root, "avatar")?;
@@ -18,17 +26,11 @@ fn converted_shark_body_loads_its_textures_and_finite_scaled_geometry() -> Resul
         !assets.has_body(MODEL),
         "Shark is absent before enabling it"
     );
-    packages.packages.push(PackageEntry {
-        id: "bot_shark".into(),
-        version: "1.0.0".into(),
-        side: Side::Shared,
-        dir: "addons/bot_shark".into(),
-        role: None,
-    });
+    packages.packages.push(shark.clone());
     assets.load_bodies(&root, &packages);
     ensure!(assets.has_body(MODEL), "enabled real Shark model loaded");
 
-    let dir = root.join("addons/bot_shark");
+    let dir = root.join(&shark.dir);
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("package.json"))?)?;
     ensure!(manifest["id"] == "bot_shark");

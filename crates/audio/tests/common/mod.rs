@@ -289,8 +289,10 @@ pub fn synthetic() -> (PackManifest, HashMap<String, Vec<u8>>) {
 pub fn bank() -> Arc<SoundBank> {
     let (m, files) = synthetic();
     Arc::new(
-        SoundBank::from_manifest(m, &BankOptions::default(), |c| Ok(files[&c.file].clone()))
-            .expect("synthetic bank"),
+        SoundBank::from_manifest(m, &BankOptions::default(), |c| {
+            Ok(Some(files[&c.file].clone()))
+        })
+        .expect("synthetic bank"),
     )
 }
 

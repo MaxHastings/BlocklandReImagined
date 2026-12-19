@@ -1465,13 +1465,43 @@ mod tests {
     #[ignore = "requires generated v20 content"]
     fn authored_selector_pack_draw_check() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let pack = Rc::new(
-            Pack::load(&bri_package::testing::pack_dir(
-                &root.join("content"),
-                "ui_pack",
-            ))
-            .unwrap(),
-        );
+        let content = root.join("content");
+        let dir = bri_package::testing::pack_dir(&content, "ui_pack");
+        // Production installs each Add-On's print icons into the UI schema
+        // (`crate::content` does this for the client); the letter prints
+        // the selector falls back to live in the cosmetics Add-On, so
+        // mirror that merge rather than reading the base pack alone.
+        let mut data: crate::schema::UiPack =
+            serde_json::from_slice(&std::fs::read(dir.join("ui-pack.json")).unwrap()).unwrap();
+        let packages = bri_package::packages::PackageSet::load_root(&content).unwrap();
+        for package in &packages.packages {
+            let assets = content.join(&package.dir).join("assets");
+            let Ok(bytes) = std::fs::read(assets.join("prints.json")) else {
+                continue;
+            };
+            let prints: bri_content::brick_materials::PrintPack =
+                serde_json::from_slice(&bytes).unwrap();
+            for print in &prints.prints {
+                let Some(key) = bri_content::brick_materials::print_icon_key(&print.icon) else {
+                    continue;
+                };
+                data.images.insert(
+                    key,
+                    crate::schema::ImageEntry {
+                        file: assets.join(&print.icon.path).to_string_lossy().into_owned(),
+                        width: print.icon.width,
+                        height: print.icon.height,
+                        sha256: print.icon.sha256.clone(),
+                        source: format!(
+                            "{}:{}",
+                            print.icon.source.archive.as_deref().unwrap_or_default(),
+                            print.icon.source.path
+                        ),
+                    },
+                );
+            }
+        }
+        let pack = Rc::new(Pack::from_parts(data, dir));
         let catalog: serde_json::Value = serde_json::from_slice(
             &std::fs::read(
                 bri_package::testing::pack_dir(&root.join("content"), "brick_catalog")
@@ -1496,7 +1526,7 @@ mod tests {
                     .map_or(IconRef::None, |p| IconRef::Pack(p.to_ascii_lowercase())),
             })
             .collect();
-        assert!(bricks.len() >= 166);
+        assert!(bricks.len() >= 138);
         let (window, letters) =
             selector_pack_draw_check(pack, bricks, "add-ons/print_letters_default/icons/");
         assert_eq!(window, Rect::new(192, 144, 640, 480));

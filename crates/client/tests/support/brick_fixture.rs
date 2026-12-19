@@ -31,15 +31,33 @@ impl BrickFixture {
     pub fn content() -> Result<Self> {
         let root = repo_root();
         let content = root.join("content");
-        let definitions = Definitions::load(
+        let packages = bri_package::packages::PackageSet::load_root(&content)?;
+        // The stock catalog merged with every registered Add-On's own, as
+        // production and the sim tests' `bricks()` helper do: the pumpkin
+        // face the literal-colour test reads ships in the brick_halloween
+        // Add-On, not the base catalog.
+        let brick_extras: Vec<(String, std::path::PathBuf)> = packages
+            .packages
+            .iter()
+            .filter(|p| p.role.is_none())
+            .filter_map(|p| {
+                let dir = bri_package::packages::package_dir(&content, p)
+                    .ok()?
+                    .join("assets");
+                dir.join("brick-catalog/stock-catalog.json")
+                    .is_file()
+                    .then(|| (format!("{}/assets", p.dir), dir.join("brick-catalog")))
+            })
+            .collect();
+        let definitions = Definitions::load_with(
             &bri_package::testing::pack_dir(&content, "brick_catalog"),
             &bri_package::testing::pack_dir(&content, "geometry"),
+            &brick_extras,
         )?;
         // The base bundle with every Add-On's print packs after it, as the
         // app's `ClientContent::materials` loads them: the C4 move
         // (2026-12-15) took the stock prints out of the base
         // `brick-materials.json` into the Add-On folders.
-        let packages = bri_package::packages::PackageSet::load_root(&content)?;
         let extras = bri_net::content_identity::print_providers(&content, &packages)?;
         Ok(Self {
             materials: BrickMaterials::load_with(

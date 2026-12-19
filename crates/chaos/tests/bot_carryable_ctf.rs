@@ -2,7 +2,7 @@
 //! Original content stays outside Git; no pickup, zone or plan injection.
 use bri_chaos::fixture;
 use bri_events::{Row, Slot, Target, Value};
-use bri_package::packages::{PackageEntry, PackageSet, Side};
+use bri_package::packages::PackageSet;
 use bri_package::setting::SettingValue;
 use bri_sim::player::MoveInput;
 use bri_sim::session::{Command, MiniGameRequest, SettingEdit, TeamEdit};
@@ -18,8 +18,18 @@ const RETURN: &str = "gamemode_slayer_ctf:brick/brickslyrctfflagreturndata";
 #[ignore = "needs freshly imported Slayer CTF desired-state policy; set BRI_CONTENT"]
 fn imported_ctf_bot_takes_the_actual_flag_and_returns_it_for_its_team() {
     let root = fixture::content_root().expect("set BRI_CONTENT to regenerated content");
+    // The restructure moved Add-Ons into pack folders and split each rules
+    // companion into the folder's `server/` component; the library knows
+    // every list's directory.
+    let library = bri_package::library::Library::scan(&root).expect("content library");
+    let rules_dir = library
+        .get(CTF)
+        .expect("Slayer CTF rules companion")
+        .package
+        .dir
+        .clone();
     let behaviour: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(root.join(format!("addons/{CTF}/behaviour.json"))).unwrap(),
+        &std::fs::read(root.join(rules_dir).join("behaviour.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -33,18 +43,13 @@ fn imported_ctf_bot_takes_the_actual_flag_and_returns_it_for_its_team() {
         "bot_hole",
         "gamemode_slayer",
         "gamemode_slayer_ctf",
+        // The map ships in its own Add-On pack, so the trimmed set has to
+        // carry it or the mission reads as not installed.
+        "map_slate",
     ] {
-        let manifest: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(root.join(format!("addons/{id}/package.json"))).unwrap(),
-        )
-        .unwrap();
-        packages.packages.push(PackageEntry {
-            id: id.into(),
-            version: manifest["version"].as_str().unwrap().into(),
-            side: Side::Shared,
-            dir: format!("addons/{id}"),
-            role: None,
-        });
+        packages
+            .packages
+            .push(library.get(id).expect("CTF Add-On").package.clone());
     }
     bri_package::library::follow_manifest_sides(&root, &mut packages);
     bri_package::library::follow_companions(&root, &mut packages);

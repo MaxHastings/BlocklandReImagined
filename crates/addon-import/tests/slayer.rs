@@ -3455,10 +3455,12 @@ fn saved_team_battle_keeps_bots_alive_when_creator_leaves_and_rejoins() {
 fn loaded_build_fills(end_first: bool, explicit_reset_when_empty: bool) {
     // (Max's second team is paint colour 7; this world has three.)
     const TEAM_2: u8 = 2;
-    let mut g = Game::new(if end_first {
-        "bots-loaded"
-    } else {
-        "bots-loaded-into"
+    // Every caller gets its own temp root: Game::new wipes the folder it
+    // names, and these tests run in parallel.
+    let mut g = Game::new(match (end_first, explicit_reset_when_empty) {
+        (true, true) => "bots-loaded",
+        (true, false) => "bots-loaded-rejoin",
+        _ => "bots-loaded-into",
     });
     let addon = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../packages/bot_blockhead/assets")

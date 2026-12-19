@@ -48,17 +48,17 @@ impl Query for Scene {
         !self.deny
     }
 }
+/// The weapons pack a session hosts: the base package merged with every
+/// Add-On's `assets/weapons.json` (the 2026-12 restructure moved most
+/// stock weapons out of the base pack), as [`bri_weapons::testing::content`]
+/// builds it.
 fn load() -> Pack {
-    let path = std::env::var_os("BRI_WEAPONS_PACK")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            bri_package::testing::pack_dir(
-                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-                "weapons",
-            )
-            .join("weapons.json")
-        });
-    Pack::from_json(&std::fs::read(path).expect("Run documented importer first")).unwrap()
+    if let Some(path) = std::env::var_os("BRI_WEAPONS_PACK") {
+        return Pack::from_json(&std::fs::read(path).expect("BRI_WEAPONS_PACK pack")).unwrap();
+    }
+    bri_weapons::testing::content(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
+    )
 }
 
 /// A weapons pack and the definition playing each role the tests need.
@@ -792,8 +792,9 @@ fn malicious_projectile_and_state_inputs_are_bounded(fx: &Fx) {
 #[ignore = "requires generated v20 content"]
 fn pack_complete_native_models_and_hidden_variants() {
     let p = load();
-    // 17 weapons plus the hammer, wrench, printer and wand images.
-    assert_eq!(p.items.len(), 21);
+    // The four core tools, the 17 v20 weapon items and the three Add-On
+    // items (gravity gun, NewDuplicator, HE grenade).
+    assert_eq!(p.items.len(), 24);
     for n in [
         "LeftHandedGunImage",
         "basketballShootImage",
@@ -897,9 +898,11 @@ fn projectile_sweep_collides_with_authored_bedroom_interior() {
     use bri_content::scene::{Kind, Scene as NativeScene};
     use rapier3d::prelude::*;
     let fx = Fx::content();
-    let root = bri_package::testing::pack_dir(
+    // The first stock map, the authored bedroom: since the restructure
+    // every map lives in its own Add-On folder, resolved by mission id.
+    let (root, _map_id) = bri_package::testing::map_dir(
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-        "map_bundle",
+        bri_package::testing::STOCK_MAP_IDS[0],
     );
     let bundle: serde_json::Value =
         serde_json::from_slice(&std::fs::read(root.join("bundle.json")).unwrap()).unwrap();
@@ -1240,6 +1243,8 @@ fn explosion_debris_lowers_every_stock_debris_explosion() {
             "cannonbaseexplosion",
             "jeepexplosion",
             "jeepfinalexplosion",
+            "stuntplaneexplosion",
+            "stuntplanefinalexplosion",
             "tankfinalexplosion",
             "tankshellexplosion",
             "tankturretexplosion"
