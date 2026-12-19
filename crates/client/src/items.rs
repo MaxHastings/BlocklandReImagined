@@ -2872,9 +2872,14 @@ mod add_on_icon_tests {
     #[ignore = "requires the converted item and weapons packs"]
     fn stock_items_that_looked_different_in_the_world() -> Result<()> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
-        let assets = ItemAssets::load(
-            &bri_package::testing::pack_dir(&root, "item_presentation"),
-            &bri_package::testing::pack_dir(&root, "weapons"),
+        // The hosted look is the base merged with every registered
+        // Add-On, and the presentation shares the weapons directory
+        // when its own role is absent.
+        let weapons = bri_package::testing::pack_dir(&root, "weapons");
+        let assets = ItemAssets::load_with(
+            &weapons,
+            &weapons,
+            &crate::testing::content_root::weapon_extras(&root)?,
         )?;
         let presentation = &assets.presentation;
         let mut differed = 0;
@@ -3446,12 +3451,13 @@ mod bounds_tests {
         Ok(())
     }
     /// The real pistol's header box, read independently from its source
-    /// bytes, and the real catalog's size.
+    /// bytes, and the merged catalog's size: the four core tools plus
+    /// every registered Add-On's items.
     #[test]
     #[ignore = "requires generated v20 content"]
     fn original_dts_header_bounds_survive_native_float_roundtrip() -> Result<()> {
         let assets = Items::content()?.assets()?;
-        assert_eq!(assets.item_physics.items.len(), 21);
+        assert_eq!(assets.item_physics.items.len(), 24);
         // Independently inspected source pistol.dts bytes116..139, SHA
         // 5d197fac2d28b7141939ff223dfd312dc42ee7826c9f7e85653806b600fc2856.
         let source_min = [0xbe2e2336, 0xbe590c31, 0xbefc8617].map(f32::from_bits);
@@ -3898,6 +3904,9 @@ pub(crate) mod fixture {
         /// The folders holding `presentation.json` and `weapons.json`.
         pub presentation: PathBuf,
         pub weapons: PathBuf,
+        /// The Add-Ons whose weapons packs merge onto the base, empty on
+        /// the made-up packs: production presents the merged catalog.
+        pub extras: Vec<(String, PathBuf)>,
         /// Images whose `fire` sequence swings only the held detail, and
         /// the names of the held and the third-person details.
         pub swung_images: Vec<String>,
@@ -3910,7 +3919,8 @@ pub(crate) mod fixture {
         /// translucent material and the solid trim.
         pub spray_packs: (PathBuf, PathBuf),
         pub clear_can: (String, String, Vec<String>),
-        /// The gun item and its model.
+        /// The item whose bounds the corruption test mangles, and its
+        /// model: the made-up gun, or a core tool on generated content.
         pub gun: (String, String),
         _packs: Option<made_up::ItemPacks>,
     }
@@ -3921,6 +3931,7 @@ pub(crate) mod fixture {
             Ok(Self {
                 presentation: packs.presentation.clone(),
                 weapons: packs.weapons.clone(),
+                extras: Vec::new(),
                 swung_images: strings(&made_up::SWUNG_IMAGES),
                 held_detail: made_up::HELD_DETAIL.into(),
                 world_detail: made_up::WORLD_DETAIL.into(),
@@ -3942,32 +3953,37 @@ pub(crate) mod fixture {
         pub fn content() -> Result<Self> {
             let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
             let strings = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            // The base pack's folder holds presentation.json and
+            // item-physics.json beside weapons.json, and the hosted look
+            // is the base merged with every registered Add-On — the
+            // presentation shares the weapons directory when its own
+            // role is absent, as production builds it.
+            let weapons = bri_package::testing::pack_dir(&content, "weapons");
+            let extras = crate::testing::content_root::weapon_extras(&content)?;
             Ok(Self {
-                presentation: bri_package::testing::pack_dir(&content, "item_presentation"),
-                weapons: bri_package::testing::pack_dir(&content, "weapons"),
+                presentation: weapons.clone(),
+                weapons: weapons.clone(),
+                extras,
                 swung_images: strings(&["v20.image.wrenchimage", "v20.image.hammerimage"]),
                 held_detail: "detail9999".into(),
                 world_detail: "detail32".into(),
                 hammer_item: "v20.weapon.hammeritem".into(),
                 hammer_image: "v20.image.hammerimage".into(),
-                spray_packs: (
-                    bri_package::testing::pack_dir(&content, "item_presentation"),
-                    bri_package::testing::pack_dir(&content, "weapons"),
-                ),
+                spray_packs: (weapons.clone(), weapons),
                 clear_can: (
                     "base/data/shapes/transspraycan.dts".into(),
                     "blank".into(),
                     strings(&["spraycanLabel", "whiteCheck", "megaPhoneRidge"]),
                 ),
                 gun: (
-                    "v20.weapon.gunitem".into(),
-                    "add-ons/weapon_gun/pistol.dts".into(),
+                    "v20.weapon.hammeritem".into(),
+                    "base/data/shapes/hammer.dts".into(),
                 ),
                 _packs: None,
             })
         }
         pub fn assets(&self) -> Result<ItemAssets> {
-            ItemAssets::load(&self.presentation, &self.weapons)
+            ItemAssets::load_with(&self.presentation, &self.weapons, &self.extras)
         }
     }
 }

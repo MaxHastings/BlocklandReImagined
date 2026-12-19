@@ -11,11 +11,8 @@ fn content() -> PathBuf {
 
 /// (datablock, sound, indestructable) per breakable, in scene order.
 fn shapes(map: &str) -> Vec<(String, Option<String>, bool, usize)> {
-    let native = NativeMap::load(
-        &bri_package::testing::pack_dir(&content(), "map_bundle"),
-        map,
-    )
-    .unwrap();
+    let (bundle, map) = bri_package::testing::map_dir(&content(), map);
+    let native = NativeMap::load(&bundle, &map).unwrap();
     native
         .breakables
         .iter()
@@ -85,11 +82,9 @@ fn a_player_thrown_at_each_bedroom_shape_hits_its_glass_hard_enough() {
         simulation::Simulation,
     };
     use glam::Vec3;
-    let native = NativeMap::load(
-        &bri_package::testing::pack_dir(&content(), "map_bundle"),
-        "v20/add-ons/map_bedroom/bedroom.mis",
-    )
-    .unwrap();
+    let (bundle, map) =
+        bri_package::testing::map_dir(&content(), "v20/add-ons/map_bedroom/bedroom.mis");
+    let native = NativeMap::load(&bundle, &map).unwrap();
     let breakables = native.breakables.clone();
     let mut sim = Simulation::new(
         bri_world::World::new("Bedroom".into(), "bedroom".into(), vec![[1.0; 4]; 2]),

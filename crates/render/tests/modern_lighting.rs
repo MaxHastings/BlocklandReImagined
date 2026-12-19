@@ -20,10 +20,6 @@ fn modern_dynamic_real_maps_without_legacy_preparation() -> Result<()> {
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../content"),
         PathBuf::from,
     );
-    let bundle = std::env::var_os("BRI_MODERN_BUNDLE").map_or_else(
-        || bri_package::testing::pack_dir(&content, "map_bundle"),
-        PathBuf::from,
-    );
     let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("modern-lighting");
     std::fs::create_dir_all(&out)?;
     let (device, queue) = gpu()?;
@@ -31,14 +27,41 @@ fn modern_dynamic_real_maps_without_legacy_preparation() -> Result<()> {
     let target = color_target(&device, wgpu::TextureFormat::Rgba8Unorm, width, height);
     let view = target.create_view(&Default::default());
     let depth = create_depth(&device, width, height).create_view(&Default::default());
-    let bundle_data: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(bundle.join("bundle.json"))?)?;
-    let parameters = bri_render::lighting_parameters::Parameters::read(&bundle)?;
-    for record in bundle_data["maps"].as_array().unwrap() {
-        let id = record["id"].as_str().unwrap();
-        let name = id.rsplit('/').next().unwrap().trim_end_matches(".mis");
+    // Every stock map lives in its own Add-On folder now, each with its own
+    // bundle and prepared lighting parameters. BRI_MODERN_BUNDLE points at
+    // one bundle directory to inspect on its own.
+    let bundles: Vec<(PathBuf, String, String)> = match std::env::var_os("BRI_MODERN_BUNDLE") {
+        Some(bundle) => {
+            let bundle = PathBuf::from(bundle);
+            let index: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(bundle.join("bundle.json"))?)?;
+            index["maps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|record| {
+                    let id = record["id"].as_str().unwrap().to_owned();
+                    (bundle.clone(), id.clone(), id)
+                })
+                .collect()
+        }
+        None => bri_package::testing::STOCK_MAP_IDS
+            .iter()
+            .map(|mission| {
+                let (bundle, id) = bri_package::testing::map_dir(&content, mission);
+                (bundle, id, (*mission).to_string())
+            })
+            .collect(),
+    };
+    for (bundle, id, name_source) in &bundles {
+        let parameters = bri_render::lighting_parameters::Parameters::read(bundle)?;
+        let name = name_source
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .trim_end_matches(".mis");
         let started = Instant::now();
-        let map = bri_render::scene_loader::load_map_bundle_dynamic(&bundle, id)?;
+        let map = bri_render::scene_loader::load_map_bundle_dynamic(bundle, id)?;
         let recovery_ms = started.elapsed().as_secs_f64() * 1000.;
         assert!(map.scene.lightmap_bases.is_empty());
         let lights = parameters.lights(id)?;

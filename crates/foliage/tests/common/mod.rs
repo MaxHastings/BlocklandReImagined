@@ -37,7 +37,7 @@ impl Fixture {
             synthetic: true,
         }
     }
-    /// The converted `effects/foliage`, traced against map-bundle-017.
+    /// The converted `effects/foliage`, traced against the Bedroom map.
     pub fn content() -> Self {
         let dir = bri_package::testing::pack_dir(&root().join("content"), "foliage");
         Self {
@@ -147,20 +147,18 @@ pub fn camera(position: Vec3, target: Vec3) -> Camera {
     }
 }
 pub fn original_world() -> PhysicsWorld {
-    let path = bri_package::testing::pack_dir(&root().join("content"), "map_bundle");
+    // The Bedroom map: every stock map lives in its own Add-On folder now,
+    // so the mission id resolves to that folder's bundle, whose assets and
+    // terrains the scene's ids index into.
+    let (path, _) = bri_package::testing::map_dir(
+        &root().join("content"),
+        "v20/add-ons/map_bedroom/bedroom.mis",
+    );
     let bundle: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path.join("bundle.json")).unwrap()).unwrap();
-    let scene_path = std::fs::read_dir(&path)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .find(|e| {
-            e.file_name().to_string_lossy()
-                == "de2b3763cc76daa7fff1df9da8aa75b76c332d45b3f692007505c88b4b8b394e.scene.json"
-        })
-        .unwrap()
-        .path();
+    let scene_file = bundle["maps"][0]["file"].as_str().unwrap();
     let scene: bri_content::scene::Scene =
-        serde_json::from_slice(&std::fs::read(scene_path).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(path.join(scene_file)).unwrap()).unwrap();
     let mut w = bri_physics::new_world();
     let instances = serde_json::from_value(bundle["terrains"][scene.id.as_str()].clone()).unwrap();
     let fields = bri_content::terrain_field::map_fields(&scene, instances, |id| {

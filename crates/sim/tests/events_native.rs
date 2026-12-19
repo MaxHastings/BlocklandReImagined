@@ -56,9 +56,7 @@ fn vanilla_save_events_install_and_run() -> anyhow::Result<()> {
     // packs after it (the C4 move, 2026-12-15, took the stock prints out
     // of the base `brick-materials.json`).
     let materials = common::merged_materials();
-    let weapons = bri_weapons::Pack::from_json(&std::fs::read(
-        bri_package::testing::pack_dir(&content, "weapons").join("weapons.json"),
-    )?)?;
+    let weapons = bri_weapons::testing::content(&content);
     // The hollowed base vehicles stub was removed 2026-12-15: merge the
     // Add-On providers, base first when one still fills the role.
     let set = bri_package::packages::PackageSet::load_root(&content)?;

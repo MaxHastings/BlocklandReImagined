@@ -318,11 +318,12 @@ mod tests {
         }
         fn content() -> Result<Self> {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
-            let map_id = "v20/add-ons/map_bedroom/bedroom.mis";
-            let map = bri_sim::map::NativeMap::load(
-                &bri_package::testing::pack_dir(&root, "map_bundle"),
-                map_id,
-            )?;
+            // Every stock map lives in its own Add-On folder now, so the
+            // mission id resolves to that folder's bundle — whose scene
+            // and foliage definitions carry the canonical map id.
+            let (bundle, map_id) =
+                bri_package::testing::map_dir(&root, "v20/add-ons/map_bedroom/bedroom.mis");
+            let map = bri_sim::map::NativeMap::load(&bundle, &map_id)?;
             let mut building = Building::new(
                 Definitions {
                     entries: BTreeMap::new(),
@@ -334,7 +335,7 @@ mod tests {
                 building,
                 waters: map.waters,
                 pack: bri_package::testing::pack_dir(&root, "foliage"),
-                map_id: map_id.into(),
+                map_id,
                 placed: 41000,
                 _scratch: None,
             })

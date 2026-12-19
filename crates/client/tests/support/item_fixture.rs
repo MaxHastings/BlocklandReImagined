@@ -16,6 +16,9 @@ pub struct ItemFixture {
     pub presentation: PathBuf,
     /// The folder holding `weapons.json`.
     pub weapons: PathBuf,
+    /// The Add-Ons whose weapons packs merge onto the base, empty on the
+    /// made-up pack: production presents the merged catalog.
+    pub extras: Vec<(String, PathBuf)>,
     /// Whether this is the generated v20 content.
     pub content: bool,
     /// Items with a model and an icon.
@@ -62,12 +65,17 @@ impl ItemFixture {
         let root = repo_root();
         let id = |s: &str| format!("v20.weapon.{s}");
         let image = |s: &str| format!("v20.image.{s}");
+        // The base pack's folder holds presentation.json and
+        // item-physics.json beside weapons.json, and the hosted look
+        // merges every registered Add-On onto it, as production presents
+        // the catalog.
+        let content = root.join("content");
+        let weapons = bri_package::testing::pack_dir(&content, "weapons");
+        let extras = bri_client::testing::content_root::weapon_extras(&content)?;
         Ok(Self {
-            presentation: bri_package::testing::pack_dir(
-                &root.join("content"),
-                "item_presentation",
-            ),
-            weapons: bri_package::testing::pack_dir(&root.join("content"), "weapons"),
+            presentation: weapons.clone(),
+            weapons,
+            extras,
             content: true,
             modelled: [
                 "hammeritem",
@@ -115,6 +123,7 @@ impl ItemFixture {
         Ok(Self {
             presentation,
             weapons,
+            extras: Vec::new(),
             content: false,
             modelled: ["hammer", "key", "gun", "ski"].map(id).into(),
             tints: vec![(id("key"), KEY_TINT)],

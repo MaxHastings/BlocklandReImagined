@@ -294,9 +294,10 @@ mod tests {
             "v20/add-ons/map_kitchen/kitchen.mis",
             "v20/add-ons/map_kitchendark/kitchendark.mis",
         ] {
-            let native =
-                bri_sim::map::NativeMap::load(&content.join("base").join("map-bundle-017"), id)
-                    .unwrap();
+            // Every stock map lives in its own Add-On folder now, so the
+            // mission id resolves to that folder's bundle.
+            let (bundle, canonical) = bri_package::testing::map_dir(&content, id);
+            let native = bri_sim::map::NativeMap::load(&bundle, &canonical).unwrap();
             let ear = native
                 .scene
                 .nodes

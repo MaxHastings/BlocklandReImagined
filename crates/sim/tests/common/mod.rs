@@ -6,12 +6,12 @@ use bri_sim::{
 };
 use bri_world::Brick;
 
-/// The generated native weapon pack, which includes the core tool images.
+/// The generated native weapon pack a dedicated host builds, which includes
+/// the core tool images: the base weapons package merged with every Add-On's
+/// `assets/weapons.json` (the 2026-12 restructure moved most stock weapons
+/// out of the base pack), as [`bri_weapons::testing::content`] builds it.
 pub fn weapon_pack() -> bri_weapons::Pack {
-    let path = bri_package::testing::pack_dir(&content_root().join("content"), "weapons")
-        .join("weapons.json");
-    bri_weapons::Pack::from_json(&std::fs::read(path).expect("Run the documented importer first"))
-        .unwrap()
+    bri_weapons::testing::content(&content_root().join("content"))
 }
 
 /// The native vehicle pack: the base pack when a package fills the

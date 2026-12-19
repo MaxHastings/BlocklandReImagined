@@ -64,13 +64,24 @@ fn foliage(
 fn original_grass_composes_over_actual_bedroom_terrain(f: &ContentRoot) -> Result<()> {
     let artifact = f.out("native-client-foliage")?;
     let scratch = f.state()?;
-    let (map, foliage_dir) = foliage(f, &scratch)?;
+    let (map_id, foliage_dir) = foliage(f, &scratch)?;
+    // On the generated content every stock map lives in its own Add-On
+    // folder, so the mission id resolves to that folder's bundle and the
+    // canonical id its scene and foliage definitions carry; the made-up
+    // root's bundle is the fixture one, already keyed by the room's id.
+    let (bundle, map) = if f.content {
+        bri_package::testing::map_dir(&f.root, &map_id)
+    } else {
+        (
+            f.root.join(
+                &bri_package::packages::PackageSet::load_root(&f.root)?
+                    .role("map_bundle")?
+                    .dir,
+            ),
+            map_id.clone(),
+        )
+    };
     let map = map.as_str();
-    let bundle = f.root.join(
-        &bri_package::packages::PackageSet::load_root(&f.root)?
-            .role("map_bundle")?
-            .dir,
-    );
     let native = bri_sim::map::NativeMap::load(&bundle, map)?;
     let mut building = Building::new(
         bri_sim::definitions::Definitions {

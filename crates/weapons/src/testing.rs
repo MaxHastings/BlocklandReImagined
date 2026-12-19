@@ -1319,6 +1319,41 @@ pub fn pack() -> Pack {
     pack
 }
 
+/// The weapons pack a session hosts, built from the content root at `root`
+/// (the directory holding `packages.json` and `base/`): the base weapons
+/// package merged with every enabled Add-On's `assets/weapons.json`, in
+/// `packages.json` order. This mirrors what
+/// `bri_net::content_identity::WeaponContent::load_with` does with
+/// [`bri_net::content_identity::kind_providers`]' extras — crates whose
+/// tests host sessions cannot depend on bri_net, so they merge here, as
+/// the sim's test helpers mirror the vehicle and material merges.
+pub fn content(root: &std::path::Path) -> Pack {
+    let set = bri_package::packages::PackageSet::load_root(root)
+        .unwrap_or_else(|e| panic!("content packages under {}: {e:#}", root.display()));
+    let base_path = bri_package::testing::pack_dir(root, "weapons").join("weapons.json");
+    let base = Pack::from_json(&std::fs::read(&base_path).expect("the base weapons pack"))
+        .unwrap_or_else(|e| panic!("{base_path:?}: {e:#}"));
+    let mut parts = Vec::new();
+    for package in set.packages.iter().filter(|p| p.role.is_none()) {
+        let Ok(dir) = bri_package::packages::package_dir(root, package) else {
+            continue;
+        };
+        let file = dir.join("assets/weapons.json");
+        if !file.is_file() {
+            continue;
+        }
+        let part =
+            Pack::from_json(&std::fs::read(&file).unwrap_or_else(|e| panic!("{file:?}: {e}")))
+                .unwrap_or_else(|e| panic!("{file:?}: {e:#}"));
+        parts.push((format!("{}/assets", package.dir), part));
+    }
+    let (pack, problems) = base.merge(parts);
+    for problem in &problems {
+        eprintln!("weapon merge: {problem}");
+    }
+    pack
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

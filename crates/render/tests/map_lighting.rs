@@ -136,16 +136,15 @@ const VIS_CELLS: usize = 2_000_000;
 /// Fits lights to every map in `bundle` (or those `BRI_MAP` names), checks
 /// the stored bake round-trips and never fits worse than no lights, and
 /// hands each fit to `check`. Returns how many maps had lightmaps.
+/// Bakes every `(bundle, map)` whose interior explains its own lightmaps.
+/// Returns how many maps were seen.
 fn maps_fit_lights_that_explain_their_lightmaps(
-    bundle: &std::path::Path,
+    maps: &[(std::path::PathBuf, String)],
     check: impl Fn(&str, &bri_render::map_lighting::MapLighting),
 ) -> Result<usize> {
-    let index: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(bundle.join("bundle.json"))?)?;
     let only = std::env::var("BRI_MAP").ok();
     let mut seen = std::collections::BTreeSet::new();
-    for record in index["maps"].as_array().context("maps")? {
-        let id = record["id"].as_str().context("id")?;
+    for (bundle, id) in maps {
         if only.as_deref().is_some_and(|m| !id.contains(m)) {
             continue;
         }
@@ -201,7 +200,8 @@ fn fixture_maps_fit_lights_that_explain_their_lightmaps() -> Result<()> {
         .join(format!("map-lighting-{}", std::process::id()));
     let maps = bri_render::testing::rooms();
     bri_render::testing::write_bundle(&dir, &maps)?;
-    let fitted = maps_fit_lights_that_explain_their_lightmaps(&dir, |id, lit| {
+    let entries: Vec<_> = maps.iter().map(|m| (dir.clone(), m.id.clone())).collect();
+    let fitted = maps_fit_lights_that_explain_their_lightmaps(&entries, |id, lit| {
         // The one lamp baked into the room's lightmaps is found within two
         // lightmap texels of where it was, in about its colour.
         let room = maps.iter().find(|m| m.id == id).unwrap();
@@ -236,23 +236,29 @@ fn fixture_maps_fit_lights_that_explain_their_lightmaps() -> Result<()> {
 #[test]
 #[ignore = "requires generated v20 content"]
 fn stock_maps_fit_lights_that_explain_their_lightmaps() -> Result<()> {
-    maps_fit_lights_that_explain_their_lightmaps(
-        &bri_package::testing::pack_dir(&content(), "map_bundle"),
-        |id, lit| {
-            // Kitchen's stove glows orange, dimmer than the white lights round
-            // it; the fit finds it (and its error then drops below 9 levels).
-            if id.ends_with("/kitchen.mis") {
-                assert!(
-                    lit.lights.iter().any(|l| l.color[0] > 0.4
-                        && l.color[2] < 0.02
-                        && l.color[0] > 1.8 * l.color[1]),
-                    "{:?}",
-                    lit.lights
-                );
-                assert!(lit.report.mean < 9.0, "{}", lit.report.mean);
-            }
-        },
-    )?;
+    // Every stock map lives in its own Add-On folder now; each mission id
+    // resolves to that folder's bundle and the map's catalog id.
+    let entries: Vec<_> = bri_package::testing::STOCK_MAP_IDS
+        .iter()
+        .map(|mission| {
+            let (bundle, id) = bri_package::testing::map_dir(&content(), mission);
+            (bundle, id)
+        })
+        .collect();
+    maps_fit_lights_that_explain_their_lightmaps(&entries, |id, lit| {
+        // Kitchen's stove glows orange, dimmer than the white lights round
+        // it; the fit finds it (and its error then drops below 9 levels).
+        if id == "map_kitchen:map/map_kitchen" {
+            assert!(
+                lit.lights.iter().any(|l| l.color[0] > 0.4
+                    && l.color[2] < 0.02
+                    && l.color[0] > 1.8 * l.color[1]),
+                "{:?}",
+                lit.lights
+            );
+            assert!(lit.report.mean < 9.0, "{}", lit.report.mean);
+        }
+    })?;
     Ok(())
 }
 

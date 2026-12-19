@@ -56,10 +56,9 @@ fn bedroom_carpet_is_drawn_on_the_plate_lattice() -> Result<()> {
         PathBuf::from,
     );
     // Authored at 287.415 over the carpet at 286.312; both rise 0.088.
-    floor_is_drawn_on_the_plate_lattice(
-        &bri_package::testing::pack_dir(&content, "map_bundle"),
-        "v20/add-ons/map_bedroom/bedroom.mis",
-        286.312,
-        287.415,
-    )
+    // The map lives in its own Add-On folder now; the mission id resolves
+    // to that folder's bundle and the map's catalog id.
+    let (bundle, map) =
+        bri_package::testing::map_dir(&content, "v20/add-ons/map_bedroom/bedroom.mis");
+    floor_is_drawn_on_the_plate_lattice(&bundle, &map, 286.312, 287.415)
 }

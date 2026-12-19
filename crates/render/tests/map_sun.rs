@@ -1,12 +1,12 @@
 //! The live sun uses each mission's `azimuth` and `elevation`, as v20 and the
 //! lighting bake do, never its stale `direction` field.
 use anyhow::Result;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// Each `(map, azimuth, elevation)` in `bundle` is lit from those angles.
-fn lit_from_authored_sun_angles(bundle: &Path, suns: &[(String, f32, f32)]) -> Result<()> {
+/// Each `(bundle, map, azimuth, elevation)` is lit from those angles.
+fn lit_from_authored_sun_angles(suns: &[(PathBuf, String, f32, f32)]) -> Result<()> {
     assert!(!suns.is_empty());
-    for (map, azimuth, elevation) in suns {
+    for (bundle, map, azimuth, elevation) in suns {
         let data = bri_render::scene_loader::load_map_bundle(bundle, map)?.scene;
         let (yaw, pitch): (f32, f32) = (azimuth.to_radians(), elevation.to_radians());
         // Toward the sun in Torque (x, y, z); the light points the other way,
@@ -34,9 +34,9 @@ fn every_fixture_map_is_lit_from_its_authored_sun_angles() -> Result<()> {
     bri_render::testing::write_bundle(&dir, &maps)?;
     let suns: Vec<_> = maps
         .iter()
-        .map(|m| (m.id.clone(), m.azimuth, m.elevation))
+        .map(|m| (dir.clone(), m.id.clone(), m.azimuth, m.elevation))
         .collect();
-    let result = lit_from_authored_sun_angles(&dir, &suns);
+    let result = lit_from_authored_sun_angles(&suns);
     let _ = std::fs::remove_dir_all(&dir);
     result
 }
@@ -65,9 +65,12 @@ fn every_stock_map_is_lit_from_its_authored_sun_angles() -> Result<()> {
         ("map_slopes/slopes", 0.0, 35.0),
         ("map_tutorial/tutorial", 275.0, 57.0),
     ]
-    .map(|(map, a, e)| (format!("v20/add-ons/{map}.mis"), a, e));
-    lit_from_authored_sun_angles(
-        &bri_package::testing::pack_dir(&content, "map_bundle"),
-        &suns,
-    )
+    .map(|(map, a, e)| {
+        // Every stock map lives in its own Add-On folder now; the mission
+        // id resolves to that folder's bundle and the map's catalog id.
+        let (bundle, id) =
+            bri_package::testing::map_dir(&content, &format!("v20/add-ons/{map}.mis"));
+        (bundle, id, a, e)
+    });
+    lit_from_authored_sun_angles(&suns)
 }
