@@ -2661,7 +2661,9 @@ on_both! {
 /// brings it back, and the brick never spawns a static copy of it.
 fn hole_brick_item_is_its_bots_weapon(f: &Fixture) -> anyhow::Result<()> {
     let gun = bri_weapons::testing::GUN_ITEM.to_owned();
-    let shotgun = bri_weapons::testing::SHOTGUN_ITEM.to_owned();
+    // The football, not a `test:` item: the content session's weapon pack
+    // is the generated one, which carries no synthetic ids.
+    let football = bri_weapons::testing::FOOTBALL_ITEM.to_owned();
     let mut hole = Brick::new(ContentRef::Resolved("plate".into()), [0.5, 0.1, -3.25], 0);
     hole.item_spawn.item = Some(ContentRef::Resolved(gun.clone()));
     let mut plain = Brick::new(
@@ -2680,10 +2682,10 @@ fn hole_brick_item_is_its_bots_weapon(f: &Fixture) -> anyhow::Result<()> {
         }],
     )?;
     let mut catalog = catalog();
-    catalog.items.insert(shotgun.clone());
+    catalog.items.insert(football.clone());
     s.set_tool_catalog(catalog)?;
     let mut bounds = core_tool_bounds();
-    for item in [&gun, &shotgun] {
+    for item in [&gun, &football] {
         bounds.insert(
             item.clone(),
             bri_weapons::ItemBounds {
@@ -2745,7 +2747,7 @@ fn hole_brick_item_is_its_bots_weapon(f: &Fixture) -> anyhow::Result<()> {
     );
     assert_eq!(held.selected, Some(3));
     // A wrench send swaps the item onto the live bot: the gun leaves,
-    // the shotgun comes up (V21's setItem runs on every send).
+    // the football comes up (V21's setItem runs on every send).
     aim(&mut s, owner, 2, [0.5, 0.1, -3.25]);
     let (opened, bot_state) = wrench_rows(&mut s, owner, 3).expect("inspection");
     assert_eq!(opened, hole_id);
@@ -2769,13 +2771,13 @@ fn hole_brick_item_is_its_bots_weapon(f: &Fixture) -> anyhow::Result<()> {
             },
         )
     };
-    assert_eq!(send(&mut s, 4, Some(&shotgun))?, Reply::Accepted);
+    assert_eq!(send(&mut s, 4, Some(&football))?, Reply::Accepted);
     let held = &s.snapshot().tools[&bot];
     assert!(
         !held.slots.contains(&Some(gun.clone())),
         "the swapped item leaves the hands"
     );
-    assert_eq!(held.slots[3].as_deref(), Some(shotgun.as_str()));
+    assert_eq!(held.slots[3].as_deref(), Some(football.as_str()));
     assert_eq!(held.selected, Some(3));
     // A cleared item unarms the bot (V21 maps 0 to -1) and leaves the
     // loadout tools alone.
@@ -2799,7 +2801,7 @@ fn hole_brick_item_is_its_bots_weapon(f: &Fixture) -> anyhow::Result<()> {
     // it, and `< Respawn >` brings it back on the fresh life.
     aim(&mut s, owner, 8, [0.5, 0.1, -3.25]);
     wrench_rows(&mut s, owner, 9).expect("inspection");
-    assert_eq!(send(&mut s, 10, Some(&shotgun))?, Reply::Accepted);
+    assert_eq!(send(&mut s, 10, Some(&football))?, Reply::Accepted);
     aim(&mut s, owner, 11, [0.5, 0.1, -3.25]);
     wrench_rows(&mut s, owner, 12).expect("inspection");
     assert_eq!(
@@ -2814,7 +2816,7 @@ fn hole_brick_item_is_its_bots_weapon(f: &Fixture) -> anyhow::Result<()> {
     let held = &s.snapshot().tools[&bot];
     assert_eq!(
         held.slots[3].as_deref(),
-        Some(shotgun.as_str()),
+        Some(football.as_str()),
         "the respawn re-equips the brick's item"
     );
     assert_eq!(held.selected, Some(3));
@@ -3029,7 +3031,11 @@ on_both! {
 /// comes over the game's loadout into its hands at the joining life and
 /// at each death and respawn on the brick's own clock.
 fn hole_bots_join_the_game_and_keep_their_brick_item(f: &Fixture) -> anyhow::Result<()> {
-    let shotgun = bri_weapons::testing::SHOTGUN_ITEM.to_owned();
+    // A gun both packs know by their own ids: the content session's weapon
+    // pack is the generated one, which carries no synthetic ids, and a
+    // sport ball (the football) leaves the hands with the game's own ball
+    // mechanics before the test can read it back.
+    let brick_item = f.item(Item::Akimbo).to_owned();
     let mut s = session_on(f, vec![], false, "test", Some("bot.zombie"));
     s.set_vehicle_pack(
         f.vehicles(),
@@ -3040,11 +3046,11 @@ fn hole_bots_join_the_game_and_keep_their_brick_item(f: &Fixture) -> anyhow::Res
         }],
     )?;
     let mut catalog = catalog();
-    catalog.items.insert(shotgun.clone());
+    catalog.items.insert(brick_item.clone());
     s.set_tool_catalog(catalog)?;
     let mut bounds = core_tool_bounds();
     bounds.insert(
-        shotgun.clone(),
+        brick_item.clone(),
         bri_weapons::ItemBounds {
             min: [-0.1; 3],
             max: [0.1; 3],
@@ -3054,13 +3060,14 @@ fn hole_bots_join_the_game_and_keep_their_brick_item(f: &Fixture) -> anyhow::Res
     let owner = s.join("Builder".into(), Vec3::new(0.5, 0.05, 0.0), true)?;
     // The host plants the hole brick; its bot deploys into the world.
     let id = plant(&mut s, owner, 1, [0.5, 0.1, -3.25]);
-    // The Item box names the shotgun before the bot comes into life, and
-    // the brick's own two seconds respawn it after the death below.
+    // The Item box names the brick's item before the bot comes into
+    // life, and the brick's own two seconds respawn it after the death
+    // below.
     aim(&mut s, owner, 2, [0.5, 0.1, -3.25]);
     wrench_rows(&mut s, owner, 3).expect("inspection");
     let p = WrenchProperties {
         item_spawn: bri_world::ItemSpawn {
-            item: Some(ContentRef::Resolved(shotgun.clone())),
+            item: Some(ContentRef::Resolved(brick_item.clone())),
             respawn_ms: 2000,
             ..Default::default()
         },
@@ -3089,7 +3096,7 @@ fn hole_bots_join_the_game_and_keep_their_brick_item(f: &Fixture) -> anyhow::Res
         .expect("the hole's own bot");
     // The bot came into life holding the brick's item.
     let held = &s.snapshot().tools[&bot];
-    assert_eq!(held.slots[3].as_deref(), Some(shotgun.as_str()));
+    assert_eq!(held.slots[3].as_deref(), Some(brick_item.as_str()));
     // The host opens a game: the hole's bot joins it like any brick
     // bot's — on the member list, in the game — and its brick's item
     // comes over the game's loadout into its hands.
@@ -3119,7 +3126,7 @@ fn hole_bots_join_the_game_and_keep_their_brick_item(f: &Fixture) -> anyhow::Res
     let held = &s.snapshot().tools[&bot];
     assert_eq!(
         held.slots[0].as_deref(),
-        Some(shotgun.as_str()),
+        Some(brick_item.as_str()),
         "the brick's item comes over the game's loadout"
     );
     // A death, and the brick's own two seconds: the new life comes up
@@ -3138,7 +3145,7 @@ fn hole_bots_join_the_game_and_keep_their_brick_item(f: &Fixture) -> anyhow::Res
     let held = &s.snapshot().tools[&bot];
     assert_eq!(
         held.slots[0].as_deref(),
-        Some(shotgun.as_str()),
+        Some(brick_item.as_str()),
         "the brick's item comes back with the new life"
     );
     Ok(())

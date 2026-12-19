@@ -621,9 +621,9 @@ on_both_catalogs!(
 );
 #[test]
 #[ignore = "requires generated v20 content"]
-fn actual_catalog_has_all_65_outputs_and_16_inputs() {
+fn actual_catalog_has_all_65_outputs_and_20_inputs() {
     let catalog = content_catalog();
-    assert_eq!(catalog.inputs.len(), 16);
+    assert_eq!(catalog.inputs.len(), 20);
     assert_eq!(catalog.outputs.len(), 65);
 }
 

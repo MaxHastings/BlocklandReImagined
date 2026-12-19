@@ -93,8 +93,17 @@ struct Gpu {
 /// The game's adapter choice: the high-performance GPU with timestamps.
 fn gpu() -> Result<Gpu> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    descriptor.backends =
-        wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY & !wgpu::Backends::VULKAN);
+    // Every primary backend except Vulkan first (DX12 on Windows, Metal on
+    // a Mac), then Vulkan — the primary on Linux.
+    descriptor.backends = wgpu::Backends::from_env().unwrap_or_else(|| {
+        let built = wgpu::Instance::enabled_backend_features();
+        let preferred = wgpu::Backends::PRIMARY & !wgpu::Backends::VULKAN & built;
+        if preferred.is_empty() {
+            wgpu::Backends::VULKAN & built
+        } else {
+            preferred
+        }
+    });
     let instance = wgpu::Instance::new(descriptor);
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,

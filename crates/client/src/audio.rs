@@ -3506,9 +3506,12 @@ mod tests {
         );
     }
     /// An audio pack folder and the interface sound it plays as a profile.
+    /// `content_root` is set when the pack is the content's: some of its
+    /// clips live in Add-On folders and resolve against the root.
     struct Pack {
         root: std::path::PathBuf,
         note: String,
+        content_root: Option<std::path::PathBuf>,
         _scratch: Option<crate::testing::ScratchDir>,
     }
     impl Pack {
@@ -3518,6 +3521,7 @@ mod tests {
             Ok(Self {
                 root: scratch.path().to_path_buf(),
                 note: crate::testing::audio::NOTE.into(),
+                content_root: None,
                 _scratch: Some(scratch),
             })
         }
@@ -3528,6 +3532,7 @@ mod tests {
                     "audio",
                 ),
                 note: "Note3Sound".into(),
+                content_root: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")),
                 _scratch: None,
             })
         }
@@ -3543,7 +3548,14 @@ mod tests {
         settings
             .prefs
             .insert("$PREF::AUDIO::MasterVolume".into(), "0.8".into());
-        let mut audio = ClientAudio::load(root, &mut settings, OutputKind::Offline)?;
+        // The content pack stores some clips in Add-On folders, so the
+        // bank resolves them against the content root.
+        let mut audio = ClientAudio::load_with_root(
+            root,
+            fx.content_root.as_deref(),
+            &mut settings,
+            OutputKind::Offline,
+        )?;
         let defaults = audio.runtime.bank().defaults().clone();
         assert_eq!(
             settings

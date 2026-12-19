@@ -32,9 +32,13 @@ struct Base {
 }
 impl Base {
     fn content() -> Self {
+        let root = content_root();
+        // Hosting needs the whole generated tree — base game plus the
+        // enabled Add-Ons — because the vanilla gun is an Add-On item now.
+        let packages = PackageSet::load_root(&root).expect("the content root's packages");
         Self {
-            root: content_root(),
-            packages: PackageSet::base(),
+            root,
+            packages,
             gun: (
                 "v20.weapon.gunitem".into(),
                 "v20.projectile.gunprojectile".into(),

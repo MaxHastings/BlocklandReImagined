@@ -391,11 +391,18 @@ fn a_fresh_checkout_installs_its_default_add_ons_and_spawns_the_default_plane() 
         "{text}"
     );
     for addon in defaults::list() {
-        ensure!(
-            content.join(addon.dir()).join("package.json").is_file(),
-            "{} was not installed",
-            addon.id
-        );
+        // A flat Add-On carries its package.json beside the folder; a
+        // co-located one (an addon.json layout, like the showcase Add-Ons)
+        // keeps its package.json in the content component the layout names.
+        let dir = content.join(addon.dir());
+        let manifest = if dir.join("addon.json").is_file() {
+            let layout = bri_package::addon::Layout::load(&dir)
+                .with_context(|| format!("Reading {}", dir.display()))?;
+            dir.join(layout.content).join("package.json")
+        } else {
+            dir.join("package.json")
+        };
+        ensure!(manifest.is_file(), "{} was not installed", addon.id);
     }
     ensure!(
         !content.join("packages.json").exists(),
@@ -416,8 +423,34 @@ fn a_fresh_checkout_installs_its_default_add_ons_and_spawns_the_default_plane() 
     }
     println!("check: installed and on: {listed:?}");
 
-    // 3. Single player: the default plane is on offer and spawns.
+    // 3. Single player: the default plane is on offer and spawns. The
+    //    restructure moved the vanilla maps out of the base bundle, so the
+    //    checkout carries the map the way a release does — the real Add-On,
+    //    turned on through the normal Add-Ons screen, which writes the list
+    //    the host loads.
+    let source = generated_content();
+    let library =
+        bri_package::library::Library::scan(&source).context("reading the content library")?;
+    let slate = library
+        .get("map_slate")
+        .context("map_slate Add-On not in the library")?;
+    copy_dir(
+        &source.join(&slate.package.dir),
+        &content.join("addons/map_slate"),
+        false,
+    )?;
     let mut solo = app(&content, &state, "Solo")?;
+    solo.ui.core.push(ScreenId::AddOns);
+    step(&mut solo)?;
+    request(
+        &mut solo,
+        UiAction::SetAddOnEnabled {
+            id: "map_slate".into(),
+            enabled: true,
+        },
+    )?;
+    solo.ui.core.pop(ScreenId::AddOns);
+    step(&mut solo)?;
     host(&mut solo, ServerMode::SinglePlayer)?;
     until(&mut [&mut solo], "single player in game", 180, |a| {
         in_game(a[0])
@@ -644,11 +677,25 @@ fn bundled_shared_geometry_hosts_and_real_doors_change_footprint() -> Result<()>
     let checkout = Checkout::new(&source)?;
     checkout.install_originals()?;
     let content = checkout.content();
-    for id in ["bot_hole", "bot_shark", "brick_doors"] {
+    // The real Add-Ons live where the library resolves them — bot_hole and
+    // bot_shark beside each other inside the bot pack's folder, brick_doors
+    // and map_slate inside their packs' — not at a flat addons/<id>. The map
+    // rides along because the restructure moved the vanilla maps out of the
+    // base bundle: a checkout hosts on a map only when an Add-On provides it,
+    // as a release carries them.
+    let library = bri_package::library::Library::scan(&source)?;
+    for id in ["bot_hole", "bot_shark", "brick_doors", "map_slate"] {
+        let addon = library
+            .get(id)
+            .with_context(|| format!("{id} Add-On not in the library"))?;
         let destination = content.join("addons").join(id);
-        std::fs::remove_dir_all(&destination)
-            .with_context(|| format!("Removing {}", destination.display()))?;
-        copy_dir(&source.join("addons").join(id), &destination, false)?;
+        // The default-listed Add-Ons carry a stand-in there; map_slate does
+        // not, and a fresh checkout has no folder of its own to remove.
+        if destination.is_dir() {
+            std::fs::remove_dir_all(&destination)
+                .with_context(|| format!("Removing {}", destination.display()))?;
+        }
+        copy_dir(&source.join(&addon.package.dir), &destination, false)?;
     }
     defaults::install(
         &content,
@@ -658,7 +705,9 @@ fn bundled_shared_geometry_hosts_and_real_doors_change_footprint() -> Result<()>
     let mut app = app(&content, &state, "SharkHost")?;
     app.ui.core.push(ScreenId::AddOns);
     step(&mut app)?;
-    for id in ["bot_hole", "bot_shark", "brick_doors"] {
+    // The three real Add-Ons, and the map the game hosts on: turning them
+    // on writes the list the host loads.
+    for id in ["bot_hole", "bot_shark", "brick_doors", "map_slate"] {
         request(
             &mut app,
             UiAction::SetAddOnEnabled {

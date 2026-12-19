@@ -1,6 +1,6 @@
 //! Loading a native audio pack into playable, shareable assets.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -378,18 +378,32 @@ impl SoundBank {
                     });
                 }
             };
-            std::fs::read(&p).map_err(|e| AudioError::Io {
-                path: p.display().to_string(),
-                message: e.to_string(),
-            })
+            match std::fs::read(&p) {
+                Ok(bytes) => Ok(Some(bytes)),
+                // The Add-On storing the clip is not installed — a fresh
+                // checkout holds only the base game. Its sounds go
+                // unavailable (the game carries on silent) rather than
+                // failing the bank. A pack-local clip's file is still
+                // required: a missing one fails the load.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && clip.addon_dir.is_some() => {
+                    Ok(None)
+                }
+                Err(e) => Err(AudioError::Io {
+                    path: p.display().to_string(),
+                    message: e.to_string(),
+                }),
+            }
         })
     }
 
     /// Build a bank from a manifest and a byte loader (used by tests/tools).
+    /// The loader answers `Ok(None)` for a clip whose file is not on disk
+    /// (an Add-On that is not installed): the clip stays unloaded and the
+    /// sounds naming it go unavailable, rather than the bank failing.
     pub fn from_manifest(
         manifest: PackManifest,
         options: &BankOptions,
-        mut read_clip: impl FnMut(&ClipEntry) -> Result<Vec<u8>, AudioError>,
+        mut read_clip: impl FnMut(&ClipEntry) -> Result<Option<Vec<u8>>, AudioError>,
     ) -> Result<Self, AudioError> {
         manifest
             .validate()
@@ -410,11 +424,15 @@ impl SoundBank {
         let mut loaded: HashMap<String, ClipData> = HashMap::new();
         let mut resident = 0u64;
         let mut streamed = 0usize;
+        let mut skipped: HashSet<&str> = HashSet::new();
         let mut ids: Vec<&str> = needed.keys().copied().collect();
         ids.sort_unstable();
         for id in ids {
             let clip = needed[id];
-            let bytes = read_clip(clip)?;
+            let Some(bytes) = read_clip(clip)? else {
+                skipped.insert(clip.id.as_str());
+                continue;
+            };
             if options.verify_hashes {
                 let actual = hex(&Sha256::digest(&bytes));
                 if actual != clip.sha256 {
@@ -496,7 +514,19 @@ impl SoundBank {
                     );
                 }
                 None => {
-                    unavailable.insert(s.id.clone(), describe_status(s));
+                    let reason = s
+                        .clip
+                        .as_deref()
+                        .and_then(|cid| clips.get(cid))
+                        .filter(|c| c.addon_dir.is_some() && skipped.contains(c.id.as_str()))
+                        .map(|c| {
+                            format!(
+                                "its Add-On {} is not installed",
+                                c.addon_dir.as_deref().unwrap_or("?")
+                            )
+                        })
+                        .unwrap_or_else(|| describe_status(s));
+                    unavailable.insert(s.id.clone(), reason);
                 }
             }
         }

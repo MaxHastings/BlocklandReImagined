@@ -92,13 +92,18 @@ fn turning_footfalls_follow_the_gait_through_movement_states(f: &AvatarFixture) 
                 for frame in 0..fps * 10 {
                     let (mut p, _) = player(0, &mut tick, "forward");
                     p.crouched = crouched;
-                    // The same state changes at the same half-second boundaries
-                    // for every frame rate. A sampled 6 Hz sine gave 30 fps a
-                    // different run/strafe duty cycle than 60/144 fps.
+                    // The same state changes at the same half-second
+                    // boundaries for every frame rate. A sampled 6 Hz sine
+                    // gave 30 fps a different run/strafe duty cycle than
+                    // 60/144 fps. The turn is a genuine one — tens of
+                    // degrees, the sweep a real direction change makes —
+                    // because the avatar's directional commit holds a gait
+                    // against tie-band wobble: a ±0.002 rad flip never
+                    // beats the held gait by DIRECTIONAL_COMMIT_SHARE.
                     p.yaw = if (frame * 2 / fps) % 2 == 0 {
-                        -0.002
+                        -0.7
                     } else {
-                        0.002
+                        0.7
                     };
                     p.velocity = [if right { 4.0 } else { -4.0 }, 0.0, -4.0];
                     mesh.pose(assets, &p, now)?;
@@ -169,10 +174,16 @@ fn turning_footfalls_follow_the_gait_through_movement_states(f: &AvatarFixture) 
                         footsteps.update(1.0 / fps as f32, [Walk::from(&p)], &archetypes, |_| {
                             "default".into()
                         });
-                        let span = mesh.take_clip_span().context("state span")?;
-                        count += footsteps
-                            .on_clip(1, &sounds, &span, |_| p.feet, |_| "default".into())
-                            .len();
+                        // The locomotion clock gates its clip span on ground
+                        // contact and on there being a clip at all, so a
+                        // jumping, falling or jetting body — or one standing
+                        // still — presents no span, and no span marks no
+                        // walking contact. Only a resumed walk presents one.
+                        if let Some(span) = mesh.take_clip_span() {
+                            count += footsteps
+                                .on_clip(1, &sounds, &span, |_| p.feet, |_| "default".into())
+                                .len();
+                        }
                         now += 1.0 / fps as f64;
                     }
                     if state == "walk" {

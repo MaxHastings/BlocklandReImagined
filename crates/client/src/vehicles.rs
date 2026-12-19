@@ -331,11 +331,25 @@ impl VehicleAssets {
                 },
             );
         }
-        let blank = textures
+        let blank = match textures
             .iter()
             .find(|(path, _)| path.ends_with("/blank.png"))
             .map(|(_, image)| image.clone())
-            .context("Vehicle pack has no blank paint texture")?;
+        {
+            Some(image) => image,
+            None => {
+                // The blank texture is the fallback for a material whose
+                // own texture is nowhere (below). A merged pack with no
+                // model assets — a fresh checkout before its Add-Ons
+                // install — has nothing to paint and needs no blank; a
+                // pack with models must ship one.
+                ensure!(
+                    !pack.assets.iter().any(|a| a.kind == "model"),
+                    "Vehicle pack has no blank paint texture"
+                );
+                SceneImage::white()
+            }
+        };
         // Gunners pitch their barrel with a `look` clip, as
         // `Player::updateLookAnimation` does from the head pitch.
         let look_clips = bri_vehicles::muzzle::look_clips(content_root, &pack, &root)?;

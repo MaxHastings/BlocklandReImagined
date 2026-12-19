@@ -2321,7 +2321,11 @@ fn source_minigame_tasks_render_offscreen() -> anyhow::Result<()> {
     // Read generated Slayer definitions directly. This test-only adapter
     // mirrors client minigame_ui's typed metadata mapping, without a runtime
     // dependency or a product-side Add-On-name branch.
-    let behaviour = workspace.join("content/addons/gamemode_slayer-rules/behaviour.json");
+    // The Slayer rules companion lives in its Add-On folder's `server/`
+    // component after the restructure (the disabled list names
+    // `gamemode_slayer-rules` at this directory).
+    let behaviour =
+        workspace.join("content/addons/misc-pack/gamemode_slayer/server/behaviour.json");
     let metadata: serde_json::Value = serde_json::from_slice(
         &std::fs::read(&behaviour).with_context(|| format!("Reading {}", behaviour.display()))?,
     )

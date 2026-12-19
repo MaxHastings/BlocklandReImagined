@@ -35,9 +35,11 @@ pub struct VehicleFixture {
 impl VehicleFixture {
     pub fn content() -> Result<Self> {
         let root = repo_root();
-        let weapons = bri_weapons::Pack::from_json(&std::fs::read(
-            bri_package::testing::pack_dir(&root.join("content"), "weapons").join("weapons.json"),
-        )?)?;
+        // The weapons pack the debris checks read: the base package merged
+        // with every Add-On's weapons.json, as the game loads it — the
+        // restructure moved the stock debris explosions into Add-On
+        // folders, so the base pack alone carries none.
+        let weapons = bri_weapons::testing::content(&root.join("content"));
         let content = root.join("content");
         let (base, extras) = bri_client::testing::vehicle_parts(&content)?;
         Ok(Self {

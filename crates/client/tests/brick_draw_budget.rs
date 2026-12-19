@@ -203,8 +203,18 @@ fn the_largest_stock_build_stays_within_its_draw_budget() -> Result<()> {
 
 fn gpu() -> Result<(wgpu::Device, wgpu::Queue)> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-    descriptor.backends =
-        wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY & !wgpu::Backends::VULKAN);
+    // The game's order: every primary backend except Vulkan first (DX12 on
+    // Windows, Metal on a Mac), then Vulkan — which is the primary on
+    // Linux, where the exclusion alone would leave nothing compiled in.
+    descriptor.backends = wgpu::Backends::from_env().unwrap_or_else(|| {
+        let built = wgpu::Instance::enabled_backend_features();
+        let preferred = wgpu::Backends::PRIMARY & !wgpu::Backends::VULKAN & built;
+        if preferred.is_empty() {
+            wgpu::Backends::VULKAN & built
+        } else {
+            preferred
+        }
+    });
     let instance = wgpu::Instance::new(descriptor);
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,

@@ -406,9 +406,27 @@ mod native_partition_tests {
     #[ignore = "requires generated v20 catalog"]
     fn a_stock_rocket_can_bite_the_actual_64_cube_within_the_piece_budget() -> anyhow::Result<()> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
-        let definitions = Definitions::load(
+        // The 64 cube ships in the brick_large_cubes Add-On, so the stock
+        // catalog merges with every registered Add-On's own, the way
+        // production and the sim tests' `bricks()` helper do.
+        let set = bri_package::packages::PackageSet::load_root(&root)?;
+        let extras: Vec<(String, std::path::PathBuf)> = set
+            .packages
+            .iter()
+            .filter(|p| p.role.is_none())
+            .filter_map(|p| {
+                let dir = bri_package::packages::package_dir(&root, p)
+                    .ok()?
+                    .join("assets");
+                dir.join("brick-catalog/stock-catalog.json")
+                    .is_file()
+                    .then(|| (format!("{}/assets", p.dir), dir.join("brick-catalog")))
+            })
+            .collect();
+        let definitions = Definitions::load_with(
             &bri_package::testing::pack_dir(&root, "brick_catalog"),
             &bri_package::testing::pack_dir(&root, "geometry"),
+            &extras,
         )?;
         let d = &definitions.entries["v20/brick/brick64xcubedata"];
         let half = d.mesh.half_size();

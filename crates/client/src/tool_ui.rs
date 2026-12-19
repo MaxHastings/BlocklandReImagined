@@ -1804,15 +1804,24 @@ mod tests {
             })
         }
         fn content() -> anyhow::Result<Self> {
-            let root = bri_package::testing::pack_dir(
-                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-                "weapons",
-            )
-            .join("weapons.json");
-            let pack: serde_json::Value = serde_json::from_slice(&std::fs::read(root)?)?;
-            assert_eq!(pack["schema_version"], bri_weapons::SCHEMA);
+            let content = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+            let packages = bri_package::packages::PackageSet::load_root(&content)?;
+            let dir = packages.role_dir(&content, "weapons")?;
+            let extras = crate::testing::content_root::weapon_extras(&content)?;
+            let pack = bri_net::content_identity::WeaponContent::load_with(&dir, &extras)?;
+            assert_eq!(pack.pack.schema_version, bri_weapons::SCHEMA);
+            // The stock items — ids outside any Add-On's namespace —
+            // across base and Add-Ons: the restructure split the v20
+            // pack's 21 across folders, but their ids stayed
+            // un-namespaced.
             Ok(Self {
-                rows: Self::rows(&pack),
+                rows: pack
+                    .pack
+                    .items
+                    .iter()
+                    .filter(|(id, _)| !id.contains(':'))
+                    .map(|(id, item)| (id.clone(), item.ui_name.clone()))
+                    .collect(),
             })
         }
         fn rows(pack: &serde_json::Value) -> Vec<(String, String)> {
@@ -2321,10 +2330,9 @@ mod tests {
     fn real_native_catalog_has_original_icons_and_default_letter() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let content = crate::content::ClientContent::load(&root).unwrap();
-        let materials: Bundle = serde_json::from_slice(
-            &std::fs::read(content.paths.brick_materials.join("brick-materials.json")).unwrap(),
-        )
-        .unwrap();
+        // The prints the game draws, Add-Ons' print packs included: the
+        // merged bundle the host builds its ToolUi from.
+        let materials: Bundle = content.paths.materials().unwrap().bundle.clone();
         let ui = ToolUi::new(
             &content.catalog,
             &content.effects,

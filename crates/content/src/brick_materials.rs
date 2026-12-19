@@ -36,6 +36,15 @@ pub struct Print {
     pub diffuse: Image,
     pub icon: Image,
 }
+/// The UI pack key of a print's icon: its original package and file
+/// (`add-ons/print_letters_default/icons/a`). Clients install Add-On print
+/// icons into their UI schema under this key; the HUD's and selector's
+/// letter fallbacks resolve it.
+pub fn print_icon_key(icon: &Image) -> Option<String> {
+    let archive = icon.source.archive.as_deref()?.strip_suffix(".zip")?;
+    let source = icon.source.path.strip_suffix(".png")?;
+    Some(format!("{archive}/{source}").to_ascii_lowercase())
+}
 /// The print class every printable brick takes (v20's letters).
 pub const UNIVERSAL_PRINT_ASPECT: &str = "Letters";
 /// Whether a print of class `print_aspect` fits a brick of class

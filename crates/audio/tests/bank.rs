@@ -12,7 +12,7 @@ fn load(
     opts: &BankOptions,
 ) -> Result<SoundBank, AudioError> {
     SoundBank::from_manifest(m, opts, |c| {
-        files.get(&c.file).cloned().ok_or(AudioError::Io {
+        files.get(&c.file).cloned().map(Some).ok_or(AudioError::Io {
             path: c.file.clone(),
             message: "missing".into(),
         })
@@ -237,6 +237,59 @@ fn addon_stored_clips_resolve_under_the_content_root() {
     assert!(matches!(
         SoundBank::load(&pack_dir, &opts),
         Err(AudioError::Manifest { .. })
+    ));
+
+    std::fs::remove_dir_all(&tmp).ok();
+}
+
+/// A fresh checkout holds only the base game: an Add-On-stored clip whose
+/// file is not on disk makes its sounds unavailable rather than failing
+/// the bank, while a missing pack-local clip file is still rejected.
+#[test]
+fn a_missing_add_on_makes_its_clips_unavailable() {
+    let tmp = std::env::temp_dir().join(format!("bri-audio-missing-addon-{}", std::process::id()));
+    std::fs::remove_dir_all(&tmp).ok();
+    let pack_dir = tmp.join("content/base/audio");
+    std::fs::create_dir_all(&pack_dir).unwrap();
+
+    let (mut m, mut files) = synthetic();
+    // Move one clip out of the pack into an Add-On folder that is not
+    // there: the fresh-checkout case.
+    files.remove("blobs/tone.wav").unwrap();
+    m.clips
+        .iter_mut()
+        .find(|c| c.file == "blobs/tone.wav")
+        .unwrap()
+        .addon_dir = Some("addons/test_pack/test-addon/assets/sounds".into());
+    for (name, bytes) in &files {
+        let p = pack_dir.join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+    std::fs::write(
+        pack_dir.join("manifest.json"),
+        serde_json::to_string(&m).unwrap(),
+    )
+    .unwrap();
+
+    let opts = BankOptions {
+        content_root: Some(tmp.join("content")),
+        ..Default::default()
+    };
+    let bank = SoundBank::load(&pack_dir, &opts).expect("the missing Add-On degrades");
+    match bank.resolve("test/sound/loop") {
+        Err(AudioError::SoundUnavailable { reason, .. }) => {
+            assert!(reason.contains("test_pack"), "{reason}");
+        }
+        other => panic!("expected the loop sound unavailable, got {other:?}"),
+    }
+    assert!(bank.resolve("test/sound/boom").is_ok());
+
+    // A pack-local clip's file missing is still a hard error.
+    std::fs::remove_file(pack_dir.join("blobs/short.wav")).unwrap();
+    assert!(matches!(
+        SoundBank::load(&pack_dir, &opts),
+        Err(AudioError::Io { .. })
     ));
 
     std::fs::remove_dir_all(&tmp).ok();

@@ -1508,13 +1508,20 @@ fn downloaded_companion_bindings_keep_host_rules_metadata_without_loading_code()
 fn downloaded_newduplicator_controls_resolve_the_actual_server_companion() -> Result<()> {
     use bri_net::packages::{Fetched, declare_host_references};
     use bri_package::environment::PackageRef;
-    use bri_package::packages::{PackageEntry, Side};
+    use bri_package::packages::Side;
     let root = std::env::var_os("BRI_CONTENT")
         .map(std::path::PathBuf::from)
         .context("set BRI_CONTENT to generated content")?;
     // The Add-On is co-located: its content package sits in the folder's
-    // `content/` component, named by the addon.json beside it.
-    let dir = root.join("addons/tool_newduplicator/content");
+    // `content/` component, named by the addon.json beside it — and the
+    // folder lives under its pack, so the enabled list names the directory.
+    let set = bri_package::packages::PackageSet::load_root(&root)?;
+    let entry = set
+        .packages
+        .iter()
+        .find(|p| p.id == "tool_newduplicator")
+        .context("tool_newduplicator is not in the enabled list")?;
+    let dir = root.join(&entry.dir);
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("package.json"))?)?;
     ensure!(
@@ -1534,16 +1541,7 @@ fn downloaded_newduplicator_controls_resolve_the_actual_server_companion() -> Re
         dir: dir.clone(),
         downloaded: 0,
     };
-    let mut dirs = vec![(
-        dir,
-        PackageEntry {
-            id: "tool_newduplicator".into(),
-            version: "1.0.0".into(),
-            side: Side::Shared,
-            dir: "addons/tool_newduplicator/content".into(),
-            role: None,
-        },
-    )];
+    let mut dirs = vec![(dir, entry.clone())];
     declare_host_references(&mut dirs, &[fetched]);
     let catalog = bri_package_runtime::Catalog::load_dirs(&dirs, false)
         .map_err(|d| anyhow::anyhow!("{d:#?}"))?;

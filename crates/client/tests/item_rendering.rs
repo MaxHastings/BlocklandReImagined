@@ -28,7 +28,7 @@ synthetic_and_release_content!(
 fn original_catalog_and_hammer_eye_offset() -> Result<()> {
     let f = ItemFixture::content()?;
     let assets = assets(&f)?;
-    assert_eq!(assets.presentation.items.len(), 21);
+    assert_eq!(assets.presentation.items.len(), 24);
     let first = assets.mount_transform(&f.eye_offset_image, true, Mat4::IDENTITY, |_| None)?;
     assert!(
         first

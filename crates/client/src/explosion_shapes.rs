@@ -417,10 +417,12 @@ mod tests {
     }
     /// A weapons pack with an explosion shape, and that explosion's name:
     /// made up (`crate::testing::explosions`), or the converted v20 pack's
-    /// rocket explosion.
+    /// rocket explosion. `content_root` is set when the pack is the
+    /// content's: the Add-On-stored shapes resolve against it.
     struct Blast {
         root: std::path::PathBuf,
         explosion: String,
+        content_root: Option<std::path::PathBuf>,
         _scratch: Option<crate::testing::ScratchDir>,
     }
     impl Blast {
@@ -430,6 +432,7 @@ mod tests {
             Ok(Self {
                 root: scratch.path().to_path_buf(),
                 explosion: crate::testing::explosions::EXPLOSION.into(),
+                content_root: None,
                 _scratch: Some(scratch),
             })
         }
@@ -440,6 +443,7 @@ mod tests {
                     "weapons",
                 ),
                 explosion: "rocketExplosion".into(),
+                content_root: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content")),
                 _scratch: None,
             })
         }
@@ -447,8 +451,28 @@ mod tests {
     crate::testing::synthetic_and_content!(Blast: rocket_explosion_sphere_expands_and_fades);
     fn rocket_explosion_sphere_expands_and_fades(fx: &Blast) -> Result<()> {
         let root = &fx.root;
-        let pack = bri_weapons::Pack::from_json(&std::fs::read(root.join("weapons.json"))?)?;
-        let mut shapes = ExplosionShapes::load(root, &pack, root)?;
+        // The rocket launcher — and with it the rocketExplosion shape —
+        // lives in an Add-On, so the content variant resolves shapes from
+        // the merged pack against the content root, as a hosted game
+        // builds them. A made-up pack carries no stamps: its own folder
+        // serves as both roots.
+        let (pack, content_root) = match &fx.content_root {
+            Some(content_root) => {
+                let packages = bri_package::packages::PackageSet::load_root(content_root)?;
+                let extras = bri_net::content_identity::kind_providers(
+                    content_root,
+                    &packages,
+                    "weapons.json",
+                )?;
+                let merged = bri_net::content_identity::WeaponContent::load_with(root, &extras)?;
+                (merged.pack, content_root.clone())
+            }
+            None => (
+                bri_weapons::Pack::from_json(&std::fs::read(root.join("weapons.json"))?)?,
+                root.clone(),
+            ),
+        };
+        let mut shapes = ExplosionShapes::load(&content_root, &pack, root)?;
         shapes.cue(&Cue {
             id: 1,
             tick: 1,
