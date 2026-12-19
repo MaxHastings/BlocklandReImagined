@@ -145,11 +145,12 @@ Default to the smallest checks that challenge the changed behavior:
   `focused`, with explicit targets where needed. Keep warm build outputs.
 - Check affected content/packaging with `bri-client --check` and validate any
   changed schemas, permissions, wire/save formats or resource boundaries.
-- Require passing platform CI and history/protocol checks before merging.
+- Run the affected checks locally and require passing history/protocol checks before merging.
+  GitHub Actions compute is reserved for releases; don’t add PR, ordinary push or scheduled CI.
   Record the actual commands and scope; do not call scoped checks a full pass.
 
 Reserve exhaustive map/render matrices, asset corpora, long fuzz/soak/endurance
-suites and performance campaigns for nightly/manual/release validation or work
+suites and performance campaigns for explicit local/release validation or work
 that directly needs them. Use the extended/full gate deliberately for releases
 and high-risk shared physics, wire/save or authority changes; explain its need.
 Do not start it for every commit or ordinary cosmetic/content tuning PR.
@@ -166,7 +167,7 @@ Keep the pre-push hook enabled; never use `--no-verify`. Main updates must inclu
 current origin/main, preserve recent work and keep protocol VERSION monotonic
 (each wire change adds a file under `crates/net/protocol-changes/`). Retain the
 history/stale-tree checks and guarded push support in `tools/gate.py`.
-Ordinary merges use the scoped checks above and passing platform CI. The full
+Ordinary merges use the scoped local checks above. The full
 workspace/ignored-content/performance gate is an explicit extended check, not a
 routine requirement for every main update. Report pre-existing failures and
 fix or assign them; a test that passes only on retry is reported as flaky.

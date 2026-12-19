@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
-"""Record GitHub's latest public release on main through its required CI check."""
+"""Record GitHub's latest public release on main with a scoped fast-forward."""
 
 import argparse
-import os
 from pathlib import Path
 import re
 import subprocess
-import time
 from urllib.parse import quote
 
-from publish_release import gh, gh_json, repository
+from publish_release import gh_json, repository
 
 
 STATUS = Path('docs/STATUS.md')
 START = '<!-- latest-release:start -->\n'
 END = '<!-- latest-release:end -->'
-STAGING = 'automation/release-record-'
 
 
 def release_record(repo):
@@ -54,47 +51,21 @@ def git(*args):
     return subprocess.check_output(['git', *args], text=True).strip()
 
 
-def validate_stage(branch):
-    if not re.fullmatch(re.escape(STAGING) + r'\d+-\d+-\d+', branch):
-        raise ValueError('Release-record CI must run on a release record staging branch')
-    git('fetch', 'origin', 'main')
-    if (git('rev-list', '--count', 'origin/main..HEAD') != '1'
+def validate_commit(base, record):
+    if (git('rev-parse', 'HEAD^') != base
             or len(git('rev-list', '--parents', '-n', '1', 'HEAD').split()) != 2
-            or git('diff', '--name-only', 'origin/main...HEAD') != STATUS.as_posix()):
+            or git('diff', '--name-only', base, 'HEAD') != STATUS.as_posix()):
         raise ValueError('A release record commit may only update docs/STATUS.md')
-    before = subprocess.check_output(['git', 'show', f'HEAD^:{STATUS.as_posix()}'], text=True)
-    after = STATUS.read_text(encoding='utf-8')
-    record = after.split(START, 1)[-1].split(END, 1)[0]
+    before = subprocess.check_output(['git', 'show', f'{base}:{STATUS.as_posix()}'], text=True)
+    after = subprocess.check_output(['git', 'show', f'HEAD:{STATUS.as_posix()}'], text=True)
     if after != replace_record(before, record):
         raise ValueError('A release record commit may only change the generated block')
 
 
-def check_commit(repo, branch, sha):
-    gh('workflow', 'run', 'ci.yml', '--repo', repo, '--ref', branch, '-f', 'release_record=true')
-    endpoint = f'repos/{repo}/actions/workflows/ci.yml/runs?head_sha={sha}&event=workflow_dispatch'
-    for _ in range(20):
-        for run in gh_json('api', endpoint)['workflow_runs']:
-            if run['head_branch'] == branch and run['head_sha'] == sha:
-                result = subprocess.run(
-                    ['gh', 'run', 'watch', str(run['id']), '--repo', repo,
-                     '--exit-status', '--interval', '10'], timeout=900,
-                )
-                if result.returncode:
-                    return None
-                jobs = gh_json('api', f"repos/{repo}/actions/runs/{run['id']}/jobs")['jobs']
-                return next((job['html_url'] for job in jobs
-                             if job['name'] == 'check' and job['head_sha'] == sha
-                             and job['conclusion'] == 'success'), None)
-        time.sleep(3)
-    raise RuntimeError(f'CI run did not appear for {branch} at {sha}')
-
-
 def sync(repo):
-    run_id = os.environ['GITHUB_RUN_ID']
-    run_attempt = os.environ['GITHUB_RUN_ATTEMPT']
     if git('status', '--porcelain'):
         raise ValueError('Release record sync needs a clean workflow checkout')
-    for attempt in range(1, 4):
+    for _ in range(3):
         git('fetch', 'origin', 'main')
         base = git('rev-parse', 'origin/main')
         git('checkout', '--detach', base)
@@ -109,41 +80,25 @@ def sync(repo):
         git('add', '--', STATUS.as_posix())
         git('commit', '-m', f'Record published release {version}')
         sha = git('rev-parse', 'HEAD')
-        branch = f'{STAGING}{run_id}-{run_attempt}-{attempt}'
-        print(f'Checking release record {sha} for {version}.', flush=True)
-        git('push', 'origin', f'HEAD:refs/heads/{branch}')
-        try:
-            check_url = check_commit(repo, branch, sha)
-            if release_record(repo) != (version, record):
-                print('Latest release changed during CI. Refreshing the record.')
-                continue
-            if not check_url:
-                raise RuntimeError(f'CI failed for release record commit {sha}')
-            # Branch protection does not count the job from a workflow_dispatch
-            # run. Attach its verified result directly to the same commit.
-            gh('api', '--method', 'POST', f'repos/{repo}/statuses/{sha}',
-               '-f', 'context=check', '-f', 'state=success',
-               '-f', 'description=Release record CI passed', '-f', f'target_url={check_url}')
-            if subprocess.run(['git', 'push', 'origin', 'HEAD:refs/heads/main']).returncode == 0:
-                print(f'main now records {version} at {sha}')
-                return
-            git('fetch', 'origin', 'main')
-            if git('rev-parse', 'origin/main') == base:
-                raise RuntimeError('GitHub rejected the checked release record commit')
-            print('main advanced during CI. Rebuilding the record from the new tip.')
-        finally:
-            subprocess.run(['git', 'push', 'origin', '--delete', branch])
+        validate_commit(base, record)
+        if release_record(repo) != (version, record):
+            print('Latest release changed during validation. Refreshing the record.')
+            continue
+        if subprocess.run(['git', 'push', 'origin', 'HEAD:refs/heads/main']).returncode == 0:
+            print(f'main now records {version} at {sha}')
+            return
+        git('fetch', 'origin', 'main')
+        if git('rev-parse', 'origin/main') == base:
+            raise RuntimeError('GitHub rejected the validated release record commit')
+        print('main advanced during validation. Rebuilding the record from the new tip.')
     raise RuntimeError('main or the latest release kept changing during record sync')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='compare local status with GitHub without writing')
-    parser.add_argument('--validate-stage', metavar='BRANCH', help='verify the restricted CI input')
     args = parser.parse_args()
-    if args.validate_stage:
-        validate_stage(args.validate_stage)
-    elif args.check:
+    if args.check:
         version, record = release_record(repository())
         status = STATUS.read_text(encoding='utf-8')
         if status != replace_record(status, record):
