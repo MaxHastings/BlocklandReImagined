@@ -188,4 +188,24 @@ impl Session {
         }
         Ok(())
     }
+    /// The hole brick's wrench bot rows, applied in the dialog's order:
+    /// powered, sight, wander, then the name (the dialog sends it only
+    /// once the field moves off the inspected bot's). A brick whose bot
+    /// is not alive keeps the wrench edit alone.
+    pub(in crate::session) fn apply_bot_wrench(
+        &mut self,
+        brick: BrickId,
+        wrench: &super::super::tools::BotWrench,
+    ) -> Result<()> {
+        if !self.bots.by_brick.contains_key(&brick) {
+            return Ok(());
+        }
+        self.control_brick_bot(brick, &BotOp::Powered(wrench.powered))?;
+        self.control_brick_bot(brick, &BotOp::SightRadius(wrench.sight))?;
+        self.control_brick_bot(brick, &BotOp::WanderRadius(wrench.wander))?;
+        if let Some(name) = &wrench.name {
+            self.control_brick_bot(brick, &BotOp::Name(name.clone()))?;
+        }
+        Ok(())
+    }
 }

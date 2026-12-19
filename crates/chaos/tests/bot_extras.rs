@@ -643,18 +643,29 @@ fn bots_of_one_kind_get_varied_seeded_looks() {
 }
 
 #[test]
-fn brick_bot_names_come_from_first_names_with_no_duplicates() {
+fn brick_bots_of_unnamed_bricks_deploy_their_kinds_default_names() {
+    // A bot's name is its own, never the brick's: an unnamed brick
+    // deploys its bots under first names of their kind that no one here
+    // goes by, and no two of them share one.
     let (s, bots) = crowd();
-    let first_names = &blockhead(|_| {})[0].first_names;
+    let kinds = BotPack::from_json(include_bytes!(
+        "../../../packages/bot_blockhead/assets/bots.json"
+    ))
+    .unwrap()
+    .bots;
+    let firsts: Vec<&str> = kinds[0].first_names.iter().map(String::as_str).collect();
     let names = s.names();
-    let mut seen = std::collections::BTreeSet::new();
+    let mut taken = std::collections::BTreeSet::new();
     for b in &bots {
         assert!(
-            first_names.contains(&names[b]),
-            "{} is one of the kind's first names",
+            firsts.contains(&names[b].as_str()),
+            "{}: an unnamed brick's bot takes a first name of its kind",
             names[b]
         );
-        assert!(seen.insert(names[b].to_lowercase()), "{} twice", names[b]);
+        assert!(
+            taken.insert(names[b].clone()),
+            "no two bots of a crowd share a name"
+        );
     }
 }
 

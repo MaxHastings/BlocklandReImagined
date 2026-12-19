@@ -6,8 +6,8 @@ use bri_sim::{
     definitions::{Definition, Definitions},
     player::{MoveInput, PlayerTuning},
     session::{
-        Command, InspectMode, Reply, Session, ToolAction, ToolCatalog, UNDO_QUEUE_SIZE,
-        WrenchProperties,
+        Command, InspectMode, MiniGameRequest, Notice, Reply, Session, ToolAction, ToolCatalog,
+        UNDO_QUEUE_SIZE, WrenchProperties,
     },
     simulation::Simulation,
 };
@@ -20,9 +20,15 @@ mod common;
 use common::*;
 
 fn session(f: &Fixture, bricks: Vec<Brick>, wall: bool) -> Session {
-    session_on(f, bricks, wall, "test")
+    session_on(f, bricks, wall, "test", None)
 }
-fn session_on(f: &Fixture, bricks: Vec<Brick>, wall: bool, map_id: &str) -> Session {
+fn session_on(
+    f: &Fixture,
+    bricks: Vec<Brick>,
+    wall: bool,
+    map_id: &str,
+    plate_bot: Option<&str>,
+) -> Session {
     let mesh = Mesh {
         schema_version: 1,
         id: "plate".into(),
@@ -60,7 +66,7 @@ fn session_on(f: &Fixture, bricks: Vec<Brick>, wall: bool, map_id: &str) -> Sess
                     reflection: None,
                     link: None,
                     glass: [0.0; 4],
-                    bot: None,
+                    bot: plate_bot.map(str::to_owned),
                 },
             ),
             (
@@ -187,6 +193,7 @@ fn tools_swing_only_when_held_and_switching_or_dropping_revokes_the_dialog(f: &F
     let edit = Command::Tool(ToolAction::SetWrench {
         brick: id,
         properties: properties.clone(),
+        bot: None,
     });
     assert!(
         s.command(owner, 7, edit.clone())
@@ -638,7 +645,9 @@ fn tool(s: &mut Session, owner: u64, seq: u64, action: ToolAction) -> anyhow::Re
         ToolAction::SetPrint { .. } => Some(2),
         ToolAction::Inspect { .. }
         | ToolAction::SetWrench { .. }
-        | ToolAction::SetEvents { .. } => Some(1),
+        | ToolAction::SetEvents { .. }
+        | ToolAction::RespawnVehicle { .. }
+        | ToolAction::BotPower { .. } => Some(1),
         _ => None,
     };
     s.equip_tool(owner, slot)?;
@@ -702,7 +711,8 @@ fn wrench_changes_are_atomic_and_nonraycasting_bricks_remain_editable(f: &Fixtur
             3,
             ToolAction::SetWrench {
                 brick: id,
-                properties: invalid
+                properties: invalid,
+                bot: None
             }
         )
         .is_err()
@@ -717,7 +727,8 @@ fn wrench_changes_are_atomic_and_nonraycasting_bricks_remain_editable(f: &Fixtur
             4,
             ToolAction::SetWrench {
                 brick: id,
-                properties: unknown
+                properties: unknown,
+                bot: None
             }
         )
         .is_err()
@@ -730,6 +741,7 @@ fn wrench_changes_are_atomic_and_nonraycasting_bricks_remain_editable(f: &Fixtur
         ToolAction::SetWrench {
             brick: id,
             properties: properties(),
+            bot: None,
         },
     )
     .unwrap();
@@ -750,7 +762,8 @@ fn wrench_changes_are_atomic_and_nonraycasting_bricks_remain_editable(f: &Fixtur
             6,
             ToolAction::SetWrench {
                 brick: id,
-                properties: properties()
+                properties: properties(),
+                bot: None
             }
         )
         .is_err()
@@ -767,6 +780,7 @@ fn wrench_changes_are_atomic_and_nonraycasting_bricks_remain_editable(f: &Fixtur
         ToolAction::SetWrench {
             brick: id,
             properties: restore,
+            bot: None,
         },
     )
     .unwrap();
@@ -783,7 +797,8 @@ fn wrench_changes_are_atomic_and_nonraycasting_bricks_remain_editable(f: &Fixtur
             11,
             ToolAction::SetWrench {
                 brick: id,
-                properties: properties()
+                properties: properties(),
+                bot: None
             }
         )
         .unwrap_err()
@@ -837,7 +852,8 @@ fn wrench_item_catalog_ranges_and_clear_are_authoritative_and_atomic(f: &Fixture
                 offset as u64 + 3,
                 ToolAction::SetWrench {
                     brick: id,
-                    properties: p
+                    properties: p,
+                    bot: None
                 }
             )
             .is_err()
@@ -859,6 +875,7 @@ fn wrench_item_catalog_ranges_and_clear_are_authoritative_and_atomic(f: &Fixture
         ToolAction::SetWrench {
             brick: id,
             properties: p.clone(),
+            bot: None,
         },
     )
     .unwrap();
@@ -872,6 +889,7 @@ fn wrench_item_catalog_ranges_and_clear_are_authoritative_and_atomic(f: &Fixture
         ToolAction::SetWrench {
             brick: id,
             properties: p.clone(),
+            bot: None,
         },
     )
     .unwrap();
@@ -909,6 +927,7 @@ fn a_wrench_send_replaces_a_faded_item_with_a_fresh_one(f: &Fixture) {
             ToolAction::SetWrench {
                 brick: id,
                 properties: p.clone(),
+                bot: None,
             },
         )
         .unwrap();
@@ -1513,6 +1532,7 @@ fn nested_events_return_to_wrench_without_overwriting_concurrent_properties(f: &
             ToolAction::SetWrench {
                 brick: id,
                 properties: properties(),
+                bot: None,
             },
         );
         assert_eq!(result.is_err(), concurrent_change);
@@ -1533,6 +1553,7 @@ fn nested_events_return_to_wrench_without_overwriting_concurrent_properties(f: &
         ToolAction::SetWrench {
             brick: id,
             properties: properties(),
+            bot: None,
         },
     )
     .unwrap();
@@ -1695,7 +1716,7 @@ fn player_datablock_and_scale_events_reshape_the_player(f: &Fixture) {
 on_both! {
 fn tutorial_layout_swaps_keep_their_item_spawns_between_publishes(f: &Fixture) {
     use bri_sim::tutorial::{MAP_ID, TutorialMap, Zone, ZoneKind};
-    let mut s = session_on(f, vec![], false, MAP_ID);
+    let mut s = session_on(f, vec![], false, MAP_ID, None);
     s.set_tool_catalog(catalog()).unwrap();
     s.set_item_bounds(core_tool_bounds()).unwrap();
     // Part 1 carries the break room's hammer on a brick (`+-ITEM Hammer`).
@@ -2052,6 +2073,7 @@ fn a_full_environment_quota_leaves_a_new_light_and_emitter_off(f: &Fixture) {
         ToolAction::SetWrench {
             brick: id,
             properties: properties(),
+            bot: None,
         },
     )
     .unwrap();
@@ -2073,6 +2095,7 @@ fn a_full_environment_quota_leaves_a_new_light_and_emitter_off(f: &Fixture) {
         ToolAction::SetWrench {
             brick: id,
             properties: properties(),
+            bot: None,
         },
     )
     .unwrap();
@@ -2255,7 +2278,7 @@ fn a_joining_player_learns_the_music_the_host_offers(f: &Fixture) {
     assert_eq!(offered(&mut s), vec![Default::default()]);
     s.set_tool_catalog(catalog()).unwrap();
     assert!(offered(&mut s).is_empty(), "unchanged catalogs do not resend");
-    let mut next = session_on(f, vec![], false, "next-map");
+    let mut next = session_on(f, vec![], false, "next-map", None);
     next.set_tool_catalog(second).unwrap();
     next.adopt(s, owner).unwrap();
     assert_eq!(offered(&mut next), vec![["music/second".into()].into()]);
@@ -2341,6 +2364,7 @@ fn a_brick_recoloured_while_its_dialog_is_open_still_takes_the_edit(f: &Fixture)
         ToolAction::SetWrench {
             brick: id,
             properties: properties(),
+            bot: None,
         },
     )
     .unwrap();
@@ -2359,5 +2383,764 @@ fn a_brick_recoloured_while_its_dialog_is_open_still_takes_the_edit(f: &Fixture)
     )
     .unwrap();
     assert_eq!(s.simulation().state().bricks[&id].color, 0);
+}
+}
+
+/// A hole brick's wrench send: the property rows stay untouched while the
+/// bot rows carry the edit.
+fn send_bot(
+    s: &mut Session,
+    owner: u64,
+    seq: u64,
+    brick: u64,
+    bot: bri_sim::session::BotWrench,
+) -> anyhow::Result<Reply> {
+    tool(
+        s,
+        owner,
+        seq,
+        ToolAction::SetWrench {
+            brick,
+            properties: WrenchProperties::default(),
+            bot: Some(bot),
+        },
+    )
+}
+/// The bot rows a range check gets, with the fields left at their defaults.
+fn bot_rows(sight: f32, wander: f32) -> bri_sim::session::BotWrench {
+    bri_sim::session::BotWrench {
+        powered: true,
+        sight,
+        wander,
+        name: None,
+    }
+}
+/// Swing the wrench at the aimed brick and read the bot rows the dialog
+/// opened with: which brick, and the bot state it carries (`None` for a
+/// brick without a bot kind).
+fn wrench_rows(
+    s: &mut Session,
+    owner: u64,
+    seq: u64,
+) -> Option<(u64, Option<bri_events::bots::BotState>)> {
+    swing(s, owner, seq, 1).unwrap();
+    s.take_private_notices()
+        .into_iter()
+        .rev()
+        .find_map(|(to, notice)| match notice {
+            Notice::Inspected {
+                brick_id,
+                mode: InspectMode::Wrench,
+                bot,
+                ..
+            } if to == owner => Some((brick_id, bot)),
+            _ => None,
+        })
+}
+
+on_both! {
+/// The wrench over a hole brick carries the brick's bot: the dialog opens
+/// on the live bot's rows, and a send edits the bot itself.
+fn wrench_over_a_hole_brick_reads_and_edits_its_bot(f: &Fixture) -> anyhow::Result<()> {
+    let mut s = session_on(f, vec![], false, "test", Some("bot.zombie"));
+    s.set_vehicle_pack(
+        f.vehicles(),
+        vec![bri_sim::bot_kind::BotKind {
+            id: "bot.zombie".into(),
+            name: "Zombie".into(),
+            ..Default::default()
+        }],
+    )?;
+    s.set_tool_catalog(catalog())?;
+    let owner = s.join("Builder".into(), Vec3::new(0.5, 0.05, 0.0), true)?;
+    let id = plant(&mut s, owner, 1, [0.5, 0.1, -3.25]);
+    for _ in 0..10 {
+        s.step()?;
+    }
+    let bot = *s
+        .names()
+        .keys()
+        .find(|o| s.is_bot(**o))
+        .expect("the hole's own bot");
+    aim(&mut s, owner, 1, [0.5, 0.1, -3.25]);
+    // The dialog opens on the bot as it is: awake at its kind's ranges,
+    // and named as its kind deploys it — the brick's name never feeds it.
+    let (opened, state) = wrench_rows(&mut s, owner, 2).expect("inspection");
+    assert_eq!(opened, id);
+    let state = state.expect("a hole brick's rows carry its bot");
+    assert!(state.powered);
+    assert_eq!(state.sight, 80.0);
+    assert_eq!(state.wander, 12.0);
+    assert_eq!(state.name, "Zombie");
+    // A send edits the live bot: asleep, a wider sight, a tighter wander,
+    // and a name of its own.
+    send_bot(
+        &mut s,
+        owner,
+        3,
+        id,
+        bri_sim::session::BotWrench {
+            powered: false,
+            sight: 200.0,
+            wander: 40.0,
+            name: Some("Rottweiler".into()),
+        },
+    )?;
+    let state = wrench_rows(&mut s, owner, 4)
+        .expect("inspection")
+        .1
+        .expect("rows");
+    assert!(!state.powered);
+    assert_eq!(state.sight, 200.0);
+    assert_eq!(state.wander, 40.0);
+    assert_eq!(state.name, "Rottweiler");
+    assert!(s.names().get(&bot).is_some_and(|n| n == "Rottweiler"));
+    // The ranges are checked before the edit lands, so junk cannot
+    // half-apply a send: the brick and the bot stay as they were.
+    assert!(
+        send_bot(&mut s, owner, 5, id, bot_rows(500.0, 12.0))
+            .unwrap_err()
+            .to_string()
+            .contains("Bot sight radius must be 0–400 world units")
+    );
+    assert!(
+        send_bot(&mut s, owner, 6, id, bot_rows(80.0, f32::NAN))
+            .unwrap_err()
+            .to_string()
+            .contains("Bot wander radius must be 0–64 world units")
+    );
+    let state = wrench_rows(&mut s, owner, 7)
+        .expect("inspection")
+        .1
+        .expect("rows");
+    assert!(!state.powered);
+    assert_eq!(state.sight, 200.0);
+    assert_eq!(state.wander, 40.0);
+    // V21's OFF/ON are immediate commands on the live bot (V21's
+    // CurrentHoleBotOff/On): they power the bot now without touching the
+    // other rows, and the wrench stays in hand across them.
+    assert_eq!(
+        tool(
+            &mut s,
+            owner,
+            8,
+            ToolAction::BotPower {
+                brick: id,
+                powered: true
+            }
+        )?,
+        Reply::Accepted
+    );
+    let state = wrench_rows(&mut s, owner, 9)
+        .expect("inspection")
+        .1
+        .expect("rows");
+    assert!(state.powered, "ON wakes the bot");
+    assert_eq!(state.sight, 200.0);
+    assert_eq!(state.wander, 40.0);
+    assert_eq!(state.name, "Rottweiler");
+    assert_eq!(
+        tool(
+            &mut s,
+            owner,
+            10,
+            ToolAction::BotPower {
+                brick: id,
+                powered: false
+            }
+        )?,
+        Reply::Accepted
+    );
+    let state = wrench_rows(&mut s, owner, 11)
+        .expect("inspection")
+        .1
+        .expect("rows");
+    assert!(!state.powered, "OFF puts the bot to sleep");
+    Ok(())
+}
+}
+
+on_both! {
+/// A hole brick whose bot is gone keeps its wrench rows as the catalog
+/// kind's defaults, its OFF/ON power commands are rejected while the bot
+/// is absent, and a bot send lands the property edit alone: there is no
+/// live bot to apply the rows to. (The send dirties the brick, whose
+/// reconcile then brings the bot back fresh — the rows still read the
+/// kind's defaults.)
+fn wrench_over_a_hole_brick_without_a_live_bot(f: &Fixture) -> anyhow::Result<()> {
+    let mut s = session_on(f, vec![], false, "test", Some("bot.zombie"));
+    s.set_vehicle_pack(
+        f.vehicles(),
+        vec![bri_sim::bot_kind::BotKind {
+            id: "bot.zombie".into(),
+            name: "Zombie".into(),
+            ..Default::default()
+        }],
+    )?;
+    s.set_tool_catalog(catalog())?;
+    let owner = s.join("Builder".into(), Vec3::new(0.5, 0.05, 0.0), true)?;
+    let id = plant(&mut s, owner, 1, [0.5, 0.1, -3.25]);
+    for _ in 0..10 {
+        s.step()?;
+    }
+    assert!(
+        s.names().keys().any(|o| s.is_bot(*o)),
+        "the hole's own bot spawns"
+    );
+    // /clearBots takes the bot off the brick; the brick keeps its kind.
+    s.command(
+        owner,
+        2,
+        Command::Admin(bri_admin::Request::new(bri_admin::Action::ClearBots)),
+    )?;
+    for _ in 0..10 {
+        s.step()?;
+    }
+    assert!(!s.names().keys().any(|o| s.is_bot(*o)));
+    aim(&mut s, owner, 2, [0.5, 0.1, -3.25]);
+    let state = wrench_rows(&mut s, owner, 3)
+        .expect("inspection")
+        .1
+        .expect("rows");
+    // The rows read the catalog kind: awake at its defaults, and named
+    // as its kind deploys it — the brick's name never feeds it.
+    assert!(state.powered);
+    assert_eq!(state.sight, 80.0);
+    assert_eq!(state.wander, 12.0);
+    assert_eq!(state.name, "Zombie");
+    // V21's OFF/ON act on the brick's live bot: while the bot is gone
+    // they are rejected ("This brick has no bot"), and the rejection
+    // leaves the wrench dialog open — the send below still lands.
+    assert!(
+        tool(
+            &mut s,
+            owner,
+            4,
+            ToolAction::BotPower {
+                brick: id,
+                powered: true
+            }
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("This brick has no bot")
+    );
+    // A send with bot rows lands the property edit alone.
+    send_bot(
+        &mut s,
+        owner,
+        5,
+        id,
+        bri_sim::session::BotWrench {
+            powered: false,
+            sight: 300.0,
+            wander: 8.0,
+            name: Some("Ghost".into()),
+        },
+    )?;
+    let state = wrench_rows(&mut s, owner, 6)
+        .expect("inspection")
+        .1
+        .expect("rows");
+    // The send's rows never reached a bot: the brick's reconcile brought
+    // one back fresh, awake at the kind's defaults and named as every
+    // bot of this kind deploys.
+    assert!(state.powered, "the fresh bot was never put to sleep");
+    assert_eq!(state.sight, 80.0);
+    assert_eq!(state.wander, 12.0);
+    assert_eq!(state.name, "Zombie");
+    Ok(())
+}
+}
+
+on_both! {
+/// The hole brick's Item box is the item its bot carries (V21's
+/// `fxDTSBrick::setItem` hides the brick's item and mounts it on the
+/// bot): the bot comes into life holding it, a wrench send swaps it
+/// while the bot lives and clears it when the box empties, a respawn
+/// brings it back, and the brick never spawns a static copy of it.
+fn hole_brick_item_is_its_bots_weapon(f: &Fixture) -> anyhow::Result<()> {
+    let gun = bri_weapons::testing::GUN_ITEM.to_owned();
+    let shotgun = bri_weapons::testing::SHOTGUN_ITEM.to_owned();
+    let mut hole = Brick::new(ContentRef::Resolved("plate".into()), [0.5, 0.1, -3.25], 0);
+    hole.item_spawn.item = Some(ContentRef::Resolved(gun.clone()));
+    let mut plain = Brick::new(
+        ContentRef::Resolved("sturdy_plate".into()),
+        [0.5, 0.1, 3.25],
+        0,
+    );
+    plain.item_spawn.item = Some(ContentRef::Resolved(gun.clone()));
+    let mut s = session_on(f, vec![hole, plain], false, "test", Some("bot.zombie"));
+    s.set_vehicle_pack(
+        f.vehicles(),
+        vec![bri_sim::bot_kind::BotKind {
+            id: "bot.zombie".into(),
+            name: "Zombie".into(),
+            ..Default::default()
+        }],
+    )?;
+    let mut catalog = catalog();
+    catalog.items.insert(shotgun.clone());
+    s.set_tool_catalog(catalog)?;
+    let mut bounds = core_tool_bounds();
+    for item in [&gun, &shotgun] {
+        bounds.insert(
+            item.clone(),
+            bri_weapons::ItemBounds {
+                min: [-0.1; 3],
+                max: [0.1; 3],
+            },
+        );
+    }
+    s.set_item_bounds(bounds)?;
+    let owner = s.join("Builder".into(), Vec3::new(0.5, 0.05, 0.0), true)?;
+    for _ in 0..10 {
+        s.step()?;
+    }
+    let (hole_id, plain_id) = {
+        let state = s.simulation().state();
+        (
+            *state
+                .bricks
+                .iter()
+                .find(|(_, b)| b.definition == ContentRef::Resolved("plate".into()))
+                .expect("the hole brick")
+                .0,
+            *state
+                .bricks
+                .iter()
+                .find(|(_, b)| b.definition == ContentRef::Resolved("sturdy_plate".into()))
+                .expect("the plain brick")
+                .0,
+        )
+    };
+    let bot = *s
+        .names()
+        .keys()
+        .find(|o| s.is_bot(**o))
+        .expect("the hole's own bot");
+    // V21 hides a hole brick's item: no static copy spawns, while the
+    // same item on an ordinary brick still does.
+    let statics = s.snapshot().weapons.static_items;
+    assert!(
+        statics.iter().all(|item| item.brick != hole_id),
+        "a hole brick never spawns a static copy of its item"
+    );
+    assert!(
+        statics.iter().any(|item| item.brick == plain_id),
+        "an ordinary brick still spawns its item"
+    );
+    // The bot came into life holding the brick's item over its loadout.
+    let held = &s.snapshot().tools[&bot];
+    assert_eq!(
+        held.slots,
+        vec![
+            Some(bri_weapons::HAMMER.to_owned()),
+            Some(bri_weapons::WRENCH.to_owned()),
+            Some(bri_weapons::PRINTER.to_owned()),
+            Some(gun.clone()),
+            None,
+        ],
+        "the brick's item fills the first free slot"
+    );
+    assert_eq!(held.selected, Some(3));
+    // A wrench send swaps the item onto the live bot: the gun leaves,
+    // the shotgun comes up (V21's setItem runs on every send).
+    aim(&mut s, owner, 2, [0.5, 0.1, -3.25]);
+    let (opened, bot_state) = wrench_rows(&mut s, owner, 3).expect("inspection");
+    assert_eq!(opened, hole_id);
+    assert!(bot_state.is_some(), "the hole brick's rows carry its bot");
+    let send = |s: &mut Session, seq: u64, item: Option<&str>| {
+        let p = WrenchProperties {
+            item_spawn: bri_world::ItemSpawn {
+                item: item.map(|item| ContentRef::Resolved(item.to_owned())),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        tool(
+            s,
+            owner,
+            seq,
+            ToolAction::SetWrench {
+                brick: hole_id,
+                properties: p,
+                bot: Some(bot_rows(80.0, 12.0)),
+            },
+        )
+    };
+    assert_eq!(send(&mut s, 4, Some(&shotgun))?, Reply::Accepted);
+    let held = &s.snapshot().tools[&bot];
+    assert!(
+        !held.slots.contains(&Some(gun.clone())),
+        "the swapped item leaves the hands"
+    );
+    assert_eq!(held.slots[3].as_deref(), Some(shotgun.as_str()));
+    assert_eq!(held.selected, Some(3));
+    // A cleared item unarms the bot (V21 maps 0 to -1) and leaves the
+    // loadout tools alone.
+    aim(&mut s, owner, 5, [0.5, 0.1, -3.25]);
+    wrench_rows(&mut s, owner, 6).expect("inspection");
+    assert_eq!(send(&mut s, 7, None)?, Reply::Accepted);
+    let held = &s.snapshot().tools[&bot];
+    assert_eq!(
+        held.slots,
+        vec![
+            Some(bri_weapons::HAMMER.to_owned()),
+            Some(bri_weapons::WRENCH.to_owned()),
+            Some(bri_weapons::PRINTER.to_owned()),
+            None,
+            None,
+        ],
+        "a cleared item leaves only the loadout"
+    );
+    assert_eq!(held.selected, None);
+    // The item comes back with the brick's next life: a send re-equips
+    // it, and `< Respawn >` brings it back on the fresh life.
+    aim(&mut s, owner, 8, [0.5, 0.1, -3.25]);
+    wrench_rows(&mut s, owner, 9).expect("inspection");
+    assert_eq!(send(&mut s, 10, Some(&shotgun))?, Reply::Accepted);
+    aim(&mut s, owner, 11, [0.5, 0.1, -3.25]);
+    wrench_rows(&mut s, owner, 12).expect("inspection");
+    assert_eq!(
+        tool(
+            &mut s,
+            owner,
+            13,
+            ToolAction::RespawnVehicle { brick: hole_id }
+        )?,
+        Reply::Accepted
+    );
+    let held = &s.snapshot().tools[&bot];
+    assert_eq!(
+        held.slots[3].as_deref(),
+        Some(shotgun.as_str()),
+        "the respawn re-equips the brick's item"
+    );
+    assert_eq!(held.selected, Some(3));
+    Ok(())
+}
+}
+
+on_both! {
+/// A hole brick's bot that cannot carry the brick's item — an unarmed
+/// kind — comes into life unarmed instead, and a wrench send over the
+/// item is accepted without arming it: no life or send is refused over
+/// an item.
+fn hole_brick_item_an_unarmed_kind_cannot_hold_is_skipped(f: &Fixture) -> anyhow::Result<()> {
+    let gun = bri_weapons::testing::GUN_ITEM.to_owned();
+    let mut unarmed = Brick::new(ContentRef::Resolved("plate".into()), [0.5, 0.1, -3.25], 0);
+    unarmed.item_spawn.item = Some(ContentRef::Resolved(gun.clone()));
+    let mut s = session_on(f, vec![unarmed], false, "test", Some("bot.zombie"));
+    s.set_vehicle_pack(
+        f.vehicles(),
+        vec![bri_sim::bot_kind::BotKind {
+            id: "bot.zombie".into(),
+            name: "Zombie".into(),
+            weapons: false,
+            ..Default::default()
+        }],
+    )?;
+    s.set_tool_catalog(catalog())?;
+    let mut bounds = core_tool_bounds();
+    bounds.insert(
+        gun.clone(),
+        bri_weapons::ItemBounds {
+            min: [-0.1; 3],
+            max: [0.1; 3],
+        },
+    );
+    s.set_item_bounds(bounds)?;
+    let owner = s.join("Builder".into(), Vec3::new(0.5, 0.05, 0.0), true)?;
+    for _ in 0..10 {
+        s.step()?;
+    }
+    let bot = *s
+        .names()
+        .keys()
+        .find(|o| s.is_bot(**o))
+        .expect("the hole's own bot");
+    let held = &s.snapshot().tools[&bot];
+    assert_eq!(
+        held.slots.iter().filter(|slot| slot.is_some()).count(),
+        3,
+        "an unarmed kind carries no item"
+    );
+    assert_eq!(held.selected, None);
+    assert!(
+        s.snapshot().weapons.static_items.is_empty(),
+        "a hole brick never spawns a static copy of its item"
+    );
+    let hole_id = *s.simulation().state().bricks.keys().next().expect("the hole brick");
+    aim(&mut s, owner, 2, [0.5, 0.1, -3.25]);
+    wrench_rows(&mut s, owner, 3).expect("inspection");
+    let p = WrenchProperties {
+        item_spawn: bri_world::ItemSpawn {
+            item: Some(ContentRef::Resolved(gun.clone())),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        tool(
+            &mut s,
+            owner,
+            4,
+            ToolAction::SetWrench {
+                brick: hole_id,
+                properties: p,
+                bot: Some(bot_rows(80.0, 12.0)),
+            }
+        )?,
+        Reply::Accepted
+    );
+    let held = &s.snapshot().tools[&bot];
+    assert_eq!(
+        held.slots.iter().filter(|slot| slot.is_some()).count(),
+        3,
+        "an unarmed kind never mounts the brick's item"
+    );
+    Ok(())
+}
+}
+
+on_both! {
+/// An item the server's pack lacks (its Add-On is off) leaves the hole
+/// brick's bot unarmed at spawn — the brick keeps naming it — while a
+/// wrench send naming an item the server has still moves it onto the
+/// bot's hands.
+fn hole_brick_item_outside_the_pack_mounts_nothing(f: &Fixture) -> anyhow::Result<()> {
+    let missing = "v20.weapon.forged".to_owned();
+    let gun = bri_weapons::testing::GUN_ITEM.to_owned();
+    let mut absent = Brick::new(ContentRef::Resolved("plate".into()), [0.5, 0.1, -3.25], 0);
+    absent.item_spawn.item = Some(ContentRef::Resolved(missing));
+    let mut s = session_on(f, vec![absent], false, "test", Some("bot.zombie"));
+    s.set_vehicle_pack(
+        f.vehicles(),
+        vec![bri_sim::bot_kind::BotKind {
+            id: "bot.zombie".into(),
+            name: "Zombie".into(),
+            ..Default::default()
+        }],
+    )?;
+    s.set_tool_catalog(catalog())?;
+    s.set_item_bounds(core_tool_bounds())?;
+    let owner = s.join("Builder".into(), Vec3::new(0.5, 0.05, 0.0), true)?;
+    for _ in 0..10 {
+        s.step()?;
+    }
+    let bot = *s
+        .names()
+        .keys()
+        .find(|o| s.is_bot(**o))
+        .expect("the hole's own bot");
+    let held = &s.snapshot().tools[&bot];
+    assert_eq!(
+        held.slots.iter().filter(|slot| slot.is_some()).count(),
+        3,
+        "an item the pack lacks mounts nothing"
+    );
+    assert!(
+        s.snapshot().weapons.static_items.is_empty(),
+        "a hole brick never spawns a static copy of its item"
+    );
+    let hole_id = *s.simulation().state().bricks.keys().next().expect("the hole brick");
+    aim(&mut s, owner, 2, [0.5, 0.1, -3.25]);
+    wrench_rows(&mut s, owner, 3).expect("inspection");
+    let p = WrenchProperties {
+        item_spawn: bri_world::ItemSpawn {
+            item: Some(ContentRef::Resolved(gun.clone())),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        tool(
+            &mut s,
+            owner,
+            4,
+            ToolAction::SetWrench {
+                brick: hole_id,
+                properties: p,
+                bot: Some(bot_rows(80.0, 12.0)),
+            }
+        )?,
+        Reply::Accepted
+    );
+    let held = &s.snapshot().tools[&bot];
+    assert_eq!(
+        held.slots[3].as_deref(),
+        Some(gun.as_str()),
+        "a valid wrench send moves its item onto the bot"
+    );
+    assert_eq!(held.selected, Some(3));
+    Ok(())
+}
+}
+
+on_both! {
+/// The hole brick's Item Respawns is the bot's respawn clock: set away
+/// from the default, its bot waits exactly that long after death, in
+/// place of the one-second / five-second floors an unnamed brick waits
+/// out (`spawnHoleBot` reads `%brick.itemRespawnTime`).
+fn hole_bots_respawn_on_the_brick_s_own_clock(f: &Fixture) -> anyhow::Result<()> {
+    let mut hole = Brick::new(ContentRef::Resolved("plate".into()), [0.5, 0.1, -3.25], 0);
+    hole.item_spawn.respawn_ms = 2000;
+    let mut s = session_on(f, vec![hole], false, "test", Some("bot.zombie"));
+    s.set_vehicle_pack(
+        f.vehicles(),
+        vec![bri_sim::bot_kind::BotKind {
+            id: "bot.zombie".into(),
+            name: "Zombie".into(),
+            ..Default::default()
+        }],
+    )?;
+    s.set_tool_catalog(catalog())?;
+    s.join("Builder".into(), Vec3::new(0.5, 0.05, 0.0), true)?;
+    for _ in 0..10 {
+        s.step()?;
+    }
+    let bot = *s
+        .names()
+        .keys()
+        .find(|o| s.is_bot(**o))
+        .expect("the hole's own bot");
+    // A suicide starts the wait: two seconds at the sim's 120 Hz is 240
+    // ticks, well clear of the five seconds an out-of-game hole bot
+    // waits on the default clock.
+    s.command(bot, 2, Command::Suicide)?;
+    let mut ticks = 0;
+    while !s.is_alive(bot) && ticks < 600 {
+        s.step()?;
+        ticks += 1;
+    }
+    assert!(s.is_alive(bot), "the bot came back");
+    assert!(
+        (230..=260).contains(&ticks),
+        "the brick's two seconds respawn the bot after {ticks} ticks"
+    );
+    Ok(())
+}
+}
+
+on_both! {
+/// A hole brick's bot joins the host's mini-game like any brick bot's,
+/// and keeps the weapon its brick deployed it with: the brick's item
+/// comes over the game's loadout into its hands at the joining life and
+/// at each death and respawn on the brick's own clock.
+fn hole_bots_join_the_game_and_keep_their_brick_item(f: &Fixture) -> anyhow::Result<()> {
+    let shotgun = bri_weapons::testing::SHOTGUN_ITEM.to_owned();
+    let mut s = session_on(f, vec![], false, "test", Some("bot.zombie"));
+    s.set_vehicle_pack(
+        f.vehicles(),
+        vec![bri_sim::bot_kind::BotKind {
+            id: "bot.zombie".into(),
+            name: "Zombie".into(),
+            ..Default::default()
+        }],
+    )?;
+    let mut catalog = catalog();
+    catalog.items.insert(shotgun.clone());
+    s.set_tool_catalog(catalog)?;
+    let mut bounds = core_tool_bounds();
+    bounds.insert(
+        shotgun.clone(),
+        bri_weapons::ItemBounds {
+            min: [-0.1; 3],
+            max: [0.1; 3],
+        },
+    );
+    s.set_item_bounds(bounds)?;
+    let owner = s.join("Builder".into(), Vec3::new(0.5, 0.05, 0.0), true)?;
+    // The host plants the hole brick; its bot deploys into the world.
+    let id = plant(&mut s, owner, 1, [0.5, 0.1, -3.25]);
+    // The Item box names the shotgun before the bot comes into life, and
+    // the brick's own two seconds respawn it after the death below.
+    aim(&mut s, owner, 2, [0.5, 0.1, -3.25]);
+    wrench_rows(&mut s, owner, 3).expect("inspection");
+    let p = WrenchProperties {
+        item_spawn: bri_world::ItemSpawn {
+            item: Some(ContentRef::Resolved(shotgun.clone())),
+            respawn_ms: 2000,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(
+        tool(
+            &mut s,
+            owner,
+            4,
+            ToolAction::SetWrench {
+                brick: id,
+                properties: p,
+                bot: None
+            }
+        )?,
+        Reply::Accepted
+    );
+    for _ in 0..10 {
+        s.step()?;
+    }
+    let bot = *s
+        .names()
+        .keys()
+        .find(|o| s.is_bot(**o))
+        .expect("the hole's own bot");
+    // The bot came into life holding the brick's item.
+    let held = &s.snapshot().tools[&bot];
+    assert_eq!(held.slots[3].as_deref(), Some(shotgun.as_str()));
+    // The host opens a game: the hole's bot joins it like any brick
+    // bot's — on the member list, in the game — and its brick's item
+    // comes over the game's loadout into its hands.
+    s.command(
+        owner,
+        5,
+        Command::MiniGame(MiniGameRequest::Create {
+            color: 0,
+            settings: f.minigame_settings(),
+        }),
+    )?;
+    // Brick-bot minigame sync runs every 30 ticks.
+    for _ in 0..35 {
+        s.step()?;
+    }
+    assert!(
+        s.vitals()[&bot].minigame.is_some(),
+        "the hole's bot joins the host's game"
+    );
+    assert!(
+        s.minigame_views()[0].members.contains(&bot),
+        "the member list carries the hole bot"
+    );
+    // The game's loadout fills every slot (hammer, wrench, printer, gun
+    // and its own rocket); a full inventory leaves the brick's item the
+    // first slot, so what its brick names beats the loadout.
+    let held = &s.snapshot().tools[&bot];
+    assert_eq!(
+        held.slots[0].as_deref(),
+        Some(shotgun.as_str()),
+        "the brick's item comes over the game's loadout"
+    );
+    // A death, and the brick's own two seconds: the new life comes up
+    // in the game all the same, the brick's item over the loadout.
+    s.command(bot, 6, Command::Suicide)?;
+    let mut ticks = 0;
+    while !s.is_alive(bot) && ticks < 600 {
+        s.step()?;
+        ticks += 1;
+    }
+    assert!(s.is_alive(bot), "the bot came back");
+    assert!(
+        s.vitals()[&bot].minigame.is_some(),
+        "the respawn leaves it in the game"
+    );
+    let held = &s.snapshot().tools[&bot];
+    assert_eq!(
+        held.slots[0].as_deref(),
+        Some(shotgun.as_str()),
+        "the brick's item comes back with the new life"
+    );
+    Ok(())
 }
 }

@@ -58,6 +58,23 @@ impl WrenchField {
                 Colliding,
                 Rendering,
             ],
+            // V21's wrenchBotDlg was a full copy of the standard dialog
+            // (hiding some rows); the bot's own controls are window-level
+            // commands, not fields.
+            WrenchVariant::Bot => &[
+                Name,
+                Light,
+                Emitter,
+                EmitterDir,
+                Item,
+                ItemPos,
+                ItemDir,
+                ItemRespawn,
+                ItemRestore,
+                RayCasting,
+                Colliding,
+                Rendering,
+            ],
         }
     }
 }
@@ -113,6 +130,7 @@ fn vkey(v: WrenchVariant) -> u8 {
         WrenchVariant::Normal => 0,
         WrenchVariant::Sound => 1,
         WrenchVariant::VehicleSpawn => 2,
+        WrenchVariant::Bot => 3,
     }
 }
 
@@ -167,9 +185,10 @@ impl WrenchState {
         cur.rule_region_default = data.rule_region_default;
         cur.region_inputs = data.region_inputs;
         // So do its builder and its bot's Team choice, whose slots belong
-        // to the builder's game.
+        // to the builder's game, and the brick's bot state.
         cur.builder = data.builder;
         cur.vehicle_team = data.vehicle_team;
+        cur.bot = data.bot;
         let l = |f| self.locked(variant, f);
         use WrenchField::*;
         if !l(Name) {

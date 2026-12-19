@@ -190,6 +190,13 @@ impl ItemSpawners {
             return Ok(());
         };
         let definition = definitions.get(brick)?;
+        // V21 hides a hole brick's item (`fxDTSBrick::setItem` on an
+        // `isBotHole` brick): the item is the bot's to carry, so a
+        // catalog `bot` brick never spawns a static copy of it.
+        if definition.bot.is_some() {
+            self.remove(id);
+            return Ok(());
+        }
         let position = placement(brick, &definition.mesh, bounds)?;
         ensure!(
             self.items.contains_key(&id) || self.items.len() < MAX_STATIC_ITEMS,

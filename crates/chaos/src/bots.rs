@@ -458,6 +458,7 @@ impl Bot {
                     visible: !self.rng.chance(0.2),
                     ..Default::default()
                 },
+                bot: None,
             }),
             (_, 13) => Command::Tool(ToolAction::RespawnVehicle {
                 brick: some_brick(&mut self.rng),
@@ -470,6 +471,10 @@ impl Bot {
             },
             (_, 16) => Command::Talking(self.rng.chance(0.5)),
             (_, 17) => Command::Wand,
+            (_, 18) => Command::Tool(ToolAction::BotPower {
+                brick: some_brick(&mut self.rng),
+                powered: self.rng.chance(0.5),
+            }),
             (_, 19) => Command::SaveBuild {
                 events: self.rng.chance(0.5),
                 ownership: self.rng.chance(0.5),

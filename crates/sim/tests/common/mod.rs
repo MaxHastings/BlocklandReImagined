@@ -417,6 +417,7 @@ pub fn opened(s: &mut Session, owner: u64) -> Option<(u64, Brick, InspectMode)> 
                 brick_id,
                 brick,
                 mode,
+                ..
             } if to == owner => Some((brick_id, *brick, mode)),
             _ => None,
         })

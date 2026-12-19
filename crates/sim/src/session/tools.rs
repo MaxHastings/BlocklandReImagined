@@ -79,6 +79,10 @@ pub enum ToolAction {
     SetWrench {
         brick: BrickId,
         properties: WrenchProperties,
+        /// The hole brick's bot rows (only a Bot wrench sends them):
+        /// applied to the brick's live bot once the property edit lands.
+        #[serde(default)]
+        bot: Option<BotWrench>,
     },
     /// Only the implemented native event subset. Unsupported source records
     /// remain untouched on the server and cannot be forged or removed here.
@@ -90,6 +94,24 @@ pub enum ToolAction {
     UndoBrick,
     /// Vehicle spawn wrench `< Respawn >`.
     RespawnVehicle { brick: BrickId },
+    /// The hole brick's wrench OFF/ON button (V21's `CurrentHoleBotOff`/
+    /// `CurrentHoleBotOn`): power the brick's bot now. The wrench stays
+    /// open across the command, so the inspection survives it.
+    BotPower { brick: BrickId, powered: bool },
+}
+
+/// The hole brick's wrench bot rows as the dialog sends them. The dialog
+/// no longer shows the bot's radii, so they echo the inspected bot's —
+/// world units, pre-validated against the catalog's ranges before the
+/// edit lands. `name` is `None` while the field still holds the inspected
+/// bot's effective name; once it moves, `Some(text)` applies it
+/// (`Some("")` clears the name override, so the derived name comes back).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BotWrench {
+    pub powered: bool,
+    pub sight: f32,
+    pub wander: f32,
+    pub name: Option<String>,
 }
 
 /// Server-configured bindings, never supplied by a remote player. An empty
@@ -1182,6 +1204,9 @@ impl Session {
     /// dialog's later commands and tell only this player to open it.
     fn open_inspection(&mut self, owner: OwnerId, id: BrickId, mode: InspectMode) {
         let brick = self.simulation.state().bricks[&id].clone();
+        // The wrench's bot rows read the brick's bot as it is now; the
+        // other dialogs ignore what rides along.
+        let bot = self.brick_bot_state(id, &brick);
         let Some(peer) = self.peers.get_mut(&owner) else {
             return;
         };
@@ -1197,6 +1222,7 @@ impl Session {
                 brick_id: id,
                 brick: Box::new(brick),
                 mode,
+                bot,
             },
         );
     }
@@ -1346,6 +1372,25 @@ impl Session {
         Ok(best.map(|(_, hit)| hit))
     }
 
+    /// `< Respawn >` for an inspected brick: the hole brick's wrench stays
+    /// open across its bot's respawn (V21 keeps the dialog up), so its
+    /// inspection survives — the respawn swaps the brain without touching
+    /// the brick, so the kept inspection still matches a later send. A
+    /// vehicle brick's dialog closes, so its inspection clears as before.
+    fn respawn_inspected(&mut self, owner: OwnerId, id: BrickId) -> Result<()> {
+        let bot = self
+            .simulation
+            .state()
+            .bricks
+            .get(&id)
+            .and_then(|brick| self.brick_spawn_kind(brick))
+            .is_some_and(|kind| self.is_bot_kind(&kind));
+        if !bot && let Some(peer) = self.peers.get_mut(&owner) {
+            peer.inspection = None;
+        }
+        self.respawn_vehicle_brick(id)
+    }
+
     /// Dialog commands act on the brick the wrench or printer last hit, with
     /// a tool that runs the same mechanism still in hand
     /// (`%client.wrenchBrick` / `%client.printBrick`), wherever the player
@@ -1357,7 +1402,8 @@ impl Session {
             ToolAction::Inspect { .. }
             | ToolAction::SetWrench { .. }
             | ToolAction::SetEvents { .. }
-            | ToolAction::RespawnVehicle { .. } => Some(HostTool::Inspect),
+            | ToolAction::RespawnVehicle { .. }
+            | ToolAction::BotPower { .. } => Some(HostTool::Inspect),
         };
         if let Some(required) = required {
             inventory::require_host_tool(&self.weapons, owner, required)?;
@@ -1366,7 +1412,9 @@ impl Session {
             return self.undo_brick(owner);
         }
         let mut action = action;
-        if let ToolAction::SetWrench { brick, properties } = &mut action
+        if let ToolAction::SetWrench {
+            brick, properties, ..
+        } = &mut action
             && let Some(target) = self.simulation.state().bricks.get(brick)
         {
             self.quota_wrench(target, properties);
@@ -1406,15 +1454,26 @@ impl Session {
                 brick_id: id,
                 brick: Box::new(brick.clone()),
                 mode,
+                bot: self.brick_bot_state(id, brick),
             });
         }
         if let ToolAction::RespawnVehicle { brick: expected } = action {
             ensure!(id == expected, "Vehicle spawn brick is no longer inspected");
-            peer.inspection = None;
-            self.respawn_vehicle_brick(id)?;
+            self.respawn_inspected(owner, id)?;
             return Ok(Reply::Accepted);
         }
-        let (edit, expected, mode) = match action {
+        if let ToolAction::BotPower {
+            brick: expected,
+            powered,
+        } = action
+        {
+            ensure!(id == expected, "Hole brick is no longer inspected");
+            // V21's OFF/ON act on the brick's live bot; a brick without
+            // one is rejected ("This brick has no bot").
+            self.control_brick_bot(id, &bri_events::bots::BotOp::Powered(powered))?;
+            return Ok(Reply::Accepted);
+        }
+        let (edit, expected, mode, bot_wrench) = match action {
             ToolAction::SetPrint {
                 brick: expected,
                 print,
@@ -1424,16 +1483,37 @@ impl Session {
                     Edit::Print(print.map(ContentRef::Resolved)),
                     expected,
                     InspectMode::Printer,
+                    None,
                 )
             }
             ToolAction::SetWrench {
                 brick: expected,
                 properties,
-            } => (Edit::Properties(properties), expected, InspectMode::Wrench),
+                bot,
+            } => {
+                // The rows' ranges are checked before the edit lands, so a
+                // junk radius cannot half-apply a wrench send.
+                if let Some(bot) = &bot {
+                    ensure!(
+                        bot.sight.is_finite() && (0.0..=400.0).contains(&bot.sight),
+                        "Bot sight radius must be 0–400 world units"
+                    );
+                    ensure!(
+                        bot.wander.is_finite() && (0.0..=64.0).contains(&bot.wander),
+                        "Bot wander radius must be 0–64 world units"
+                    );
+                }
+                (
+                    Edit::Properties(properties),
+                    expected,
+                    InspectMode::Wrench,
+                    bot,
+                )
+            }
             ToolAction::SetEvents {
                 brick: expected,
                 events,
-            } => (Edit::Events(events), expected, InspectMode::Events),
+            } => (Edit::Events(events), expected, InspectMode::Events, None),
             _ => unreachable!(),
         };
         ensure!(id == expected, "Inspected brick changed; hit it again");
@@ -1474,6 +1554,9 @@ impl Session {
         let edited_events = matches!(edit, Edit::Events(_));
         let sent_wrench = matches!(edit, Edit::Properties(_));
         let sets_item = matches!(&edit, Edit::Properties(p) if p.item_spawn.item.is_some());
+        // The inspected brick's item before this edit lands: a hole
+        // brick's wrench send moves its live bot's weapon off it.
+        let old_item = original.item_spawn.item.clone();
         // `serverCmdSetPrint` records a print change for undo.
         let undo = match &edit {
             Edit::Print(print) if *print != brick.print => {
@@ -1505,6 +1588,20 @@ impl Session {
             }
         } else {
             peer.inspection = None;
+        }
+        // The hole brick's bot rows land on the brick's live bot, in the
+        // dialog's order; a brick whose bot is not alive keeps the edit
+        // alone.
+        if let Some(bot) = bot_wrench {
+            self.apply_bot_wrench(id, &bot)?;
+        }
+        // V21's `fxDTSBrick::setItem` override: every wrench send over a
+        // hole brick moves the brick's item onto its live bot's hands —
+        // a swap replaces it, a clear unarms it. A brick whose bot is
+        // dead or not yet spawned keeps the edit alone; its next life
+        // spawns holding the item.
+        if sent_wrench {
+            self.sync_hole_brick_weapon(id, old_item.as_ref());
         }
         if let Some(undo) = undo {
             self.push_undo(owner, undo);

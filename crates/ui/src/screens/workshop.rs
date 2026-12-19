@@ -465,6 +465,7 @@ impl Screen for Explain {
                 WrenchVariant::Normal,
                 WrenchVariant::Sound,
                 WrenchVariant::VehicleSpawn,
+                WrenchVariant::Bot,
             ] {
                 core.pop(ScreenId::Wrench(v));
             }

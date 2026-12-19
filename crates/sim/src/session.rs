@@ -247,7 +247,7 @@ pub const EMOTES: [&str; 7] = ["alarm", "bsd", "confusion", "hate", "hug", "love
 const V20_EYE_NODE: f32 = 2.156;
 pub use map_lights::{MAX_MAP_LIGHT_RULES, MapLightRule};
 pub use map_movers::MoverView;
-pub use tools::{FX_CAN_IMAGES, InspectMode, SPRAY_CAN_IMAGE, ToolAction, ToolCatalog};
+pub use tools::{BotWrench, FX_CAN_IMAGES, InspectMode, SPRAY_CAN_IMAGE, ToolAction, ToolCatalog};
 pub use trust::{MAX_TRUST_LIST, PlayerTrust, TrustEntry, TrustLevel};
 pub use undo::UNDO_QUEUE_SIZE;
 pub use world_shapes::{MAX_SHAPE_SETS, check_world_shapes};
@@ -738,6 +738,11 @@ pub enum Reply {
         brick_id: BrickId,
         brick: Box<Brick>,
         mode: InspectMode,
+        /// The brick's bot as the server sees it when the wrench opened
+        /// (`None` for a brick without a bot kind): what the wrench's bot
+        /// rows read.
+        #[serde(default)]
+        bot: Option<bri_events::bots::BotState>,
     },
     Undone(Option<BrickId>),
     Saved(Box<bri_world::build::SavedBuild>),

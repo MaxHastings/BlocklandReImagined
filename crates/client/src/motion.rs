@@ -2328,6 +2328,7 @@ mod tests {
                                 visible: true,
                                 ..Default::default()
                             },
+                            bot: None,
                         }),
                     )?;
                     assert!(host.simulation().state().bricks[&2].name.is_none());

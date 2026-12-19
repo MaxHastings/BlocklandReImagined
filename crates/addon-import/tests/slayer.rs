@@ -2575,7 +2575,7 @@ fn bot_of(g: &Game, color: u8) -> OwnerId {
 }
 
 #[test]
-fn yellow_hole_bots_join_the_yellow_team_unarmed_and_keep_it_on_respawn() {
+fn yellow_hole_bots_join_the_yellow_team_and_keep_their_names_on_respawn() {
     let mut g = Game::new("yellow-hole-team");
     let mut kinds = bri_sim::bot_kind::BotPack::from_json(include_bytes!(
         "../../../packages/bot_blockhead/assets/bots.json"
@@ -2587,6 +2587,7 @@ fn yellow_hole_bots_join_the_yellow_team_unarmed_and_keep_it_on_respawn() {
     kinds[0].weapons = false;
     kinds[0].sight = 0.0;
     kinds[0].wander_radius = 0.0;
+    let firsts: Vec<String> = kinds[0].first_names.clone();
     g.s.set_vehicle_pack(bri_vehicles::testing::pack(), kinds)
         .unwrap();
     let (red, _) = two_teams_as(&mut g, true);
@@ -2615,6 +2616,9 @@ fn yellow_hole_bots_join_the_yellow_team_unarmed_and_keep_it_on_respawn() {
             ),
         ],
     );
+    // Clear the chat queue so the join-announcement check below sees only
+    // what the bots' deploying stirs up.
+    let _ = g.s.take_private_notices();
     for i in 0..9 {
         g.plant(owner, HOLE, -20.0 + i as f32 * 2.0, 0.0, 3);
     }
@@ -2626,20 +2630,38 @@ fn yellow_hole_bots_join_the_yellow_team_unarmed_and_keep_it_on_respawn() {
         .unwrap()
         .id
         .0;
+    // Nine hole bots deploy into the world and join the game on their
+    // brick's painted team — each under a first name of its kind that
+    // no one here goes by, and none announces itself: a bot's name is
+    // its own, never its brick's.
     let bots: Vec<_> =
         g.s.vitals()
             .into_iter()
             .filter(|(o, _)| g.s.is_bot(*o))
             .map(|(o, v)| {
-                assert_eq!(
-                    v.team,
-                    Some(yellow),
-                    "hole bot {o} must use its painted team"
-                );
+                assert_eq!(v.team, Some(yellow), "hole bot {o} uses its paint");
                 o
             })
             .collect();
     assert_eq!(bots.len(), 9);
+    let names = g.s.names();
+    let mut taken = std::collections::BTreeSet::new();
+    for &bot in &bots {
+        let name = names.get(&bot).map(String::as_str).unwrap_or_default();
+        assert!(
+            firsts.iter().any(|f| f.as_str() == name),
+            "a hole brick's bot takes a first name of its kind, got {name:?}"
+        );
+        assert!(
+            taken.insert(name),
+            "no two hole bots of a crowd share a name"
+        );
+    }
+    // They came and went in silence: no join line stirred for any of them.
+    assert!(
+        !g.heard("joined the mini-game"),
+        "a hole bot's join is never announced"
+    );
     let tools = |g: &mut Game, bot: OwnerId| -> Vec<String> {
         g.run(owner, "probe", "kit_of", vec![PackageArg::Int(bot as i64)]);
         g.steps(13);
@@ -2648,9 +2670,15 @@ fn yellow_hole_bots_join_the_yellow_team_unarmed_and_keep_it_on_respawn() {
         )
         .unwrap()
     };
+    // Each bot's kit is the one its brick deployed it with — unarmed, and
+    // no team's or game's equipment over it.
     for &bot in &bots {
         assert!(tools(&mut g, bot).iter().all(String::is_empty));
     }
+    // A death and the brick's own respawn: the new life comes up on the
+    // same painted team, under the name it went by, unarmed, in the game
+    // all the same.
+    let went_by = g.s.names()[&bots[0]].clone();
     g.run(
         owner,
         "probe",
@@ -2670,6 +2698,11 @@ fn yellow_hole_bots_join_the_yellow_team_unarmed_and_keep_it_on_respawn() {
             .1
             .team,
         Some(yellow)
+    );
+    assert_eq!(
+        g.s.names().get(&bots[0]).map(String::as_str),
+        Some(went_by.as_str()),
+        "the respawn keeps the name it went by"
     );
     assert!(tools(&mut g, bots[0]).iter().all(String::is_empty));
     assert!(

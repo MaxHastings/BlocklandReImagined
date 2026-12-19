@@ -912,6 +912,7 @@ impl App {
                     brick_id,
                     brick,
                     mode,
+                    bot,
                 }) => {
                     // A wrench/printer hit opens its dialog only over plain
                     // play, never over a newer modal or while typing, and
@@ -929,6 +930,7 @@ impl App {
                         brick_id,
                         brick,
                         mode,
+                        bot,
                     };
                     match self.build.tool_ui.accept_inspection(
                         &reply,
@@ -1674,8 +1676,12 @@ impl App {
                     }
                 }
             }
-            // Rank and bot classification from the host's administration list. Names
-            // are unique on a server, so they pair the two lists.
+            // Rank and admin standing from the host's administration list.
+            // Names are unique on a server, so they pair the two lists. The
+            // bot flag comes from the replicated vitals instead: it rides
+            // every update a player appears in, so a bot its brick deployed
+            // mid-tick is hidden from the human lists at once, with no wait
+            // for the administration snapshot to catch up.
             let player = |name: &str| {
                 view.admin_snapshot
                     .as_ref()
@@ -1698,7 +1704,7 @@ impl App {
                         )
                         .map(|(owner, name, loading)| PlayerRow {
                             id: owner,
-                            bot: player(name).is_some_and(|p| p.bot),
+                            bot: view.vitals.get(&owner).is_some_and(|v| v.bot),
                             name: plain_chat(name),
                             score: view.vitals.get(&owner).map_or(0, |v| {
                                 v.score.clamp(i32::MIN as i64, i32::MAX as i64) as i32

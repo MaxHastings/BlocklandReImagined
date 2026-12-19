@@ -1742,6 +1742,7 @@ async fn swing(
                 brick_id,
                 brick,
                 mode,
+                ..
             }) => break Some((brick_id, brick, mode)),
             _ => {}
         }
@@ -2616,6 +2617,7 @@ async fn minigame_owner_manages_the_same_game_outside_play_and_after_resume() ->
                 visible: true,
                 ..Default::default()
             },
+            bot: None,
         }))
         .await?;
     wait(&mut other, |c| {
@@ -3168,6 +3170,7 @@ async fn a_guest_hammers_their_own_bot_spawn_brick_after_rejoining() -> Result<(
                 visible: true,
                 ..Default::default()
             },
+            bot: None,
         }))
         .await?;
     wait(&mut host, |c| c.replica.names.len() == 3).await?;

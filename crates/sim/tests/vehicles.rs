@@ -161,11 +161,11 @@ fn wrench_send_recolors_the_existing_vehicle_without_respawning(f: &Fixture) -> 
         let mut invalid = properties(recolor);
         invalid.vehicle = Some("missing/vehicle".into());
         sequence += 1;
-        assert!(s.command(builder, sequence, Command::Tool(ToolAction::SetWrench { brick: 1, properties: invalid })).is_err());
+        assert!(s.command(builder, sequence, Command::Tool(ToolAction::SetWrench { brick: 1, properties: invalid, bot: None })).is_err());
         assert_eq!(s.vehicle_infos(), before);
         assert_eq!(s.vehicle_poses(), poses);
         sequence += 1;
-        s.command(builder, sequence, Command::Tool(ToolAction::SetWrench { brick: 1, properties: properties(recolor) }))?;
+        s.command(builder, sequence, Command::Tool(ToolAction::SetWrench { brick: 1, properties: properties(recolor), bot: None }))?;
         let mut expected = before;
         expected[0].color = color;
         assert_eq!(s.vehicle_infos(), expected, "Send changes only replicated paint");
@@ -703,6 +703,7 @@ fn bot_brick_spawns_a_bot_that_fights_inside_its_owners_minigame(f: &Fixture) ->
                 visible: true,
                 ..Default::default()
             },
+            bot: None,
         }),
     )?;
     idle(&mut s, 30, look)?;

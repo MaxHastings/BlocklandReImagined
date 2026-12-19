@@ -82,12 +82,66 @@ enum Operation {
     Send,
     Events,
     Respawn,
+    /// The hole brick's wrench OFF/ON button: power the brick's bot now.
+    BotPower(bool),
 }
 
 /// The vehicle spawn wrench's Team menu: a bot spawn brick's team.
 const TEAM_ROW: i32 = 30;
 /// Width of the Item Respawn Time seconds field once the reset box shares its row.
 const ITEM_TIMER_W: i32 = 40;
+/// V21's `wrenchBotDlg` geometry the bot view reproduces, in window
+/// coordinates: the kept rows' y targets, keyed off their control-name
+/// suffixes. All of it lands before the Region toggle shifts the footer
+/// down again (see [`region_view`]).
+const BOT_ROW_Y: [(&str, i32); 6] = [
+    ("Name", 42),
+    ("Items", 66),
+    ("ItemRespawnTime", 99),
+    ("RayCasting", 153),
+    ("Collision", 171),
+    ("Rendering", 191),
+];
+/// The `< Respawn >` / OFF / ON row's y, as V21 places it.
+const BOT_BUTTON_Y: i32 = 224;
+/// The footer band's y (Send/Cancel), and the window's height with it.
+const BOT_FOOTER_Y: i32 = 272;
+const BOT_WINDOW_H: i32 = 328;
+/// The rows V21's bot dialog hides, by control-name suffix: the radios
+/// carry their suffix as a prefix, the Copy boxes as `Lock_`.
+const BOT_HIDDEN: [&str; 6] = [
+    "Lights",
+    "Emitters",
+    "EmitterDir",
+    "ItemPos",
+    "ItemDir",
+    "ItemRestore",
+];
+/// The hidden rows' captions, by exact text: the recovered pack's labels
+/// and the test pack's raw suffixes.
+const BOT_HIDDEN_LABELS: [&str; 10] = [
+    "Light:",
+    "Emitter:",
+    "Emitter Dir:",
+    "Item Pos:",
+    "Item Dir:",
+    "Lights",
+    "Emitters",
+    "EmitterDir",
+    "ItemPos",
+    "ItemDir",
+];
+
+/// The kept row's caption texts, by field suffix: the recovered pack's
+/// labels and the test pack's raw suffixes.
+fn bot_row_captions(suffix: &str) -> &'static [&'static str] {
+    match suffix {
+        "Name" => &["Brick Name:", "Name"],
+        "Items" => &["Item:", "Items"],
+        "ItemRespawnTime" => &["Item Respawn Time:", "ItemRespawnTime"],
+        _ => &[],
+    }
+}
 
 /// Add the vehicle spawn wrench's Team row under its recovered fields, above
 /// the footer actions, styled as its Vehicles menu and that menu's label.
@@ -219,6 +273,135 @@ fn add_item_restore_row(window: &mut Control, prefix: &str) {
     window.children.push(tick);
 }
 
+/// The hole brick's bot view: V21's `wrenchBotDlg`, rebuilt from the
+/// recovered wrench window. The rows V21 hides (Light, Emitter, Emitter
+/// Dir, Item Pos, Item Dir, the reset box) go dark; the kept rows move to
+/// V21's y coordinates with their Copy boxes and captions; and the
+/// `< Respawn >` / OFF / ON button row takes the place of the Powered
+/// checkbox. The bot's radii stay server-side — the dialog no longer
+/// exposes them, and a send echoes the inspected bot's.
+fn transform_bot_window(window: &mut Control, layout: &str, prefix: &str) {
+    // V21's button row replaces any recovered `< Respawn >` (the fixture
+    // layout carries one; the recovered pack does not).
+    let respawn_command = format!("{layout}.respawn();");
+    window
+        .children
+        .retain(|c| c.command.as_deref() != Some(respawn_command.as_str()));
+    // The rows V21 hides: their controls by name suffix (the radios carry
+    // it as a prefix, the Copy boxes as `Lock_`) and their captions by
+    // exact text.
+    for control in &mut window.children {
+        let hidden = match control.name.as_deref() {
+            Some(name) => BOT_HIDDEN.iter().any(|suffix| {
+                name.starts_with(&format!("{prefix}_{suffix}"))
+                    || name.starts_with(&format!("{prefix}Lock_{suffix}"))
+            }),
+            None => {
+                control.class == "GuiTextCtrl"
+                    && BOT_HIDDEN_LABELS.contains(&control.text.as_deref().unwrap_or(""))
+            }
+        };
+        if hidden {
+            control.visible = false;
+        }
+    }
+    // The kept rows move to V21's y coordinates: each field anchor goes
+    // to its target, and its Copy box and caption follow by the same
+    // delta (a caption sits within a few pixels of its row's field).
+    for &(suffix, target) in &BOT_ROW_Y {
+        let anchor = format!("{prefix}_{suffix}");
+        let lock = format!("{prefix}Lock_{suffix}");
+        let Some(old_y) = window
+            .children
+            .iter()
+            .find(|c| c.name.as_deref() == Some(anchor.as_str()))
+            .map(|c| c.position[1])
+        else {
+            continue;
+        };
+        let delta = target - old_y;
+        for control in &mut window.children {
+            if control.name.as_deref() == Some(anchor.as_str()) {
+                control.position[1] = target;
+            } else if control.name.as_deref() == Some(lock.as_str()) {
+                control.position[1] += delta;
+            } else if control.name.is_none()
+                && control.class == "GuiTextCtrl"
+                && (control.position[1] - old_y).abs() <= 10
+                && bot_row_captions(suffix).contains(&control.text.as_deref().unwrap_or(""))
+            {
+                control.position[1] += delta;
+                if suffix == "ItemRespawnTime" {
+                    // V21's caption for the bot's respawn time, a touch
+                    // narrower than the recovered item timer's.
+                    control.text = Some("Bot Respawn Time:".into());
+                    control.extent = [94, 18];
+                }
+            }
+        }
+    }
+    // The footer band moves to V21's y, and the blockers straddling it
+    // with it; the window takes V21's height.
+    let footer_commands = [
+        format!("{layout}.send();"),
+        format!("{layout}.respawn();"),
+        format!("canvas.popDialog({layout});"),
+        "canvas.pushDialog(WrenchEventsDlg);".into(),
+    ];
+    let footer_top = window
+        .children
+        .iter()
+        .filter(|c| {
+            c.command
+                .as_ref()
+                .is_some_and(|command| footer_commands.contains(command))
+        })
+        .map(|c| c.position[1])
+        .min()
+        .unwrap_or(BOT_FOOTER_Y);
+    let shift = BOT_FOOTER_Y - footer_top;
+    for control in &mut window.children {
+        let footer_blocker = control
+            .name
+            .as_deref()
+            .is_some_and(|name| name.ends_with("Blocker"))
+            && control.position[1] + control.extent[1] > footer_top;
+        if control.position[1] >= footer_top || footer_blocker {
+            control.position[1] += shift;
+        }
+    }
+    window.extent[1] = BOT_WINDOW_H;
+    // V21's button row: `< Respawn >` in its lavender tint, then the
+    // immediate power commands OFF and ON.
+    let mut respawn = named(
+        button(
+            "BlockButtonProfile",
+            Rect::new(16, BOT_BUTTON_Y, 91, 38),
+            "base/client/ui/button2",
+            "< Respawn >",
+            &format!("{layout}.respawn();"),
+        ),
+        format!("{prefix}_BotRespawn"),
+    );
+    respawn.color = Some([192, 192, 255, 255]);
+    window.children.push(respawn);
+    for (label, x, name, command) in [
+        ("OFF", 109, "BotOff", "botoff"),
+        ("ON", 193, "BotOn", "boton"),
+    ] {
+        window.children.push(named(
+            button(
+                "BlockButtonProfile",
+                Rect::new(x, BOT_BUTTON_Y, 81, 38),
+                "base/client/ui/button2",
+                label,
+                &format!("{layout}.{command}();"),
+            ),
+            format!("{prefix}_{name}"),
+        ));
+    }
+}
+
 /// The teams of the mini-game `builder` plays in (`None`: the local
 /// player's).
 fn builder_teams(core: &Core, builder: Option<u64>) -> Vec<crate::api::MiniGameTeam> {
@@ -234,7 +417,7 @@ fn builder_teams(core: &Core, builder: Option<u64>) -> Vec<crate::api::MiniGameT
 }
 
 /// Extend the recovered wrench without modifying generated original layouts.
-fn region_view(core: &Core, layout: &str, prefix: &str, expanded: bool) -> View {
+fn region_view(core: &Core, layout: &str, prefix: &str, expanded: bool, bot: bool) -> View {
     let Some(mut root) = core.pack.data.layouts.get(layout).cloned() else {
         return layout_view(core, layout);
     };
@@ -245,7 +428,11 @@ fn region_view(core: &Core, layout: &str, prefix: &str, expanded: bool) -> View 
         .find(|c| c.name.as_deref() == Some(&format!("{prefix}_Window")))
     {
         add_team_row(window, layout, prefix);
-        add_item_restore_row(window, prefix);
+        if bot {
+            transform_bot_window(window, layout, prefix);
+        } else {
+            add_item_restore_row(window, prefix);
+        }
         let old_height = window.extent[1];
         // Share an existing action row when its neighboring space is free.
         // Imported layouts with a crowded footer still receive a separate row.
@@ -287,14 +474,17 @@ fn region_view(core: &Core, layout: &str, prefix: &str, expanded: bool) -> View 
         ];
         // Insert a row before the actual footer actions. A fixed distance from
         // the bottom can cover editable rows in compact layouts or Respawn in
-        // the original vehicle dialog.
+        // the original vehicle dialog. The bot dialog's `< Respawn >` sits in
+        // V21's mid-window button row, not the footer band: counting it would
+        // drag the band (and the button row itself) down by the region row.
         let footer_top = window
             .children
             .iter()
             .filter(|c| {
-                c.command
-                    .as_ref()
-                    .is_some_and(|command| footer_commands.contains(command))
+                c.command.as_ref().is_some_and(|command| {
+                    footer_commands.contains(command)
+                        && (!bot || *command != respawn_command.as_str())
+                })
             })
             .map(|c| c.position[1])
             .min()
@@ -399,15 +589,16 @@ fn region_view(core: &Core, layout: &str, prefix: &str, expanded: bool) -> View 
 
 impl Wrench {
     pub fn new(core: &Core, variant: WrenchVariant) -> Self {
-        let (layout, prefix) = match variant {
-            WrenchVariant::Normal => ("wrenchDlg", "Wrench"),
-            WrenchVariant::Sound => ("wrenchSoundDlg", "WrenchSound"),
-            WrenchVariant::VehicleSpawn => ("wrenchVehicleSpawnDlg", "WrenchVehicleSpawn"),
+        let (layout, prefix, bot) = match variant {
+            WrenchVariant::Normal => ("wrenchDlg", "Wrench", false),
+            WrenchVariant::Sound => ("wrenchSoundDlg", "WrenchSound", false),
+            WrenchVariant::VehicleSpawn => ("wrenchVehicleSpawnDlg", "WrenchVehicleSpawn", false),
+            WrenchVariant::Bot => ("wrenchDlg", "Wrench", true),
         };
         let data = core.wrench.values(variant);
         let region_expanded = data.region_inputs || data.rule_region.is_some();
         let mut s = Self {
-            view: region_view(core, layout, prefix, region_expanded),
+            view: region_view(core, layout, prefix, region_expanded, bot),
             variant,
             brick: core
                 .wrench
@@ -550,10 +741,17 @@ impl Wrench {
                 None => match open.and_then(|o| o.fill) {
                     Some(1) => "Fill Wrench - 1 Brick".to_string(),
                     Some(count) => format!("Fill Wrench - {count} Bricks"),
-                    None => format!(
-                        "Wrench - {}",
-                        open.map(|o| o.owner.as_str()).unwrap_or_default()
-                    ),
+                    None => match self.variant {
+                        // V21 titled the hole brick's dialog "wrenchBot".
+                        WrenchVariant::Bot => format!(
+                            "wrenchBot - {}",
+                            open.map(|o| o.owner.as_str()).unwrap_or_default()
+                        ),
+                        _ => format!(
+                            "Wrench - {}",
+                            open.map(|o| o.owner.as_str()).unwrap_or_default()
+                        ),
+                    },
                 },
             };
             self.view.set_text(n, title);
@@ -691,6 +889,9 @@ impl Wrench {
                 .and_then(|i| self.menus.get(&n)?.get(i).cloned().flatten())
                 .and_then(|id| id.parse().ok());
         }
+        // The bot dialog exposes no bot rows: the inspected bot's state
+        // (and the power [`Wrench::on_result`] tracks) rides through a send
+        // untouched.
         core.wrench.set_values(self.variant, data);
     }
 
@@ -758,12 +959,13 @@ impl Screen for Wrench {
                 })
                 .collect();
             self.region_expanded = !self.region_expanded;
-            let layout = match self.variant {
-                WrenchVariant::Normal => "wrenchDlg",
-                WrenchVariant::Sound => "wrenchSoundDlg",
-                WrenchVariant::VehicleSpawn => "wrenchVehicleSpawnDlg",
+            let (layout, bot) = match self.variant {
+                WrenchVariant::Normal => ("wrenchDlg", false),
+                WrenchVariant::Sound => ("wrenchSoundDlg", false),
+                WrenchVariant::VehicleSpawn => ("wrenchVehicleSpawnDlg", false),
+                WrenchVariant::Bot => ("wrenchDlg", true),
             };
-            self.view = region_view(core, layout, self.prefix, self.region_expanded);
+            self.view = region_view(core, layout, self.prefix, self.region_expanded, bot);
             self.fill(core);
             if let Some(n) = self.view.id("Wrench_RegionCustom")
                 && let Some(custom) = custom
@@ -821,6 +1023,10 @@ impl Screen for Wrench {
             Some(Operation::Send)
         } else if command.ends_with(".respawn();") {
             Some(Operation::Respawn)
+        } else if command.ends_with(".botoff();") {
+            Some(Operation::BotPower(false))
+        } else if command.ends_with(".boton();") {
+            Some(Operation::BotPower(true))
         } else if command.contains("pushdialog(wrencheventsdlg)")
             && core.wrench.open.as_ref().is_some_and(|o| o.events_allowed)
         {
@@ -869,6 +1075,7 @@ impl Screen for Wrench {
                     brick,
                     vehicle: data.vehicle,
                 },
+                Operation::BotPower(powered) => UiAction::BotPower { brick, powered },
             };
             let id = core.request_pending(action, Pending::Wrench);
             self.request = Some((id, op));
@@ -925,8 +1132,24 @@ impl Screen for Wrench {
         self.request = None;
         match result {
             Ok(()) => {
-                core.wrench.close();
-                core.pop(self.id());
+                // The hole brick's immediate commands (V21's Respawn/OFF/ON)
+                // keep the dialog open: the brick's bot moves, the window
+                // stays. Power is tracked on the draft so a later send
+                // echoes the new state, not the one from when it opened. A
+                // fresh bot after Respawn wakes powered, as V21's does.
+                if self.variant == WrenchVariant::Bot
+                    && matches!(op, Operation::Respawn | Operation::BotPower(_))
+                {
+                    let mut data = core.wrench.values(self.variant);
+                    if let Some(bot) = data.bot.as_mut() {
+                        bot.powered =
+                            op == Operation::Respawn || matches!(op, Operation::BotPower(true));
+                    }
+                    core.wrench.set_values(self.variant, data);
+                } else {
+                    core.wrench.close();
+                    core.pop(self.id());
+                }
             }
             Err(reason) => core.message_ok("Wrench Rejected", reason),
         }
@@ -3087,7 +3310,7 @@ mod tests {
                     (960, 540),
                 ] {
                     ui.core.logical = logical;
-                    let mut view = region_view(&ui.core, layout, prefix, expanded);
+                    let mut view = region_view(&ui.core, layout, prefix, expanded, false);
                     view.layout(logical.0, logical.1);
                     let toggle = view.id("Wrench_RegionToggle").unwrap();
                     let toggle_rect = view.node(toggle).rect;
@@ -3156,6 +3379,7 @@ mod tests {
                     "wrenchVehicleSpawnDlg",
                     "WrenchVehicleSpawn",
                     expanded,
+                    false,
                 );
                 view.layout(logical.0, logical.1);
                 let region = view.node(view.id("Wrench_RegionToggle").unwrap()).rect;
@@ -3174,7 +3398,8 @@ mod tests {
                     "neither collapsed nor expanded regions add spare vertical space \
                      (the Team row adds its own)"
                 );
-                let mut sound = region_view(&ui.core, "wrenchSoundDlg", "WrenchSound", expanded);
+                let mut sound =
+                    region_view(&ui.core, "wrenchSoundDlg", "WrenchSound", expanded, false);
                 sound.layout(logical.0, logical.1);
                 assert_eq!(
                     sound.node(sound.id("WrenchSound_Window").unwrap()).rect.h,
@@ -4270,6 +4495,7 @@ mod tests {
             "wrenchVehicleSpawnDlg",
             "WrenchVehicleSpawn",
             false,
+            false,
         );
         view.layout(ui.core.logical.0, ui.core.logical.1);
         let team = view.node(view.id("WrenchVehicleSpawn_Team").unwrap()).rect;
@@ -4374,6 +4600,329 @@ mod tests {
         click(&mut s, "WrenchVehicleSpawn_Send", &mut ui.core);
         assert!(ui.drain_actions().iter().any(|(_, a)| matches!(a,
             UiAction::SendWrench { brick: 17, data, .. } if data.vehicle_team == Some(9))));
+    }
+
+    /// The hole brick's bot view reproduces V21's `wrenchBotDlg`: the rows
+    /// V21 hides go dark with their captions, the kept rows land on V21's
+    /// y coordinates with their Copy boxes, the `< Respawn >` / OFF / ON
+    /// row takes the place of the Powered checkbox, and the footer moves to
+    /// V21's band below the Region toggle.
+    #[test]
+    fn bot_wrench_view_replicates_v21s_wrench_bot_dlg() {
+        let pack = crate::testing::screens_pack();
+        let mut ui = fixture();
+        ui.core.pack = pack;
+        let mut view = region_view(&ui.core, "wrenchDlg", "Wrench", false, true);
+        view.layout(ui.core.logical.0, ui.core.logical.1);
+        let window = view.node(view.id("Wrench_Window").unwrap()).rect;
+        // The window-relative (authored) rectangle of a control, in the
+        // window coordinates V21 authored.
+        let rel = |id: NodeId| {
+            let r = view.node(id).rect;
+            Rect::new(r.x - window.x, r.y - window.y, r.w, r.h)
+        };
+        let at = |name: &str| rel(view.id(name).unwrap());
+        // The window takes V21's height plus the Region row below it.
+        assert_eq!((window.w, window.h), (380, 370));
+        // The kept rows land on V21's y coordinates, their Copy boxes with them.
+        for (name, y) in [
+            ("Wrench_Name", 42),
+            ("Wrench_Items", 66),
+            ("Wrench_ItemRespawnTime", 99),
+            ("Wrench_RayCasting", 153),
+            ("Wrench_Collision", 171),
+            ("Wrench_Rendering", 191),
+        ] {
+            assert_eq!(at(name).y, y, "{name} sits on V21's row");
+        }
+        for (name, y) in [
+            ("WrenchLock_Name", 42),
+            ("WrenchLock_Items", 66),
+            ("WrenchLock_ItemRespawnTime", 99),
+            ("WrenchLock_RayCasting", 153),
+            ("WrenchLock_Collision", 171),
+            ("WrenchLock_Rendering", 191),
+        ] {
+            assert_eq!(at(name).y, y, "{name} follows its row");
+        }
+        assert_eq!(at("Wrench_Name"), Rect::new(125, 42, 150, 18));
+        assert_eq!(at("Wrench_RayCasting"), Rect::new(10, 153, 200, 18));
+        // The hidden rows go dark: every control and caption carrying one
+        // of V21's hidden suffixes.
+        for n in view.walk() {
+            let node = view.node(n);
+            let name = node.ctrl.name.clone().unwrap_or_default();
+            let hidden_row = BOT_HIDDEN.iter().any(|suffix| {
+                name.starts_with(&format!("Wrench_{suffix}"))
+                    || name.starts_with(&format!("WrenchLock_{suffix}"))
+            });
+            let hidden_caption = node.ctrl.class == "GuiTextCtrl"
+                && BOT_HIDDEN_LABELS.contains(&node.ctrl.text.as_deref().unwrap_or(""));
+            if hidden_row || hidden_caption {
+                assert!(
+                    !node.state.visible,
+                    "{} is hidden",
+                    if name.is_empty() {
+                        node.ctrl.text.as_deref().unwrap_or("?")
+                    } else {
+                        name.as_str()
+                    }
+                );
+            }
+        }
+        // The item timer's caption becomes V21's "Bot Respawn Time:".
+        let renamed = view
+            .walk()
+            .find(|n| view.node(*n).ctrl.text.as_deref() == Some("Bot Respawn Time:"))
+            .expect("the respawn caption is renamed");
+        assert_eq!(rel(renamed), Rect::new(10, 99, 94, 18));
+        // V21's button row replaces the Powered checkbox: `< Respawn >` in
+        // its lavender tint, then the immediate power commands OFF and ON.
+        let respawn = view.id("Wrench_BotRespawn").unwrap();
+        assert_eq!(rel(respawn), Rect::new(16, 224, 91, 38));
+        assert_eq!(view.node(respawn).ctrl.text.as_deref(), Some("< Respawn >"));
+        assert_eq!(
+            view.node(respawn).ctrl.command.as_deref(),
+            Some("wrenchDlg.respawn();")
+        );
+        assert_eq!(view.node(respawn).ctrl.color, Some([192, 192, 255, 255]));
+        let off = view.id("Wrench_BotOff").unwrap();
+        assert_eq!(rel(off), Rect::new(109, 224, 81, 38));
+        assert_eq!(
+            view.node(off).ctrl.command.as_deref(),
+            Some("wrenchDlg.botoff();")
+        );
+        let on = view.id("Wrench_BotOn").unwrap();
+        assert_eq!(rel(on), Rect::new(193, 224, 81, 38));
+        assert_eq!(
+            view.node(on).ctrl.command.as_deref(),
+            Some("wrenchDlg.boton();")
+        );
+        // The Region toggle takes the footer band's old spot: the OFF
+        // button leaves no free space beside `< Respawn >` to share.
+        assert_eq!(at("Wrench_RegionToggle"), Rect::new(14, 272, 91, 38));
+        // The footer moved below it.
+        assert_eq!(
+            rel(view.by_command("wrenchDlg.send();").unwrap()),
+            Rect::new(250, 314, 100, 28)
+        );
+        assert_eq!(
+            rel(view.by_command("canvas.popDialog(wrenchDlg);").unwrap()),
+            Rect::new(10, 314, 100, 28)
+        );
+        assert_eq!(
+            rel(view
+                .by_command("canvas.pushDialog(WrenchEventsDlg);")
+                .unwrap()),
+            Rect::new(130, 314, 100, 28)
+        );
+    }
+
+    /// The rebuild handles the recovered fixture's shape too: the layout's
+    /// own `< Respawn >` button gives way to V21's row, the hidden rows go
+    /// dark by name, and the kept rows' Copy boxes follow them.
+    #[test]
+    fn bot_wrench_rebuild_replaces_the_recovered_respawn_button() {
+        let ui = fixture();
+        let mut view = region_view(&ui.core, "wrenchDlg", "Wrench", false, true);
+        view.layout(ui.core.logical.0, ui.core.logical.1);
+        let window = view.node(view.id("Wrench_Window").unwrap()).rect;
+        let rel = |id: NodeId| {
+            let r = view.node(id).rect;
+            Rect::new(r.x - window.x, r.y - window.y, r.w, r.h)
+        };
+        let at = |name: &str| rel(view.id(name).unwrap());
+        // V21's row is the only control carrying the respawn command.
+        assert!(view.id("Wrench_Respawn").is_none());
+        assert_eq!(
+            view.by_command("wrenchDlg.respawn();"),
+            view.id("Wrench_BotRespawn")
+        );
+        // The hidden rows go dark by name, the reset box included.
+        for name in [
+            "Wrench_Lights",
+            "Wrench_Emitters",
+            "Wrench_EmitterDir",
+            "Wrench_ItemPos",
+            "Wrench_ItemDir",
+            "Wrench_ItemRestore",
+            "WrenchLock_Lights",
+            "WrenchLock_Emitters",
+            "WrenchLock_EmitterDir",
+            "WrenchLock_ItemPos",
+            "WrenchLock_ItemDir",
+            "WrenchLock_ItemRestore",
+        ] {
+            assert!(
+                !view.node(view.id(name).unwrap()).state.visible,
+                "{name} is hidden"
+            );
+        }
+        // The kept rows land on V21's y with their Copy boxes, the item
+        // timer's field staying full width (no reset box shares its row).
+        assert_eq!(at("Wrench_Name"), Rect::new(15, 42, 190, 22));
+        assert_eq!(at("WrenchLock_Name"), Rect::new(220, 42, 50, 22));
+        assert_eq!(at("Wrench_Items"), Rect::new(15, 66, 190, 22));
+        assert_eq!(at("WrenchLock_Items"), Rect::new(220, 66, 50, 22));
+        assert_eq!(at("Wrench_ItemRespawnTime"), Rect::new(15, 99, 190, 22));
+        assert_eq!(at("WrenchLock_ItemRespawnTime"), Rect::new(220, 99, 50, 22));
+        assert_eq!(at("Wrench_RayCasting"), Rect::new(15, 153, 190, 22));
+        assert_eq!(at("Wrench_Collision"), Rect::new(15, 171, 190, 22));
+        assert_eq!(at("Wrench_Rendering"), Rect::new(15, 191, 190, 22));
+        // V21's button row, the Region toggle in the footer's old spot,
+        // and the footer below it.
+        assert_eq!(at("Wrench_BotRespawn"), Rect::new(16, 224, 91, 38));
+        assert_eq!(at("Wrench_BotOff"), Rect::new(109, 224, 81, 38));
+        assert_eq!(at("Wrench_BotOn"), Rect::new(193, 224, 81, 38));
+        assert_eq!(at("Wrench_RegionToggle"), Rect::new(14, 272, 91, 38));
+        assert_eq!(at("Wrench_Send"), Rect::new(5, 314, 90, 25));
+        assert_eq!(at("Wrench_Cancel"), Rect::new(100, 314, 90, 25));
+        assert_eq!(at("Wrench_Events"), Rect::new(195, 314, 90, 25));
+        assert_eq!((window.w, window.h), (400, 370));
+    }
+
+    /// The hole brick's wrench fills from the inspected brick's bot and
+    /// commands it: the title names the owner, the Name field holds the
+    /// bot's effective name, no radius rows remain, a send echoes the
+    /// inspected bot untouched, and `< Respawn >` / OFF / ON are immediate
+    /// commands that keep the dialog open and track the bot's power.
+    #[test]
+    fn bot_wrench_fills_and_commands_the_brick_bot() {
+        let mut ui = fixture();
+        ui.core.wrench.open(
+            12,
+            WrenchVariant::Bot,
+            "Max".into(),
+            WrenchData {
+                name: "Guard Bot (Bob)".into(),
+                bot: Some(bri_events::bots::BotState {
+                    powered: false,
+                    sight: 120.5,
+                    wander: 8.0,
+                    name: "Guard Bot (Bob)".into(),
+                }),
+                ..Default::default()
+            },
+            false,
+            true,
+        );
+        // V21's title, with the brick's owner; the Name field holds the
+        // bot's effective name; the dialog exposes no bot rows of its own
+        // (the radii stay server-side, the power controls are V21's row).
+        let mut s = Wrench::new(&ui.core, WrenchVariant::Bot);
+        let window = s.view().id("Wrench_Window").unwrap();
+        assert_eq!(
+            s.view().node(window).state.text.as_deref(),
+            Some("wrenchBot - Max")
+        );
+        for name in ["Wrench_Sight", "Wrench_Wander", "Wrench_Powered"] {
+            assert!(s.view().id(name).is_none(), "{name} is gone");
+        }
+        let name_field = s.view().id("Wrench_Name").unwrap();
+        assert_eq!(s.view().edit_text(name_field), "Guard Bot (Bob)");
+        // A send echoes the inspected bot untouched. (The send stays
+        // pending; each later phase starts from a fresh screen instance.)
+        click(&mut s, "Wrench_Send", &mut ui.core);
+        let (
+            _,
+            UiAction::SendWrench {
+                brick,
+                variant,
+                data,
+            },
+        ) = &ui.drain_actions()[0]
+        else {
+            panic!()
+        };
+        assert_eq!((*brick, *variant), (12, WrenchVariant::Bot));
+        assert_eq!(data.name, "Guard Bot (Bob)");
+        assert_eq!(
+            data.bot,
+            Some(bri_events::bots::BotState {
+                powered: false,
+                sight: 120.5,
+                wander: 8.0,
+                name: "Guard Bot (Bob)".into(),
+            })
+        );
+        // ON is an immediate command (V21's CurrentHoleBotOn): the dialog
+        // stays open and tracks the new power, so a later send echoes it.
+        let mut s = Wrench::new(&ui.core, WrenchVariant::Bot);
+        click(&mut s, "Wrench_BotOn", &mut ui.core);
+        let (id, UiAction::BotPower { brick, powered }) = &ui.drain_actions()[0] else {
+            panic!()
+        };
+        assert_eq!((*brick, *powered), (12, true));
+        s.on_result(*id, Some(&Pending::Wrench), &Ok(()), &mut ui.core);
+        assert_eq!(ui.core.wrench.open.as_ref().unwrap().brick, 12);
+        let mut s = Wrench::new(&ui.core, WrenchVariant::Bot);
+        click(&mut s, "Wrench_Send", &mut ui.core);
+        let (_, UiAction::SendWrench { data, .. }) = &ui.drain_actions()[0] else {
+            panic!()
+        };
+        assert!(data.bot.as_ref().unwrap().powered);
+        // OFF powers the bot down (V21's CurrentHoleBotOff).
+        let mut s = Wrench::new(&ui.core, WrenchVariant::Bot);
+        click(&mut s, "Wrench_BotOff", &mut ui.core);
+        let (id, UiAction::BotPower { powered, .. }) = &ui.drain_actions()[0] else {
+            panic!()
+        };
+        assert!(!*powered);
+        s.on_result(*id, Some(&Pending::Wrench), &Ok(()), &mut ui.core);
+        assert_eq!(ui.core.wrench.open.as_ref().unwrap().brick, 12);
+        // A rejected command keeps the dialog and the tracked power, and
+        // surfaces "Wrench Rejected" like any other send's does.
+        let mut s = Wrench::new(&ui.core, WrenchVariant::Bot);
+        click(&mut s, "Wrench_BotOn", &mut ui.core);
+        let (id, UiAction::BotPower { powered, .. }) = &ui.drain_actions()[0] else {
+            panic!()
+        };
+        assert!(*powered);
+        s.on_result(
+            *id,
+            Some(&Pending::Wrench),
+            &Err("This brick has no bot".into()),
+            &mut ui.core,
+        );
+        assert_eq!(ui.core.wrench.open.as_ref().unwrap().brick, 12);
+        assert!(ui.core.cmds.iter().any(|c| matches!(
+            c,
+            StackCmd::Message(m) if m.title == "Wrench Rejected"
+        )));
+        assert!(
+            !ui.core
+                .wrench
+                .values(WrenchVariant::Bot)
+                .bot
+                .as_ref()
+                .unwrap()
+                .powered
+        );
+        // Respawn wakes the fresh bot powered, as V21's does.
+        let mut s = Wrench::new(&ui.core, WrenchVariant::Bot);
+        click(&mut s, "Wrench_BotRespawn", &mut ui.core);
+        let (id, UiAction::RespawnVehicle { brick, .. }) = &ui.drain_actions()[0] else {
+            panic!()
+        };
+        assert_eq!(*brick, 12);
+        s.on_result(*id, Some(&Pending::Wrench), &Ok(()), &mut ui.core);
+        assert_eq!(ui.core.wrench.open.as_ref().unwrap().brick, 12);
+        let mut s = Wrench::new(&ui.core, WrenchVariant::Bot);
+        click(&mut s, "Wrench_Send", &mut ui.core);
+        let (_, UiAction::SendWrench { data, .. }) = &ui.drain_actions()[0] else {
+            panic!()
+        };
+        assert!(data.bot.as_ref().unwrap().powered);
+        // A renamed bot passes its new name through the send; the echoed
+        // bot state keeps the effective name it opened with.
+        let mut s = Wrench::new(&ui.core, WrenchVariant::Bot);
+        edit(&mut s, "Wrench_Name", "Bob 2", &mut ui.core);
+        click(&mut s, "Wrench_Send", &mut ui.core);
+        let (_, UiAction::SendWrench { data, .. }) = &ui.drain_actions()[0] else {
+            panic!()
+        };
+        assert_eq!(data.name, "Bob 2");
+        assert_eq!(data.bot.as_ref().unwrap().name, "Guard Bot (Bob)");
     }
 
     #[test]

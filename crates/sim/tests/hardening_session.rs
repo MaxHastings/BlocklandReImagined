@@ -232,6 +232,7 @@ impl Game {
                 brick_id,
                 brick,
                 mode,
+                ..
             } if *to == owner => Some((*brick_id, brick.clone(), *mode)),
             _ => None,
         })
@@ -388,6 +389,7 @@ fn wrench_dialog_commands_need_a_trusted_hit_first() {
         ToolAction::SetWrench {
             brick: id,
             properties: properties(Some("stolen"), false),
+            bot: None,
         },
         ToolAction::SetEvents {
             brick: id,
@@ -467,6 +469,7 @@ fn trust_revoked_after_a_wrench_hit_blocks_the_open_dialog() {
             Command::Tool(ToolAction::SetWrench {
                 brick: id,
                 properties: properties(Some("after revoke"), true),
+                bot: None,
             })
         )
         .is_err()
@@ -524,6 +527,7 @@ fn build_trust_cannot_make_full_trust_edits() {
             Command::Tool(ToolAction::SetWrench {
                 brick: id,
                 properties: properties(None, false),
+                bot: None,
             })
         )
         .is_err(),
@@ -554,6 +558,7 @@ fn build_trust_cannot_make_full_trust_edits() {
         Command::Tool(ToolAction::SetWrench {
             brick: id,
             properties: properties(Some("door"), true),
+            bot: None,
         }),
     )
     .unwrap();
@@ -631,6 +636,7 @@ fn wrench_asset_assignments_must_come_from_the_host_catalog() {
                 Command::Tool(ToolAction::SetWrench {
                     brick: id,
                     properties: properties.clone(),
+                    bot: None,
                 })
             )
             .is_err(),
@@ -645,6 +651,7 @@ fn wrench_asset_assignments_must_come_from_the_host_catalog() {
             Command::Tool(ToolAction::SetWrench {
                 brick: id + 1000,
                 properties: properties(Some("x"), true),
+                bot: None,
             })
         )
         .is_err()
@@ -654,6 +661,7 @@ fn wrench_asset_assignments_must_come_from_the_host_catalog() {
         Command::Tool(ToolAction::SetWrench {
             brick: id,
             properties: properties(Some("ok"), true),
+            bot: None,
         }),
     )
     .unwrap();
