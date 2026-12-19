@@ -2524,8 +2524,8 @@ impl App {
 /// radians (v21 leaned the SpeedKart rider this way; its exact amount is
 /// not in the reference scripts, so take a modest tilt).
 const RIDER_LEAN_MAX: f32 = 0.25;
-/// How far the body pitches into a full pitch steer, radians: the kart dips
-/// its nose by `pitchForce` and the rider leans forward with it.
+/// How far the body pitches with the nose through a full pitch steer,
+/// radians: the rider leans the way `pitchForce` points the nose.
 const RIDER_PITCH_LEAN_MAX: f32 = 0.25;
 /// How near its source a sound's line may be stopped and still count as clear: the surface the source stands in or on.
 const SOUND_LINE_SLACK: f32 = 0.5;
@@ -2536,10 +2536,12 @@ const SOUND_LINE_SLACK: f32 = 0.5;
 /// body rolls about the seat's forward by its steer angle — positive steer
 /// turns right (the host yaws it nose-right), so a negative local-z roll
 /// tips the head over to the right with it — and a mouse-steered driver
-/// leans forward with the nose too: a positive pitch steer dips the nose
-/// (the host's `pitchForce`), which is a positive local-x rotation of the
-/// rider; strafe-steered drivers never pitch. Each runs by its steer's
-/// share of the lock, clamped to a full steer's lean.
+/// leans with the nose too: the steer points the nose its sign times the
+/// `pitchForce`'s, so v21's -1000 dipped it on a positive steer (a positive
+/// local-x rotation, leaning the rider forward with the dive) while the
+/// shipped karts' +1000 lifts it (a negative rotation leans the rider back
+/// with the climb); strafe-steered drivers never pitch. Each runs by its
+/// steer's share of the lock, clamped to a full steer's lean.
 fn rider_lean_rotation(
     d: &bri_vehicles::schema::Definition,
     strafe: bool,
@@ -2554,7 +2556,7 @@ fn rider_lean_rotation(
         glam::Quat::from_rotation_z(-RIDER_LEAN_MAX * (steering / limit).clamped(-1., 1.));
     if !strafe {
         rotation *= glam::Quat::from_rotation_x(
-            RIDER_PITCH_LEAN_MAX * (pitch_steer / limit).clamped(-1., 1.),
+            -d.pitch_force.signum() * RIDER_PITCH_LEAN_MAX * (pitch_steer / limit).clamped(-1., 1.),
         );
     }
     Some(rotation)
@@ -2635,6 +2637,9 @@ mod rider_lean_tests {
     fn kart() -> bri_vehicles::schema::Definition {
         let mut d = bri_vehicles::testing::car();
         d.rider_lean = true;
+        // What the shipped karts carry: a positive force lifts the nose on a
+        // positive steer, the inverse of v21's -1000.
+        d.pitch_force = 1000.;
         d
     }
 
@@ -2690,22 +2695,31 @@ mod rider_lean_tests {
         );
     }
 
-    /// A mouse-steered driver leans forward with the nose the pitch steer
-    /// dips; a strafe-steered driver's mouse never pitches, so the roll
-    /// alone carries.
+    /// A mouse-steered driver leans with the nose: the shipped karts'
+    /// positive `pitch_force` lifts it on a pull, and the rider leans back
+    /// with the climb; v21's negative force dipped the nose and leaned the
+    /// rider forward with the dive. A strafe-steered driver's mouse never
+    /// pitches, so the roll alone carries.
     #[test]
     fn the_mouse_pitch_leans_with_the_nose_and_strafe_steering_never_pitches() {
         let d = kart();
         let limit = d.max_steering;
         assert_same(
             rider_lean_rotation(&d, false, 0., limit).unwrap(),
-            glam::Quat::from_rotation_x(RIDER_PITCH_LEAN_MAX),
-            "full pull",
+            glam::Quat::from_rotation_x(-RIDER_PITCH_LEAN_MAX),
+            "full pull lifts the nose and leans the rider back",
         );
         assert_same(
             rider_lean_rotation(&d, false, 0., -100. * limit).unwrap(),
-            glam::Quat::from_rotation_x(-RIDER_PITCH_LEAN_MAX),
-            "push past the lock",
+            glam::Quat::from_rotation_x(RIDER_PITCH_LEAN_MAX),
+            "push past the lock dips it and leans the rider forward",
+        );
+        let mut v21 = kart();
+        v21.pitch_force = -1000.;
+        assert_same(
+            rider_lean_rotation(&v21, false, 0., limit).unwrap(),
+            glam::Quat::from_rotation_x(RIDER_PITCH_LEAN_MAX),
+            "v21's dipped nose still leans the rider forward",
         );
         assert_same(
             rider_lean_rotation(&d, true, 0., limit).unwrap(),
