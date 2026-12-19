@@ -189,58 +189,31 @@ python tools/release.py <new-version> --branch codex/<release-branch>
    the content carries the release's Add-Ons too, so it is the one thing
    uploads. The gate then tests the content that ships. (`--skip-refresh` when
    it already matches, `--upload` to upload regardless.)
-2. **Release builds start**: a build-only `release.yml` run at the branch,
-   Windows, macOS and Linux in parallel, while the gate runs.
-3. **The extended gate** (`tools/gate.py --full`) on that commit. It goes first: any queued
-   perf or benchmark runs on the PC wait until it finishes.
-4. **Push and tag.** The exact gated commit is pushed to main through the
-   pre-push hook and tagged with the version. The hook can reuse an exact gate
-   pass and enforces history and the local gate. It does not query GitHub CI.
-   The coordinator must separately verify the matching required Windows CI
-   before merging or tagging. A successful platform build alone does not satisfy
-   the integration checks. Never bypass the hook.
-5. **Publish.** The tag starts `publish-release.yml`, which waits for the
-   build-only run if it is still going, takes its three zips and publishes
-   them with `docs/releases/<version>.md` (when the commit has it) above the
-   download instructions. With no build at that commit it starts a
-   publishing `release.yml` run at the tag instead.
+2. **Run the extended gate locally** (`tools/gate.py --full`) on the release
+   commit. A failed gate starts no GitHub build.
+3. **Push and tag.** The exact gated commit is pushed to main through the
+   pre-push hook. The hook can reuse an exact gate pass and enforces history and
+   the local gate. GitHub does not run checks on ordinary PRs or main pushes.
+4. **Build, verify and publish.** The release tag starts `release.yml`. It
+   builds Windows, macOS and Linux in parallel, checks the three packages and
+   publishes them with `docs/releases/<version>.md` when present. A failed build
+   leaves the tag but publishes nothing. Rerun the failed tag workflow or use
+   a new version for a source fix; do not move an existing tag.
 
-It stops at the first failure and says what failed; nothing is pushed until
-the gate and the builds pass. `--check-only` does steps 1 to 3 and publishes
-nothing to main, tags or public releases (the content refresh can still
-update the private draft). Each step prints its minutes. The binaries carry the tagged commit's
-hash, because the tag names the commit they were built from.
+`--check-only` stops after the local gate: no upload, hosted build, tag or
+publication. Each step prints its minutes. The binaries carry the tagged
+commit's hash. For a release built without the PC, push the intended version or
+date tag after checking the exact commit. There is no build-only dispatch.
 
-`release.py` waits for its platform build run and local gate; it does not wait
-for a branch's PR CI jobs. The coordinator must establish that those required
-checks passed on the exact candidate before invoking the publishing path.
-
-Other ways in, for a release built without the PC:
-
-- Push a date tag (`git tag 2026-10-02-a19 origin/main` then
-  `git push origin 2026-10-02-a19`): `release.yml` builds and publishes all
-  three platforms.
-- Push a `v*` tag yourself: `publish-release.yml` publishes a build-only run
-  at that commit if there is one, otherwise builds.
-- Actions, **release**, **Run workflow**, with a version, and publish on or
-  off. Off keeps the three zips on the run for 30 days.
-
-The workflows refuse a version that already has a published release. A draft
-left by a failed publish is reused.
-
-After publication, the **sync-release-record** workflow reads GitHub's latest
-public release and updates the generated block in [STATUS.md](STATUS.md) on
-`main`. It resolves the release tag to its commit, stages only the status
-change, runs the required CI check and records its verified result as a commit
-status for branch protection. It then advances `main` with that checked
-commit. If `main` advances or the latest release changes while CI runs, it
-refreshes the record and checks the new commit. Both publishing workflows queue
-the sync with the repository's Actions token. A release published directly on
-GitHub also triggers it. To retry or reconcile, run **sync-release-record**
-from `main` in Actions.
+After publication, the publish job updates the generated block in
+[STATUS.md](STATUS.md) on `main`. It validates the exact generated block and
+pushes a normal fast-forward without starting another workflow. If `main`
+advances or the latest release changes, it regenerates against the new state.
+For a release published outside the workflow, run `python tools/sync_release_record.py`
+locally if the generated record needs updating.
 
 Independently check the public tag/source commit, all three assets and
-`SHA256SUMS`. Record the exact gate/CI/build and archive-verification evidence
+`SHA256SUMS`. Record the exact local gate/build and archive-verification evidence
 in a new progress entry. Preserve unresolved player reports and validation limits.
 
 Re-attaching one platform to an existing release: run `mac-release-asset.yml`

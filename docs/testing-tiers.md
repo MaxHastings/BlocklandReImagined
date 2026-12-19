@@ -1,8 +1,8 @@
 # Test tiers
 
-Maxwell replaced the mandatory exhaustive merge gate on 2026-10-28. Ordinary
-changes use checks for the affected behavior and passing platform CI. Keep the
-extended suites for nightly/manual runs, releases and changes that need them.
+Ordinary changes use local checks for the affected behavior. GitHub Actions
+are reserved for releases; PRs, ordinary branch pushes and schedules do not
+start hosted tests. Keep extended suites for releases and changes that need them.
 A private playtest ships after relevant checks and packaged startup; it does
 not wait for merge checks, ZIP creation or release LTO.
 
@@ -40,23 +40,15 @@ commands and scope, failures and remaining acceptance in the progress entry.
 
 ## CI and suite ownership
 
-Ordinary PR and main CI use the same bounded `pr` tier. Windows builds all five
-shipping executables, checks imports and clippy; PR tests also run on Linux.
-Nightly/manual CI runs the extended content-free suites. Generated/private
-content checks remain local or release checks because hosted runners lack it.
-`--ci-test --tier main` remains available for the intermediate legacy tier.
+GitHub builds and checks the Windows, macOS and Linux packages for explicitly
+requested releases. Normal PR and branch validation stays on the developer
+machine. Near a release, run the extended gate locally before starting hosted
+builds. Platform build, import and startup checks stay with the packages they validate.
 
-`tools/gate-known-failures.toml` owns the CI selection and each deferred target's
-reason. Broad client/render/network/chaos end-to-end matrices and eight measured
-UI/effect GPU matrices run in extended validation. Core unit tests and fast
-UI/effect input/state integration tests remain in ordinary CI. Directly affected integration targets must still be
-checked for a change even if their general matrix is deferred.
-
-Each shard now scopes Cargo target filters to the selected packages. A shard
-requesting one library must not compile every workspace unit-test executable.
-Pure CLI probes without tests set `test = false` in their manifests: their real
-executables still build and lint, while empty libtest copies are not linked.
-Do not disable a harness containing tests or modules with tests.
+`tools/gate-known-failures.toml` records known exclusions and their reasons.
+The content-free `--ci-test` tiers remain available to run locally when useful.
+Directly affected integration targets still need checking; an exclusion in a
+legacy CI tier is not a waiver for an affected change.
 
 Retire duplicate or obsolete cases when their meaningful contract is already
 covered. Keep distinct failure boundaries. Do not weaken assertions, hide new

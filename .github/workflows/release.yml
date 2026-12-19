@@ -4,29 +4,17 @@
 # update check reads. Same recipe as a release built by hand
 # (docs/playtest-package-layout.md); setup and use in docs/release-builds.md.
 #
-# Push a date tag (git tag 2026-10-02-a19 && git push origin 2026-10-02-a19)
-# or run it from the Actions tab with a version. With publish off it only
-# builds; tools/release.py starts it that way while the PC gate runs, and
-# pushing the v* tag afterwards publishes those same zips
-# (publish-release.yml) instead of building again.
+# Pushing a release tag builds and publishes all three packages once.
+# Ordinary branches and pull requests do not use GitHub runners.
 name: release
-run-name: release ${{ github.event.inputs.version || github.ref_name }}${{ github.event.inputs.publish == 'false' && ' (build only)' || '' }}
+run-name: release ${{ github.ref_name }}
 
 on:
   push:
-    tags: ['[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*']
-  workflow_dispatch:
-    inputs:
-      version:
-        description: 'Version, such as 2026-10-02-a19 (becomes the tag)'
-        required: true
-      publish:
-        description: 'Publish a GitHub Release (off: build and keep the files as a workflow artifact only)'
-        type: boolean
-        default: true
+    tags: ['v[0-9]*.[0-9]*.[0-9]*', '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*']
 
 concurrency:
-  group: release-${{ github.event.inputs.version || github.ref_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 permissions:
@@ -37,10 +25,9 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  BRI_VERSION: ${{ github.event.inputs.version || github.ref_name }}
-  PUBLISH: ${{ github.event_name == 'push' || github.event.inputs.publish == 'true' }}
-  # sccache keeps the workspace's own crates between release builds, as in
-  # ci.yml; rust-cache keeps only the crates.io dependencies.
+  BRI_VERSION: ${{ github.ref_name }}
+  # sccache keeps the workspace's own crates between release builds;
+  # rust-cache keeps only the crates.io dependencies.
   SCCACHE_GHA_ENABLED: 'true'
   # Long final links must not reset the compiler-cache daemon/counters.
   SCCACHE_IDLE_TIMEOUT: '0'
@@ -62,12 +49,10 @@ jobs:
             Write-Output "::error::'$env:BRI_VERSION' is not a release version: use letters, digits, dot, underscore or dash, such as 2026-10-02-a19."
             exit 1
           }
-          if ($env:PUBLISH -eq 'true') {
-            gh release view $env:BRI_VERSION *> $null
-            if ($LASTEXITCODE -eq 0) {
-              Write-Output "::error::A release named $env:BRI_VERSION already exists. Pick a new version."
-              exit 1
-            }
+          $isDraft = gh release view $env:BRI_VERSION --json isDraft --jq '.isDraft' 2>$null
+          if ($LASTEXITCODE -eq 0 -and $isDraft -eq 'false') {
+            Write-Output "::error::A release named $env:BRI_VERSION already exists. Pick a new version."
+            exit 1
           }
           exit 0
         env:
@@ -178,8 +163,7 @@ jobs:
           path: symbols
           retention-days: 90
 
-      # Always kept: the publish job below, and publish-release.yml for a
-      # build-only run, take the zip from here.
+      # The publish job takes the zip from this same run.
       - uses: actions/upload-artifact@v5
         with:
           name: ${{ env.RELEASE_NAME }}
@@ -192,25 +176,22 @@ jobs:
   mac:
     uses: ./.github/workflows/mac-release-asset.yml
     with:
-      tag: ${{ github.event.inputs.version || github.ref_name }}
+      tag: ${{ github.ref_name }}
       ref: ${{ github.sha }}
-      publish: false
 
   linux:
     uses: ./.github/workflows/linux-release-asset.yml
     with:
-      tag: ${{ github.event.inputs.version || github.ref_name }}
+      tag: ${{ github.ref_name }}
       ref: ${{ github.sha }}
-      publish: false
 
   publish:
     needs: [release, mac, linux]
-    if: github.event_name == 'push' || github.event.inputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
       contents: write
-      actions: write
+      actions: read
     steps:
       - uses: actions/checkout@v5
       - name: Publish the GitHub Release
@@ -219,4 +200,17 @@ jobs:
         run: |
           notes="docs/releases/$BRI_VERSION.md"
           python3 tools/publish_release.py --version "$BRI_VERSION" --sha "$GITHUB_SHA" --run "$GITHUB_RUN_ID" --notes "$notes"
-          gh workflow run sync-release-record.yml --ref main
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+          path: release-record
+      - name: Record the published release on main
+        continue-on-error: true
+        working-directory: release-record
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python3 tools/sync_release_record.py

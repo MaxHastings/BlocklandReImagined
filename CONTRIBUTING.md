@@ -45,8 +45,8 @@ rendering; do not automate gameplay or launch a visible game for routine checks.
 
 Keep changes focused, record meaningful evidence and remaining limits in a new
 [progress entry](docs/progress/README.md), and open a PR with the problem,
-resulting behavior and validation. PRs need the required CI checks. Main
-integration uses `python tools/gate.py --push`; never bypass the hook or
+resulting behavior and validation. Run relevant checks locally: GitHub Actions
+are reserved for releases. Main integration uses `python tools/gate.py --push`; never bypass the hook or
 force-push main. Install the hook with `python tools/gate.py --install-hook`.
 
 ## Keep documentation with the change

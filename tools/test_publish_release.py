@@ -126,19 +126,26 @@ class ReleaseRecordTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sync_release_record.replace_record(f'{end}\n{start}', 'Release\n')
 
-    def test_dispatched_ci_must_report_the_required_job_at_the_exact_commit(self):
-        run = {'id': 42, 'head_branch': 'staging', 'head_sha': 'expected'}
-        job = {'name': 'check', 'head_sha': 'expected', 'conclusion': 'success',
-               'html_url': 'https://github.com/owner/game/actions/runs/42/job/1'}
-        for candidate, expected in ((job, job['html_url']),
-                                    ({**job, 'head_sha': 'other'}, None),
-                                    ({**job, 'conclusion': 'skipped'}, None)):
-            with self.subTest(job=candidate):
-                with patch('sync_release_record.gh'), patch(
-                    'sync_release_record.gh_json',
-                    side_effect=[{'workflow_runs': [run]}, {'jobs': [candidate]}],
-                ), patch('sync_release_record.subprocess.run', return_value=subprocess.CompletedProcess([], 0)):
-                    self.assertEqual(sync_release_record.check_commit('owner/game', 'staging', 'expected'), expected)
+    def test_record_validation_accepts_only_the_pinned_generated_block(self):
+        original = f'# Status\n{sync_release_record.START}Old\n{sync_release_record.END}\nManual notes\n'
+        record = 'New release\n'
+        expected = sync_release_record.replace_record(original, record)
+        for parent, paths, after in [
+            ('base', 'docs/STATUS.md', expected),
+            ('other', 'docs/STATUS.md', expected),
+            ('base', 'docs/STATUS.md\nother.py', expected),
+            ('base', 'docs/STATUS.md', expected.replace('Manual notes', 'Swapped notes')),
+            ('base', 'docs/STATUS.md', expected.replace('New release', 'Wrong release')),
+        ]:
+            with self.subTest(parent=parent, paths=paths, after=after):
+                with patch('sync_release_record.git', side_effect=[parent, 'tip base', paths]), patch(
+                    'sync_release_record.subprocess.check_output', side_effect=[original, after],
+                ):
+                    if (parent, paths, after) == ('base', 'docs/STATUS.md', expected):
+                        sync_release_record.validate_commit('base', record)
+                    else:
+                        with self.assertRaises(ValueError):
+                            sync_release_record.validate_commit('base', record)
 
 
 class ContentFetchTests(unittest.TestCase):

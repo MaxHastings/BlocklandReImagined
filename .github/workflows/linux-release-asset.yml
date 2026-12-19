@@ -2,9 +2,7 @@
 # (glibc 2.35), takes the content — the release's Add-Ons included — from
 # the same draft releases the Windows build fetches (tools/ci_content.py),
 # packages with tools/package_playtest.sh and keeps the zip as the
-# linux-release artifact. release.yml calls it alongside the Windows build;
-# run on its own with publish on, it adds the zip to an existing release.
-# It never replaces an asset.
+# linux-release artifact. release.yml calls it alongside the Windows build.
 name: linux-release-asset
 
 on:
@@ -16,33 +14,15 @@ on:
       ref:
         type: string
         required: true
-      publish:
-        type: boolean
-        default: true
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Release tag, such as v0.1.0-alpha (also the version the game shows)'
-        required: true
-        default: v0.1.0-alpha
-      ref:
-        description: 'Commit or branch to build (the release commit, with the Linux packager)'
-        required: true
-        default: main
-      publish:
-        description: 'Attach the zip to the existing release (off: artifact only)'
-        type: boolean
-        default: true
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   BRI_VERSION: ${{ inputs.tag }}
-  PUBLISH: ${{ inputs.publish }}
   GH_TOKEN: ${{ github.token }}
   SCCACHE_GHA_ENABLED: 'true'
   # Long final links must not reset the compiler-cache daemon/counters.
@@ -150,7 +130,3 @@ jobs:
           name: linux-release
           path: ${{ env.LINUX_ZIP }}
           retention-days: 30
-
-      - name: Attach the zip to the release
-        if: env.PUBLISH == 'true'
-        run: gh release upload "$BRI_VERSION" "$LINUX_ZIP"
