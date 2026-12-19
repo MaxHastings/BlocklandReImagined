@@ -1,5 +1,6 @@
 //! Headless SpeedKart audits. Set BRI_SPEEDKART_CONTENT to a separate
-//! content root for the optional pack. Only race_drivers needs the host preview.
+//! content root for the optional pack; every audit skips with a message
+//! when the pack is not installed. Only race_drivers needs the host preview.
 //!
 //! Track hole bots (V21 parity): on Green Hills,
 //! V21's powered holes spawned bots that moved about; the statues stayed put.
@@ -57,6 +58,22 @@ fn content_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("content")
+}
+
+/// Whether the optional SpeedKart pack is installed under the content root;
+/// every audit skips with a message when it is not, so the suite runs clean
+/// on a checkout without the Add-On.
+fn pack_installed() -> bool {
+    let root = content_root();
+    let installed = root.join("addons/speedkart-pack").is_dir();
+    if !installed {
+        eprintln!(
+            "skipped: the speedkart pack is not installed under {}; set \
+             BRI_SPEEDKART_CONTENT to a content root that has it",
+            root.display()
+        );
+    }
+    installed
 }
 
 /// The brick definitions a dedicated host builds for this content root.
@@ -483,6 +500,9 @@ fn audit(track: &str, min_movers: usize, watch_ticks: u32, sample_ticks: u32) {
 // client sends it; whoever pressed must see their own announcement.
 #[test]
 fn nexttrack_announces_the_changer() {
+    if !pack_installed() {
+        return;
+    }
     let mut s = session_with_track("descent");
     let p = s
         .join("Admin".into(), Vec3::new(0.0, 5.0, 0.0), true)
@@ -605,12 +625,18 @@ fn track_places_every_brick(track: &str) {
 // proves all of them stand where the save put them.
 #[test]
 fn descent_load_bricks() {
+    if !pack_installed() {
+        return;
+    }
     track_places_every_brick("descent");
 }
 // Every track, in order: each session carries its own physics world, and the
 // tracks' brick counts keep that memory worth respecting (one at a time).
 #[test]
 fn all_tracks_place_every_brick() {
+    if !pack_installed() {
+        return;
+    }
     for track in TRACKS {
         eprintln!("== {track}");
         track_places_every_brick(track);
@@ -622,6 +648,9 @@ fn all_tracks_place_every_brick() {
 // overlaps after both, so this isolates the earlier stages.
 #[test]
 fn descent_load_pipeline_probe() {
+    if !pack_installed() {
+        return;
+    }
     use bri_world::build::SavedBuild;
     let path = content_root()
         .join("addons/speedkart-pack/gamemode_speedkart/server/assets/tracks/descent.world.json");
@@ -650,6 +679,9 @@ fn descent_load_pipeline_probe() {
 
 #[test]
 fn speedkart_track_bots_audit() {
+    if !pack_installed() {
+        return;
+    }
     // One track at a time, in order: each session carries its own physics
     // world, and the tracks' brick counts keep that memory worth respecting.
     audit("green-hills", 3, 1500, 2880);
@@ -664,6 +696,9 @@ fn speedkart_track_bots_audit() {
 // SetVelocity row; a powered-off statue stays put.
 #[test]
 fn hydro_shark_detail() {
+    if !pack_installed() {
+        return;
+    }
     let mut s = session_with_track("hydro-plant");
     let p = s
         .join("Racer".into(), Vec3::new(0.0, 5.0, 0.0), false)
@@ -782,6 +817,9 @@ fn hydro_shark_detail() {
 // that never repeats is not the fountain.
 #[test]
 fn hydro_shark_fountain() {
+    if !pack_installed() {
+        return;
+    }
     let mut s = session_with_track("hydro-plant");
     // A real hosted game resolves a bot trigger's Client slot through its
     // host; the fixture defaults to none, which swallows every bot input.
