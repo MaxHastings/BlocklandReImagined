@@ -6922,6 +6922,17 @@ mod tests {
         mesh.defer_mesh = true;
         let presented = player();
         mesh.pose(assets, &presented, 0.0)?;
+        // Every sample below is a fraction of the clip's own length: the
+        // content rig's crouch runs 0.2 s while the synthetic one runs 0.3 s,
+        // and the thread clamps at the end, so absolute times tuned to one
+        // rig stall on the other.
+        let duration = f64::from(
+            assets
+                .rig
+                .sequence("crouch")
+                .context("crouch clip")?
+                .duration,
+        );
 
         // The interpolated render pose can still be standing while the latest
         // simulation tick has accepted crouch. The thread must follow that
@@ -6932,17 +6943,19 @@ mod tests {
             tick_state: Some(movement.clone()),
             ..Default::default()
         };
-        mesh.pose_with_animation(assets, &presented, 0.05, &input)?;
-        mesh.pose_with_animation(assets, &presented, 0.25, &input)?;
+        mesh.pose_with_animation(assets, &presented, duration * 0.8, &input)?;
         let crouched_at = mesh.crouch.time().context("crouch thread remains active")?;
-        assert!(crouched_at > 0.19, "the crouch pose has visibly sunk");
+        assert!(
+            f64::from(crouched_at) > duration * 0.6,
+            "the crouch pose has visibly sunk"
+        );
 
         movement.grounded = false;
         movement.velocity[1] = -4.0;
         mesh.pose_with_animation(
             assets,
             &presented,
-            0.282,
+            duration * 0.9,
             &AvatarAnimationInput {
                 tick_state: Some(movement.clone()),
                 ..Default::default()
@@ -6955,7 +6968,7 @@ mod tests {
             .time()
             .context("crouch thread stays active in air")?;
         assert!(
-            falling_at > crouched_at,
+            f64::from(falling_at) > f64::from(crouched_at),
             "the sink continues while airborne"
         );
 
@@ -6964,21 +6977,16 @@ mod tests {
         mesh.pose_with_animation(
             assets,
             &presented,
-            0.314,
+            duration * 1.2,
             &AvatarAnimationInput {
                 tick_state: Some(movement),
                 ..Default::default()
             },
         )?;
-        let duration = assets
-            .rig
-            .sequence("crouch")
-            .context("crouch clip")?
-            .duration;
         assert!(
             mesh.crouch
                 .time()
-                .is_some_and(|t| (t - duration).abs() < 1e-6),
+                .is_some_and(|t| (f64::from(t) - duration).abs() < 1e-6),
             "landing with crouch held must keep the full crouch pose, never restart it"
         );
         Ok(())
@@ -7005,7 +7013,13 @@ mod tests {
         jumping.defer_mesh = true;
         base.defer_mesh = true;
 
-        for time in [0.0, 0.5] {
+        // The first pose roots the flight's start; the second samples the
+        // layer a fraction of the way through the clip, where the authored
+        // tuck lives: the content rig's standjump returns the legs to
+        // neutral by its last frame, so a time past the clip's end would
+        // carry no leg delta at all.
+        let mid = f64::from(jump.duration) * 0.5;
+        for time in [0.0, mid] {
             jumping.pose(assets, &p, time)?;
             base.pose(assets, &standing, time)?;
         }
