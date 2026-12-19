@@ -450,18 +450,15 @@ struct Lamp {
     label: String,
 }
 
-/// Bakes every map in `bundle` with the client's settings and checks the
-/// work stays bounded and each of `lamps(id, map)` lights its surroundings.
-/// Returns how many maps had lightmapped surfaces.
+/// Bakes every `(bundle, map)` with the client's settings and checks the
+/// work stays bounded and each of `lamps(bundle, id, map)` lights its
+/// surroundings. Returns how many maps had lightmapped surfaces.
 fn lamps_light_their_surroundings(
-    bundle: &std::path::Path,
-    lamps: impl Fn(&str, &bri_render::scene_loader::MapScene) -> Result<Vec<Lamp>>,
+    maps: &[(std::path::PathBuf, String)],
+    lamps: impl Fn(&std::path::Path, &str, &bri_render::scene_loader::MapScene) -> Result<Vec<Lamp>>,
 ) -> Result<usize> {
-    let index: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(bundle.join("bundle.json"))?)?;
     let mut baked = 0;
-    for record in index["maps"].as_array().context("maps")? {
-        let id = record["id"].as_str().context("id")?;
+    for (bundle, id) in maps {
         let map = load_map_bundle(bundle, id)?;
         let started = std::time::Instant::now();
         let volume = LightVolume::bake(&map.scene, MIN_CELL, MAX_CELLS);
@@ -483,7 +480,7 @@ fn lamps_light_their_surroundings(
         let every_cell = volume.texels.len() as u64 * RAYS_PER_CELL;
         eprintln!("  rays {} of {every_cell}", volume.rays);
         assert!(volume.rays * 3 < every_cell * 2);
-        for lamp in lamps(id, &map)? {
+        for lamp in lamps(bundle, id, &map)? {
             let mut darkest = f32::INFINITY;
             for &offset in &lamp.offsets {
                 let light = volume.light((lamp.centre + offset).to_array(), [0.0, 0.0, 1.0]);
@@ -545,7 +542,8 @@ fn fixture_lamp(
 #[test]
 fn fixture_lamps_light_their_surroundings() -> Result<()> {
     let (dir, maps) = fixture_bundle("light-volume-lamps")?;
-    let baked = lamps_light_their_surroundings(&dir, |id, map| {
+    let entries: Vec<_> = maps.iter().map(|m| (dir.clone(), m.id.clone())).collect();
+    let baked = lamps_light_their_surroundings(&entries, |_, id, map| {
         Ok(vec![Lamp {
             centre: fixture_lamp(&maps, id, map),
             offsets: around(),
@@ -562,17 +560,25 @@ fn fixture_lamps_light_their_surroundings() -> Result<()> {
 #[test]
 #[ignore = "requires generated v20 content"]
 fn stock_map_lamps_light_their_surroundings() -> Result<()> {
-    let bundle = bri_package::testing::pack_dir(&content(), "map_bundle");
+    // Every stock map lives in its own Add-On folder now; each mission id
+    // resolves to that folder's bundle and the map's catalog id.
+    let entries: Vec<_> = bri_package::testing::STOCK_MAP_IDS
+        .iter()
+        .map(|mission| {
+            let (bundle, id) = bri_package::testing::map_dir(&content(), mission);
+            (bundle, id)
+        })
+        .collect();
     // Around the Bedroom bulb (a player on the shade's bars stands just
     // above it) and under the Kitchen ceiling lights.
     let under = [Vec3::new(0.0, -4.0, 0.0), Vec3::new(0.0, -8.0, 0.0)];
-    lamps_light_their_surroundings(&bundle, |id, map| {
+    lamps_light_their_surroundings(&entries, |bundle, id, map| {
         let mut lamps = vec![];
         for (datablock, offsets, least) in [
             ("lightBulbA", around(), 0.45),
             ("fluorescentLight", under.to_vec(), 0.25),
         ] {
-            for centre in shape_centres(&bundle, map, id, datablock)? {
+            for centre in shape_centres(bundle, map, id, datablock)? {
                 lamps.push(Lamp {
                     centre,
                     offsets: offsets.clone(),
@@ -751,9 +757,11 @@ fn fixture_lamp_render() -> Result<()> {
 #[test]
 #[ignore = "requires generated v20 content"]
 fn bedroom_dark_lamp_render() -> Result<()> {
-    let bundle = bri_package::testing::pack_dir(&content(), "map_bundle");
-    let id = "v20/add-ons/map_bedroomdark/bedroomdark.mis";
-    let map = load_map_bundle(&bundle, id)?;
-    let bulb = shape_centres(&bundle, &map, id, "lightBulbA")?[0];
+    // The map lives in its own Add-On folder now; the mission id resolves
+    // to that folder's bundle and the map's catalog id.
+    let (bundle, id) =
+        bri_package::testing::map_dir(&content(), "v20/add-ons/map_bedroomdark/bedroomdark.mis");
+    let map = load_map_bundle(&bundle, &id)?;
+    let bulb = shape_centres(&bundle, &map, &id, "lightBulbA")?[0];
     lamp_render(&map, bulb, "bedroomdark")
 }

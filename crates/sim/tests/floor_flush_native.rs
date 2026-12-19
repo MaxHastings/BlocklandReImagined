@@ -31,23 +31,15 @@ fn plate() -> Result<Definitions> {
 #[test]
 #[ignore = "requires generated v20 content (map-bundle-017, or BRI_CONTENT)"]
 fn a_plate_on_each_stock_spawn_floor_rests_flush() -> Result<()> {
-    let root = bri_package::testing::pack_dir(&content(), "map_bundle");
-    let bundle: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.join("bundle.json"))?)?;
-    let maps: Vec<_> = bundle["maps"]
-        .as_array()
-        .context("maps")?
-        .iter()
-        .filter_map(|m| m["id"].as_str())
-        .map(str::to_owned)
-        .collect();
-    assert_eq!(maps.len(), 14, "{maps:?}");
+    // Every stock map lives in its own Add-On folder now; each mission id
+    // resolves to that folder's bundle.
     let owner = Actor {
         owner: 1,
         ..Default::default()
     };
-    for map in &maps {
-        let native = NativeMap::load(&root, map)?;
+    for mission in bri_package::testing::STOCK_MAP_IDS {
+        let (root, map) = bri_package::testing::map_dir(&content(), mission);
+        let native = NativeMap::load(&root, &map)?;
         let spawn = native
             .scene
             .nodes
@@ -73,7 +65,7 @@ fn a_plate_on_each_stock_spawn_floor_rests_flush() -> Result<()> {
             // The Slopes: terrain only, streamed separately. Terrain is
             // continuous, so there is no single floor to align.
             assert!(
-                map.ends_with("/slopes.mis"),
+                mission.ends_with("/slopes.mis"),
                 "{map}: no interior floor under spawn"
             );
             assert!(!native.terrain.is_empty());

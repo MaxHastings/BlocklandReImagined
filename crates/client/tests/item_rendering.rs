@@ -13,7 +13,7 @@ use std::path::Path;
 use support::{files::scratch, gpu, item_fixture::ItemFixture};
 
 fn assets(f: &ItemFixture) -> Result<ItemAssets> {
-    ItemAssets::load(&f.presentation, &f.weapons)
+    ItemAssets::load_with(&f.presentation, &f.weapons, &f.extras)
 }
 
 synthetic_and_release_content!(

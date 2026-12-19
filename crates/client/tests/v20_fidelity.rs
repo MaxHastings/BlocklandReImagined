@@ -20,9 +20,10 @@ fn content_root() -> std::path::PathBuf {
 #[test]
 #[ignore = "requires the converted weapons, effects, audio and vehicle packs"]
 fn every_stock_cue_resolves_to_a_sound_or_effect() -> Result<()> {
-    let weapons = Arc::new(bri_weapons::Pack::from_json(&std::fs::read(
-        content("weapons").join("weapons.json"),
-    )?)?);
+    // The catalog the client presents: the base pack merged with every
+    // Add-On's — the vehicle Add-Ons ship their firing images (and their
+    // sounds) beside their vehicles.json, not in the base pack.
+    let weapons = Arc::new(bri_weapons::testing::content(&content_root()));
     let effects = bri_fx_runtime::EffectsPack::load(content("effects_runtime"))?;
     let mut fx = WeaponEffects::new(effects, weapons.clone(), Default::default())?;
     fx.set_palette(&[[1.0, 0.0, 0.0, 1.0]]);
@@ -41,9 +42,10 @@ fn every_stock_cue_resolves_to_a_sound_or_effect() -> Result<()> {
         &mut bri_ui::api::Settings::default(),
         OutputKind::Offline,
     )?;
-    // A single loaded pack carries no package stamps: its own directory
-    // serves as both roots.
-    audio.set_pack_sounds(&content("weapons"), &weapons, &content("weapons"));
+    // As production loads it: the merged pack's Add-On sounds carry
+    // their package's stamped dir and resolve against the content root,
+    // the base game's against the weapons folder.
+    audio.set_pack_sounds(&content_root(), &weapons, &content("weapons"));
     let mut gaps = Vec::new();
     let mut sound = |owner: &str, name: &str| {
         if !name.is_empty() && !audio.has_sound(name) {
@@ -109,7 +111,27 @@ fn every_stock_cue_resolves_to_a_sound_or_effect() -> Result<()> {
     }
     let mut effect = |owner: &str, name: &str| {
         if !name.is_empty() && !fx.resolves(name) {
-            gaps.push(format!("{owner}: effect {name} does not resolve"));
+            // A cue naming a sound-only explosion (the HE grenade's port
+            // bounce) has nothing to draw: its sound is the cue, as
+            // bri_weapons' reference check treats it.
+            match weapons
+                .explosions
+                .get(&bri_weapons::effect_symbol(name).to_ascii_lowercase())
+                .filter(|e| {
+                    e.shape.is_empty()
+                        && e.sizes.is_empty()
+                        && (!e.sound.is_empty() || e.shake.is_some())
+                }) {
+                Some(explosion) => {
+                    if !explosion.sound.is_empty() && !audio.has_sound(&explosion.sound) {
+                        gaps.push(format!(
+                            "{owner}: sound {} of effect {name} does not resolve",
+                            explosion.sound
+                        ));
+                    }
+                }
+                None => gaps.push(format!("{owner}: effect {name} does not resolve")),
+            }
         }
     };
     for image in weapons.images.values() {

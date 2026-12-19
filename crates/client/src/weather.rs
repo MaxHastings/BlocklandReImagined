@@ -428,14 +428,13 @@ mod tests {
             Ok(Self { waters: vec![sea] })
         }
         fn content() -> Result<Self> {
-            let root = bri_package::testing::pack_dir(
+            // Every stock map lives in its own Add-On folder now, so the
+            // mission id resolves to that folder's bundle.
+            let (bundle, map_id) = bri_package::testing::map_dir(
                 &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content"),
-                "map_bundle",
-            );
-            let map = bri_sim::map::NativeMap::load(
-                &root,
                 "v20/add-ons/map_slate_sea_revised/slatesearevised.mis",
-            )?;
+            );
+            let map = bri_sim::map::NativeMap::load(&bundle, &map_id)?;
             Ok(Self { waters: map.waters })
         }
     }

@@ -1939,19 +1939,24 @@ fn real_native_maps_upload_once_camera_motion() -> Result<()> {
     let mut reports = vec![];
     let mut repeated_water_pixels = 0usize;
     let mut beyond_patch_water_views = 0usize;
-    let bundle_path = bri_package::testing::pack_dir(&root.join("content"), "map_bundle");
-    let bundle: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(bundle_path.join("bundle.json"))?)?;
-    let maps = bundle["maps"].as_array().unwrap();
-    assert_eq!(maps.len(), 14);
-    for map in maps {
-        let id = map["id"].as_str().unwrap();
-        let name = id.rsplit('/').next().unwrap().strip_suffix(".mis").unwrap();
+    // Every stock map lives in its own Add-On folder now; each mission id
+    // resolves to that folder's bundle, whose waters are keyed by the
+    // map's catalog id.
+    for mission in bri_package::testing::STOCK_MAP_IDS {
+        let (bundle_path, id) = bri_package::testing::map_dir(&root.join("content"), mission);
+        let name = mission
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .strip_suffix(".mis")
+            .unwrap();
         let started = std::time::Instant::now();
-        let map = bri_render::scene_loader::load_map_bundle(&bundle_path, id)?;
+        let map = bri_render::scene_loader::load_map_bundle(&bundle_path, &id)?;
         let data = map.scene;
+        let bundle: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(bundle_path.join("bundle.json"))?)?;
         let authored: Vec<bri_content::water::Water> =
-            serde_json::from_value(bundle["waters"][id].clone())?;
+            serde_json::from_value(bundle["waters"][id.as_str()].clone())?;
         let mut finite: Vec<_> = authored
             .iter()
             .filter(|w| w.repeat_period.is_none())

@@ -58,6 +58,14 @@ pub const ROLES: [&str; 18] = [
     "tutorial",
 ];
 
+/// The registered Add-Ons that provide a `weapons.json`, as production
+/// builds `ContentPaths::weapon_extras` from: the base pack merged with
+/// every Add-On's items, the way a hosted game presents them.
+pub fn weapon_extras(root: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let packages = bri_package::packages::PackageSet::load_root(root)?;
+    bri_net::content_identity::kind_providers(root, &packages, "weapons.json")
+}
+
 /// A content root a test runs on: the generated v20 content, or the
 /// made-up one written into a scratch folder.
 pub struct ContentRoot {

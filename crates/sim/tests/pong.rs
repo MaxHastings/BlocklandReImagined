@@ -74,9 +74,7 @@ impl Host {
         // packs after it (the C4 move, 2026-12-15, took the stock prints
         // out of the base `brick-materials.json`).
         let materials = common::merged_materials();
-        let weapons = bri_weapons::Pack::from_json(&std::fs::read(
-            bri_package::testing::pack_dir(&content, "weapons").join("weapons.json"),
-        )?)?;
+        let weapons = bri_weapons::testing::content(&content);
         let mut tools = ToolCatalog::from_native(&brick_catalog, &effects, &materials)?;
         tools.install_items(weapons.items.keys().cloned())?;
         Ok(Self {

@@ -41,9 +41,28 @@ fn floor_gaps(
 #[ignore = "requires generated v20 content (map-bundle-017, worlds/saves, or BRI_CONTENT)"]
 fn stock_saves_load_and_rest_on_the_lifted_floors() -> Result<()> {
     let root = content();
-    let definitions = Definitions::load(
+    // Production merges every registered Add-On's brick catalog onto the
+    // base (see `bri_net::map_content::MapContent::definitions`): a stock
+    // save like Jetpuff's Towers places Add-On large-cube bricks, so the
+    // check needs the same merge or those bricks count as lost.
+    let set = bri_package::packages::PackageSet::load_root(&root)?;
+    let extras: Vec<(String, PathBuf)> = set
+        .packages
+        .iter()
+        .filter(|p| p.role.is_none())
+        .filter_map(|p| {
+            let dir = bri_package::packages::package_dir(&root, p)
+                .ok()?
+                .join("assets");
+            dir.join("brick-catalog/stock-catalog.json")
+                .is_file()
+                .then(|| (format!("{}/assets", p.dir), dir.join("brick-catalog")))
+        })
+        .collect();
+    let definitions = Definitions::load_with(
         &bri_package::testing::pack_dir(&root, "brick_catalog"),
         &bri_package::testing::pack_dir(&root, "geometry"),
+        &extras,
     )?;
     let report: serde_json::Value = serde_json::from_slice(&std::fs::read(
         bri_package::testing::pack_dir(&root, "worlds").join("report.json"),
@@ -83,11 +102,12 @@ fn stock_saves_load_and_rest_on_the_lifted_floors() -> Result<()> {
     for (name, world) in [("Tutorial part 1", part1), ("Tutorial part 2", part2)] {
         saves.push((name.into(), bri_sim::tutorial::MAP_ID.into(), world));
     }
-    let bundle = bri_package::testing::pack_dir(&root, "map_bundle");
     let mut maps = std::collections::BTreeMap::new();
     for (source, map_id, world) in saves {
         if !maps.contains_key(&map_id) {
-            let native = NativeMap::load(&bundle, &map_id)?;
+            // The save's mission id names the map's Add-On folder now.
+            let (bundle, map) = bri_package::testing::map_dir(&root, &map_id);
+            let native = NativeMap::load(&bundle, &map)?;
             let map = Simulation::new(
                 World::new("Map".into(), "map".into(), vec![[1.0; 4]]),
                 definitions.clone(),

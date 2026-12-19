@@ -50,9 +50,9 @@ impl Packs {
     fn content() -> Result<Self> {
         let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         Ok(Self {
-            weapons: bri_weapons::Pack::from_json(&std::fs::read(
-                bri_package::testing::pack_dir(&content, "weapons").join("weapons.json"),
-            )?)?,
+            // The hosted pack is the base merged with every Add-On's
+            // weapons.json — the rocket launcher's projectile lives there.
+            weapons: bri_weapons::testing::content(&content),
             catalog: bri_events::Catalog::load(
                 bri_package::testing::pack_dir(&content, "events").join("catalog.json"),
             )?,
