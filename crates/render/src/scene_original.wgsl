@@ -46,8 +46,8 @@ fn point_cone(light:PointLight,toward:vec3<f32>)->f32 {
     if dot(light.cone.xyz,light.cone.xyz)==0.0 {return 1.0;}
     return clamp(dot(toward,light.cone.xyz)-light.cone.w,0.0,1.0);
 }
-// Map surfaces and terrain: smooth finite-radius native falloff per pixel.
-// Vertex-lit objects use vertex_point_illumination below.
+// Map surfaces, terrain and lit objects: smooth finite-radius native
+// falloff per pixel (object_point_light below).
 // The light of the point lights at a surface, the map's unshadowed overflow
 // lights (color.w 1) apart from effect and vehicle lights.
 struct PointSums { overflow:vec3<f32>, others:vec3<f32> };
@@ -92,31 +92,9 @@ fn map_surface_point_light(position:vec3<f32>,normal:vec3<f32>,lit:vec3<f32>)->v
     if room.w<0.5 {return sums.others+sums.overflow;}
     return sums.others+min(sums.overflow,max(room.rgb-(lit+sums.others),vec3<f32>(0.0)));
 }
-// Vertex-lit objects (bricks, players, items, vehicles) take point lights
-// as v20's fixed-function GL did (brick batcher 0x531860, see
-// docs/audits/bricks.md): per vertex, colour x N.L x 1/(1 + 0.1 d^2) from
-// each light whose radius reaches the vertex, interpolated across the face.
-// So a lamp lights the corners it is near: a post under it, not the far
-// middle of a baseplate, and a Brightness 5 light does not flood a street.
+// v20's fixed-function GL quadratic falloff (brick batcher 0x531860, see
+// docs/audits/bricks.md), for the brick glint and the metal highlights below.
 const GL_QUADRATIC_ATTENUATION:f32=0.1;
-fn vertex_point_illumination(position:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
-    var result=vec3<f32>(0.0);
-    let list=light_cell(position);
-    let n=normal/max(length(normal),0.0001);
-    for(var i=0u;i<list.y;i+=1u) {
-        let light=listed_light(list,i);
-        if light.color.w>2.5 {continue;}
-        let delta=light.position_radius.xyz-position;
-        let d2=dot(delta,delta);
-        let radius=light.position_radius.w;
-        if d2>=radius*radius {continue;}
-        let facing=max(dot(n,delta*inverseSqrt(max(d2,0.00000001))),0.0);
-        var reach=1.0/(1.0+GL_QUADRATIC_ATTENUATION*d2);
-        if light.color.w>1.5 {let t=sqrt(d2)/max(radius,0.0001); reach=2.0*(1.0-3.0*t*t+2.0*t*t*t);}
-        result+=light.color.rgb*facing*point_cone(light,-delta*inverseSqrt(max(d2,0.00000001)))*reach;
-    }
-    return result;
-}
 // A dynamic light on a baked BSP surface, the engine's extra pass (Engine 0x1d2980, 0x1d2590, 0x1d28b0; native-research/specs/dynamic-light-bsp.md):
 // the surface's picture lit by the light's colour times sqrt(1 - (h/R)^2) (h the light's height over the surface plane) and a linear ramp of the
 // in-plane distance over the radius of the circle the light's sphere cuts in the plane (a 64 x 64 radial ramp texture, zero past 30.5 of its 32 texels),
@@ -826,7 +804,7 @@ fn glint(n:vec3<f32>,toward_light:vec3<f32>,toward_eye:vec3<f32>,power:f32)->f32
     return pow(max(dot(n,h),0.0),power);
 }
 // Ordinary live point lights are separate from the map's shaded light list.
-// Match their existing attenuation and cone; map overflow is not duplicated.
+// Match v20's GL falloff and the lights' cone; map overflow is not duplicated.
 fn brick_point_glint(p:vec3<f32>,n:vec3<f32>,eye:vec3<f32>,power:f32)->vec3<f32> {
     var result=vec3<f32>(0.0);
     let list=light_cell(p);
@@ -949,13 +927,26 @@ struct VertexOut {
     @location(1) lightmap_uv:vec2<f32>, @location(2) color:vec4<f32>, @location(3) normal:vec3<f32>,
     @location(4) world_position:vec3<f32>,
     @location(5) @interpolate(flat) fx:vec2<u32>,
-    // Point light at the vertex (vertex-lit materials only).
-    @location(6) point_light:vec3<f32>,
     // Signed distance past the instance's clip plane; cut below zero.
     @location(7) clip:f32,
     // A vehicle's lamp lens glow, 0 to 1 per headlamp and taillamp.
     @location(8) lens_glow:vec2<f32>,
 };
+// Point lights on the lit object materials (vertex-lit bricks, overlays,
+// brick surfaces, physical models), at the fragment's own position and
+// normal, with the smooth finite-radius falloff map surfaces and terrain
+// take. They were once summed per vertex with v20's GL quadratic (brick
+// batcher 0x531860, see docs/audits/bricks.md) and interpolated across the
+// face: on a coarse ground mesh a light's near vertices smeared a
+// diamond-shaped pool past the light's radius, over shadowed ground and
+// brighter than the sun. Per pixel the pool stays within the radius, and
+// the smooth curve reaches zero at it instead of cutting off hard.
+fn object_point_light(v:VertexOut)->vec3<f32> {
+    if material[0].x==2.0 || material[0].x==3.0 || material[0].x==9.0 || material[0].x==11.0 {
+        return point_illumination(v.world_position,v.normal);
+    }
+    return vec3<f32>(0.0);
+}
 @vertex fn vs_main(@location(0) local_position:vec3<f32>,@location(1) local_normal:vec3<f32>,@location(2) uv:vec2<f32>,@location(3) lightmap_uv:vec2<f32>,@location(4) local_color:vec4<f32>,
     @location(5) m0:vec4<f32>,@location(6) m1:vec4<f32>,@location(7) m2:vec4<f32>,@location(8) m3:vec4<f32>,@location(9) tint:vec4<f32>,
     @location(10) fx_data:vec4<f32>,@location(11) clip:vec4<f32>,@location(12) own_light:vec4<f32>,@location(13) own_reach:vec4<f32>,
@@ -1047,10 +1038,6 @@ struct VertexOut {
         // Baked: the vertex colour is the room's light (0.5 neutral), the live lights and the glow add to it.
         out.color=vec4<f32>(select(clamp(lit*0.5,vec3<f32>(0.0),vec3<f32>(1.0))*color.rgb,clamp(color.rgb+lit*0.5,vec3<f32>(0.0),vec3<f32>(1.0)),material[1].z>0.5),color.a);
     }
-    out.point_light=vec3<f32>(0.0);
-    if material[0].x==2.0 || material[0].x==3.0 || material[0].x==9.0 || material[0].x==11.0 {
-        out.point_light=vertex_point_illumination(out.world_position,out.normal);
-    }
     if material[0].x==6.0 {
         let phase=vec2<f32>(position.x+1024.0,1024.0-position.z)*0.05+vec2<f32>(camera.atmosphere.z);
         out.world_position.y+=(sin(phase.x)+sin(phase.y))*material[1].z*0.25;
@@ -1106,8 +1093,8 @@ fn fog_target(position:vec3<f32>)->vec3<f32> {
         up-floor(up));
     return mix(face,camera.fog_color.rgb,sky_fog_at(along.y,camera.atmosphere,camera.fog_color.w,camera.haze));
 }
-fn fogged(display:vec3<f32>,position:vec3<f32>)->vec3<f32> {
-    return output_color(mix(display,fog_target(position),fog_amount(position)));
+fn fogged(display:vec3<f32>,position:vec3<f32>,px:vec2<f32>)->vec3<f32> {
+    return output_color_dithered(mix(display,fog_target(position),fog_amount(position)),px);
 }
 // Classic TerrainRender frame-buffer passes, evaluated per pixel in display
 // space in every lighting mode: the emboss offset's sun is the map's own,
@@ -1116,7 +1103,7 @@ fn fogged(display:vec3<f32>,position:vec3<f32>)->vec3<f32> {
 // repeats per unit (s,t). material[2]: bump repeats per cell, sun-derived
 // emboss offset (s,t), flags (1 detail, 2 bump). material[3].xyz: cell size,
 // terrain origin x/z (texture generation is in terrain object space).
-fn terrain_passes(lit:vec3<f32>,position:vec3<f32>)->vec3<f32> {
+fn terrain_passes(lit:vec3<f32>,position:vec3<f32>,px:vec2<f32>)->vec3<f32> {
     let distance=length(position-camera.eye.xyz);
     let fog=fog_amount(position);
     let local=vec2<f32>(position.x-material[3].y,material[3].z-position.z);
@@ -1148,7 +1135,7 @@ fn terrain_passes(lit:vec3<f32>,position:vec3<f32>)->vec3<f32> {
         let c=(1.0-fog)*clamp((zero_detail-distance)/zero_detail,0.0,1.0);
         color=color*(d.rgb*c+vec3<f32>(1.0-d.a*c));
     }
-    return output_color(color);
+    return output_color_dithered(color,px);
 }
 // A diffuse slot by index, for brick surfaces that pick theirs per vertex.
 // Explicit gradients keep the sampling valid in non-uniform control flow.
@@ -1238,7 +1225,7 @@ fn plasma_surface(v:VertexOut)->vec4<f32> {
     let first=plasma_noise(layer0,v.uv*material[3].x+material[3].yz*step1,material[1].w*step1);
     let second=plasma_noise(layer1,v.uv*material[4].x+material[4].yz*step2,material[2].w*step2);
     let glow=display_color(tint)*(first*second)*v.color.a;
-    return vec4<f32>(fogged(glow,v.world_position),1.0);
+    return vec4<f32>(fogged(glow,v.world_position,v.position.xy),1.0);
 }
 // Which family of surface this pipeline draws, so the others are not compiled into it (the shader is
 // large and a compile costs seconds per pipeline): 0 ordinary, 1 water, 2 metal, 3 physical, 4 plasma,
@@ -1315,7 +1302,7 @@ override SURFACE_GROUP:u32=0u;
             let texture_highlight=clamp(dot((first_rgb+second_rgb)*0.5,vec3<f32>(0.2126,0.7152,0.0722)),0.0,1.0);
             rgb+=material[4].rgb*shine*shine*a/alpha*water_light*texture_highlight;
         }
-        return vec4<f32>(fogged(rgb,v.world_position),alpha);
+        return vec4<f32>(fogged(rgb,v.world_position,v.position.xy),alpha);
     }
     if SURFACE_GROUP==2u {return metal_surface(v);}
     if SURFACE_GROUP==3u {return physical_surface(v);}
@@ -1356,7 +1343,7 @@ override SURFACE_GROUP:u32=0u;
         else {terrain_lit=terrain_light(textureSampleLevel(lightmap,tiled_exact,light_uv,0.0).rgb,v.world_position,v.normal);}
         var point_lit=baked_point_light(v.world_position,v.normal);
         if lighting_mode()==3 {point_lit=map_surface_point_light(v.world_position,v.normal,terrain_lit);}
-        return vec4<f32>(terrain_passes(diffuse*v.color.rgb*(terrain_lit+point_lit),v.world_position),v.color.a);
+        return vec4<f32>(terrain_passes(diffuse*v.color.rgb*(terrain_lit+point_lit),v.world_position,v.position.xy),v.color.a);
     }
     let fx=v.fx;let time=camera.atmosphere.z;
     // Brick surfaces in one material behave as the surface material their
@@ -1425,25 +1412,25 @@ override SURFACE_GROUP:u32=0u;
         // LayerBlend: layers weighted by one RGBA map, times twice the vertex light.
         // Alpha is the weights' total, so a one-layer pass whose map is that layer's alpha blends over what is behind it.
         let w=textureSample(weights0,clamped,v.lightmap_uv);
-        return vec4<f32>(fogged(layer_blend_rgb(v),v.world_position),v.color.a*clamp(w.x+w.y+w.z+w.w,0.0,1.0));
+        return vec4<f32>(fogged(layer_blend_rgb(v),v.world_position,v.position.xy),v.color.a*clamp(w.x+w.y+w.z+w.w,0.0,1.0));
     }
     if material[0].x==14.0 || material[0].x==15.0 {
         // Light baked into the vertices: the picture times twice the vertex colour, lit by nothing else.
         let lit=min(display_color(textureSample(layer0,tiled,v.uv).rgb)*v.color.rgb*2.0,vec3<f32>(1.0));
-        return vec4<f32>(fogged(lit,v.world_position),alpha);
+        return vec4<f32>(fogged(lit,v.world_position,v.position.xy),alpha);
     }
     // Unlit surfaces leave here, except lamp lens materials: they take the
     // ordinary light so their off state is plain lit plastic, and the lamp
     // block below ramps them to emission with their lamp's power.
     if (material[0].x==7.0 || material[0].x==8.0) && !emissive_overlay && (flags&6144u)==0u {
-        return vec4<f32>(fogged(pigment,v.world_position),alpha);
+        return vec4<f32>(fogged(pigment,v.world_position,v.position.xy),alpha);
     }
     if (u32(material[0].w)&256u)!=0u {
         // The original engine's baked surface: the picture times the lightmap times its strength (the lightmap holds half the
         // light), saturated, then fog. Nothing live adds to it.
         let baked=textureSampleLevel(lightmap,clamped_exact,v.lightmap_uv,0.0).rgb*material[7].w*camera.lightmap.x;
         let lit=dynamic_bsp_light(min(pigment*baked,vec3<f32>(1.0)),pigment,alpha,(u32(material[0].w)&512u)!=0u,v.world_position,v.normal);
-        return vec4<f32>(fogged(lit,v.world_position),alpha);
+        return vec4<f32>(fogged(lit,v.world_position,v.position.xy),alpha);
     }
     var baked_light=vec4<f32>(1.0);
     if lighting_mode()!=3 {baked_light=textureSampleLevel(lightmap,clamped_exact,v.lightmap_uv,0.0);}
@@ -1474,7 +1461,7 @@ override SURFACE_GROUP:u32=0u;
             // the sun and that baked light, so dark maps' lamps light players
             // and bricks.
             illumination=max(ambient_at(reach)+camera.sun_color.rgb*sun,baked_surroundings(v.world_position,v.normal))
-                +v.point_light*strength;
+                +object_point_light(v)*strength;
         } else if lighting_mode()==3 {
             sun_cached=dynamic_sun(v.world_position,live_normal/max(length(live_normal),0.0001));
             let live=dynamic_illumination_lit(v.world_position,live_normal,sun_cached);
@@ -1493,7 +1480,7 @@ override SURFACE_GROUP:u32=0u;
             let local=map_light_sum(v.world_position,normal,vis,true,SPECULAR_POWER);
             illumination=ambient_at(sun_share)+camera.sun_color.rgb*sun+local.diffuse*strength
                 +baked_surroundings(v.world_position,v.normal)
-                +v.point_light*strength;
+                +object_point_light(v)*strength;
             let toward_eye=normalize(camera.eye.xyz-v.world_position);
             specular=(camera.sun_color.rgb*sun_share*select(0.0,highlight(normal,sun_toward,toward_eye),facing>0.0)
                 +local.specular)*SPECULAR_STRENGTH;
@@ -1561,7 +1548,7 @@ override SURFACE_GROUP:u32=0u;
         on+=display_color(albedo.rgb);
         display=mix(lit,on,level);
     }
-    return vec4<f32>(fogged(display,v.world_position),alpha);
+    return vec4<f32>(fogged(display,v.world_position,v.position.xy),alpha);
 }
 
 // ---- Bare metal (MaterialKind::Metal) ----
@@ -1699,8 +1686,7 @@ fn metal_surface(v:VertexOut)->vec4<f32> {
         let local=map_light_sum(v.world_position,n,vis,false,power);
         radiance+=linear_color(min(local.specular,vec3<f32>(1.0)))*f0*(power+8.0)/(8.0*PI);
     }
-    // Brick and player lights, with the falloff other objects take
-    // (vertex_point_illumination), as highlights.
+    // Brick and player lights, with v20's GL falloff, as highlights.
     let list=light_cell(v.world_position);
     for(var i=0u;i<list.y;i+=1u) {
         let light=listed_light(list,i);
@@ -1713,7 +1699,7 @@ fn metal_surface(v:VertexOut)->vec4<f32> {
         radiance+=rgb*ggx_light(n,delta*inverseSqrt(max(d2,0.00000001)),e,alpha,f0)*point_cone(light,-delta*inverseSqrt(max(d2,0.00000001)))/(1.0+GL_QUADRATIC_ATTENUATION*d2);
     }
     radiance*=cavity;
-    return vec4<f32>(fogged(display_color(radiance),v.world_position),1.0);
+    return vec4<f32>(fogged(display_color(radiance),v.world_position,v.position.xy),1.0);
 }
 
 // ---- Physically based surface (MaterialKind::Physical) ----
@@ -1730,7 +1716,7 @@ fn physical_diffuse(v:VertexOut,n:vec3<f32>)->vec3<f32> {
     if lighting_mode()==0 {
         var reach=0.0;
         if facing>0.0 {reach=sun_visibility(p,n);}
-        return max(ambient_at(reach)+camera.sun_color.rgb*facing*reach,baked_surroundings(p,v.normal))+v.point_light;
+        return max(ambient_at(reach)+camera.sun_color.rgb*facing*reach,baked_surroundings(p,v.normal))+object_point_light(v);
     }
     if lighting_mode()==3 {
         let live=dynamic_illumination(p,n).diffuse;
@@ -1741,7 +1727,7 @@ fn physical_diffuse(v:VertexOut,n:vec3<f32>)->vec3<f32> {
     if facing>0.0 {share=object_sun(p,n,vis);}
     let local=map_light_sum(p,n,vis,true,SPECULAR_POWER);
     return ambient_at(share)+camera.sun_color.rgb*facing*share+local.diffuse
-        +baked_surroundings(p,v.normal)+v.point_light;
+        +baked_surroundings(p,v.normal)+object_point_light(v);
 }
 // The light on a physical surface. With a baked lightmap (material flag 16,
 // read with lightmap_uv and multiplied by material[7].w) the map's own sun,
@@ -1790,7 +1776,7 @@ fn physical_surface(v:VertexOut)->vec4<f32> {
         let glow=material[2].rgb*textureSample(layer5,tiled,v.uv).rgb;
         let display=display_color(colour)*tint*physical_light(v,n)
             +environment*reflectance*reflection_mask+display_color(glow);
-        return vec4<f32>(fogged(display,v.world_position),alpha);
+        return vec4<f32>(fogged(display,v.world_position,v.position.xy),alpha);
     }
     // Diffuse: the painted share, lit as other models are (display space).
     let pigment=display_color(colour*(1.0-metallic))*tint*occlusion;
@@ -1828,5 +1814,5 @@ fn physical_surface(v:VertexOut)->vec4<f32> {
     // Glow, whatever the world's light.
     radiance+=material[2].rgb*textureSample(layer5,tiled,v.uv).rgb;
     display+=display_color(radiance);
-    return vec4<f32>(fogged(display,v.world_position),alpha);
+    return vec4<f32>(fogged(display,v.world_position,v.position.xy),alpha);
 }

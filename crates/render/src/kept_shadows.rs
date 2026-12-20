@@ -10,13 +10,14 @@
 //!
 //! Turning the camera moves a cascade inside its kept layer, so nothing is
 //! drawn again; the layer is drawn again around the eye only when the
-//! cascade would leave it (after walking a fair way) or the sun turns, one
-//! layer a frame (the others draw directly meanwhile, as before). While the
-//! sun keeps turning (a day/night cycle turns it every frame) no layer
-//! could be used twice, so every cascade draws directly and nothing is
-//! redrawn into a layer until the sun holds still. A brick
-//! placed or removed redraws only its part of each kept layer, the same
-//! frame; a large change (a build streaming in) redraws the layer.
+//! cascade would leave it (after walking a fair way) or the sun turns.
+//! A turned sun does not re-bake every layer in the snap frame - that beat
+//! is the hitch: a layer baked under the older sun keeps blitting while it
+//! still covers its cascade (its shadows lag the sun by at most the hold,
+//! `crate::shadow`'s `SUN_HOLD`), and the re-bakes ride the frames around
+//! the snap, one layer a frame, converging well before the next beat. A
+//! brick placed or removed redraws only its part of each kept layer, the
+//! same frame; a large change (a build streaming in) redraws the layer.
 use crate::scene::GpuScene;
 use crate::shadow::{CASTER_REACH, Cascade, SHADOW_FORMAT};
 use glam::{Mat4, Vec3};
@@ -84,6 +85,23 @@ impl Placement {
             && cascade.depth_range[0] >= self.depth_range[0]
             && cascade.depth_range[1] <= self.depth_range[1]
     }
+    /// Whether this layer, baked under an older sun, still covers `cascade`'s
+    /// box: the same texel grid and the containment `holds` checks, trading
+    /// the sun and depth checks for staleness - the shadows inside lag the
+    /// live sun by at most the hold, and the blit's depth remap clamps. The
+    /// blit reads only kept texels and its offset comes from these same
+    /// integers, so containment keeps every read in bounds. A snap turns the
+    /// light direction by at most `SUN_HOLD`, moving the cascade's box far
+    /// less than the slack a twice-width layer leaves around it - pinned by
+    /// `a_snap_leaves_every_layer_covering_its_cascade`.
+    fn holds_stale(&self, sun: Vec3, cascade: &Cascade) -> bool {
+        self.sun != sun
+            && self.texel == cascade.texel
+            && (0..2).all(|axis| {
+                (cascade.center_texels[axis] - self.center_texels[axis]).abs() + cascade.half_texels
+                    <= self.half_texels
+            })
+    }
     fn view_projection(&self) -> Mat4 {
         let t = |texels: i64| texels as f32 * self.texel;
         let [x, y] = self.center_texels;
@@ -148,8 +166,6 @@ struct State {
     placements: Vec<Option<Placement>>,
     /// The static casters as last planned: identity and bounds.
     casters: HashMap<u64, (Vec3, Vec3)>,
-    /// The sun as last planned.
-    sun: Option<Vec3>,
 }
 
 impl KeptShadows {
@@ -290,7 +306,6 @@ impl KeptShadows {
             state: RefCell::new(State {
                 placements: vec![None; cascades as usize],
                 casters: HashMap::new(),
-                sun: None,
             }),
             keep_from: std::cell::Cell::new(KEEP_TRIANGLES),
         })
@@ -308,6 +323,10 @@ impl KeptShadows {
     /// This frame's use of each cascade's kept layer, given the static
     /// casters (`statics`, chunks with bounds) and the eye. Writes the blit
     /// uniforms and, through `set_matrix`, each redrawn layer's matrix.
+    /// A turned sun re-bakes one layer a frame: until a layer is re-baked
+    /// it keeps blitting while it covers its cascade, so a snap never
+    /// re-bakes every cascade in one frame - that burst was the day
+    /// cycle's stutter.
     pub fn plan<'a>(
         &self,
         queue: &wgpu::Queue,
@@ -331,10 +350,6 @@ impl KeptShadows {
             .collect();
         state.casters = now;
         state.placements.resize(cascades.len(), None);
-        if state.sun.replace(sun).is_some_and(|last| last != sun) {
-            state.placements.fill(None);
-            return cascades.iter().map(|_| Use::Direct).collect();
-        }
         let mut full_redraw_left = true;
         let mut uses = Vec::with_capacity(cascades.len());
         for (index, cascade) in cascades.iter().enumerate() {
@@ -386,7 +401,31 @@ impl KeptShadows {
                         Some(_) => None,
                     }
                 }
-                None => None,
+                None => {
+                    // No layer holds this cascade under the current sun:
+                    // none was kept, the camera moved it out, or the sun
+                    // turned since the bake. An older-sun layer that still
+                    // covers the box is worth keeping - blit it stale, its
+                    // shadows lagging the sun by at most the hold - unless
+                    // this frame's re-bake can refresh it instead. The
+                    // re-bakes a snap queues then ride the frames around
+                    // it, one a frame, instead of bursting on the snap.
+                    // `continue` keeps the stale layer for the frames the
+                    // budget does not reach.
+                    if !full_redraw_left
+                        && let Some(stale) =
+                            state.placements[index].filter(|p| p.holds_stale(sun, cascade))
+                    {
+                        queue.write_buffer(
+                            &self.uniform,
+                            index as u64 * BLIT_STRIDE,
+                            bytemuck::cast_slice(&stale.blit(cascade)),
+                        );
+                        uses.push(Use::Kept { redraw: None });
+                        continue;
+                    }
+                    None
+                }
             };
             let placement = match placement {
                 Some(placement) => Some(placement),
@@ -584,6 +623,91 @@ mod tests {
                 k.z * a + b,
                 c.z
             );
+        }
+    }
+
+    #[test]
+    fn a_snap_leaves_every_layer_covering_its_cascade() {
+        let sun = Vec3::new(0.3, -1.0, 0.2).normalize();
+        let eye = Vec3::new(10.0, 40.0, -5.0);
+        let size = ShadowSettings::BEST.resolution * WIDTH_FACTOR;
+        let cascades = fitted(eye, eye + Vec3::X, sun);
+        let kept: Vec<Placement> = cascades
+            .iter()
+            .map(|c| Placement::around(eye, sun, c, size))
+            .collect();
+        // A snap-sized beat about several axes (the tangents span every
+        // turn). The step may run a little past the hold - a snap catches
+        // the live sun up once it has drifted past - so test at 1.25x it.
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let tangent = sun.cross(axis).normalize_or_zero();
+            let turned = (sun + tangent * (crate::shadow::SUN_HOLD * 1.25)).normalize();
+            let moved = fitted_after(eye, eye + Vec3::X, turned, &cascades);
+            for (placement, cascade) in kept.iter().zip(&moved) {
+                assert!(
+                    placement.holds_stale(turned, cascade),
+                    "beat about {axis:?}: {cascade:?} in {placement:?}"
+                );
+                // The blit reads only kept texels: its offset comes from
+                // the same containment, so every read lands inside.
+                let [x, y, _, _] = placement.blit(cascade);
+                let res = ShadowSettings::BEST.resolution as f32;
+                assert!(
+                    x >= 0.0 && y >= 0.0 && x + res <= size as f32 && y + res <= size as f32,
+                    "beat about {axis:?}: blit reads {x},{y} + {res} out of {size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_turned_sun_rebakes_one_layer_a_frame() {
+        let sun = Vec3::new(0.3, -1.0, 0.2).normalize();
+        let eye = Vec3::new(10.0, 40.0, -5.0);
+        let size = ShadowSettings::BEST.resolution * WIDTH_FACTOR;
+        // The baseline: every layer baked under the current sun, camera
+        // and content still.
+        let cascades = fitted(eye, eye + Vec3::X, sun);
+        let mut placements: Vec<Option<Placement>> = cascades
+            .iter()
+            .map(|c| Some(Placement::around(eye, sun, c, size)))
+            .collect();
+        // The snap: the sun turns by a snap-sized beat, the camera holds.
+        let tangent = sun.cross(Vec3::Y).normalize();
+        let turned = (sun + tangent * (crate::shadow::SUN_HOLD * 1.25)).normalize();
+        let moved = fitted_after(eye, eye + Vec3::X, turned, &cascades);
+        // `plan`'s decision, frame by frame: a layer the turned sun no
+        // longer holds re-bakes when this frame's one re-bake is free,
+        // and stale-blits while its layer still covers the box.
+        let mut rebakes = 0;
+        for frame in 0..cascades.len() {
+            let mut full_redraw_left = true;
+            for (index, cascade) in moved.iter().enumerate() {
+                if placements[index].is_some_and(|p| p.holds(turned, cascade)) {
+                    continue;
+                }
+                if !full_redraw_left {
+                    assert!(
+                        placements[index].is_some_and(|p| p.holds_stale(turned, cascade)),
+                        "frame {frame}: cascade {index} stale-blits outside its layer"
+                    );
+                    continue;
+                }
+                let fresh = Placement::around(eye, turned, cascade, size);
+                assert!(
+                    fresh.holds(turned, cascade),
+                    "frame {frame}: cascade {index} re-bake missed its box"
+                );
+                placements[index] = Some(fresh);
+                full_redraw_left = false;
+                rebakes += 1;
+            }
+        }
+        // One re-bake a frame, and every layer holds the turned sun
+        // within as many frames as there are cascades.
+        assert_eq!(rebakes, cascades.len());
+        for (placement, cascade) in placements.iter().zip(&moved) {
+            assert!(placement.as_ref().is_some_and(|p| p.holds(turned, cascade)));
         }
     }
 }

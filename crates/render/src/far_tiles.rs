@@ -58,9 +58,17 @@ pub const FAR_COARSE: u8 = 1;
 pub const MAX_FAR_PAGES: usize = 64;
 /// Texels across one page slice.
 pub const FAR_PAGE_TEXELS: u32 = 256;
-/// Pages redrawn per frame while content changes (a moved sun redraws
-/// all: mixing page matrices across neighbours would seam).
-pub const FAR_REDRAW_BUDGET: usize = 8;
+/// Pages redrawn per frame, whatever queues them: content moves, or the
+/// sun's beat. The budget must drain the whole resident set inside one
+/// sun beat - a beat turns the sun by `SUN_HOLD`, and a snap-sized turn
+/// moves a page's shadows well under a texel, so neighbours under
+/// adjacent beats meet without a seam - or pages stay stuck under an
+/// older sun while newer beats queue ahead of them. At the Descent
+/// cadence (a 600-second day snaps about every 5.7 frames at 60 fps) a
+/// 16 budget lands the 64-page pool in four frames, inside one beat;
+/// the average cost over a beat is the pool divided by the beat length
+/// whatever the budget, so the budget only shapes the burst.
+pub const FAR_REDRAW_BUDGET: usize = 16;
 /// The fine tier's cap as a share of the pool: statics get at most a quarter
 /// of the pages, so the ground tier keeps at least three quarters - the
 /// ground's want set at 512-unit cells (a 9x9 square of 81 cells out to
@@ -276,15 +284,17 @@ pub fn want_extents(wanted: &mut Vec<FarWant>, bounds: (Vec3, Vec3), level: u8, 
 }
 
 /// One page slot's bookkeeping: the cell it holds (if any), the content
-/// version its geometry was last drawn with, and the matrix and texel size
-/// that draw used - a page still answering lookups between content changes
-/// must be sampled with the matrix its depth was rendered under, not a
-/// re-fit. The sun version is global: a sun change redraws every page at
-/// once (see [`FarTiles::due`]).
+/// version its geometry was last drawn with, the sun version its depth
+/// was drawn under, and the matrix and texel size that draw used - a page
+/// still answering lookups between content changes must be sampled with
+/// the matrix its depth was rendered under, not a re-fit. A moved sun
+/// leaves every page whose recorded sun lags it owing a redraw until the
+/// redraw lands (see [`FarTiles::due`]).
 #[derive(Clone, Copy)]
 struct FarSlot {
     cell: Option<FarCell>,
     content: Option<u64>,
+    sun: u64,
     drawn: Option<(Mat4, f32)>,
 }
 
@@ -292,7 +302,6 @@ struct FarSlot {
 pub struct FarTiles {
     slots: Vec<FarSlot>,
     capacity: usize,
-    sun: u64,
     // Many chunks share a cell. The set only depends on their footprints,
     // not on the camera or the content revisions checked by due().
     requests: Vec<FarWant>,
@@ -304,7 +313,6 @@ impl Default for FarTiles {
         Self {
             slots: Vec::new(),
             capacity: MAX_FAR_PAGES,
-            sun: 0,
             requests: Vec::new(),
             unique: Vec::new(),
             ranked_at: None,
@@ -316,13 +324,13 @@ impl FarTiles {
         FarSlot {
             cell: None,
             content: None,
+            sun: 0,
             drawn: None,
         }
     }
     /// Forgets every assignment (a new map): all pages free, nothing drawn.
     pub fn reset(&mut self) {
         self.slots.clear();
-        self.sun = 0;
         self.ranked_at = None;
         self.requests.clear();
         self.unique.clear();
@@ -411,6 +419,7 @@ impl FarTiles {
                 self.slots[worst_slot] = FarSlot {
                     cell: Some(cell),
                     content: None,
+                    sun: 0,
                     drawn: None,
                 };
                 held[worst_at] = (worst_slot, priority, distance, cell);
@@ -512,6 +521,7 @@ impl FarTiles {
             self.slots[slot] = FarSlot {
                 cell: Some(cell),
                 content: None,
+                sun: 0,
                 drawn: None,
             };
             coarse_held.push((slot, priority, distance, cell));
@@ -533,6 +543,7 @@ impl FarTiles {
             self.slots[slot] = FarSlot {
                 cell: Some(cell),
                 content: None,
+                sun: 0,
                 drawn: None,
             };
             fine_held.push((slot, priority, distance, cell));
@@ -557,13 +568,19 @@ impl FarTiles {
             Some((slot, cell, drawn.0, drawn.1))
         })
     }
-    /// The resident slots owing a redraw this frame: every one of them when
-    /// the sun moved - all matrices change with it, and pages drawn
-    /// under different suns would seam where they meet - or, for content changes,
-    /// at most `budget` of them whose per-cell version lags `cell_version`,
-    /// nearest first. Slots leave marked drawn at the version they returned
-    /// with, so a page mid-queue still answers lookups for its old cell
-    /// until its redraw lands.
+    /// The resident slots owing a redraw this frame - every one whose
+    /// recorded sun lags `sun` (a moved sun redraws every page: all
+    /// matrices change with it) plus every one whose per-cell version
+    /// lags `cell_version` - at most `budget` of them, nearest first.
+    /// The pages it returns draw this frame and leave marked with this
+    /// frame's sun and version; the ones left over stay due, so the
+    /// budget re-queues them frame after frame until every page has
+    /// landed under the new sun - none freezes behind the queue. A beat
+    /// turns the sun by at most `SUN_HOLD`, moving a page's shadows well
+    /// under a texel, so neighbours drawn under adjacent beats meet
+    /// without a seam. Slots leave marked drawn at the version they
+    /// returned with, so a page mid-queue still answers lookups for its
+    /// old cell until its redraw lands.
     pub fn due(
         &mut self,
         eye: Vec3,
@@ -572,26 +589,21 @@ impl FarTiles {
         budget: usize,
     ) -> Vec<(usize, FarCell)> {
         self.ensure();
-        let sun_moved = sun != self.sun;
-        self.sun = sun;
         let mut pending: Vec<(f32, usize, FarCell)> = self
             .slots
             .iter()
             .enumerate()
             .filter_map(|(slot, s)| {
                 let cell = s.cell?;
-                let stale = sun_moved || s.content != Some(cell_version(cell));
+                let stale = s.sun != sun || s.content != Some(cell_version(cell));
                 stale.then_some((cell.distance_sq(eye), slot, cell))
             })
             .collect();
         pending.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let take = if sun_moved {
-            pending.len()
-        } else {
-            pending.len().min(budget)
-        };
+        let take = pending.len().min(budget);
         for &(_, slot, cell) in &pending[..take] {
             self.slots[slot].content = Some(cell_version(cell));
+            self.slots[slot].sun = sun;
         }
         pending[..take]
             .iter()
@@ -931,18 +943,24 @@ mod tests {
             want(fine(3, 3), 1),
         ];
         tiles.assign(Vec3::ZERO, &wanted);
-        // The first draw baselines the sun version: everything at once.
+        // The first draw baselines the sun version: every page is due,
+        // and the budget paces them nearest first.
         let first = tiles.due(Vec3::ZERO, 1, |_| 7, 2);
-        assert_eq!(first.len(), 4);
-        // A content change then redraws at most the budget, nearest first.
-        let second = tiles.due(Vec3::ZERO, 1, |_| 8, 2);
+        assert_eq!(first.len(), 2);
+        assert!(first.contains(&(0, fine(0, 0))));
+        assert!(first.contains(&(1, fine(0, 4))));
+        // The two pages left over take the next round; then all are at 7.
+        let second = tiles.due(Vec3::ZERO, 1, |_| 7, 2);
         assert_eq!(second.len(), 2);
-        assert!(second.contains(&(0, fine(0, 0))));
-        assert!(second.contains(&(1, fine(0, 4))));
+        assert!(tiles.due(Vec3::ZERO, 1, |_| 7, 2).is_empty());
+        // A content change then redraws at most the budget, nearest first.
+        let third = tiles.due(Vec3::ZERO, 1, |_| 8, 2);
+        assert_eq!(third.len(), 2);
+        assert!(third.contains(&(0, fine(0, 0))));
+        assert!(third.contains(&(1, fine(0, 4))));
         // The two pages left at version 7 take the next budgeted round.
         assert_eq!(tiles.due(Vec3::ZERO, 1, |_| 8, 2).len(), 2);
         assert!(tiles.due(Vec3::ZERO, 1, |_| 8, 2).is_empty());
-        assert_eq!(tiles.due(Vec3::ZERO, 1, |_| 9, 4).len(), 4);
     }
 
     #[test]
@@ -957,14 +975,25 @@ mod tests {
     }
 
     #[test]
-    fn a_sun_change_redraws_every_page_at_once() {
+    fn a_sun_change_redraws_within_budget_until_every_page_lands() {
         let wanted: Vec<FarWant> = (0..20).map(|i| want(fine(i, 0), 1)).collect();
         let mut tiles = FarTiles::default();
         tiles.assign(Vec3::ZERO, &wanted);
-        let first = tiles.due(Vec3::ZERO, 1, |_| 3, 1);
-        assert_eq!(first.len(), 20);
+        // Drain the first draw under sun 1; then nothing is due.
+        assert_eq!(tiles.due(Vec3::ZERO, 1, |_| 3, 20).len(), 20);
         assert!(tiles.due(Vec3::ZERO, 1, |_| 3, 20).is_empty());
-        assert_eq!(tiles.due(Vec3::ZERO, 2, |_| 3, 1).len(), 20);
+        // The sun moves: every page owes a redraw again, and the budget
+        // paces it - nearest first, four a round, the rounds re-queuing
+        // until all twenty land under the new sun. None may freeze
+        // behind the queue under an old sun.
+        for round in 0..5 {
+            let due = tiles.due(Vec3::ZERO, 2, |_| 3, 4);
+            assert_eq!(due.len(), 4, "round {round}");
+            // The eye sits at the origin and the cells run along +x, so
+            // each round takes the next four nearest.
+            assert_eq!(due[0].1, fine(round * 4, 0), "round {round}");
+        }
+        assert!(tiles.due(Vec3::ZERO, 2, |_| 3, 4).is_empty());
     }
 
     #[test]
@@ -988,12 +1017,13 @@ mod tests {
         tiles.assign(Vec3::ZERO, &wanted);
         assert_eq!(tiles.resident().count(), 16);
         assert!(tiles.slot_cell(16).is_none());
-        // A quality switch moves every tile: assignments reset, and the
-        // sun version drops to zero so the next `due` redraws everything.
+        // A quality switch moves every tile: assignments reset, and every
+        // fresh slot owes a redraw under the current sun, so the next
+        // `due` queues everything.
         tiles.set_capacity(64);
         assert_eq!(tiles.resident().count(), 0);
         tiles.assign(Vec3::ZERO, &wanted);
-        assert_eq!(tiles.due(Vec3::ZERO, 5, |_| 1, 1).len(), 40);
+        assert_eq!(tiles.due(Vec3::ZERO, 5, |_| 1, 40).len(), 40);
         // Same capacity again: nothing resets.
         tiles.set_capacity(64);
         assert_eq!(tiles.resident().count(), 40);

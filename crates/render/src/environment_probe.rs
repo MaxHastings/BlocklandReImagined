@@ -509,6 +509,7 @@ impl EnvironmentProbe {
                     depth: &self.depth,
                     viewport: None,
                     clear: Some(clear),
+                    clear_depth: false,
                     after_opaque: Some(&opaque),
                     after_all: Some(&last),
                 },

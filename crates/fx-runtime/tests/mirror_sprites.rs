@@ -178,6 +178,7 @@ fn frame(mirrored: bool) -> Result<Vec<u8>> {
             depth: &depth,
             viewport: None,
             clear: Some(clear),
+            clear_depth: false,
             after_opaque: Some(&surfaces),
             after_all: Some(&own),
         },

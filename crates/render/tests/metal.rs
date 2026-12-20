@@ -297,6 +297,7 @@ impl Gpu {
                 depth: &depth,
                 viewport: None,
                 clear: Some(clear),
+                clear_depth: false,
                 after_opaque: Some(&own),
                 after_all: None,
             },

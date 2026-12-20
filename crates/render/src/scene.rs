@@ -3437,6 +3437,11 @@ pub struct WorldPass<'a> {
     pub viewport: Option<[f32; 4]>,
     /// Clear starts a frame; None loads what earlier passes drew.
     pub clear: Option<wgpu::Color>,
+    /// Clears depth alone at the pass's start while the colour loads: what a
+    /// pass over a finished frame (a held image) needs, where an empty
+    /// depth-only pass used to run before it. A split pass clears depth only
+    /// in its first half, whatever this says.
+    pub clear_depth: bool,
     /// Records after opaque geometry and before blended geometry, with its
     /// own pipeline and bind groups: surfaces such as mirrors that hide
     /// what lies behind them but show through glass in front. In a split
@@ -5851,7 +5856,10 @@ impl SceneRenderer {
         // hundreds of fine cells - on a coarse grid with a reserved share
         // of the pages, so distant ground keeps casting instead of piling
         // up wants no budget can page. Pages redraw under a budget (nearest
-        // first) as content moves; a moved sun redraws every page at once.
+        // first) as content moves or the sun beats: a snap queues every
+        // page, and the budget paces the burst - a beat's turn is
+        // sub-texel on the far grid, so neighbours under adjacent beats
+        // meet seamlessly.
         // The pages rasterize the map and the static casters (the replicated
         // bricks' chunks, when bricks cast); moving casters stay out, as
         // UE's virtual shadow maps keep them out.
@@ -5878,11 +5886,11 @@ impl SceneRenderer {
             // range: a page never changes size with the sun alone.
             let mut y_ranges: std::collections::HashMap<crate::far_tiles::FarCell, (f32, f32)> =
                 std::collections::HashMap::new();
-            // The sun the pages are fitted to (tracked bit-exactly from the
-            // live one in `ShadowMaps::update`): the sweep below marks the
-            // cells a page's casters land on, so it must match the fit or a
-            // moved sun could leave a cell unfired. The sun's horizontal
-            // reach per unit of height: a
+            // The sun the pages are fitted to (the held shadow sun
+            // `ShadowMaps::update` snaps to the live one on the day cycle's
+            // beat): the sweep below marks the cells a page's casters land
+            // on, so it must match the fit or a moved sun could leave a cell
+            // unfired. The sun's horizontal reach per unit of height: a
             // caster's top shadows ground this far downwind of it, so its
             // version folds into the cells its shadow lands on as well
             // (capped, so a sun near the horizon cannot flood the grid).
@@ -6625,6 +6633,7 @@ impl SceneRenderer {
                 depth,
                 viewport: None,
                 clear,
+                clear_depth: false,
                 after_opaque: None,
                 after_all: None,
             },
@@ -6789,6 +6798,7 @@ impl SceneRenderer {
             depth,
             viewport,
             clear,
+            clear_depth,
             mut after_opaque,
             after_all,
             ..
@@ -7046,6 +7056,7 @@ impl SceneRenderer {
                 &wgpu::TextureView,
             ),
             clear: Option<wgpu::Color>,
+            clear_depth: bool,
             mask_only: bool,
             viewport: Option<[f32; 4]>,
             group: &wgpu::BindGroup,
@@ -7064,7 +7075,7 @@ impl SceneRenderer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth,
                     depth_ops: Some(wgpu::Operations {
-                        load: if clear.is_some() && !mask_only {
+                        load: if (clear.is_some() || clear_depth) && !mask_only {
                             wgpu::LoadOp::Clear(DEPTH_CLEAR)
                         } else {
                             wgpu::LoadOp::Load
@@ -7090,6 +7101,7 @@ impl SceneRenderer {
             encoder,
             (color, first_resolve, depth),
             clear,
+            clear_depth,
             mask_only,
             viewport,
             &view.group,
@@ -7115,6 +7127,7 @@ impl SceneRenderer {
                     encoder,
                     (color, resolve, depth),
                     None,
+                    false,
                     mask_only,
                     viewport,
                     &view.group,
@@ -7193,6 +7206,7 @@ impl SceneRenderer {
                 encoder,
                 (color, resolve, depth),
                 None,
+                false,
                 mask_only,
                 viewport,
                 &view.group,

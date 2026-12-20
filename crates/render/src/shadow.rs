@@ -113,6 +113,23 @@ const RADIUS_STEP: f32 = 0.25;
 const RADIUS_NOISE: f32 = 1e-3;
 /// Casters this far beyond a cascade toward the sun still cast into it.
 pub(crate) const CASTER_REACH: f32 = 400.0;
+/// How far the live sun may drift - the chord between two unit sun
+/// directions - before the held shadow sun snaps to it. A day cycle turns
+/// the sun a fraction of a degree a frame, and a moved sun redraws every
+/// kept layer and every far page, so with no hold each frame re-bakes the
+/// whole shadow system for a shift too small to see. At this hold (about
+/// 0.06°) the shadow sun snaps roughly ten times a second instead, and the
+/// held sun never lags the live one by more than this. Lighting keeps the
+/// exact live sun, so only the shadows hold still between snaps. A snap
+/// turns the light direction by at most this much: under a shadow texel
+/// across each cascade's own casters, though the tip of a long ground
+/// shadow can shift a few world units at a very low sun, briefly at
+/// dawn and dusk - the price of not re-baking the whole system every frame.
+/// The redraws a snap queues are spread over the frames around it (one
+/// kept layer and [`FAR_REDRAW_BUDGET`] far pages a frame - see
+/// `crate::kept_shadows` and `crate::far_tiles`), so the beat never
+/// re-bakes the system in a single frame.
+pub(crate) const SUN_HOLD: f32 = 0.001;
 /// Map surfaces this far beyond a cascade toward the sun still shade it
 /// (the map layer): past the stock maps' extent.
 const MAP_REACH: f32 = 10000.0;
@@ -442,6 +459,37 @@ pub(crate) fn light_rotation(sun: Vec3) -> Mat4 {
         Vec3::Y
     };
     glam::camera::rh::view::look_to_mat4(Vec3::ZERO, sun, up)
+}
+
+/// Whether the held shadow sun snaps to the live one this frame. Exactly
+/// when either is disabled (a zero sun turns shadows off, and the change
+/// must not be thresholded); otherwise only once the live sun has drifted
+/// more than `SUN_HOLD` from the held one, so a day cycle's slow turn does
+/// not redraw every shadow every frame. See `SUN_HOLD`.
+fn sun_snaps(held: Vec3, live: Vec3) -> bool {
+    if live.length_squared() == 0.0 || held.length_squared() == 0.0 {
+        held != live
+    } else {
+        (live - held).length() > SUN_HOLD
+    }
+}
+
+/// Advance the held shadow sun toward this frame's live one. Returns the
+/// new held sun and version: it snaps to `live` - and bumps the version so
+/// every kept layer and far page invalidates together (the re-bakes they
+/// queue spread over the frames around it, see `SUN_HOLD`) - once `live`
+/// has drifted more than `SUN_HOLD`, and otherwise holds still. The caller
+/// stores the result into both `self.sun` and `self.far_sun`, so the near
+/// cascades, the kept layers and the far grid all fit to this one sun and
+/// can never fall out of step (latching the far grid alone once froze the
+/// distant shadows between steps, which read as a lower framerate beside
+/// the near ones). See `SUN_HOLD` and `sun_snaps`.
+fn hold_sun(held: Vec3, version: u64, live: Vec3) -> (Vec3, u64) {
+    if sun_snaps(held, live) {
+        (live, version + 1)
+    } else {
+        (held, version)
+    }
 }
 
 /// Split the view from its near plane to `settings.distance` and fit each
@@ -846,16 +894,18 @@ pub(crate) struct ShadowMaps {
     /// Per live plane (view 1 and up): its own cascades, while it fits them
     /// this frame (kept from frame to frame as `cascades_after`'s previous).
     views: Vec<(bool, Vec<Cascade>)>,
-    /// The sun direction the cascades were fitted to (normalized): the live
-    /// sun, which the cascades track exactly - they refit and snap every
-    /// frame anyway.
+    /// The sun direction the cascades were fitted to (normalized): the
+    /// shadow sun, which holds still until the live sun has drifted
+    /// `SUN_HOLD` from it and then snaps to it (`hold_sun`). Lighting
+    /// keeps the exact live sun; only the shadows hold.
     pub sun: Vec3,
-    /// The far grid's sun: the live sun, tracked bit-exactly like the
-    /// cascades', so a day cycle moves the distant shadows at the same
-    /// framerate as the near ones. What the far pages are fitted to.
+    /// The far grid's sun: the same held sun, so a day cycle moves the
+    /// distant shadows in lockstep with the near ones. What the far
+    /// pages are fitted to.
     pub far_sun: Vec3,
-    /// Bumped every time the far sun moves: the far pages' redraw-all
-    /// signal (`crate::far_tiles::FarTiles::due`).
+    /// Bumped every time the held sun snaps: the signal that every far
+    /// page whose recorded sun lags it owes a redraw until it lands
+    /// (`crate::far_tiles::FarTiles::due`).
     sun_version: u64,
     /// Per slot, the lamp casting there (a lamp keeps its slot while it
     /// casts, so its kept faces stay valid).
@@ -1369,28 +1419,23 @@ impl ShadowMaps {
         lamps: &[LampLight],
         seen: &[f32],
     ) {
+        let live = sun.normalize_or_zero();
+        // The shadow sun holds still until the live one has drifted SUN_HOLD
+        // from it, then snaps, so a day cycle's redraws fall on that beat
+        // instead of on every frame. The near cascades and the far grid both
+        // track this one held sun (see `hold_sun`), so a cycle moves them in
+        // lockstep. Lighting keeps the exact live sun.
+        let (held, version) = hold_sun(self.sun, self.sun_version, live);
+        self.sun = held;
+        self.far_sun = held;
+        self.sun_version = version;
+        // Everything shadow-side fits to the sun actually held, so the
+        // cascade matrices, the kept layers and the far pages agree.
         let fitted = self.settings.and_then(|settings| {
-            cascades_after(view_projection, eye, sun, &settings, &self.cascades)
+            cascades_after(view_projection, eye, held, &settings, &self.cascades)
         });
         let mut uniform = ShadowUniform::zeroed_disabled();
         self.cascades.clear();
-        let sun = sun.normalize_or_zero();
-        // Bit-exact, so no sub-ulp drift leaks into a redraw.
-        if sun.to_array().map(f32::to_bits) != self.sun.to_array().map(f32::to_bits) {
-            self.sun = sun;
-            // The far grid's sun tracks the live one bit-exactly, like the
-            // cascades': a day cycle must move the distant shadows at the
-            // same framerate as the near ones. (Latching it in degree steps
-            // once saved the redraw-all burst but froze the distant shadows
-            // between steps, which read as a lower framerate beside the near
-            // ones.) The cost of the match: a moved sun redraws every
-            // resident page at once - pages drawn under different suns would
-            // seam where they meet.
-            if sun.to_array().map(f32::to_bits) != self.far_sun.to_array().map(f32::to_bits) {
-                self.sun_version += 1;
-                self.far_sun = sun;
-            }
-        }
         if let (Some(settings), Some((cascades, forward))) = (self.settings, fitted) {
             self.write_cascades(queue, 0, &mut uniform, &settings, &cascades, forward, eye);
             self.cascades = cascades;
@@ -1446,6 +1491,15 @@ impl ShadowMaps {
                 .collect();
             self.drawn.resize(count * FACES, None);
             self.stale = vec![false; count * FACES];
+            // Every lamp face's caster matrix sits in its own slot at
+            // CASTER_STRIDE and the slots run back to back (lamp_offset is
+            // MAX_CASCADES + slot * FACES + face), so the whole region rides
+            // one buffer write instead of one per face - the same bytes at
+            // the same point before the frame's draws. Empty slots ride as
+            // the zeros the buffer starts with: nothing reads them - the
+            // uniform's light_slots table marks every unpicked light -1 and
+            // every draw path skips the slot.
+            let mut lamp_bytes = vec![0u8; count * FACES * CASTER_STRIDE as usize];
             for (slot, lamp) in slots.iter().enumerate() {
                 let Some(lamp) = lamp else {
                     self.drawn[slot * FACES..(slot + 1) * FACES].fill(None);
@@ -1457,11 +1511,9 @@ impl ShadowMaps {
                     uniform.lamp_faces[index] = matrix.to_cols_array();
                     let mut caster = [0.0f32; 20];
                     caster[..16].copy_from_slice(&matrix.to_cols_array());
-                    queue.write_buffer(
-                        &self.caster,
-                        Self::lamp_offset(slot, face) as u64,
-                        bytemuck::bytes_of(&caster),
-                    );
+                    let at = index * CASTER_STRIDE as usize;
+                    let bytes = bytemuck::bytes_of(&caster);
+                    lamp_bytes[at..at + bytes.len()].copy_from_slice(bytes);
                     if self.drawn[index] != Some(*matrix) {
                         self.stale[index] = true;
                         self.drawn[index] = Some(*matrix);
@@ -1469,6 +1521,9 @@ impl ShadowMaps {
                 }
                 uniform.light_slots[lamp.light / 4][lamp.light % 4] = slot as f32;
                 uniform.lamp_centers[slot] = l.position.extend(l.outer).to_array();
+            }
+            if !lamp_bytes.is_empty() {
+                queue.write_buffer(&self.caster, Self::lamp_offset(0, 0) as u64, &lamp_bytes);
             }
             let half = 1.0 + 2.0 * LAMP_MARGIN_TEXELS / dynamic as f32;
             uniform.lamp_atlas = [
@@ -1492,14 +1547,19 @@ impl ShadowMaps {
             uniform.origin = eye.extend(1.0).to_array();
         }
         self.lamps = slots;
-        // Every view reads the player's shadows until it fits its own.
-        for view in 0..FITTED_VIEWS {
-            queue.write_buffer(
-                &self.receiver,
-                view as u64 * RECEIVER_STRIDE,
-                bytemuck::bytes_of(&uniform),
-            );
+        // Every view reads the player's shadows until it fits its own. The
+        // views' slots run back to back at RECEIVER_STRIDE, so all the
+        // copies ride one write; a slot's binding covers
+        // size_of::<ShadowUniform>(), so the stride's padding - which no
+        // read ever reaches - rides as the zeros the buffer starts with.
+        let uniform_bytes = bytemuck::bytes_of(&uniform);
+        let pad = RECEIVER_STRIDE as usize - uniform_bytes.len();
+        let mut receivers = Vec::with_capacity(FITTED_VIEWS * RECEIVER_STRIDE as usize);
+        for _ in 0..FITTED_VIEWS {
+            receivers.extend_from_slice(uniform_bytes);
+            receivers.resize(receivers.len() + pad, 0);
         }
+        queue.write_buffer(&self.receiver, 0, &receivers);
         for (fitted, _) in &mut self.views {
             *fitted = false;
         }
@@ -1518,6 +1578,16 @@ impl ShadowMaps {
         forward: Vec3,
         eye: Vec3,
     ) {
+        // The cascades' caster matrices and the map matrices sit in
+        // back-to-back slots at CASTER_STRIDE, so each region rides one
+        // buffer write instead of two per cascade: the same bytes at the
+        // same point before the frame's draws, in one staging copy instead
+        // of one per cascade. A slot's binding covers its 20 floats, so the
+        // stride's padding - which no read ever reaches - rides as the
+        // zeros the buffer starts with.
+        let stride = CASTER_STRIDE as usize;
+        let mut caster_bytes = vec![0u8; cascades.len() * stride];
+        let mut map_bytes = vec![0u8; cascades.len() * stride];
         for (i, cascade) in cascades.iter().enumerate() {
             uniform.matrices[i] = cascade.view_projection.to_cols_array();
             uniform.splits[i] = cascade.far;
@@ -1526,20 +1596,22 @@ impl ShadowMaps {
             let mut caster = [0.0f32; 20];
             caster[..16].copy_from_slice(&cascade.view_projection.to_cols_array());
             caster[16] = OCCLUDER_GAP * cascade.depth_scale;
-            queue.write_buffer(
-                &self.caster,
-                Self::caster_offset(view, i) as u64,
-                bytemuck::bytes_of(&caster),
-            );
+            let bytes = bytemuck::bytes_of(&caster);
+            caster_bytes[i * stride..][..bytes.len()].copy_from_slice(bytes);
             caster[..16].copy_from_slice(&cascade.map_view_projection.to_cols_array());
             caster[16] = 0.0;
-            queue.write_buffer(
-                &self.caster,
-                Self::map_offset(view, i) as u64,
-                bytemuck::bytes_of(&caster),
-            );
+            let bytes = bytemuck::bytes_of(&caster);
+            map_bytes[i * stride..][..bytes.len()].copy_from_slice(bytes);
             uniform.map_scale[i] = cascade.map_depth[0];
             uniform.map_offset[i] = cascade.map_depth[1];
+        }
+        if !cascades.is_empty() {
+            queue.write_buffer(
+                &self.caster,
+                Self::caster_offset(view, 0) as u64,
+                &caster_bytes,
+            );
+            queue.write_buffer(&self.caster, Self::map_offset(view, 0) as u64, &map_bytes);
         }
         uniform.forward_count = forward.extend(cascades.len() as f32).to_array();
         uniform.origin = eye.extend(1.0).to_array();
@@ -1687,7 +1759,10 @@ impl ShadowMaps {
         );
     }
     /// Marks whether the map layers hold the map this frame (written after
-    /// `update`, before the frame is submitted).
+    /// `update`, before the frame is submitted). A per-view patch, not a
+    /// write of every view's full uniform: `fit_view` may have replaced a
+    /// plane view's slot with its own fitted uniform since `update` last
+    /// wrote it, and only the flag's four floats may change there.
     pub fn set_map_drawn(&self, queue: &wgpu::Queue, drawn: bool) {
         let first = self.settings.map_or(0, |s| s.lamp_map_tile(0).0);
         let flag = [f32::from(u8::from(drawn)), first as f32, 0.0, 0.0];
@@ -1753,9 +1828,9 @@ impl ShadowMaps {
         self.far_tiles.borrow_mut().reset();
     }
     /// Plans this frame's far pages: assigns the wanted cells (priority,
-    /// then distance from the eye), redraws the due ones - every one when
-    /// the sun moved, at most
-    /// [`crate::far_tiles::FAR_REDRAW_BUDGET`] nearest first otherwise -
+    /// then distance from the eye), redraws the due ones - at most
+    /// [`crate::far_tiles::FAR_REDRAW_BUDGET`] a frame, nearest first,
+    /// whatever queues them (content moves or the sun's beat) -
     /// fits each redrawn page to its cell, writes its
     /// matrix to the page's own caster slot, and refreshes the receiver's
     /// page table when the drawn entries change. Returns the pages to
@@ -1969,6 +2044,58 @@ mod tests {
         offsets.dedup();
         assert_eq!(offsets.len(), count, "two caster matrices share a slot");
         assert_eq!(count as u64 * CASTER_STRIDE, size, "no slot left unused");
+    }
+
+    /// `update` rides each region in one write instead of one per matrix
+    /// (the cascades' and the map matrices per view, every lamp face at
+    /// once) and the receiver's views at once, so each region must be
+    /// back-to-back slots inside its buffer - and the slots no binding
+    /// covers ride as the zeros the buffers start with, which the merged
+    /// writes reproduce. A layout change that gaps a region would split a
+    /// merged write's bytes across another slot's read.
+    #[test]
+    fn merged_write_regions_are_back_to_back() {
+        for view in 0..FITTED_VIEWS {
+            let caster_first = ShadowMaps::caster_offset(view, 0);
+            let map_first = ShadowMaps::map_offset(view, 0);
+            for cascade in 1..MAX_CASCADES {
+                assert_eq!(
+                    ShadowMaps::caster_offset(view, cascade) as u64 - u64::from(caster_first),
+                    cascade as u64 * CASTER_STRIDE,
+                    "a caster slot of view {view} is not back-to-back"
+                );
+                assert_eq!(
+                    ShadowMaps::map_offset(view, cascade) as u64 - u64::from(map_first),
+                    cascade as u64 * CASTER_STRIDE,
+                    "a map slot of view {view} is not back-to-back"
+                );
+            }
+        }
+        // Every lamp face's slot runs on from the first, face by face.
+        let first = ShadowMaps::lamp_offset(0, 0);
+        for slot in 0..MAX_LAMPS {
+            for face in 0..FACES {
+                let index = (slot * FACES + face) as u64;
+                assert_eq!(
+                    ShadowMaps::lamp_offset(slot, face) as u64,
+                    u64::from(first) + index * CASTER_STRIDE,
+                    "lamp slot {slot} face {face} is not back-to-back"
+                );
+            }
+        }
+        // The receiver's merged write copies whole uniforms into
+        // back-to-back slots, so a uniform must fit its slot and
+        // set_map_drawn's patch must stay inside the slot it patches.
+        let uniform_size = std::mem::size_of::<ShadowUniform>();
+        assert!(
+            uniform_size <= RECEIVER_STRIDE as usize,
+            "a uniform would not fit its receiver slot"
+        );
+        assert!(
+            std::mem::offset_of!(ShadowUniform, map_params) + std::mem::size_of::<[f32; 4]>()
+                <= uniform_size,
+            "the map-drawn patch would leave its slot"
+        );
     }
 
     /// Shadow Quality Minimum stores no settings at all, and every frame
@@ -2359,6 +2486,134 @@ mod tests {
         assert_eq!(
             (low.cube_resolution(), low.cube_layers(), low.cube_tile(0).0),
             (256, 9, 6)
+        );
+    }
+
+    /// A 600 s day turns the sun 0.6° a second - about 0.01° a frame at 60
+    /// fps. The shadow sun must not snap on every one of those frames (that
+    /// re-bakes every kept layer and far page for a shift too small to see);
+    /// it holds until the live sun has drifted `SUN_HOLD`, then snaps, so the
+    /// held sun never lags the live one by more than the hold.
+    #[test]
+    fn the_shadow_sun_holds_under_a_slow_day_cycle_turn() {
+        let rate = (0.6f32 / 60.0).to_radians();
+        let mut held = Vec3::ZERO;
+        let mut snaps = 0usize;
+        let frames = 600;
+        for frame in 0..frames {
+            // A unit sun sweeping a great circle at `rate` a frame.
+            let a = rate * frame as f32;
+            let live = Vec3::new(a.cos(), a.sin(), 0.0);
+            if sun_snaps(held, live) {
+                held = live;
+                snaps += 1;
+            }
+            let drift = (live - held).length();
+            assert!(
+                drift <= SUN_HOLD + 1e-6,
+                "frame {frame}: the held sun lags by {drift}, past the hold"
+            );
+        }
+        // 600 frames cover 6° ≈ 0.105 rad ≈ 105 holds' worth of drift, so the
+        // sun snaps on that beat - far fewer than the frames, but often enough
+        // to track the sun rather than freezing beside it.
+        assert!(
+            (80..140).contains(&snaps),
+            "{snaps} snaps in {frames} frames is off the hold's beat"
+        );
+    }
+
+    /// A sun that holds still snaps once - from the empty held sun - and
+    /// never again: a still day must not redraw the shadows every frame.
+    #[test]
+    fn a_still_sun_snaps_once_and_then_holds() {
+        let sun = Vec3::new(0.3, -1.0, 0.2).normalize();
+        let mut held = Vec3::ZERO;
+        assert!(sun_snaps(held, sun), "the first frame must take the sun");
+        held = sun;
+        for _ in 0..120 {
+            assert!(!sun_snaps(held, sun), "a still sun snapped again");
+        }
+    }
+
+    /// A drift well under the hold does not snap; a change far past it does.
+    #[test]
+    fn the_hold_separates_a_nudge_from_a_jump() {
+        let held = Vec3::new(0.3, -1.0, 0.2).normalize();
+        let nudge = (held + Vec3::new(1e-5, 0.0, 0.0)).normalize();
+        assert!(!sun_snaps(held, nudge), "a sub-hold drift snapped");
+        let jump = Vec3::new(-0.3, -1.0, -0.2).normalize();
+        assert!(sun_snaps(held, jump), "a far-past-hold change held");
+    }
+
+    /// A zero sun turns shadows off and back on exactly - the hold must not
+    /// threshold the disabled/enabling change, or shadows would stay lit (or
+    /// off) a beat too long.
+    #[test]
+    fn the_disabled_sun_follows_exactly() {
+        let sun = Vec3::new(0.3, -1.0, 0.2).normalize();
+        assert!(sun_snaps(Vec3::ZERO, sun), "enabling did not snap");
+        assert!(sun_snaps(sun, Vec3::ZERO), "disabling did not snap");
+        assert!(!sun_snaps(Vec3::ZERO, Vec3::ZERO), "still off snapped");
+    }
+
+    /// The near and far shadows must move in lockstep. `update()` stores the
+    /// one held sun from `hold_sun` into both `self.sun` (which the near
+    /// cascades and kept layers read) and `self.far_sun`/`sun_version` (which
+    /// the far grid reads), so the near layers invalidate exactly on the
+    /// frames the far pages do - never one beside the other, which once read
+    /// as a lower framerate on the frozen side. This drives the real
+    /// transition and pins that the held sun moves and the version bumps on
+    /// the very same frames - the frames both sides invalidate on (what
+    /// each does with a snap afterwards - one kept layer re-baked a frame,
+    /// far pages within the budget - paces them alike).
+    #[test]
+    fn the_near_and_far_shadows_invalidate_on_the_same_frames() {
+        let rate = (0.6f32 / 60.0).to_radians();
+        let mut held = Vec3::ZERO;
+        let mut version = 0u64;
+        let mut snaps = 0usize;
+        for frame in 0..600 {
+            // A unit sun sweeping a great circle at `rate` a frame.
+            let a = rate * frame as f32;
+            let live = Vec3::new(a.cos(), a.sin(), 0.0);
+            let (next_held, next_version) = hold_sun(held, version, live);
+            let held_moved = next_held != held;
+            let version_moved = next_version != version;
+            // The lockstep trigger: the held sun moving (the near side
+            // re-baking) and the version bumping (the far side re-queuing)
+            // are one and the same event, on one and the same frame.
+            assert_eq!(
+                held_moved, version_moved,
+                "frame {frame}: near moved ({held_moved}) but far moved ({version_moved})"
+            );
+            if version_moved {
+                snaps += 1;
+                // On a snap the held sun takes the live one exactly, so the
+                // shadows never lag a beat behind the sun they track.
+                assert_eq!(next_held, live, "frame {frame}: a snap missed the live sun");
+            } else {
+                // Between snaps both sides are still, and the drift stays
+                // under the hold.
+                assert_eq!(
+                    next_held, held,
+                    "frame {frame}: the held sun moved without a snap"
+                );
+                assert!(
+                    (live - held).length() <= SUN_HOLD + 1e-6,
+                    "frame {frame}: the held sun lags past the hold"
+                );
+            }
+            held = next_held;
+            version = next_version;
+        }
+        assert_eq!(
+            version, snaps as u64,
+            "the version drifted from the snap count"
+        );
+        assert!(
+            (80..140).contains(&snaps),
+            "{snaps} snaps in 600 frames is off the hold's beat"
         );
     }
 }

@@ -16,8 +16,11 @@
 //! `leaks-{image}.png` with the changed texels in red.
 //! Shadow checks: `BRI_TOWER=x,y,z,width,height` adds a brick-like tower
 //! (kept like bricks) and `BRI_PLAYER=x,y,z` a player-sized box (moving,
-//! like players), standing there; `BRI_LAMPS=0` turns lamp shadows off and
-//! `BRI_SUN=0` the sun, to see which light casts what; `BRI_LIGHT_SCALE=k`
+//! like players), standing there; `BRI_ENV=<json>` applies a server
+//! `set_environment` hash (the keys of `bri_content::atmosphere::Settings`)
+//! over the map's own look as a gamemode's does, so an offscreen frame
+//! matches what a track draws in play; `BRI_LAMPS=0` turns lamp shadows off
+//! and `BRI_SUN=0` the sun, to see which light casts what; `BRI_LIGHT_SCALE=k`
 //! scales every light, to see shadows where full light saturates.
 //! `BRI_MODES=classic,unified,dynamic` picks the modes to draw (default: classic,
 //! unified, classic again); dynamic loads the map as the client does for
@@ -28,7 +31,8 @@
 //! sun (sun height -1..1 on a day cycle; this
 //! applies a live environment, otherwise the map draws as authored).
 //! `BRI_SHADOWS=best|high|medium|low` picks the Shadow Quality level (Best
-//! unless set). `BRI_WIDTH=2560` and `BRI_HEIGHT=1440` set the image size.
+//! unless set), with the client's soft sun shadows at Best (`BRI_PCSS=0`
+//! turns them off). `BRI_WIDTH=2560` and `BRI_HEIGHT=1440` set the image size.
 //! `BRI_MSAA=4` the client's default samples (1 otherwise), `BRI_FRAMES=n`,
 //! `BRI_TIME=1` adds the GPU time of each stretch of the frame to the report.
 //! `BRI_OFF=i,j,...` switches those recovered lights off, as a broken bulb
@@ -659,7 +663,10 @@ fn main() -> Result<()> {
             .map(|(k, b)| (*k, bri_net::protocol::public_brick(b)))
             .collect(),
     });
-    let materials = bri_client::materials::BrickMaterials::load(&paths.brick_materials)?;
+    let materials = bri_client::materials::BrickMaterials::load_with(
+        &paths.brick_materials,
+        &paths.print_extras,
+    )?;
     let palette = bri_client::world_chunks::BrickPalette::new(&materials)?;
     let mut chunked = bri_client::world_chunks::ChunkedWorld::default();
     let t = Instant::now();
@@ -1314,15 +1321,18 @@ fn main() -> Result<()> {
     let lamps = std::env::var("BRI_LAMPS").map_or(true, |v| v != "0");
     // BRI_SHADOWS=best|high|medium|low: the Shadow Quality level (Best
     // unless set), as the client's graphics options pick it.
-    let quality = match std::env::var("BRI_SHADOWS").as_deref() {
-        Ok("high") => ShadowSettings::HIGH,
-        Ok("medium") => ShadowSettings::MEDIUM,
-        Ok("low") => ShadowSettings::LOW,
-        Ok("best") | Err(_) => ShadowSettings::BEST,
+    let (quality, best) = match std::env::var("BRI_SHADOWS").as_deref() {
+        Ok("high") => (ShadowSettings::HIGH, false),
+        Ok("medium") => (ShadowSettings::MEDIUM, false),
+        Ok("low") => (ShadowSettings::LOW, false),
+        Ok("best") | Err(_) => (ShadowSettings::BEST, true),
         Ok(other) => anyhow::bail!("BRI_SHADOWS: unknown level {other:?}"),
     };
+    // As the client's graphics options do: soft sun shadows only at Best.
+    // BRI_PCSS=0 turns them off for comparison shots.
     let settings = ShadowSettings {
         lamps: if lamps { quality.lamps } else { 0 },
+        pcss: std::env::var("BRI_PCSS").map_or(best, |v| v != "0"),
         ..quality
     };
     // Unified's switchable sheets on maps with breakable bulbs or tubes.
@@ -1410,6 +1420,12 @@ fn main() -> Result<()> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1.0);
+    // BRI_ENV: a server `set_environment` hash as JSON (the keys the
+    // atmosphere takes), applied over the map's own look the way a gamemode's
+    // is, so an offscreen frame can match what a track draws in play.
+    let env_settings: Option<bri_content::atmosphere::Settings> = std::env::var("BRI_ENV")
+        .ok()
+        .and_then(|v| serde_json::from_str(&v).ok());
     let mut report = serde_json::Map::new();
     for (mode, label) in &modes {
         let (mode, label) = (*mode, label.as_str());
@@ -1537,7 +1553,7 @@ fn main() -> Result<()> {
                 camera.apply_environment(environment);
                 // The host's environment over the map's own, as the client
                 // resolves it; without one the map draws as authored.
-                if variant.host_environment() {
+                if variant.host_environment() || env_settings.is_some() {
                     let authored = bri_content::atmosphere::Authored {
                         sun_direction: environment.sun_direction,
                         direct_light: environment.sun_color,
@@ -1546,9 +1562,7 @@ fn main() -> Result<()> {
                         fog_end: environment.fog.end,
                         fog_color: environment.fog.color,
                     };
-                    let mut host = bri_content::atmosphere::Settings {
-                        ..Default::default()
-                    };
+                    let mut host = env_settings.clone().unwrap_or_default();
                     if let Some(h) = variant.sun {
                         let elevation = 70f32;
                         let angle = (h / elevation.to_radians().sin()).clamped(-1.0, 1.0).acos();
@@ -1615,6 +1629,7 @@ fn main() -> Result<()> {
                         depth: &depth,
                         viewport: None,
                         clear: Some(wgpu::Color::BLACK),
+                        clear_depth: false,
                         after_opaque: None,
                         after_all: None,
                     };

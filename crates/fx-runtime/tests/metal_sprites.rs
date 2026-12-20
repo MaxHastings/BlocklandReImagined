@@ -216,6 +216,7 @@ fn frame(sprites_in_probe: bool) -> Result<Vec<u8>> {
             depth: &depth,
             viewport: None,
             clear: Some(clear),
+            clear_depth: false,
             after_opaque: None,
             after_all: None,
         },

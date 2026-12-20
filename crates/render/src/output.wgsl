@@ -48,3 +48,20 @@ fn output_color(display:vec3<f32>)->vec3<f32> {
     if OUTPUT_ENCODED == 1u { return seen; }
     return linear_color(seen);
 }
+// Screen-locked white noise in -half to +half of an 8-bit step, from the
+// pixel's own position (interleaved gradient noise). A smooth dark gradient
+// otherwise rounds to one level across a whole ramp and draws a contour where
+// it crosses a level boundary; with the dither every boundary becomes a mix of
+// the two neighbouring levels instead, which reads as grain, not banding. The
+// scene passes dither here, at the frame's last write, in display space for
+// either target encoding: an sRGB target encodes after the write, so the noise
+// has to ride on the display value, not on the linear one it is stored as.
+fn display_dither(px:vec2<f32>)->f32 {
+    return fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+}
+fn output_color_dithered(display:vec3<f32>, px:vec2<f32>)->vec3<f32> {
+    let seen = display_ramp(daltonize(display));
+    let dithered = seen + vec3<f32>(display_dither(px)) / 255.0;
+    if OUTPUT_ENCODED == 1u { return dithered; }
+    return linear_color(dithered);
+}
