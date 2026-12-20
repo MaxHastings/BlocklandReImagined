@@ -9,10 +9,16 @@
 //! `BRI_ENV_PACK` names the environment pack they come from.
 //! `BRI_CONTENT_ROOT` names the content root whose `addons/` folders and
 //! `packages.json` resolve the pack's pictures that live in Add-On folders.
+//! `BRI_SHADOWS=best|high|medium|low` draws the sun cascades and lamps at
+//! that Shadow Quality (off unless set), with the client's soft sun shadows
+//! at Best (`BRI_PCSS=0` turns them off); `BRI_LIGHTING=0|2|3` picks the
+//! lighting mode byte (default 2, Unified) with soft shading forced on at
+//! Best and High, as in a game frame.
 use anyhow::{Context, Result, ensure};
 use bri_render::{
-    scene::{Camera, SceneRenderer, create_depth},
+    scene::{Camera, GpuInstances, GpuScene, SceneRenderer, ShadowCasters, create_depth},
     scene_loader::load_map_bundle,
+    shadow::ShadowSettings,
     terrain_scene::GpuTerrain,
 };
 use glam::Vec3;
@@ -135,7 +141,30 @@ fn main() -> Result<()> {
     });
     let view = target.create_view(&Default::default());
     let depth = create_depth(&device, width, height).create_view(&Default::default());
-    let mut renderer = SceneRenderer::new(&device, format);
+    let (shadows, best, high) = match std::env::var("BRI_SHADOWS").as_deref() {
+        Ok("high") => (Some(ShadowSettings::HIGH), false, true),
+        Ok("medium") => (Some(ShadowSettings::MEDIUM), false, false),
+        Ok("low") => (Some(ShadowSettings::LOW), false, false),
+        Ok("best") => (Some(ShadowSettings::BEST), true, false),
+        Ok(other) => anyhow::bail!("BRI_SHADOWS: unknown level {other:?}"),
+        Err(_) => (None, false, false),
+    };
+    // As the client's graphics options do: soft sun shadows only at Best.
+    // BRI_PCSS=0 turns them off for comparison shots.
+    let shadows = shadows.map(|s| ShadowSettings {
+        pcss: std::env::var("BRI_PCSS").map_or(best, |v| v != "0"),
+        ..s
+    });
+    let mut renderer = match shadows {
+        None => SceneRenderer::new(&device, format),
+        Some(_) => SceneRenderer::with_settings(
+            &device,
+            format,
+            1,
+            shadows,
+            SceneRenderer::prefer_lighting_specialization(&device),
+        ),
+    };
     let gpu = renderer.upload(&device, &queue, &scene)?;
     let mut terrain = map
         .terrain
@@ -195,6 +224,21 @@ fn main() -> Result<()> {
         };
         camera.apply_atmosphere(&bri_content::atmosphere::resolve(&authored, &look, 0.0));
     }
+    let lighting: u8 = match std::env::var("BRI_LIGHTING").as_deref() {
+        Ok("0") => 0,
+        Ok("2") | Err(_) => 2,
+        Ok("3") => 3,
+        Ok(other) => anyhow::bail!("BRI_LIGHTING: unknown mode {other:?}"),
+    };
+    if shadows.is_some() {
+        // The lighting mode byte, and soft shading forced on at the Best
+        // and High qualities: the capture tool shows the sky-tinted look
+        // whatever the client's permanent disable says.
+        camera.ambient[3] = f32::from(lighting);
+        if best || high {
+            camera.set_sky_ambient(true);
+        }
+    }
     renderer.update_camera(&queue, &camera);
     let row = (width * 4).div_ceil(256) * 256;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -204,6 +248,43 @@ fn main() -> Result<()> {
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
+    if shadows.is_some() {
+        // As the client's frame: the map's bricks cast, and the map layer
+        // shades them; Dynamic also casts the instanced fields, with their
+        // whole-world extents anchoring the far map fit (map_shadow_geometry).
+        let casters: Vec<&GpuScene> = vec![&gpu];
+        let terrain_map: Vec<(&GpuScene, &GpuInstances)> = if lighting == 3 {
+            terrain.iter().flat_map(GpuTerrain::draws).collect()
+        } else {
+            Vec::new()
+        };
+        let field_extents = if lighting == 3 {
+            terrain
+                .iter()
+                .filter_map(GpuTerrain::shadow_extent)
+                .reduce(|(alo, ahi), (blo, bhi)| (alo.min(blo), ahi.max(bhi)))
+        } else {
+            None
+        };
+        let map: &[&GpuScene] = if lighting != 0 { &casters } else { &[] };
+        renderer.render_view_shadows(
+            &mut encoder,
+            0,
+            ShadowCasters {
+                scenes: &casters,
+                instances: &[],
+            },
+            ShadowCasters {
+                scenes: &[],
+                instances: &[],
+            },
+            ShadowCasters {
+                scenes: map,
+                instances: &terrain_map,
+            },
+            field_extents,
+        );
+    }
     renderer.render_with_instances(
         &mut encoder,
         &view,

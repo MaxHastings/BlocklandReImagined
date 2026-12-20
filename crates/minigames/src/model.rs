@@ -197,9 +197,10 @@ pub struct Settings {
     /// (`respawn`): they wait as the dead do, with the respawn held.
     #[serde(default)]
     pub hold_join_spawn: bool,
-    /// Whether the game's kill feed names bots: kills no human took part
-    /// in. On, as v20 shows them; a game of many bots turns it off so the
-    /// feed is the players'. A bot's joins and leaves are never announced.
+    /// Whether the game's chat and kill feed name bots. On, as v20 shows
+    /// them: a rules-spawned bot's joins and leaves, and a kill no human
+    /// took part in; a game of many bots turns it off so the chat and the
+    /// feed are the players'. A brick bot is never announced, on or off.
     #[serde(default = "yes", skip_serializing_if = "is_yes")]
     pub announce_bots: bool,
 }

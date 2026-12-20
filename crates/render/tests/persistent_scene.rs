@@ -113,13 +113,15 @@ fn square(half: f32, z: f32) -> SceneData {
     data
 }
 
-/// v20 lights bricks, players and items with fixed-function GL: per vertex,
-/// colour x N.L / (1 + 0.1 d^2) (docs/audits/bricks.md). A light over the
-/// middle of a large face whose corners it does not reach leaves the face
-/// dark, as a lamp leaves a v20 baseplate; corners it reaches take exactly
-/// GL's attenuation, interpolated across the face.
+/// v20 lights bricks, players and items with fixed-function GL per vertex,
+/// which interpolates a lamp's light past its radius as a diamond wash and
+/// leaves a face dark when its corners fall outside the reach
+/// (docs/audits/bricks.md). BRI evaluates object point lights per pixel
+/// instead: a lamp lights the middle of the face it hovers over, and the
+/// face ends exactly where the radius ends, taking the light's colour.w
+/// falloff curve (`(1 - d/r)^2` for `w == 0`).
 #[test]
-fn point_lights_light_objects_per_vertex_with_v20_attenuation() -> Result<()> {
+fn point_lights_light_objects_per_pixel_within_their_radius() -> Result<()> {
     let gpu = Gpu::turn()?;
     let mut renderer = SceneRenderer::new(&gpu.device, wgpu::TextureFormat::Rgba8UnormSrgb);
     let camera = Camera {
@@ -128,7 +130,7 @@ fn point_lights_light_objects_per_vertex_with_v20_attenuation() -> Result<()> {
         ..Default::default()
     };
     let center = (32 * 64 + 32) * 4;
-    // Corners 0.5 across and 1 below the light: d^2 = 1.5 at every corner.
+    // The light 1 over the middle of the face: d = 1, N.L = 1, (1 - 1/10)^2.
     let small = renderer.upload(&gpu.device, &gpu.queue, &square(0.5, 0.5))?;
     renderer.update_lights(
         &gpu.queue,
@@ -139,14 +141,15 @@ fn point_lights_light_objects_per_vertex_with_v20_attenuation() -> Result<()> {
         }],
     )?;
     let lit = gpu.frame(&mut renderer, &[&small], &camera, (64, 64))?;
-    let expected = (1.0 / 1.5_f32.sqrt() / (1.0 + 0.1 * 1.5) * 255.0).round() as u8;
+    let expected = ((1.0 - 1.0 / 10.0_f32).powi(2) * 255.0).round() as u8;
     assert!(
         lit[center].abs_diff(expected) <= 2,
         "{} vs {expected}",
         lit[center]
     );
     // The light 0.3 over the middle of a square whose corners lie beyond
-    // its 0.8 reach: a per-pixel light would light the middle brightly.
+    // its 0.8 reach: per pixel the middle lights and the darkness starts
+    // where the radius ends, where per vertex the whole face stayed dark.
     let large = renderer.upload(&gpu.device, &gpu.queue, &square(0.9, 0.5))?;
     renderer.update_lights(
         &gpu.queue,
@@ -157,7 +160,12 @@ fn point_lights_light_objects_per_vertex_with_v20_attenuation() -> Result<()> {
         }],
     )?;
     let far = gpu.frame(&mut renderer, &[&large], &camera, (64, 64))?;
-    assert_eq!(&far[center..center + 3], &[0, 0, 0]);
+    // 0.078 across, 0.3 below: d = 0.31 < 0.8, (1 - d/r)^2 x N.L x 5 clips.
+    let inside = (32 * 64 + 34) * 4;
+    assert!(far[inside] > 240, "{}", far[inside]);
+    // 0.828 across, 0.3 below: d = 0.88 > 0.8, beyond the reach.
+    let outside = (32 * 64 + 58) * 4;
+    assert_eq!(&far[outside..outside + 3], &[0, 0, 0]);
     Ok(())
 }
 
@@ -2416,8 +2424,7 @@ fn a_linear_fog_grows_in_a_straight_line_on_geometry() -> Result<()> {
     Ok(())
 }
 
-/// A light whose colour.w is 2 falls off along the cubic 2 (1 - 3 t^2 + 2 t^3) of the distance over its radius, with N.L, in place of
-/// v20's 1 / (1 + 0.1 d^2): corners 1.5 (squared) away under a radius of 2.
+/// A light whose colour.w is 2 falls off along the cubic 2 (1 - 3 t^2 + 2 t^3) of the distance over its radius, with N.L, evaluated per pixel: the face centre sits 1.4 under a light of radius 2, so t = 0.7 and N.L = 1 — in place of v20's 1 / (1 + 0.1 d^2) interpolated per vertex from the corners.
 #[test]
 fn a_cubic_light_falls_off_along_the_smooth_curve() -> Result<()> {
     let gpu = Gpu::turn()?;
@@ -2432,14 +2439,14 @@ fn a_cubic_light_falls_off_along_the_smooth_curve() -> Result<()> {
     renderer.update_lights(
         &gpu.queue,
         &[PointLight {
-            position_radius: [0., 0., 1.5, 2.],
+            position_radius: [0., 0., 1.9, 2.],
             color: [1., 1., 1., 2.],
             ..Default::default()
         }],
     )?;
     let lit = gpu.frame(&mut renderer, &[&small], &camera, (64, 64))?;
-    let (d, t) = (1.5_f32.sqrt(), 1.5_f32.sqrt() / 2.0);
-    let expected = (2.0 * (1.0 - 3.0 * t * t + 2.0 * t * t * t) / d * 255.0).round() as u8;
+    let t = 1.4_f32 / 2.0;
+    let expected = (2.0 * (1.0 - 3.0 * t * t + 2.0 * t * t * t) * 255.0).round() as u8;
     assert!(
         lit[center].abs_diff(expected) <= 2,
         "{} vs {expected}",

@@ -573,6 +573,44 @@ fn a_builder_can_pause_configure_release_and_stop_a_real_pursuing_bot() {
     );
 }
 
+/// Descent's holes are statues: the brick pauses its bot as it spawns
+/// (`setBotPowered` false), and every round reset respawns it from the
+/// brick (`respawnBot`). The pause is the brick's setting, not the
+/// life's: it must survive the respawn, or each reset wakes every
+/// statue and the track's decoration walks about eating the frame.
+#[test]
+fn a_paused_bots_statue_stays_off_through_its_brick_respawn() {
+    let mut g = Game::new(vec![row(
+        "onBotSpawn",
+        Slot::SelfBrick,
+        "setBotPowered",
+        vec![Value::Bool(false)],
+    )]);
+    let home = g.at();
+    g.steps(240);
+    assert!(
+        g.at().distance(home) < 0.5,
+        "the paused bot stands where its brick spawned it"
+    );
+    // The round's reset: the brick's own respawn row, as the race fires it.
+    g.edit_and_fire(vec![row(
+        "onActivate",
+        Slot::SelfBrick,
+        "respawnBot",
+        vec![],
+    )]);
+    let respawned = g.at();
+    assert!(
+        respawned.distance(home) < 0.5,
+        "the respawn put the statue back at its brick"
+    );
+    g.steps(240);
+    assert!(
+        g.at().distance(respawned) < 0.5,
+        "the brick's pause survived its respawn: a woken statue walked about"
+    );
+}
+
 #[test]
 fn spawn_and_death_events_configure_each_life_and_can_schedule_a_wave_respawn() {
     let mut revive = row("onBotDeath", Slot::SelfBrick, "respawnBot", vec![]);

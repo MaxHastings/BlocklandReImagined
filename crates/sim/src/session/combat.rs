@@ -2804,11 +2804,16 @@ impl Session {
                     {
                         peer.respawn_ms = None;
                     }
-                    // A bot comes and goes unannounced: the game's chat
-                    // is the players'. (Slayer's `addMember` greets only
-                    // connections; a rule bot never does either.)
-                    let quiet_in = |session: &Self, _game: GameId| {
-                        session.bots.rules_package(owner).is_some() || session.bots.is_bot(owner)
+                    // A brick bot comes and goes unannounced: a hole's
+                    // bot is the world's, not a member's. A bot the
+                    // rules spawn at a player spawn point joins as a
+                    // member and is announced like one, while the game
+                    // names bots (`announce_bots`, on by default); a
+                    // game that turns that off hears only its humans.
+                    let quiet_in = |session: &Self, game: GameId| {
+                        session.bots.brick_admission
+                            || session.bots.is_brick_bot(owner)
+                            || (session.bots.is_bot(owner) && !session.announces_bots(Some(game)))
                     };
                     if let Some(Some(old)) = previous
                         && !quiet_in(self, old)

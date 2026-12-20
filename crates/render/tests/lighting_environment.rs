@@ -453,6 +453,7 @@ fn occlusion_case(
         depth: &depth,
         viewport: None,
         clear: Some(wgpu::Color::BLACK),
+        clear_depth: false,
         after_opaque: None,
         after_all: None,
     };

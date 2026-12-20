@@ -1601,7 +1601,8 @@ pub struct ModeMiniGame {
     /// spawn (`respawn(p)`); they wait as the dead do.
     pub hold_first_spawn: bool,
     /// Whether the game's chat and kill feed name bots (v20 does). Off, only
-    /// humans are announced: bots joining, and kills with no human in them.
+    /// humans are announced: rules-spawned bots joining, and kills with no
+    /// human in them. A brick bot is never announced, on or off.
     pub announce_bots: bool,
 }
 impl Default for ModeMiniGame {

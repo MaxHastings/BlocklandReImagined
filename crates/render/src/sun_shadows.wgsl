@@ -81,6 +81,33 @@ fn shadow_coord(position:vec3<f32>,normal:vec3<f32>)->ShadowCoord {
 }
 // Share of each cascade's depth range over which it fades into the next.
 const CASCADE_BLEND:f32=0.2;
+// Dawn shadow fade. At the start of a race the sun sits a few degrees
+// above the horizon, and every shadow edge on a surface turned edge-on to
+// it runs many times its caster's height: the gantry's discrete bricks
+// stripe the sand and the deck top into long thin bands and gaps that read
+// as an artifact rather than a shadow. While the sun's elevation sine stays
+// inside this band (about five degrees up to fifteen), the live shadows on
+// those edge-on receivers soften toward full light, so dawn ground stays
+// clean; past the band the shadows return in full, and the ramp is smooth
+// enough not to be noticed. The fade removes shadow, never sunlight: a
+// softened shadow keeps its ground's full direct light. A face turned to
+// the sun keeps its shadow at any hour - at a low sun its edges are short
+// and carry real shape, and softening them would empty the dawn of its
+// light.
+const DAWN_FADE_LOW:f32=0.085;
+const DAWN_FADE_HIGH:f32=0.26;
+// Where the sun grazes the receiver: 1 when its direction lies within a
+// few degrees of the surface, 0 once the surface faces it properly.
+const DAWN_GRAZE_IN:f32=0.10;
+const DAWN_GRAZE_OUT:f32=0.30;
+fn dawn_shadow_fade(n:vec3<f32>)->f32 {
+    // sun_direction is the way light travels, from the sun down into the
+    // scene, so a face's elevation sine is the negated y.
+    let sun=camera.sun_direction.xyz/max(length(camera.sun_direction.xyz),0.0001);
+    let nn=n/max(length(n),0.0001);
+    let edge=1.0-smoothstep(DAWN_GRAZE_IN,DAWN_GRAZE_OUT,abs(dot(nn,sun)));
+    return mix(1.0,smoothstep(DAWN_FADE_LOW,DAWN_FADE_HIGH,-sun.y),edge);
+}
 // Lit (1) or shadowed (0) for each of a gathered 2x2 texel block, ordered
 // as textureGather returns them. A texel is shadowed only when no occluder
 // (a brick that does not cast) lies between its caster and this
@@ -103,6 +130,14 @@ const PCSS_FILTER_TAPS:i32=16;
 // The disc never grows past this many texels, nor shrinks below the width of
 // the ordinary 3x3 filter's softest edge.
 const PCSS_MAX_TEXELS:f32=10.0;
+// The texel cap alone is not enough on the coarse cascades: ten of their
+// texels span several world units of ground, so a pixel near a shadow edge
+// measures a penumbra that smears partial shade across whole patches of flat
+// floor - mottling that reads as acne - and leaves fully lit gaps between the
+// smeared patches, thin bright bands parallel to the shadow's edge. The disc
+// therefore never grows past this many world units either, the same guard the
+// far pages carry: softness stays a softness, never a region of its own.
+const PCSS_MAX_PENUMBRA_WORLD:f32=1.0;
 // The far map's texels are deliberately coarse, so its penumbra search is
 // capped lower: an unscaled radius would reach across whole shadow edges and
 // smear false partial shade onto lit faces at range.
@@ -223,7 +258,7 @@ fn pcss_lit(c:CascadeCoord)->f32 {
     // outside a shadow still finds it and the soft edge spreads to both sides
     // of the shadow's true edge. Nearer taps count more, which keeps the
     // distance estimate local to the edge in question.
-    let max_texels_over_size=PCSS_MAX_TEXELS/size;
+    let max_texels_over_size=max(2.0,min(PCSS_MAX_TEXELS,PCSS_MAX_PENUMBRA_WORLD/texel))/size;
     for (var i=0;i<PCSS_SEARCH_TAPS;i+=1) {
         let offset=pcss_rotate(PCSS_DISC_8[i],turn)*max_texels_over_size;
         let uv=c.uv+offset;
@@ -241,7 +276,7 @@ fn pcss_lit(c:CascadeCoord)->f32 {
     // Nothing in front of the receiver nearby: lit, whatever the occluders.
     if weights==0.0 {return 1.0;}
     let blocker_distance=(c.depth-blocker_sum/weights)/scale;
-    let radius=clamp(blocker_distance*shadows.params.w/texel,PCSS_MIN_TEXELS,PCSS_MAX_TEXELS);
+    let radius=clamp(blocker_distance*shadows.params.w/texel,PCSS_MIN_TEXELS,max(PCSS_MIN_TEXELS,min(PCSS_MAX_TEXELS,PCSS_MAX_PENUMBRA_WORLD/texel)));
     var lit=0.0;
     let radius_over_size=radius/size;
     let filter_weight_scale=1.0/f32(PCSS_FILTER_TAPS);
@@ -298,7 +333,7 @@ fn shadow_lit_plain(c:ShadowCoord)->f32 {
 }
 // Sun light reaching a vertex-lit surface past bricks, players and models.
 fn sun_visibility(position:vec3<f32>,normal:vec3<f32>)->f32 {
-    return shadow_lit(shadow_coord(position,normal));
+    return mix(1.0,shadow_lit(shadow_coord(position,normal)),dawn_shadow_fade(normal));
 }
 
 // One bilinear comparison at uv against the receiver's plane in both layers
@@ -388,7 +423,7 @@ fn combined_pcss_lit(c:CascadeCoord)->f32 {
     // once, so a pixel just outside either shadow still finds it and the soft
     // edge spreads to both sides of its true edge. Nearer taps count more,
     // which keeps the distance estimate local to the edge in question.
-    let max_texels_over_size=PCSS_MAX_TEXELS/size;
+    let max_texels_over_size=max(2.0,min(PCSS_MAX_TEXELS,PCSS_MAX_PENUMBRA_WORLD/texel))/size;
     for (var i=0;i<PCSS_MAP_SEARCH_TAPS;i+=1) {
         let offset=pcss_rotate(PCSS_DISC_16[i],turn)*max_texels_over_size;
         let uv=c.uv+offset;
@@ -413,7 +448,7 @@ fn combined_pcss_lit(c:CascadeCoord)->f32 {
     if weights==0.0 {return 1.0;}
     // Behind map geometry at the core and on every ring tap: in umbra.
     if map_ring==PCSS_MAP_SEARCH_TAPS && all(map_blocks) {return 0.0;}
-    let radius=clamp(blocker_sum/weights*shadows.params.w/texel,PCSS_MIN_TEXELS,PCSS_MAX_TEXELS);
+    let radius=clamp(blocker_sum/weights*shadows.params.w/texel,PCSS_MIN_TEXELS,max(PCSS_MIN_TEXELS,min(PCSS_MAX_TEXELS,PCSS_MAX_PENUMBRA_WORLD/texel)));
     var lit=0.0;
     let radius_over_size=radius/size;
     let filter_weight_scale=1.0/f32(PCSS_FILTER_TAPS);
@@ -655,9 +690,16 @@ fn scene_sun_mode(position:vec3<f32>,normal:vec3<f32>,fallback:f32,soft:bool)->f
     let c=shadow_coord(position,normal);
     let n=normal/max(length(normal),0.0001);
     let map_drawn=shadows.map_params.x>0.0;
+    // The whole returned share softens toward full light on edge-on
+    // receivers while the sun is low: at dawn the live shadows soften
+    // there, and what stands in for them (a baked map's visibility, or
+    // plain light) softens with them, so no edge is left hard against a
+    // faded neighbour. Faces turned to the sun keep their share; `fade` is
+    // 1 for them at every hour.
+    let fade=dawn_shadow_fade(n);
     if c.near.cascade<0 {
         let far=far_map_lit_mode(position,n,fallback,soft);
-        return select(min(fallback,far),far,map_drawn);
+        return mix(1.0,select(min(fallback,far),far,map_drawn),fade);
     }
     // Without a live map layer the visibility volume supplies the map's
     // occlusion. The caster cascade already includes every nearby caster.
@@ -670,7 +712,7 @@ fn scene_sun_mode(position:vec3<f32>,normal:vec3<f32>,fallback:f32,soft:bool)->f
         if c.far_blend>0.0 {
             near=mix(near,far_map_lit_mode(position,n,1.0,soft),c.far_blend);
         }
-        return min(fallback,near);
+        return mix(1.0,min(fallback,near),fade);
     }
     var lit=0.0;
     if soft {lit=cascade_sun(c.near);} else {lit=min(map_cascade_lit(c.near),cascade_lit_plain(c.near));}
@@ -682,5 +724,5 @@ fn scene_sun_mode(position:vec3<f32>,normal:vec3<f32>,fallback:f32,soft:bool)->f
     if c.far_blend>0.0 {
         lit=mix(lit,far_map_lit_mode(position,n,fallback,soft),c.far_blend);
     }
-    return lit;
+    return mix(1.0,lit,fade);
 }

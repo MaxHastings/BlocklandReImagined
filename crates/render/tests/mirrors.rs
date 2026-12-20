@@ -304,6 +304,7 @@ impl Gpu {
                 depth: &depth,
                 viewport: None,
                 clear: Some(clear),
+                clear_depth: false,
                 after_opaque: Some(&surfaces),
                 after_all: None,
             };
@@ -433,6 +434,7 @@ impl Gpu {
                     depth: &depth,
                     viewport: None,
                     clear: Some(UNDRAWN),
+                    clear_depth: false,
                     after_opaque: Some(&surfaces),
                     after_all: None,
                 },

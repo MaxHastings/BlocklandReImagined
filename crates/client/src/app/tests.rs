@@ -157,6 +157,55 @@ fn accepted_loading_chat_routes_ui_typing_and_survives_transport_close() -> anyh
     Ok(())
 }
 
+/// Dispatch runs on every input event, so its settings snapshot only
+/// re-reads when a control moved a preference: typing a chat message -
+/// a dispatch per keystroke with no setting touched - must not clone
+/// every setting, and an Options edit must still land at the next
+/// dispatch.
+#[test]
+fn dispatch_rereads_settings_only_when_prefs_move() -> anyhow::Result<()> {
+    use super::*;
+    let f = ContentRoot::synthetic()?;
+    let state = f.state()?;
+    let mut app = App::load(&f.root, state.path(), (320, 240))?;
+    app.ui.drain_actions();
+    // The first dispatch reads the saved settings once.
+    app.dispatch()?;
+    let synced = app.prefs_synced;
+    assert_eq!(synced, Some(app.ui.core.prefs.revision()));
+    // Nothing moved: a later dispatch re-reads nothing, reads aside.
+    assert!(
+        app.ui
+            .core
+            .prefs
+            .get(bri_ui::screens::options::MAX_FPS)
+            .is_none()
+    );
+    app.dispatch()?;
+    assert_eq!(
+        app.prefs_synced, synced,
+        "an unchanged prefs revision re-reads nothing"
+    );
+    // An Options-style edit lands at the next dispatch: the frame cap
+    // follows at once and the platform is told.
+    app.ui
+        .core
+        .prefs
+        .set(bri_ui::screens::options::MAX_FPS, "60");
+    let commands = app.dispatch()?;
+    assert!(
+        matches!(commands.as_slice(), [PlatformCommand::FrameLimit(Some(60))]),
+        "the frame cap follows the preference at once: {commands:?}"
+    );
+    assert_eq!(app.perf.frame_limit, Some(60));
+    assert_ne!(app.prefs_synced, synced);
+    // The edit is now the synced state: the next dispatch re-reads
+    // nothing while nothing moves.
+    app.dispatch()?;
+    assert_eq!(app.prefs_synced, Some(app.ui.core.prefs.revision()));
+    Ok(())
+}
+
 #[test]
 fn body_threads_hold_until_replaced_or_root() {
     let mut threads = std::collections::BTreeMap::new();

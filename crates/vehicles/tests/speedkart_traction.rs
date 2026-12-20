@@ -233,6 +233,13 @@ fn ride(
         },
     )
     .unwrap();
+    // As the host's session tags its instances (and the mirror its remote
+    // copies), every collider the kart carries wears the vehicle tag: the
+    // wheel rays drop tagged colliders, and the ram probes below run the
+    // shipped configuration, tagged karts and all.
+    for c in v.colliders_of(w, id) {
+        w.colliders[c].user_data = bri_vehicles::VEHICLE_TAG | u128::from(id.0);
+    }
     w.detect_collisions(&(), &());
     let seat = v.seat_position(w, id, 0).unwrap();
     v.mount(
@@ -2184,4 +2191,207 @@ fn a_kart_climbing_a_faceted_face_does_not_catch_on_its_creases() {
             "run-up {run_up} m: stalled {worst_stall:.2} s against the face"
         );
     }
+}
+
+// ── Ram probes (the vehicle-CCD report) ─────────────────────────────────
+// Report: "lets say a driver is trying to ram someone else in Speedkart,
+// it feels like the person trying to ram the other driver seems to be
+// affected only. The actual victim doesnt really get a decent physical
+// response from being rammed, so sometimes rammers would just end up
+// going over other vehicles."
+
+/// Hull-hull contact pairs between two karts' colliders, this step.
+fn hull_pairs(w: &PhysicsWorld, v: &VehiclesWorld, a: VehicleId, b: VehicleId) -> usize {
+    let other = v.colliders_of(w, b);
+    v.colliders_of(w, a)
+        .iter()
+        .filter(|c| {
+            w.contact_pairs_with(**c).any(|p| {
+                let theirs = if p.collider1 == **c {
+                    p.collider2
+                } else {
+                    p.collider1
+                };
+                other.contains(&theirs)
+            })
+        })
+        .count()
+}
+
+/// The rear-end ram: a victim idling at the origin, a rammer at full
+/// throttle from 16 m behind. The reported ram regression: the victim
+/// must take a real physical shove (the rammer must not ride over it),
+/// and the pile must resolve — a rammer hooked on the victim's hull
+/// must not freeze on top of it; the unstuck assist shoves it off and
+/// the hulls separate.
+#[test]
+fn ram_rear_end_shoves_victim_and_resolves() {
+    let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), flat());
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(2),
+        OwnerId(11),
+        OccupantId(21),
+        Vec3::ZERO,
+        Quat::IDENTITY,
+    );
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.6, 16.),
+        Quat::IDENTITY,
+    );
+    drive(&mut v, OwnerId(11), OccupantId(21), Controls::default());
+    settle(&mut v, &mut w, 0.5);
+    let rest = step(&mut v, &mut w);
+    let rammer_rest = Vec3::from(
+        rest.iter()
+            .find(|s| s.id == VehicleId(1))
+            .unwrap()
+            .transform
+            .position,
+    );
+    let victim_rest = Vec3::from(
+        rest.iter()
+            .find(|s| s.id == VehicleId(2))
+            .unwrap()
+            .transform
+            .position,
+    );
+    drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+
+    let mut victim_peak = 0.;
+    let mut victim_moved = 0.;
+    let mut climb = 0.;
+    let mut last_ram_p = Vec3::ZERO;
+    let mut last_vic_p = Vec3::ZERO;
+    for _ in 0..seconds(10.) {
+        let snaps = step(&mut v, &mut w);
+        let ram = snaps.iter().find(|s| s.id == VehicleId(1)).unwrap();
+        let vic = snaps.iter().find(|s| s.id == VehicleId(2)).unwrap();
+        let ram_p = Vec3::from(ram.transform.position);
+        let vic_p = Vec3::from(vic.transform.position);
+        victim_peak = victim_peak.max(Vec3::from(vic.velocity).length());
+        victim_moved = victim_moved.max((vic_p - victim_rest).length());
+        climb = climb.max(ram_p.y - rammer_rest.y);
+        last_ram_p = ram_p;
+        last_vic_p = vic_p;
+    }
+    // The victim takes a real shove: hit speed and carried distance.
+    assert!(
+        victim_peak >= 8.,
+        "victim took only {victim_peak:.1} m/s of shove"
+    );
+    assert!(victim_moved >= 4., "victim moved only {victim_moved:.2} m");
+    // No ride-over: the rammer's hull stays below the climb that
+    // carried it onto the victim's roof before the fix.
+    assert!(
+        climb <= 1.5,
+        "rammer climbed {climb:.2} m — riding over the victim"
+    );
+    // The pile resolves: the hulls are no longer touching, and the
+    // rammer has driven clear of the victim it was hooked on.
+    assert_eq!(
+        hull_pairs(&w, &v, VehicleId(1), VehicleId(2)),
+        0,
+        "hulls still locked at t=10"
+    );
+    let separation = (last_ram_p - last_vic_p).length();
+    assert!(
+        separation >= 5.,
+        "karts still only {separation:.2} m apart at t=10"
+    );
+}
+
+/// The side T-bone: the rammer crosses the victim's flank at speed —
+/// the angle a drift gives in real play, and the one most likely to
+/// send the rammer up over the victim instead of through it. The same
+/// ram regression as the rear end: a real shove on the victim, no
+/// ride-over, and the hooked pile resolves instead of freezing.
+#[test]
+fn ram_side_tbone_shoves_victim_and_resolves() {
+    let (mut v, mut w) = (VehiclesWorld::new(speedkart()).unwrap(), flat());
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(2),
+        OwnerId(11),
+        OccupantId(21),
+        Vec3::ZERO,
+        Quat::IDENTITY,
+    );
+    // Facing +X: forward is (-sin, 0, -cos), so yaw -90 degrees drives +X.
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(-12., 0.6, 2.),
+        Quat::from_rotation_y(-std::f32::consts::FRAC_PI_2),
+    );
+    drive(&mut v, OwnerId(11), OccupantId(21), Controls::default());
+    settle(&mut v, &mut w, 0.5);
+    let rest = step(&mut v, &mut w);
+    let rammer_rest = Vec3::from(
+        rest.iter()
+            .find(|s| s.id == VehicleId(1))
+            .unwrap()
+            .transform
+            .position,
+    );
+    let victim_rest = Vec3::from(
+        rest.iter()
+            .find(|s| s.id == VehicleId(2))
+            .unwrap()
+            .transform
+            .position,
+    );
+    drive(&mut v, OwnerId(10), OccupantId(20), throttle());
+
+    let mut victim_peak = 0.;
+    let mut victim_moved = 0.;
+    let mut climb = 0.;
+    let mut last_ram_p = Vec3::ZERO;
+    let mut last_vic_p = Vec3::ZERO;
+    for _ in 0..seconds(10.) {
+        let snaps = step(&mut v, &mut w);
+        let ram = snaps.iter().find(|s| s.id == VehicleId(1)).unwrap();
+        let vic = snaps.iter().find(|s| s.id == VehicleId(2)).unwrap();
+        let ram_p = Vec3::from(ram.transform.position);
+        let vic_p = Vec3::from(vic.transform.position);
+        victim_peak = victim_peak.max(Vec3::from(vic.velocity).length());
+        victim_moved = victim_moved.max((vic_p - victim_rest).length());
+        climb = climb.max(ram_p.y - rammer_rest.y);
+        last_ram_p = ram_p;
+        last_vic_p = vic_p;
+    }
+    // The victim takes a real shove: hit speed and carried distance.
+    assert!(
+        victim_peak >= 8.,
+        "victim took only {victim_peak:.1} m/s of shove"
+    );
+    assert!(victim_moved >= 4., "victim moved only {victim_moved:.2} m");
+    // No ride-over: the rammer's hull stays below the climb that
+    // carried it onto the victim's roof before the fix.
+    assert!(
+        climb <= 1.5,
+        "rammer climbed {climb:.2} m — riding over the victim"
+    );
+    // The pile resolves: the hulls are no longer touching, and the
+    // rammer has driven clear of the victim it was hooked on.
+    assert_eq!(
+        hull_pairs(&w, &v, VehicleId(1), VehicleId(2)),
+        0,
+        "hulls still locked at t=10"
+    );
+    let separation = (last_ram_p - last_vic_p).length();
+    assert!(
+        separation >= 5.,
+        "karts still only {separation:.2} m apart at t=10"
+    );
 }

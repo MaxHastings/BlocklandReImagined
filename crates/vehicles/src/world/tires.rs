@@ -84,6 +84,11 @@ pub(super) struct Drive {
     /// under `throttle_brakes`: `brake_assist` floors the pedal only.
     pub brake_pedal: bool,
     pub jetting: bool,
+    /// The unstuck push is running this tick: a powered wheel's slip is
+    /// cut to rolling, so the engine's grip-capped pull — the force that
+    /// holds a hooked nose on the kart it rammed — is zero for the tick,
+    /// and the push can slide the kart off the pile.
+    pub depowered: bool,
     /// Whether each tyre force wakes the body (a driven vehicle) or
     /// leaves Rapier's sleep timer alone (an empty one).
     pub(super) wake: bool,
@@ -212,11 +217,18 @@ pub(super) fn update(
             .map_or(InteractionGroups::all(), |c| {
                 world.colliders[*c].collision_groups()
             });
+        // A wheel finds the map, not another kart: tagged vehicle
+        // colliders — the host's instances, the mirror's remote copies —
+        // drop out of the ray, so a ram meets hull to hull and the
+        // solver pushes both karts, instead of the rammer's suspension
+        // stacking on the victim's hull one way and riding over it.
+        let not_a_vehicle = |_: ColliderHandle, c: &Collider| !is_vehicle(c.user_data);
         let q = world.query_pipeline_with_filter(
             QueryFilter::default()
                 .exclude_rigid_body(body)
                 .exclude_sensors()
-                .groups(groups),
+                .groups(groups)
+                .predicate(&not_a_vehicle),
         );
         // The resolver reads the physics the ray hit — what its collider
         // is tagged as — so the loop below holds the world as a shared
@@ -312,8 +324,13 @@ pub(super) fn update(
     let drift_brake = drifting.map_or(1., |drift| drift.brake.unwrap_or(drift.grip));
     // Engine and brakes: the brake — backed off to the drift's brake
     // share while the drift is live — else the throttle (doubled while
-    // jetting forward), else the engine brake.
-    let (engine, brake) = if drive.braking {
+    // jetting forward), else the engine brake. The unstuck push's tick
+    // runs the wheels freewheel: a reversed roll trips `throttle_brakes`
+    // against the push, and the engine's pull drags the kart back onto
+    // the pile it is being pushed off, so neither may fight it.
+    let (engine, brake) = if drive.depowered {
+        (0., 0.)
+    } else if drive.braking {
         // `throttle_brake_share`: the reversed throttle's brake, rolled
         // straight, pulls with the pack's share of `brake_force` instead
         // of all of it — a casual deceleration that carries the kart's
@@ -433,6 +450,13 @@ pub(super) fn update(
             let ground = b.velocity_at_point(surface.point);
             let (xv, yv) = (across.dot(ground), along.dot(ground));
             rolling = yv / radius;
+            if drive.depowered && w.powered {
+                // The push's tick: no wheelspin, no pull — a spinning
+                // powered wheel loads the tyre past the grip circle, and
+                // that pull out-pushes any nudge.
+                tire.spin = rolling;
+                tire.longitudinal = 0.;
+            }
             let dy = (tire.spin * radius - yv)
                 - relax_rate(t.longitudinal_relaxation, tire.spin, dt) * tire.longitudinal;
             tire.longitudinal += dy * dt;
@@ -547,8 +571,12 @@ pub(super) fn update(
             // `counter_steer`: sliding and steering opposite to the
             // lateral force straightens the kart — a quick flick recovers
             // grip. Steering into the slide holds the drift angle. Arcadey
-            // but physical: a slide you can catch, or hold.
-            if tire.slipping && drive.steering != 0. {
+            // but physical: a slide you can catch, or hold. Only a wheel
+            // that turns with the steering takes part: a fixed axle (the
+            // Jeep's powered rears) has no steering to catch or hold a
+            // slide with, and modulating its lateral force while they spin
+            // up under throttle took the turn away from the steered axle.
+            if tire.slipping && w.steering != 0. && drive.steering != 0. {
                 let steer = drive.steering.signum();
                 let recovering = steer * fx.signum() < 0.;
                 let max_lat = grip * t.lateral_grip;

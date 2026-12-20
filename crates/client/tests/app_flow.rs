@@ -252,11 +252,14 @@ fn native_weather_map_settings_render_and_disconnect(f: &ContentRoot) -> Result<
             SIZE.1,
             image::ColorType::Rgba8,
         )?;
-        let mut saved = app.ui.settings();
-        saved
-            .prefs
-            .insert("$pref::precipitationOn".into(), "0".into());
-        action(&mut app, UiAction::SaveSettings(Box::new(saved.clone())))?;
+        // Turn the rain off the way the Options pane does: mirror the pref
+        // into the live prefs as its control moves, then save them. The
+        // client reads the live prefs back every dispatch, so a save
+        // carrying a value the live prefs do not hold would be mirrored
+        // straight back.
+        app.ui.core.prefs.set_bool("$pref::precipitationOn", false);
+        let saved = app.ui.settings();
+        action(&mut app, UiAction::SaveSettings(Box::new(saved)))?;
         assert_eq!(app.weather_counts(), (0, 0));
         // No simulation tick between these renders: only precipitation changed.
         let dry = capture(&mut app, &gpu, &mut ui_renderer, false)?;
@@ -273,9 +276,9 @@ fn native_weather_map_settings_render_and_disconnect(f: &ContentRoot) -> Result<
         } else {
             assert_eq!(changed, 0);
         }
-        saved
-            .prefs
-            .insert("$pref::precipitationOn".into(), "1".into());
+        // Back on, mirrored and saved the same way.
+        app.ui.core.prefs.set_bool("$pref::precipitationOn", true);
+        let saved = app.ui.settings();
         action(&mut app, UiAction::SaveSettings(Box::new(saved)))?;
         for _ in 0..4 {
             step(&mut app, Duration::from_millis(32))?;

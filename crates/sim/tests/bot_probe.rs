@@ -690,6 +690,84 @@ fn speedkart_track_bots_audit() {
     audit("north-pole", 1, 600, 1440);
 }
 
+/// Collects every "joined the mini-game" line the session announces, as
+/// the chat carries it.
+fn drain_join_lines(s: &mut Session, out: &mut Vec<String>) {
+    for (_, notice) in s.take_private_notices() {
+        if let bri_sim::session::Notice::Chat(text) = notice
+            && text.contains("joined the mini-game")
+        {
+            out.push(text);
+        }
+    }
+}
+
+/// Descent's holes are statues: paused, custom-faced Blockheads at twice
+/// the scale. Their joins are the world's, not a member's: they join the
+/// round in silence, as its members, and never announce it. The pause is
+/// the brick's setting, not the life's: the load's reset chain
+/// (`onMiniGameReset` into `respawnBot`) must not wake them, and a woken
+/// statue walks about the track eating the frame.
+#[test]
+fn descents_statues_join_silently_and_stand_their_post() {
+    if !pack_installed() {
+        return;
+    }
+    let mut s = session_with_track("descent");
+    let p = s
+        .join("Racer".into(), Vec3::new(0.0, 5.0, 0.0), false)
+        .unwrap();
+    let mut announced: Vec<String> = Vec::new();
+    let mut released = false;
+    // The run spans the load's reset chain (it fires within some seconds of
+    // the track being in), sampling every statue's drift from where it
+    // first stands - past the spawn settle.
+    let mut first: BTreeMap<u64, Vec3> = BTreeMap::new();
+    let mut drift: BTreeMap<u64, f32> = BTreeMap::new();
+    for tick in 0..7200 {
+        idle(&mut s, p);
+        drain_join_lines(&mut s, &mut announced);
+        released |= s.is_alive(p);
+        if tick >= 240 && tick % 60 == 0 {
+            for (st, _) in s.motion_states() {
+                if st.owner == p || !s.is_bot(st.owner) || !s.is_alive(st.owner) {
+                    continue;
+                }
+                let feet = Vec3::from(st.feet);
+                if let Some(base) = first.get(&st.owner) {
+                    let moved = (feet - *base).length();
+                    let worst = drift.entry(st.owner).or_insert(0.0);
+                    if moved > *worst {
+                        *worst = moved;
+                    }
+                } else {
+                    first.insert(st.owner, feet);
+                    drift.entry(st.owner).or_insert(0.0);
+                }
+            }
+        }
+    }
+    assert!(released, "the racer was never released on descent");
+    let statues = s.vitals().iter().filter(|(o, _)| s.is_bot(**o)).count();
+    assert!(
+        statues >= 1,
+        "descent's hole bricks spawned no bots to judge"
+    );
+    assert!(
+        announced.is_empty(),
+        "a hole bot announced its join: {announced:?}"
+    );
+    let walked: Vec<(u64, f32)> = drift
+        .iter()
+        .filter(|(_, d)| **d > 0.5)
+        .map(|(o, d)| (*o, *d))
+        .collect();
+    assert!(
+        walked.is_empty(),
+        "a powered-off statue walked about (its respawn woke it): {walked:?}"
+    );
+}
+
 // Hydro Plant's sharks in detail: map every hole brick (by id and kind) to
 // the peer that first stands over it, then measure how far each moves. V21's
 // fountain and horizontal sharks launch off their own pad's onBotTouch

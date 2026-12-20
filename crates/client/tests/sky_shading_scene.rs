@@ -249,6 +249,7 @@ fn mixed_scene(avatar: AvatarFixture, car: VehicleFixture) -> Result<()> {
                         b: 0.3,
                         a: 1.,
                     }),
+                    clear_depth: false,
                     after_opaque: None,
                     after_all: Some(&late),
                 };

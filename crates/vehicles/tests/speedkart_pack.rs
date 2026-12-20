@@ -330,6 +330,11 @@ fn the_shipped_speedkart_karts_show_their_skids() {
             "{}'s streak marks no longer overlap into one streak",
             d.id
         );
+        assert_eq!(
+            streaks.seconds, 5.0,
+            "{}'s skid marks no longer live the full five seconds",
+            d.id
+        );
         skid.validate().expect("the kart's skid validates");
     }
 }

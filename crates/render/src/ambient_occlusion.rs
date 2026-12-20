@@ -27,6 +27,11 @@ pub const STRENGTH: f32 = 0.4;
 pub const FADE: (f32, f32) = (40.0, 90.0);
 
 type CachedMask = ((u32, u32), wgpu::TextureView);
+/// The fullscreen pass's bind group, keyed by the mask size and the depth
+/// texture it reads: that texture is rebuilt only when the frame resizes,
+/// so between resizes the same group serves every frame instead of one
+/// created per frame.
+type CachedBind = ((u32, u32), wgpu::Texture, wgpu::BindGroup);
 
 pub struct AmbientOcclusion {
     pipeline: wgpu::RenderPipeline,
@@ -34,6 +39,7 @@ pub struct AmbientOcclusion {
     uniform: wgpu::Buffer,
     samples: u32,
     mask: RefCell<Option<CachedMask>>,
+    bind: RefCell<Option<CachedBind>>,
 }
 
 impl AmbientOcclusion {
@@ -156,6 +162,7 @@ impl AmbientOcclusion {
             uniform,
             samples,
             mask: RefCell::new(None),
+            bind: RefCell::new(None),
         }
     }
     /// Darken `color` (`size` pixels, drawn with `depth`, a view of a
@@ -215,6 +222,7 @@ impl AmbientOcclusion {
                 depth,
                 viewport: None,
                 clear: Some(wgpu::Color::BLACK),
+                clear_depth: false,
                 after_opaque: None,
                 after_all: None,
             },
@@ -231,24 +239,40 @@ impl AmbientOcclusion {
             haze,
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniform));
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ambient occlusion"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(depth),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(mask),
-                },
-            ],
-        });
+        // The group binds the persistent uniform and mask and a view of the
+        // caller's depth texture; only a rebuilt depth texture (a resize)
+        // changes it, so the group survives the frames between.
+        let depth_texture = depth.texture().clone();
+        let bind = {
+            let mut cached = self.bind.borrow_mut();
+            if cached.as_ref().is_none_or(|(old_size, old_texture, _)| {
+                *old_size != size || *old_texture != depth_texture
+            }) {
+                *cached = Some((
+                    size,
+                    depth_texture.clone(),
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("ambient occlusion"),
+                        layout: &self.layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: self.uniform.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(depth),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::TextureView(mask),
+                            },
+                        ],
+                    }),
+                ));
+            }
+            cached.as_ref().expect("allocated above").2.clone()
+        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ambient occlusion"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

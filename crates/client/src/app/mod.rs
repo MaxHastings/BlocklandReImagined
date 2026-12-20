@@ -638,6 +638,12 @@ pub struct App {
     /// Map lighting: the baked light volume, reflections and the environment probe.
     lighting: Lighting,
     graphics: crate::graphics::Graphics,
+    /// The prefs revision the live graphics, frame-cap and precipitation
+    /// sync last read, `None` until the first dispatch. That sync
+    /// snapshots every setting, and dispatch runs on every input event,
+    /// so it waits for a revision change instead of re-reading the same
+    /// settings per keystroke.
+    prefs_synced: Option<u64>,
     load_limit: Arc<tokio::sync::Semaphore>,
     /// Host on a port the system picks instead of `$Pref::Server::Port`
     /// ([`App::host_on_any_port`]).
@@ -1985,8 +1991,8 @@ impl PlatformApp for App {
                     pipeline_cache,
                 );
                 if modern {
-                    // Soft shading follows the Shadow Quality menu: the
-                    // Best and High qualities warm the sky-tinted ambient.
+                    // Soft shading is permanently disabled for now, so
+                    // the flat ambient skips the sky-tinted pipeline.
                     renderer.prepare_lighting_pipelines(soft_shading, occlusion);
                 }
                 // From here a game never waits on a compile: what a scene needs later builds on workers.

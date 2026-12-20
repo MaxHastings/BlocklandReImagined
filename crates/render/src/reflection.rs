@@ -1345,6 +1345,7 @@ impl Reflections {
                     depth: &target.depth,
                     viewport: Some(plane.viewport),
                     clear: Some(clear),
+                    clear_depth: false,
                     after_opaque: Some(&surfaces),
                     after_all: Some(&late),
                 },

@@ -944,8 +944,10 @@ impl App {
             }
         }
         camera.ambient[3] = f32::from(self.lighting.light_volume.mode(self.graphics.lighting));
-        // Classic stays exactly v20's flat shade, and soft shading runs
-        // only at the Shadow Quality menu's Best and High qualities.
+        // Classic stays exactly v20's flat shade; soft shading is
+        // permanently disabled for now, so the Unified and Dynamic
+        // ambient is flat and uniform - the directional sun shading,
+        // relit lightmaps and lamps are untouched by it.
         let modern = camera.ambient[3] >= 0.5;
         camera.set_sky_ambient(modern && self.graphics.soft_shading);
         camera.set_lightmap_scale(self.lighting.lightmap_scale);
@@ -2064,32 +2066,12 @@ impl App {
                         depth: &depth,
                         viewport: None,
                         clear: Some(clear),
+                        clear_depth: false,
                         after_opaque: None,
                         after_all: None,
                     },
                     &[gpu],
                     &[],
-                );
-                drop(
-                    frame
-                        .encoder
-                        .begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("backdrop fresh depth"),
-                            color_attachments: &[],
-                            depth_stencil_attachment: Some(
-                                wgpu::RenderPassDepthStencilAttachment {
-                                    view: &depth,
-                                    depth_ops: Some(wgpu::Operations {
-                                        load: wgpu::LoadOp::Clear(bri_render::scene::DEPTH_CLEAR),
-                                        store: wgpu::StoreOp::Store,
-                                    }),
-                                    stencil_ops: None,
-                                },
-                            ),
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                            multiview_mask: None,
-                        }),
                 );
                 true
             }
@@ -2103,6 +2085,9 @@ impl App {
             depth: &depth,
             viewport: None,
             clear: (!backdrop_drawn).then_some(clear),
+            // The backdrop drew over the cleared depth, so the world pass
+            // starts depth over itself instead of an empty pass before it.
+            clear_depth: backdrop_drawn,
             after_opaque: (!mirrors.is_empty()).then_some(&surfaces as _),
             after_all: None,
         };
@@ -2222,27 +2207,9 @@ impl App {
         }
         drop(pass);
         for (index, local) in local_views.iter().enumerate() {
-            // Every world-depth consumer has finished. Load the existing color,
-            // clear only depth; no world/observer camera or geometry is replayed.
-            drop(
-                frame
-                    .encoder
-                    .begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some("local held image fresh depth"),
-                        color_attachments: &[],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: &depth,
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(bri_render::scene::DEPTH_CLEAR),
-                                store: wgpu::StoreOp::Store,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        timestamp_writes: None,
-                        occlusion_query_set: None,
-                        multiview_mask: None,
-                    }),
-            );
+            // Every world-depth consumer has finished: the pass below loads
+            // the existing color and clears only depth itself; no
+            // world/observer camera or geometry is replayed.
             let draws = self
                 .world_items
                 .local_view_draws(local.affinity.owner, local.affinity.slot);
@@ -2270,6 +2237,7 @@ impl App {
                     depth: &depth,
                     viewport: None,
                     clear: None,
+                    clear_depth: true,
                     after_opaque: None,
                     after_all: Some(&late),
                 },

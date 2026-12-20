@@ -126,6 +126,38 @@ install was modified.
 Prints, ramps, corners, wedges, crests and rounds use authored BLB UVs; the
 side-by-side below shows them matching (letters read correctly, not mirrored).
 
+11. **Object point lights evaluate per pixel (changed 2026-12-19).** v20 lit
+    bricks, players and items per vertex (above), and interpolating a lamp's
+    light across a coarse ground mesh bled it past its radius as a diamond
+    wash — the "weird halos on the ground, shadows sometimes brighter than
+    the sunlight itself" of the December 2026 feedback report. All four
+    scene shader variants now evaluate object point lights per fragment
+    (`object_point_light`), gated to the materials v20 lit; the per-`colour.w`
+    falloff curves, the quadratic-attenuation glint and the metal highlights
+    are kept. The report scene's brightness-9 light assets are dimmed to
+    1.8 content-side so daylight pools stop clipping above the sunlit sand
+    (the on-disk `content/` copies; invisible to git). The same scene needed
+    three further fixes, all shipped: a dawn fade in `sun_shadows.wgsl` —
+    while the sun's elevation sine sits in [0.085, 0.26] (about 5° to 15°),
+    the live shadows on receivers edge-on to the sun soften toward full
+    light (`mix(1.0, share, fade)`; the fade removes shadow, never sunlight,
+    and a face turned to the sun keeps its shadow) — because a race-start
+    sun stripes the sand into bands that read as artifacts;
+    `PCSS_MAX_PENUMBRA_WORLD` (1.0 world unit) capping the search ring and
+    the filter radius on both cascade PCSS paths, the guard the far pages
+    already carried; and a dither on the scene passes' final write in
+    `output.wgsl` (interleaved gradient noise, display space, all four
+    variants), so the night's 8-bit gradients stop contouring. The
+    sky-ambient sweep (`sky_ambient.wgsl`) carries a one-world-unit cover
+    slack — a tap counts as cover only when the stored surface sits a world
+    unit nearer the projector — and, when cover reads, averages the verdict
+    over the cone's footprint disc widened 2.5×, which halves the cover
+    map's texel fringes on lit ground at baseline cost. Pinned by
+    `point_lights_light_objects_per_pixel_within_their_radius` and
+    `a_cubic_light_falls_off_along_the_smooth_curve` in `persistent_scene`;
+    the batch's final-state notes are in
+    `docs/progress/2026-12-20-bugfix-batch.md`.
+
 ## Paint colour changes ease in (2026-09-28)
 
 Maxwell remembered that bricks in v20 faded to a new colour when a paint
