@@ -3,10 +3,22 @@
 
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct Prefs {
     defaults: BTreeMap<String, (String, String)>,
     values: BTreeMap<String, (String, String)>,
+    /// Bumped by every override change. A per-event reader — the client's
+    /// dispatch runs on every input event — gates work that snapshots the
+    /// settings on this, so typing does not re-read what did not move.
+    revision: u64,
+}
+
+/// The maps are the state; the revision only counts edits, so two prefs
+/// with the same values are equal no matter how they got there.
+impl PartialEq for Prefs {
+    fn eq(&self, other: &Self) -> bool {
+        self.defaults == other.defaults && self.values == other.values
+    }
 }
 
 fn norm(key: &str) -> String {
@@ -56,6 +68,7 @@ impl Prefs {
             .map_or(d, |v| v as i64)
     }
     pub fn set(&mut self, key: &str, value: impl Into<String>) {
+        self.revision += 1;
         self.values
             .insert(norm(key), (key.to_string(), value.into()));
     }
@@ -90,7 +103,13 @@ impl Prefs {
         self.values.contains_key(&norm(key))
     }
     pub fn reset(&mut self, key: &str) {
+        self.revision += 1;
         self.values.remove(&norm(key));
+    }
+    /// Bumped by every [`Prefs::set`] and [`Prefs::reset`], so a caller can
+    /// tell whether the overrides moved since it last read them.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 }
 
@@ -116,5 +135,28 @@ mod tests {
             p.canonical("$PREF::hud::hidebrickbox"),
             Some("$pref::HUD::HideBrickBox")
         );
+    }
+
+    #[test]
+    fn revision_moves_with_every_override_change() {
+        let mut p = Prefs::new(&BTreeMap::new(), &BTreeMap::new());
+        let still = p.revision();
+        assert!(p.get("$pref::Nothing").is_none());
+        assert!(p.overrides().is_empty());
+        assert!(p.keys().is_empty());
+        assert_eq!(p.revision(), still, "reading never moves it");
+        p.set("$pref::One::Key", "1");
+        assert_eq!(p.revision(), still + 1);
+        p.set_bool("$pref::One::Key", true);
+        assert_eq!(p.revision(), still + 2);
+        p.reset("$pref::One::Key");
+        assert_eq!(p.revision(), still + 3);
+        // Two prefs with the same maps are equal whatever their
+        // revisions: the revision counts edits, it is not state.
+        let mut twin = Prefs::new(&BTreeMap::new(), &BTreeMap::new());
+        twin.set("$pref::One::Key", "1");
+        twin.reset("$pref::One::Key");
+        assert_eq!(p, twin);
+        assert_ne!(p.revision(), twin.revision());
     }
 }

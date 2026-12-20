@@ -27,23 +27,30 @@ impl App {
         // `self.graphics` from here (`prepare_render` acts on the change -
         // a shadow-quality switch in place, the rest behind a rebuild that
         // no longer freezes the frame). The frame cap and the precipitation
-        // follow at once; Done still saves the file.
-        let settings = self.ui.settings();
-        let graphics = crate::graphics::Graphics::from_settings(&settings);
-        if graphics != self.graphics {
-            self.graphics = graphics;
-        }
-        let max_fps = settings::startup_display(&settings).max_fps;
-        if max_fps != self.perf.frame_limit {
-            self.perf.frame_limit = max_fps;
-            platform.push(PlatformCommand::FrameLimit(max_fps));
-        }
-        let wet = bri_ui::prefs::Prefs::new(&BTreeMap::new(), &settings.prefs)
-            .bool_or("$pref::precipitationOn", true);
-        if wet != (self.weather.density != 0.)
-            && let Err(error) = self.weather.apply_settings(&settings)
-        {
-            bri_console::warn(format!("Weather: {error:#}"));
+        // follow at once; Done still saves the file. Dispatch runs on every
+        // input event, and the snapshot below clones every setting, so it
+        // only happens when the prefs revision moved: typing a chat message
+        // must not re-read settings no control touched.
+        let revision = self.ui.core.prefs.revision();
+        if self.prefs_synced != Some(revision) {
+            self.prefs_synced = Some(revision);
+            let settings = self.ui.settings();
+            let graphics = crate::graphics::Graphics::from_settings(&settings);
+            if graphics != self.graphics {
+                self.graphics = graphics;
+            }
+            let max_fps = settings::startup_display(&settings).max_fps;
+            if max_fps != self.perf.frame_limit {
+                self.perf.frame_limit = max_fps;
+                platform.push(PlatformCommand::FrameLimit(max_fps));
+            }
+            let wet = bri_ui::prefs::Prefs::new(&BTreeMap::new(), &settings.prefs)
+                .bool_or("$pref::precipitationOn", true);
+            if wet != (self.weather.density != 0.)
+                && let Err(error) = self.weather.apply_settings(&settings)
+            {
+                bri_console::warn(format!("Weather: {error:#}"));
+            }
         }
         Ok(platform)
     }

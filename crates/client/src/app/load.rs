@@ -405,6 +405,7 @@ impl App {
                 lightmap_scale: 1.0,
             },
             graphics,
+            prefs_synced: None,
             load_limit: Arc::new(tokio::sync::Semaphore::new(2)),
             host_any_port: false,
             avatar: Avatars {
