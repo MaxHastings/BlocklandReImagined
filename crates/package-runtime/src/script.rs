@@ -127,6 +127,10 @@ pub struct PlayerView {
     /// makes of it (an aim-down-sights gun takes it as its aim).
     #[serde(default)]
     pub jet_held: bool,
+    /// Whether the crouch key is held right now, whatever the body makes of
+    /// it: a seated driver's crouch reaches this while the walk motor sleeps.
+    #[serde(default)]
+    pub crouch_held: bool,
     /// Standing on something (not falling or jumping).
     #[serde(default)]
     pub grounded: bool,
@@ -990,6 +994,7 @@ fn player_map(p: &PlayerView) -> Dynamic {
         ("archetype", p.archetype.clone().into()),
         ("crouched", p.crouched.into()),
         ("jet_held", p.jet_held.into()),
+        ("crouch_held", p.crouch_held.into()),
         ("grounded", p.grounded.into()),
         ("prone", p.prone.into()),
         float_entry("liquid", p.liquid),
