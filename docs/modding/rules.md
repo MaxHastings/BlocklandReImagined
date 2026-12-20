@@ -185,7 +185,7 @@ unit direction their body looks), `tlx`, `tly`, `tlz`
 free-look head turn; holding freelook swings it up to ~172 deg off
 `lx`/`ly`/`lz`, and it springs back when released), `vx`, `vy`, `vz`, `item` (the id of the item
 in their hand, or `""`), `minigame` (its id, or `()` outside one),
-`health`, `max_health`, `archetype`, `crouched`, `grounded` (standing on something, not falling or jumping), `jet_held` (the jet button is held, whatever the body or tool makes of it: an aim-down-sights gun's aim), `mounted` (seated on a
+`health`, `max_health`, `archetype`, `crouched`, `grounded` (standing on something, not falling or jumping), `jet_held` (the jet button is held, whatever the body or tool makes of it: an aim-down-sights gun's aim), `crouch_held` (the crouch key is held right now, whatever the body makes of it: a seated driver's crouch reaches this while the walk motor sleeps), `mounted` (seated on a
 vehicle or riding a player), `mount` (the player/bot carrying this actor,
 or `()`; vehicle seats stay in `riding`/`seat`), `model` (current body model),
 `bot_kind` (the bot brain's authored kind, `""` for humans), `scale`, `cx`, `cy`, `cz` (the middle of the
