@@ -216,6 +216,7 @@ impl Session {
                 owner: self.bot_brick_owner(*owner),
                 package: String::new(),
                 liquid: peer.liquid,
+                drifting: false,
             });
         }
         views
@@ -258,6 +259,7 @@ impl Session {
                         size.y,
                     )
                     .map_or(0.0, |(_, c)| c),
+                    drifting: v.drifting,
                 })
             })
             .collect()

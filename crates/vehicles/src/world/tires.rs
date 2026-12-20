@@ -186,6 +186,9 @@ impl Through {
             })
     }
 }
+/// Steps a vehicle's wheels one tick. Returns whether the tyres are
+/// drifting: the definition's `drift` window live, the driver braking
+/// into a turn above its `min_speed`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update(
     world: &mut PhysicsWorld,
@@ -197,7 +200,7 @@ pub(super) fn update(
     dt: f32,
     through: &Through,
     resolver: Option<&dyn SurfaceResolver>,
-) {
+) -> bool {
     let wake = drive.wake;
     let (origin, rotation, middle) = {
         let b = &world.bodies[body];
@@ -676,6 +679,7 @@ pub(super) fn update(
         }
         s.rotation = (s.rotation + tire.spin * dt).rem_euclid(std::f32::consts::TAU);
     }
+    drifting.is_some()
 }
 /// How fast a tyre's stretch relaxes as its wheel spins: Torque's
 /// `relaxation * |avel|`, at most `1 / dt`. Torque steps it explicitly, so

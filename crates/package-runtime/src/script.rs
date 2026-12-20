@@ -525,6 +525,11 @@ pub struct ObjectView {
     /// deepest coverage over all liquids, map waters and brick waters alike.
     #[serde(default)]
     pub liquid: f32,
+    /// Whether a vehicle's tyres are drifting this tick: its definition's
+    /// `drift` window live, the driver braking into a turn above its
+    /// `min_speed`. False for players, entities and every other object.
+    #[serde(default)]
+    pub drifting: bool,
 }
 /// What a player holds (`hold`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -667,6 +672,7 @@ impl Snapshot {
                     owner: Some(id),
                     package: String::new(),
                     liquid: p.liquid,
+                    drifting: false,
                 })
                 // A bot: a player body among the objects.
                 .or_else(|| self.objects.iter().find(|o| o.object == object).cloned()),
@@ -684,6 +690,7 @@ impl Snapshot {
                         owner: None,
                         package: String::new(),
                         liquid: 0.0,
+                        drifting: false,
                     })
             }
         }
@@ -1112,6 +1119,7 @@ fn object_map(o: &ObjectView) -> Dynamic {
         ),
         ("spawner", o.package.clone().into()),
         float_entry("liquid", o.liquid),
+        ("drifting", o.drifting.into()),
     ])
 }
 /// `[r, g, b]` or `[r, g, b, a]`, each 0 to 1.

@@ -60,6 +60,10 @@ pub struct VehicleSave {
     pub reversing: bool,
     #[serde(default)]
     pub braking: bool,
+    /// The tyres were drifting when saved; the next wheel step restamps
+    /// it from the restored speed, brake and steering.
+    #[serde(default)]
+    pub drifting: bool,
     pub fire_held: bool,
     pub mounted_once: bool,
     pub mouse_steering: [f32; 2],
@@ -133,6 +137,7 @@ impl VehiclesWorld {
                 jump_held: v.jump_held,
                 reversing: v.reversing,
                 braking: v.braking,
+                drifting: v.drifting,
                 fire_held: v.fire_held,
                 mounted_once: v.mounted_once,
                 mouse_steering: v.mouse_steering,
@@ -297,6 +302,7 @@ impl VehiclesWorld {
                     jump_held: saved.jump_held,
                     reversing: saved.reversing,
                     braking: saved.braking,
+                    drifting: saved.drifting,
                     fire_held: saved.fire_held,
                     last_horn: None,
                     horn_held: false,

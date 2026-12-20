@@ -1864,6 +1864,139 @@ fn drift_only_reaches_into_a_braking_turn_above_its_speed() {
 }
 
 #[test]
+fn the_drift_window_rides_on_the_snapshot() {
+    // The drift tunes the kart's slide, and scripts that charge on the
+    // slide (a kart's nitro, for one) read the same window the tyre
+    // solver runs: the snapshot reports `drifting` exactly while the
+    // pedal and a turn hold above `min_speed`, and steady grip in every
+    // window the drift's own conditions shut - the throttle alone, the
+    // pedal released mid-turn, and a braked turn below the floor.
+    let mut pack = speedkart();
+    pack.definitions
+        .iter_mut()
+        .find(|d| d.id == KART)
+        .unwrap()
+        .drift = Some(schema::Drift {
+        min_speed: 10.,
+        grip: 0.25,
+        brake: Some(0.03125),
+    });
+    let (mut v, mut w) = (VehiclesWorld::new(pack).unwrap(), flat());
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 8.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    // Build speed straight, as the drift runs do: full throttle never
+    // drifts, however fast the kart gets.
+    let mut entry = 0f32;
+    for _ in 0..seconds(4.5) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                throttle: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        entry = Vec3::from(s.velocity).length();
+        assert!(!s.drifting, "the throttle alone drifted at {entry:.1} m/s");
+    }
+    assert!(
+        entry > 10.,
+        "the run never reached the drift's floor: {entry:.1} m/s"
+    );
+    // The pedal into a held turn: the window is live every tick of it,
+    // and the kart carries its speed through (the brake share backs the
+    // demand off to 1/32).
+    let mut carried = f32::MAX;
+    for _ in 0..seconds(1.0) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                brake: true,
+                strafe: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        let speed = Vec3::from(s.velocity).length();
+        carried = carried.min(speed);
+        assert!(
+            s.drifting,
+            "the braked turn lost the drift at {speed:.1} m/s"
+        );
+    }
+    // The pedal released mid-turn: the turn alone never drifts, however
+    // hard the kart is cornering.
+    for _ in 0..seconds(0.5) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                strafe: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        assert!(!s.drifting, "a cornering turn with no brake drifted");
+    }
+    // Braked down below the floor, pedal and turn then held: a stop,
+    // not a drift.
+    let mut below = None;
+    for tick in 0..seconds(6.0) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                brake: true,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        if Vec3::from(s.velocity).length() < 10. {
+            below = Some(tick);
+            break;
+        }
+    }
+    let below = below.expect("the brake never brought the kart below the floor");
+    for _ in 0..seconds(0.25) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                brake: true,
+                strafe: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        assert!(!s.drifting, "a braked turn below the floor drifted");
+    }
+    eprintln!(
+        "{entry:.1} m/s in, {carried:.1} m/s carried through the drift, \
+         below the floor at tick {below}"
+    );
+}
+
+#[test]
 fn the_drift_brake_share_reproduces_the_tuned_drift_bit_for_bit() {
     // The pedal-lock retune raised brake_force 3200 -> 12800 so a
     // straight brake saturates the tyres' grip and locks the wheels

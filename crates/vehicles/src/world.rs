@@ -271,6 +271,11 @@ pub struct VehicleSnapshot {
     #[serde(default)]
     pub driver_reversing: bool,
     pub driver_braking: bool,
+    /// The tyres are drifting this tick: the definition's `drift` window
+    /// live, the driver braking into a turn above its `min_speed`. What a
+    /// script charges on the slide reads.
+    #[serde(default)]
+    pub drifting: bool,
     pub turret_aim: [f32; 2],
     pub turret_damage: Option<f32>,
     pub turret_transform: Option<Transform>,
@@ -472,6 +477,11 @@ struct Instance {
     jump_held: bool,
     reversing: bool,
     braking: bool,
+    /// The tyres are drifting this tick: the definition's `drift` window
+    /// live, the driver braking into a turn above its `min_speed`. The
+    /// wheel step restamps it every tick; a vehicle without wheels never
+    /// drifts.
+    drifting: bool,
     fire_held: bool,
     /// The tick of the driver's last horn beep, while `horn_sound` is set.
     last_horn: Option<u64>,
@@ -1076,6 +1086,7 @@ impl VehiclesWorld {
                 jump_held: false,
                 reversing: false,
                 braking: false,
+                drifting: false,
                 fire_held: false,
                 last_horn: None,
                 horn_held: false,
@@ -2432,7 +2443,7 @@ impl VehiclesWorld {
                     let rolling = b.linvel().dot(*b.rotation() * Vec3::NEG_Z);
                     rolling.abs() > THROTTLE_BRAKE_SPEED && c.throttle * rolling < 0.
                 };
-                tires::update(
+                v.drifting = tires::update(
                     world,
                     v.body,
                     d,
@@ -2906,6 +2917,7 @@ impl VehiclesWorld {
             driver_jump_held: v.jump_held,
             driver_reversing: v.reversing,
             driver_braking: v.braking,
+            drifting: v.drifting,
             turret_aim: [if d.is_actor() { 0. } else { barrel[0] }, barrel[1]],
             turret_damage: v.turret_damage,
             turret_transform: d
