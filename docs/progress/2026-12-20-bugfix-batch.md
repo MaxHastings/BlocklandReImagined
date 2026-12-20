@@ -184,13 +184,17 @@ slot's distinctness and bounds.
   hundreds of streaks a second, and the tighter cap evicted its marks a
   second or two after the kart passed. Streaks now live the full five
   seconds; `the_shipped_speedkart_karts_show_their_skids` pins the life.
-- **The cycle is off.** `speedkart.rhai` passes `time_passes: false` to
-  `apply_environment` — not `day_cycle: false`, which unsets the key and
-  hands the cycle back to the map's own. The sun holds at `time_of_day`
-  (6.5/24, the pack's sunrise) for the whole race, on every track in the
-  pack. With the sun still, the re-bake storms never fire on these
-  tracks and what remains is the movement-driven upload cost above. This
-  edit lives in `content/` and never reaches git.
+- **The cycle is off, and each track keeps its own sun.**
+  `speedkart.rhai` passes `day_cycle: false` to `apply_environment`,
+  which unsets the key and hands the sun back to the map's own — the sun
+  each track's environment file authored, at its own azimuth and
+  elevation, for the whole race. This reverses an earlier pass in the
+  batch, which held every track at `time_passes: false` and `time_of_day`
+  6.5/24 (6:30 in the morning) so all races started at sunrise; the pin
+  only ever held a consistent hour while the cycle ran. With the cycle
+  off, that sun stands still on its own: the re-bake storms never fire
+  on these tracks and what remains is the movement-driven upload cost
+  above. This edit lives in `content/` and never reaches git.
 
 ## Bot joins: rules bots announce, brick bots never
 
