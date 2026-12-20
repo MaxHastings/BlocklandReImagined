@@ -1060,9 +1060,9 @@ are *objects*, named by a string: `"player:3"`, `"vehicle:12"`,
 `"entity:7"`. `object(ref)` is a map with `ref`, `kind`, `id`,
 `definition`, `x`, `y`, `z` (its middle), `vx`, `vy`, `vz`, `speed`,
 `mass`, `radius`, `owner`, `spawner` (the Add-On that spawned it) and, on
-a vehicle, `drifting` (its tyres are sliding in a drift this tick: the
-driver braking into a turn past the definition's drift minimum; a player,
-an entity or anything else always reads false);
+a vehicle, `drifting` (its tyres are sliding in a drift this tick: a tyre
+on the ground, the driver braking into a turn past the definition's drift
+minimum; a player, an entity or anything else always reads false);
 `objects()` lists every vehicle and bot and `objects_near(x, y, z, r)`
 everything near a point. A bot (a Blockhead Bot) is a `player:` object
 that is not among `players()`: its `definition` is its kind

@@ -272,8 +272,8 @@ pub struct VehicleSnapshot {
     pub driver_reversing: bool,
     pub driver_braking: bool,
     /// The tyres are drifting this tick: the definition's `drift` window
-    /// live, the driver braking into a turn above its `min_speed`. What a
-    /// script charges on the slide reads.
+    /// live with a tyre on the ground, the driver braking into a turn
+    /// above its `min_speed`. What a script charges on the slide reads.
     #[serde(default)]
     pub drifting: bool,
     pub turret_aim: [f32; 2],
@@ -478,9 +478,9 @@ struct Instance {
     reversing: bool,
     braking: bool,
     /// The tyres are drifting this tick: the definition's `drift` window
-    /// live, the driver braking into a turn above its `min_speed`. The
-    /// wheel step restamps it every tick; a vehicle without wheels never
-    /// drifts.
+    /// live with a tyre on the ground, the driver braking into a turn
+    /// above its `min_speed`. The wheel step restamps it every tick; a
+    /// vehicle without wheels never drifts.
     drifting: bool,
     fire_held: bool,
     /// The tick of the driver's last horn beep, while `horn_sound` is set.

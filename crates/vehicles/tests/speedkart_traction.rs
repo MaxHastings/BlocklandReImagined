@@ -1997,6 +1997,111 @@ fn the_drift_window_rides_on_the_snapshot() {
 }
 
 #[test]
+fn a_kart_in_the_air_never_drifts() {
+    // The nitro charges on the reported window: a kart launched off a
+    // ramp lip keeps its speed, the pedal and the turn held, and every
+    // airborne tick would open the drift - scripts would charge a slide
+    // the tyres never made, mid-air. The window needs a wheel on the
+    // ground: shut in the air, however the inputs read.
+    let mut pack = speedkart();
+    pack.definitions
+        .iter_mut()
+        .find(|d| d.id == KART)
+        .unwrap()
+        .drift = Some(schema::Drift {
+        min_speed: 10.,
+        grip: 0.25,
+        brake: Some(0.03125),
+    });
+    let (mut v, mut w) = (
+        VehiclesWorld::new(pack).unwrap(),
+        ramp(25f32.to_radians(), 14.),
+    );
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 8.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    // Full throttle straight up the face and over the lip: past it the
+    // kart is a projectile, and from there the pedal and the turn are
+    // held - the exact inputs a ground drift needs.
+    let mut launch = 0f32;
+    let mut flew = false;
+    for _ in 0..seconds(4.) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                throttle: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        launch = Vec3::from(s.velocity).length();
+        if s.transform.position[2] < -13.5 {
+            flew = true;
+            break;
+        }
+    }
+    assert!(flew, "the kart never reached the ramp lip: {launch:.1} m/s");
+    assert!(
+        launch > 10.,
+        "the lip was crossed below the drift floor: {launch:.1} m/s"
+    );
+    // Airborne in earnest - past the lip (its face reaches z -12.7, and
+    // the rear wheel's ray can still meet it while the nose is up) and
+    // above 2, where no ray reaches the floor: the window must stay shut
+    // while the speed carries over the drift's floor.
+    let mut air = 0u32;
+    let mut charged = 0u32;
+    for _ in 0..seconds(2.5) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                brake: true,
+                strafe: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        let y = s.transform.position[1];
+        let z = s.transform.position[2];
+        let speed = Vec3::from(s.velocity).length();
+        if y > 2.0 && z < -18.0 {
+            air += 1;
+            if speed > 10. {
+                charged += 1;
+                assert!(!s.drifting, "an airborne kart at {speed:.1} m/s drifted");
+            }
+        } else if air > 0 && y < 1.0 {
+            break; // landed
+        }
+    }
+    assert!(
+        air >= seconds(0.5) as u32,
+        "the launch never flew: {air} airborne ticks"
+    );
+    assert!(
+        charged >= seconds(0.3) as u32,
+        "the flight never carried speed over the floor: {charged} ticks"
+    );
+    eprintln!(
+        "{launch:.1} m/s off the lip, {air} airborne ticks, {charged} of them \
+         over the floor"
+    );
+}
+
+#[test]
 fn the_drift_brake_share_reproduces_the_tuned_drift_bit_for_bit() {
     // The pedal-lock retune raised brake_force 3200 -> 12800 so a
     // straight brake saturates the tyres' grip and locks the wheels

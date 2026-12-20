@@ -187,8 +187,8 @@ impl Through {
     }
 }
 /// Steps a vehicle's wheels one tick. Returns whether the tyres are
-/// drifting: the definition's `drift` window live, the driver braking
-/// into a turn above its `min_speed`.
+/// drifting: the definition's `drift` window live with a tyre on the
+/// ground, the driver braking into a turn above its `min_speed`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update(
     world: &mut PhysicsWorld,
@@ -320,8 +320,13 @@ pub(super) fn update(
     // `brake_force` — the plain pedal locking the wheels, as the
     // speedkart playtest asked — without moving the braking its tuned
     // drift was measured with.
+    // A slide is a tyre-on-the-ground thing: a kart launched off a lip
+    // keeps its speed, the pedal and the turn held, and the window must
+    // stay shut - scripts that charge on the drift (a kart's nitro, for
+    // one) would otherwise fill it in mid-air.
+    let grounded = wheels.iter().any(|s| s.contact);
     let drifting = d.drift.as_ref().filter(|drift| {
-        b.linvel().length() > drift.min_speed && drive.braking && drive.steering != 0.
+        grounded && b.linvel().length() > drift.min_speed && drive.braking && drive.steering != 0.
     });
     let drift_share = drifting.map_or(1., |drift| drift.grip);
     let drift_brake = drifting.map_or(1., |drift| drift.brake.unwrap_or(drift.grip));
