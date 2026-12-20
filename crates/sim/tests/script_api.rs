@@ -1980,6 +1980,84 @@ fn a_rules_bots_long_name_is_cut_to_the_limit_not_refused() {
     assert!(g.diagnostics().is_empty(), "{:?}", g.diagnostics());
 }
 
+/// A rules bot's join is announced like a member's, while the game names
+/// bots; a game that turns the naming off still takes its rules bot, but
+/// hears no line for it. (A hole brick's bot never announces either way:
+/// the slayer suite's yellow-hole test pins that.)
+#[test]
+fn a_rules_bots_join_is_announced_while_the_game_names_bots() {
+    use bri_minigames::Settings;
+    use bri_sim::session::MiniGameRequest;
+    let mut g = Game::new();
+    g.s.set_bot_kinds(
+        bri_sim::bot_kind::BotPack::from_json(include_bytes!(
+            "../../../packages/bot_blockhead/assets/bots.json"
+        ))
+        .unwrap()
+        .bots,
+    )
+    .unwrap();
+    // A map's drop points, where they come in.
+    g.s.set_spawn_points(vec![Vec3::new(0.0, 0.05, 8.0), Vec3::new(4.0, 0.05, 8.0)])
+        .unwrap();
+    let a = g.join(Vec3::new(0.0, 0.05, 0.0));
+    let settings = Settings {
+        loadout: Default::default(),
+        ..Settings::default()
+    };
+    g.send(
+        a,
+        Command::MiniGame(MiniGameRequest::Create { color: 0, settings }),
+    )
+    .unwrap();
+    g.s.take_private_notices();
+
+    // The rules bot joins the host's game, and the host hears it join.
+    g.run(a, "bot", vec![PackageArg::String("Bot Herald".into())]);
+    g.steps(2);
+    let heard = |g: &mut Game, text: &str| {
+        g.s.take_private_notices()
+            .iter()
+            .filter(|(o, _)| *o == a)
+            .any(|(_, n)| matches!(n, Notice::Chat(t) if t.contains(text)))
+    };
+    assert!(
+        heard(&mut g, "Bot Herald joined the mini-game"),
+        "the rules bot's join was not announced"
+    );
+
+    // The game that turns the naming off takes its rules bot all the same:
+    // it joins as a member, and no line is announced for it.
+    g.send(a, Command::MiniGame(MiniGameRequest::End)).unwrap();
+    let quiet = Settings {
+        announce_bots: false,
+        loadout: Default::default(),
+        ..Settings::default()
+    };
+    g.send(
+        a,
+        Command::MiniGame(MiniGameRequest::Create {
+            color: 0,
+            settings: quiet,
+        }),
+    )
+    .unwrap();
+    let second = g.s.minigame_views()[0].id;
+    g.s.take_private_notices();
+    g.run(a, "bot", vec![PackageArg::String("Bot Hushed".into())]);
+    g.steps(2);
+    assert!(
+        g.s.vitals()
+            .iter()
+            .any(|(o, v)| v.minigame == Some(second) && g.s.is_bot(*o)),
+        "the quiet game's rules bot did not join"
+    );
+    assert!(
+        !heard(&mut g, "Bot Hushed"),
+        "the quiet game announced its rules bot"
+    );
+}
+
 /// One bot of a fill that cannot join (a kind no Add-On provides) leaves
 /// the others of the same call joining, and the failure is never memory
 /// only: the admins read it in chat, once a minute, and the host takes it

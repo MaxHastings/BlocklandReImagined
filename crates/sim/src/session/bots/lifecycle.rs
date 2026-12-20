@@ -136,7 +136,12 @@ impl Session {
             return Ok(());
         }
         // A brick's bot keeps its spawn poof: it appears where the brick is.
+        // The admission joins the server's game before the bot has a brain
+        // to mark it as a brick's; the mark keeps that join (and any
+        // announcement it would carry) the brick's quiet business.
+        self.bots.brick_admission = true;
         let joined = self.join_inner(name.clone(), home, false, true, None, false);
+        self.bots.brick_admission = false;
         if joined.is_err() {
             self.notify(
                 builder,
@@ -233,6 +238,11 @@ impl Session {
             // Its movement sequence only moves forward.
             brain.sequence = old.sequence;
             brain.named = old.named.clone();
+            // The pause is the brick's setting, not the life's: a bot the
+            // brick holds still (`setBotPowered false`, the wrench's
+            // toggle) stays held through its respawn, or every round reset
+            // would wake the track's statues and set them walking.
+            brain.resting = old.resting;
         }
         self.bots.invalidate_relations();
         self.bots.brains.insert(bot, brain);

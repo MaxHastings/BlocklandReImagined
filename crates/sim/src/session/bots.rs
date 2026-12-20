@@ -499,6 +499,11 @@ pub(super) struct Bots {
     /// Bots ignore allies' planned harm (no "get out of the way"), for
     /// tests that measure what heeding it is worth.
     deaf_to_allies: bool,
+    /// Set while a spawn brick's bot is being admitted
+    /// (`reconcile_bot_brick`): the admission joins the server's game
+    /// before the brain exists, and that join is the brick's quiet
+    /// business — never a member's announcement.
+    pub(super) brick_admission: bool,
 }
 impl Bots {
     pub(super) fn invalidate_relations(&mut self) {

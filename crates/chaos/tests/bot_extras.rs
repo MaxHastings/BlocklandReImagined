@@ -133,7 +133,10 @@ fn flat(v: Vec3) -> f32 {
 }
 
 /// How far a loose ball near two allied bots moves, with no enemy about;
-/// `play` off: Interact weighs nothing.
+/// `play` off: Interact weighs nothing. Surprise weighs nothing in both
+/// scenes: a goof's click reaches ten units and flips whatever it lands
+/// on, ball included, however the Interact dial weighs — the plain brain
+/// in each keeps the scenes apart by the dial under test alone.
 fn idle_push(play: bool) -> f32 {
     let mut s = session(|_| {});
     let (mut pack, _) = fixture::synthetic_vehicles().unwrap();
@@ -146,6 +149,7 @@ fn idle_push(play: bool) -> f32 {
         pack,
         blockhead(|k| {
             k.wander_radius = 2.0;
+            k.surprise.strength = 0.0;
             if !play {
                 k.behaviours.insert("interact".into(), 0.0);
             }
