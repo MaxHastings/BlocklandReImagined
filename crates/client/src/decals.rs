@@ -10,8 +10,10 @@ use bri_render::scene::{
 };
 use glam::{Mat4, Quat, Vec3};
 
-/// Marks drawn at once; the oldest give way.
-pub const MAX_LIVE: usize = 512;
+/// Marks drawn at once; the oldest give way. A pool roomy enough for a
+/// race: a drifting kart lays hundreds of streaks a second, and a tighter
+/// cap evicted its tyre marks a second or two after the kart passed.
+pub const MAX_LIVE: usize = 4096;
 /// How far off the face a mark is drawn, so it never fights the brick.
 const LIFT: f32 = 0.006;
 /// The last seconds over which a mark fades out.

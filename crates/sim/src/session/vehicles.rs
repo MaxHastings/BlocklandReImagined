@@ -38,10 +38,11 @@ const USE_BOARD_REACH: f32 = 6.0;
 /// as landing on it. A hop lands at 7 or more; standing on a hull that
 /// rocks on its suspension loses a fraction of one, every few ticks.
 pub(super) const LANDING_SPEED: f32 = 2.0;
-/// Collider tag namespace for vehicles (players use 1 << 64). The client's
-/// prediction mirror tags its copies of remote vehicles with it too, so a
-/// contact read off the mirror tells a kart from a brick as on the host.
-pub(crate) const VEHICLE_TAG: u128 = 2 << 64;
+/// Collider tag namespace for vehicles (players use 1 << 64), owned by
+/// `bri-vehicles`: its wheel rays skip tagged colliders, and the host and
+/// the client's prediction mirror stamp their karts with it, so a contact
+/// read off either world tells a kart from a brick.
+pub(crate) use bri_vehicles::VEHICLE_TAG;
 
 #[derive(Default)]
 pub(super) struct Vehicles {
@@ -2810,13 +2811,21 @@ impl Session {
                         continue;
                     }
                     // setVelocity: the push replaces the player's velocity.
-                    if let Some(peer) = self.peers.get_mut(&victim) {
+                    // A run-over that imparts nothing — no shove to pop with,
+                    // and the vehicle's own push at rest — leaves the player's
+                    // motion alone: the solid hull stops them as a wall does,
+                    // and zeroing their velocity here would erase the landing
+                    // hit that seats a hop onto a parked car.
+                    // A heavy shoving vehicle (the Steel Ball) bumps them
+                    // off their feet a little, as a tumble would, so it
+                    // rolls on instead of plowing them along the ground.
+                    let pop = if shoves { Vec3::Y * 4.0 } else { Vec3::ZERO };
+                    let push = Vec3::from(velocity) + pop;
+                    if push != Vec3::ZERO
+                        && let Some(peer) = self.peers.get_mut(&victim)
+                    {
                         let current = Vec3::from(peer.player.state().velocity);
-                        // A heavy shoving vehicle (the Steel Ball) bumps them
-                        // off their feet a little, as a tumble would, so it
-                        // rolls on instead of plowing them along the ground.
-                        let pop = if shoves { Vec3::Y * 4.0 } else { Vec3::ZERO };
-                        peer.player.push(Vec3::from(velocity) + pop - current);
+                        peer.player.push(push - current);
                     }
                 }
                 Intent::TumbleRequested {

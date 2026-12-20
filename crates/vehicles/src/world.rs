@@ -11,6 +11,20 @@ use std::collections::{BTreeMap, BTreeSet};
 mod checkpoint;
 mod tires;
 pub use tires::{TireState, WheelState};
+/// The `user_data` tag namespace for vehicle colliders: this marker in the
+/// high bits, the vehicle's id in the low. The host stamps it on every
+/// collider a vehicle instance carries, and the client's prediction mirror
+/// tags its copies of remote vehicles with it too, so a collider read off
+/// either world tells a kart from a brick. Wheel rays skip tagged
+/// colliders ([`tires::update`]): a wheel finds the map's ground, never
+/// another kart's hull — a ram meets hull to hull and pushes both karts,
+/// instead of the rammer stacking its suspension on the victim's hull and
+/// riding over it.
+pub const VEHICLE_TAG: u128 = 2 << 64;
+/// Whether a collider's `user_data` marks it as belonging to a vehicle.
+pub fn is_vehicle(user_data: u128) -> bool {
+    user_data >> 64 == VEHICLE_TAG >> 64
+}
 /// What the ground under a wheel is made of, by the surface kind a map
 /// names (`bri_content::surface`). The host and its prediction mirror
 /// share one implementation, so both weigh a tyre's grip by the same
@@ -107,6 +121,29 @@ const SETTLE_SPEED: f32 = 0.05;
 const SETTLE_SPIN: f32 = 0.05;
 /// One second of 120 Hz ticks.
 const SETTLE_TICKS: u8 = 120;
+/// A driven kart wedged on another vehicle loses every wheel ray — the
+/// hulls hold it above its own suspension reach — so its motor has nothing
+/// to push against and the pile locks static: both drivers sit at zero
+/// speed for good. Below this speed a hooked kart gets nudged away from
+/// whatever it rests on. The gate starts the nudge, never ends it: the
+/// nudge's own launch crosses this speed, and cutting the push there lets
+/// the engine — and its throttle-brake — haul the kart back onto the pile.
+const UNSTICK_SPEED: f32 = 1.5;
+/// The nudge's acceleration: the hooked case has to out-push the kart's
+/// own engine (this pack's karts make some 16 m/s^2 of it) plus the hull
+/// friction holding the nose, so thirty-two slides a wedged kart off the
+/// pile without launching it once its wheels find the ground again.
+const UNSTICK_ACCEL: f32 = 32.;
+/// How long a hooked kart — wheels planted, nose buried in the kart it
+/// hit — must hold still under throttle before the nudge starts: half a
+/// second of asking for motion and getting none. Racing contact, even
+/// the slow sort, never sits that still that long without moving.
+const UNSTICK_TICKS: u8 = 60;
+/// How long one nudge may run before it is dropped: the latch ends when
+/// the hulls separate or the driver lets off the pedal, but a kart wedged
+/// somewhere the nudge cannot free it (between two hulls, say) would
+/// otherwise be shoved forever. Two seconds, then the sustain rebuilds.
+const UNSTICK_MAX_TICKS: u8 = 240;
 /// Contacts whose normal is closer to level than this (|y| of the unit
 /// normal, about 45 degrees) are hits from the side.
 const SIDE_HIT: f32 = 0.7;
@@ -446,6 +483,11 @@ struct Instance {
     energy_phase: u8,
     /// Ticks in a row this vehicle sat undriven and still (`SETTLE_TICKS`).
     still: u8,
+    /// Ticks a driven kart has been hooked on another vehicle under
+    /// throttle: counts up to `UNSTICK_TICKS` to arm the unstuck nudge,
+    /// then latches it until the hulls separate — or `UNSTICK_MAX_TICKS`,
+    /// which drops a nudge that cannot free the kart.
+    stuck_ticks: u8,
     /// Torque `mSteering`: accumulated mouse steering (yaw, pitch), radians.
     mouse_steering: [f32; 2],
     /// 120 Hz ticks since the driver's move last turned, up to
@@ -1043,6 +1085,7 @@ impl VehiclesWorld {
                 jetting: false,
                 energy_phase: 0,
                 still: 0,
+                stuck_ticks: 0,
                 mouse_steering: [0.; 2],
                 steering_quiet: AUTO_RETURN_QUIET,
                 actor,
@@ -2286,6 +2329,84 @@ impl VehiclesWorld {
             v.jump_held = c.jump;
             v.reversing = c.throttle < 0.;
             v.braking = c.brake;
+            // Unstick (`UNSTICK_SPEED`): a ram can leave a driven kart
+            // wedged on the kart it hit. The hulls stack above every
+            // wheel's reach — no ray finds ground, the motor pushes
+            // against nothing — or the nose stays hooked on the victim's
+            // rear with the axles still planted. Either way the pile
+            // holds at zero speed for good. A kart that is driven, slow,
+            // and resting its hull on another vehicle gets nudged away
+            // from it: a perched kart (every wheel off its ground) leaves
+            // at once; a hooked one (wheels planted, throttle on, no
+            // progress) leaves after `UNSTICK_TICKS` of holding still.
+            // Once the nudge starts it latches — the speed gate is for
+            // starting it, never ending it, because the nudge's own
+            // launch crosses that gate and cutting there lets the engine
+            // haul the kart back onto the pile. The latch ends when the
+            // hulls separate or the driver lets off the pedal, or after
+            // `UNSTICK_MAX_TICKS` of shoving without freeing the kart.
+            // The decision is made before the tyres run: a push tick
+            // depowers the driven wheels (`Drive::depowered`) so the
+            // engine's pull — what holds a hooked nose on — and the
+            // brake its reversed roll trips cannot out-push the nudge.
+            let latching = v.stuck_ticks >= UNSTICK_TICKS;
+            let stuck = !v.wheels.is_empty()
+                && driven
+                && matches!(d.family, Family::Wheeled | Family::Skis)
+                && (latching || world.bodies[v.body].linvel().length() < UNSTICK_SPEED);
+            let mut push = None;
+            if stuck {
+                let com = world.bodies[v.body].center_of_mass();
+                let mut away = Vec3::ZERO;
+                let mut partner = false;
+                for collider in world.bodies[v.body].colliders() {
+                    for pair in world.contact_pairs_with(*collider) {
+                        let other = if pair.collider1 == *collider {
+                            pair.collider2
+                        } else {
+                            pair.collider1
+                        };
+                        let oc = &world.colliders[other];
+                        let Some(parent) = oc.parent() else {
+                            continue;
+                        };
+                        if parent == v.body || !is_vehicle(oc.user_data) {
+                            continue;
+                        }
+                        partner = true;
+                        let mut delta = com - world.bodies[parent].center_of_mass();
+                        delta.y = 0.;
+                        away += delta;
+                    }
+                }
+                if !partner || c.throttle == 0. {
+                    v.stuck_ticks = 0;
+                } else {
+                    v.stuck_ticks = v.stuck_ticks.saturating_add(1);
+                    if v.wheels.iter().all(|w| !w.contact) {
+                        // Perched on another hull with every wheel in
+                        // the air: no sustain to wait out — the nudge
+                        // arms at once and latches from there.
+                        v.stuck_ticks = v.stuck_ticks.max(UNSTICK_TICKS);
+                    }
+                    if v.stuck_ticks >= UNSTICK_MAX_TICKS {
+                        v.stuck_ticks = 0;
+                    }
+                }
+                if partner && c.throttle != 0. && v.stuck_ticks >= UNSTICK_TICKS {
+                    if away.length_squared() < 1e-4 {
+                        // Stacked dead centre: no horizontal separation
+                        // to read off the pair. Push sideways instead —
+                        // any deterministic way off the pile beats
+                        // holding the lock.
+                        let right = *world.bodies[v.body].rotation() * Vec3::X;
+                        away = Vec3::new(right.x, 0., right.z);
+                    }
+                    push = away.try_normalize();
+                }
+            } else {
+                v.stuck_ticks = 0;
+            }
             if !v.wheels.is_empty() {
                 self.wheel_rays += v.wheels.len() as u64;
                 let through = if passages.list.is_empty() {
@@ -2323,12 +2444,20 @@ impl VehiclesWorld {
                         braking: c.brake || against,
                         brake_pedal: c.brake,
                         jetting: v.jetting,
+                        // The push's tick: the engine's grip-capped pull
+                        // is what holds a hooked nose on the kart it
+                        // rammed, so it drops to zero while the nudge
+                        // runs.
+                        depowered: push.is_some(),
                         wake,
                     },
                     FIXED_DT,
                     &through,
                     resolver,
                 );
+            }
+            if let Some(dir) = push {
+                world.bodies[v.body].add_force(dir * (d.mass * UNSTICK_ACCEL), wake);
             }
             if alive {
                 weapon_step(self.tick, *id, v, d, world, &mut self.intents);

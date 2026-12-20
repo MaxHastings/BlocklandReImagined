@@ -306,6 +306,9 @@ impl VehiclesWorld {
                     jetting: saved.jetting,
                     energy_phase: saved.energy_phase,
                     still: saved.still,
+                    // Transient: the unstick hold re-accumulates from a
+                    // restored checkpoint like `relocations`.
+                    stuck_ticks: 0,
                     mouse_steering: saved.mouse_steering,
                     steering_quiet: saved.steering_quiet.min(AUTO_RETURN_QUIET),
                     actor,
