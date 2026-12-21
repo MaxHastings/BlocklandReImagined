@@ -151,7 +151,7 @@ holds status.
 | Bullets that glance off, pass through or stop by surface | a weapon's `trace` (strength, `max_landings`, `loss`, `floor`, `scatter`, per-surface `ricochet` and `penetration`), a collision detail's `shot`, and `exit_lands` for the far face of what a ray went through | [weapons.md](weapons.md) |
 | A shot or script ray that reports a map mover | `raycast` hits of kind `"mover"`, whose `ref` is the mover's id (`mover(id)` takes it) | [rules.md](rules.md) |
 | A radio menu or any mode with its own keys | a controls layer whose `when` is `rule:<package>:player/<key>`, and binds with `layer` that win over the profile while it is on | [content-kinds.md](content-kinds.md) |
-| A quiet or loud sound from a rule | `play_sound(p, sound[, volume])`, `sound_at(sound, x, y, z[, volume])` | [rules.md](rules.md) |
+| A quiet or loud sound from a rule | `play_sound(p, sound[, volume])`, `sound_at(sound, x, y, z[, volume])`, `sound_on(object, sound[, volume])` to attach it to a moving object, `stop_sound_on(object[, sound])` to cut it | [rules.md](rules.md) |
 | A ragdoll from client code | `physics.local` joints with two swing limits or a hinge, ghost bodies, `rigid_freeze`, `rigid_push_at` | [../architecture/client-sandbox.md](../architecture/client-sandbox.md) |
 | A body that turns aside at a wall end or door frame | an archetype's collision `cylinder` | [content-kinds.md](content-kinds.md) |
 | Level geometry that blocks from both faces | a collision detail's `two_sided` | [maps.md](maps.md) |

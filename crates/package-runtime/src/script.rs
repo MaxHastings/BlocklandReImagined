@@ -3304,6 +3304,55 @@ fn register_api(engine: &mut Engine) {
             profile: profile.to_string(),
         }))
     });
+    // A sound attached to an object, following it around the world until
+    // stopped or the object goes: a vehicle's nitro burn.
+    engine.register_fn("sound_on", |object: Dynamic, profile: &str| {
+        push(Op::Sound(sound(
+            profile,
+            SoundAt::Attached(object_ref(&object)?),
+            1.0,
+            1.0,
+            0.0,
+        )))
+    });
+    engine.register_fn(
+        "sound_on",
+        |object: Dynamic, profile: &str, volume: Dynamic| {
+            push(Op::Sound(sound(
+                profile,
+                SoundAt::Attached(object_ref(&object)?),
+                float(&volume)?,
+                1.0,
+                0.0,
+            )))
+        },
+    );
+    engine.register_fn(
+        "sound_on",
+        |object: Dynamic, profile: &str, volume: Dynamic, pitch: Dynamic, radius: Dynamic| {
+            push(Op::Sound(sound(
+                profile,
+                SoundAt::Attached(object_ref(&object)?),
+                float(&volume)?,
+                float(&pitch)?,
+                float(&radius)?,
+            )))
+        },
+    );
+    // Cut what `sound_on` attached: one profile, or every attached sound on
+    // the object when the profile is left out.
+    engine.register_fn("stop_sound_on", |object: Dynamic| {
+        push(Op::StopSoundOn(ops::StopSoundOn {
+            object: object_ref(&object)?,
+            profile: None,
+        }))
+    });
+    engine.register_fn("stop_sound_on", |object: Dynamic, profile: &str| {
+        push(Op::StopSoundOn(ops::StopSoundOn {
+            object: object_ref(&object)?,
+            profile: Some(profile.to_string()),
+        }))
+    });
     physics::register(engine);
     register_queries(engine);
     register_presentation(engine);

@@ -357,9 +357,14 @@ pub enum Intent {
         id: String,
         active: bool,
     },
+    /// A sound at the vehicle: a trigger key or a sound profile.
+    /// `attached` makes it ride the vehicle around the world like
+    /// `sound_on` does instead of sounding at the spot it came from:
+    /// the driver's horn.
     Audio {
         vehicle: VehicleId,
         id: String,
+        attached: bool,
     },
     /// The hull slid along something at `slip` units a second
     /// ([`Definition::body_contacts`]): `point` is where, `normal` the
@@ -2099,6 +2104,7 @@ impl VehiclesWorld {
                     self.intents.push(Intent::Audio {
                         vehicle: *id,
                         id: horn.clone(),
+                        attached: true,
                     });
                 }
             }
@@ -2805,6 +2811,7 @@ impl VehiclesWorld {
                         self.intents.push(Intent::Audio {
                             vehicle: *id,
                             id: sound.into(),
+                            attached: false,
                         });
                     }
                     // `onWreck` (0x572348): the collision came with none of
@@ -3050,6 +3057,7 @@ fn actor_step(
         intents.push(Intent::Audio {
             vehicle: id,
             id: "HorseJumpSound".into(),
+            attached: false,
         });
     }
     let state = actor.state();
@@ -3174,6 +3182,7 @@ fn weapon_step(
             intents.push(Intent::Audio {
                 vehicle: id,
                 id: weapon.sound.clone(),
+                attached: false,
             });
         }
         if !weapon.effect.is_empty() {

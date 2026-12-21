@@ -3,6 +3,7 @@
 use anyhow::Result;
 use bri_audio::*;
 use bri_console::Clamp;
+use bri_package_runtime::ops::ObjectRef;
 use bri_sim::presentation::{Cue, CueKind};
 use bri_ui::screens::options::{MUSIC_VOLUME, MUTE_IN_BACKGROUND, PLAY_AMBIENT, volume};
 use bri_ui::{api::Settings, prefs::Prefs};
@@ -620,6 +621,8 @@ pub struct ClientAudio {
     held: BTreeMap<u64, HeldVoice>,
     /// Projectile `sound` loops keyed by projectile id.
     projectiles: BTreeSet<u64>,
+    /// Sounds attached to moving objects (`sound_on`), keyed by cue id.
+    attached: BTreeMap<u64, AttachedSound>,
     /// The player's master volume, before any background mute.
     master: f32,
     mute_in_background: bool,
@@ -722,6 +725,19 @@ struct SpeechPlayback {
     offset: [f32; 3],
 }
 
+/// A `sound_on` cue attached to a moving object, keyed by its cue id until
+/// stopped, the object disappears, or — a one-shot — its clip ends.
+/// `handle` is `None` until the tick that starts it; its entity key moves
+/// every copy of the sound with the object.
+struct AttachedSound {
+    object: ObjectRef,
+    entity: EntityKey,
+    profile: String,
+    voice: Voice,
+    position: [f32; 3],
+    handle: Option<SoundHandle>,
+}
+
 struct HeldVoice {
     sound: String,
     handle: SoundHandle,
@@ -757,6 +773,18 @@ pub const BREAK_SOUND_GAP_MS: u64 = 80;
 /// Attached-sound entity keys for projectiles, apart from other entities.
 fn projectile_entity(id: u64) -> EntityKey {
     EntityKey(id | 1 << 63)
+}
+
+/// Entity key reserved for an attached sound's [`ObjectRef`]: bits 62-63
+/// mark it apart from a projectile's `1 << 63` and the low 60 bits are the
+/// id, with bits 60-61 holding the object kind.
+fn attached_entity(object: ObjectRef) -> EntityKey {
+    let kind = match object {
+        ObjectRef::Player(_) => 0u64,
+        ObjectRef::Vehicle(_) => 1,
+        ObjectRef::Entity(_) => 2,
+    };
+    EntityKey((object.id() & ((1 << 60) - 1)) | (3 << 62) | (kind << 60))
 }
 
 impl ClientAudio {
@@ -870,6 +898,7 @@ impl ClientAudio {
             fresh_world: Vec::new(),
             room: Room::DRY,
             projectiles: BTreeSet::new(),
+            attached: BTreeMap::new(),
             image_loops: BTreeMap::new(),
             engines: BTreeMap::new(),
             engine_rpms: BTreeMap::new(),
@@ -1079,6 +1108,41 @@ impl ClientAudio {
             | CueKind::MoverDecal { .. }
             | CueKind::BodyFlash { .. }
             | CueKind::BodyShell { .. } => return,
+            CueKind::AttachedSound {
+                object,
+                profile,
+                volume,
+                pitch,
+                radius,
+            } => {
+                if self.attached.len() < 128 || self.attached.contains_key(&cue.id) {
+                    let sound = AttachedSound {
+                        object: *object,
+                        entity: attached_entity(*object),
+                        profile: profile.clone(),
+                        voice: Voice {
+                            volume: *volume,
+                            pitch: *pitch,
+                            radius: *radius,
+                        },
+                        position: cue.position,
+                        handle: None,
+                    };
+                    if let Some(previous) = self.attached.insert(cue.id, sound)
+                        && let Some(handle) = previous.handle
+                    {
+                        let result = self.runtime.stop_with_fade(handle, 0.05);
+                        self.record(result);
+                    }
+                } else {
+                    self.dropped = self.dropped.saturating_add(1);
+                }
+                return;
+            }
+            CueKind::StopAttachedSound { object, profile } => {
+                self.stop_attached(*object, profile.as_deref());
+                return;
+            }
             CueKind::SoundShaped {
                 speaker,
                 profile,
@@ -1990,6 +2054,74 @@ impl ClientAudio {
             self.pack_sounds.get(&key).cloned()
         }
     }
+    /// Stop attached sounds on `object` (`stop_sound_on`): every profile
+    /// when `profile` is `None`, one profile otherwise. Cuts with a short
+    /// fade so the stop does not click.
+    pub fn stop_attached(&mut self, object: ObjectRef, profile: Option<&str>) {
+        let ids: Vec<u64> = self
+            .attached
+            .iter()
+            .filter(|(_, sound)| {
+                sound.object == object && profile.is_none_or(|profile| profile == sound.profile)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            if let Some(sound) = self.attached.remove(&id)
+                && let Some(handle) = sound.handle
+            {
+                let result = self.runtime.stop_with_fade(handle, 0.05);
+                self.record(result);
+            }
+        }
+    }
+    /// Move every attached sound (`CueKind::AttachedSound`) to its object's
+    /// present position and stop it when the object is gone from this view.
+    pub fn sync_attached(&mut self, mut position: impl FnMut(ObjectRef) -> Option<[f32; 3]>) {
+        let ids: Vec<u64> = self.attached.keys().copied().collect();
+        let mut gone = BTreeSet::new();
+        let mut updates: BTreeMap<EntityKey, [f32; 3]> = BTreeMap::new();
+        for id in ids {
+            let Some(sound) = self.attached.get_mut(&id) else {
+                continue;
+            };
+            match position(sound.object) {
+                Some(at) => {
+                    sound.position = at;
+                    if sound.handle.is_some() {
+                        updates.insert(sound.entity, at);
+                    }
+                }
+                None => {
+                    gone.insert(sound.object);
+                }
+            }
+        }
+        for object in gone {
+            let mut handles = Vec::new();
+            self.attached.retain(|_, sound| {
+                let keep = sound.object != object;
+                if !keep && let Some(handle) = sound.handle {
+                    handles.push(handle);
+                }
+                keep
+            });
+            for handle in handles {
+                let result = self.runtime.stop_with_fade(handle, 0.05);
+                self.record(result);
+            }
+        }
+        for (entity, at) in updates {
+            if self
+                .attached
+                .values()
+                .any(|sound| sound.entity == entity && sound.handle.is_some())
+            {
+                let result = self.runtime.update_entity(entity, at);
+                self.record(result);
+            }
+        }
+    }
     /// Keep one loop per mounted image whose current state has a looping
     /// sound, following its player, and stop it when the state ends.
     pub fn sync_image_loops(&mut self, wanted: &BTreeMap<(u64, u8), (String, [f32; 3])>) {
@@ -2206,6 +2338,7 @@ impl ClientAudio {
             self.record(result);
         }
         self.projectiles.clear();
+        self.attached.clear();
         self.image_loops.clear();
         self.engines.clear();
         self.held.clear();
@@ -2277,6 +2410,34 @@ impl ClientAudio {
                     }
                 }
                 Err(error) => self.record(Err(error)),
+            }
+        }
+        let attached: Vec<u64> = self
+            .attached
+            .iter()
+            .filter(|(_, sound)| sound.handle.is_none())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in attached {
+            let Some(sound) = self.attached.get(&id) else {
+                continue;
+            };
+            let placement = Placement::Attached {
+                entity: sound.entity,
+                position: sound.position,
+            };
+            let profile = sound.profile.clone();
+            let voice = sound.voice;
+            match self.start(&profile, placement, voice) {
+                Ok(handle) => {
+                    if let Some(sound) = self.attached.get_mut(&id) {
+                        sound.handle = Some(handle);
+                    }
+                }
+                Err(error) => {
+                    self.attached.remove(&id);
+                    self.record(Err(error));
+                }
             }
         }
         while let Some((id, point, seed, voice)) = self.contact_pending.pop_front() {
@@ -2370,6 +2531,8 @@ impl ClientAudio {
                 self.acoustic_voices.remove(&handle);
                 self.held.retain(|_, v| v.handle != handle);
                 self.speech.retain(|_, speech| speech.handle != handle);
+                self.attached
+                    .retain(|_, sound| sound.handle != Some(handle));
                 for handles in self.rule_sounds.values_mut() {
                     handles.retain(|h| *h != handle);
                 }
@@ -2475,6 +2638,111 @@ mod tests {
         );
         assert_eq!(audio.stats().started, before);
         Ok(())
+    }
+
+    #[test]
+    fn attached_sounds_follow_their_object_and_stop_with_it_or_on_request() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let profile = crate::testing::audio::EVENT_SOUND;
+        let attached = |id, object, profile: &str| Cue {
+            id,
+            tick: 1,
+            position: [1., 2., 3.],
+            kind: CueKind::AttachedSound {
+                object,
+                profile: profile.into(),
+                volume: 1.0,
+                pitch: 1.0,
+                radius: 0.0,
+            },
+        };
+        let stop = |id, object, profile: &str| Cue {
+            id,
+            tick: 2,
+            position: [0.; 3],
+            kind: CueKind::StopAttachedSound {
+                object,
+                profile: Some(profile.into()),
+            },
+        };
+        let kart = ObjectRef::Vehicle(7);
+        audio.cue(&attached(1, kart, profile));
+        audio.tick(0.01, Listener::default());
+        assert_eq!(audio.attached.len(), 1);
+        assert!(audio.attached[&1].handle.is_some());
+        assert!(!audio.rule_sounds.contains_key(profile));
+        audio.sync_attached(|object| (object == kart).then_some([4., 5., 6.]));
+        assert_eq!(audio.attached[&1].position, [4., 5., 6.]);
+        audio.tick(0.01, Listener::default());
+        // Stopping at a listener's ears does not cut an object's world sound.
+        audio.stop_profile(profile);
+        assert!(audio.attached.contains_key(&1));
+        // The broadcast stop cue cuts it and forgets it.
+        audio.cue(&stop(2, kart, profile));
+        assert!(audio.attached.is_empty());
+        audio.tick(0.1, Listener::default());
+        // A second attached sound ends when its object leaves the view.
+        let walker = ObjectRef::Player(9);
+        audio.cue(&attached(3, walker, profile));
+        audio.tick(0.01, Listener::default());
+        assert!(audio.attached.contains_key(&3));
+        audio.sync_attached(|_| None);
+        assert!(audio.attached.is_empty());
+        audio.tick(0.1, Listener::default());
+        // A session reset clears any attached voice and its state.
+        audio.cue(&attached(4, walker, profile));
+        audio.tick(0.01, Listener::default());
+        assert!(audio.attached.contains_key(&4));
+        audio.clear();
+        assert!(audio.attached.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn an_attached_one_shot_ends_with_its_clip_and_a_loop_stays() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let attached = |id, profile: &str| Cue {
+            id,
+            tick: 1,
+            position: [1., 2., 3.],
+            kind: CueKind::AttachedSound {
+                object: ObjectRef::Vehicle(7),
+                profile: profile.into(),
+                volume: 1.0,
+                pitch: 1.0,
+                radius: 0.0,
+            },
+        };
+        // A horn-like one-shot follows its object while it plays; once the
+        // clip ends, so does its bookkeeping.
+        audio.cue(&attached(1, crate::testing::audio::EVENT_SOUND));
+        audio.tick(0.01, Listener::default());
+        assert!(audio.attached[&1].handle.is_some());
+        audio.tick(0.4, Listener::default());
+        assert!(audio.attached.is_empty(), "the 250 ms clip ended");
+        // A loop does not end: it stays until stopped or its object goes.
+        audio.cue(&attached(2, crate::testing::audio::MUSIC_SOUND));
+        audio.tick(0.01, Listener::default());
+        audio.tick(0.4, Listener::default());
+        assert!(audio.attached.contains_key(&2));
+        Ok(())
+    }
+
+    #[test]
+    fn attached_entity_keys_do_not_collide_with_each_other_or_projectiles() {
+        let player = attached_entity(ObjectRef::Player(1));
+        let vehicle = attached_entity(ObjectRef::Vehicle(1));
+        let entity = attached_entity(ObjectRef::Entity(1));
+        assert_ne!(player, vehicle);
+        assert_ne!(vehicle, entity);
+        assert_ne!(player, entity);
+        for key in [player, vehicle, entity] {
+            assert_ne!(key, EntityKey(1));
+            assert_ne!(key, projectile_entity(1));
+            assert_ne!(key, projectile_entity(u64::MAX));
+        }
     }
 
     #[test]

@@ -147,6 +147,7 @@ macro_rules! for_each_op {
             ReportColumn = minigame,
             Sound = effects,
             StopSound = effects,
+            StopSoundOn = effects,
             Beam = effects,
             BodyFlash = effects,
             BodyShell = effects,

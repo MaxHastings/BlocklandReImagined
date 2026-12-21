@@ -2588,16 +2588,29 @@ impl Session {
                         );
                     }
                 }
-                Intent::Audio { vehicle, id } => {
+                Intent::Audio {
+                    vehicle,
+                    id,
+                    attached,
+                } => {
                     if let Some(position) = self.vehicle_position(vehicle) {
-                        self.cues.emit(
-                            tick,
+                        // The horn rides the kart around the world like
+                        // `sound_on` does, not at the spot it sounded from.
+                        let kind = if attached {
+                            crate::presentation::CueKind::AttachedSound {
+                                object: bri_package_runtime::ops::ObjectRef::Vehicle(vehicle.0),
+                                profile: id,
+                                volume: 1.0,
+                                pitch: 1.0,
+                                radius: 0.0,
+                            }
+                        } else {
                             crate::presentation::CueKind::VehicleSound {
                                 vehicle: vehicle.0,
                                 sound: id,
-                            },
-                            position,
-                        );
+                            }
+                        };
+                        self.cues.emit(tick, kind, position);
                     }
                 }
                 // The hull grazed fixed ground or a wall: the row of the

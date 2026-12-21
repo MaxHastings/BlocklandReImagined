@@ -221,6 +221,20 @@ impl Perform for ops::Sound {
                 },
                 position,
             ),
+            bri_package_runtime::ops::SoundAt::Attached(object) => {
+                let position = session.object_centre(object).context("No such object")?;
+                session.cues.emit(
+                    tick,
+                    crate::presentation::CueKind::AttachedSound {
+                        object,
+                        profile,
+                        volume,
+                        pitch,
+                        radius,
+                    },
+                    position.to_array(),
+                );
+            }
         }
         Ok(())
     }
@@ -230,6 +244,23 @@ impl Perform for ops::StopSound {
         let ops::StopSound { player, profile } = self;
         session.take_presentation(cx.package, player)?;
         session.notify(player, Notice::StopSound { profile });
+        Ok(())
+    }
+}
+impl Perform for ops::StopSoundOn {
+    fn perform(self, session: &mut Session, cx: OpCall<'_>) -> Result<()> {
+        let OpCall { package, tick, .. } = cx;
+        let ops::StopSoundOn { object, profile } = self;
+        session.take_cue(package)?;
+        // A gone object's attached voices are cleaned up with it on every
+        // client, so there is nothing left to tell them to stop.
+        if let Some(position) = session.object_centre(object) {
+            session.cues.emit(
+                tick,
+                crate::presentation::CueKind::StopAttachedSound { object, profile },
+                position.to_array(),
+            );
+        }
         Ok(())
     }
 }

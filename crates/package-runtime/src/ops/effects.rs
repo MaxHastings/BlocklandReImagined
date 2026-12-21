@@ -88,6 +88,7 @@ impl ScriptOp for Sound {
                 SoundAt::Position(p) => finite(p),
                 SoundAt::Speech { actor, position } => *actor > 0 && finite(position),
                 SoundAt::Player(_) => true,
+                SoundAt::Attached(object) => object.id() > 0,
             }
     }
 }
@@ -109,6 +110,31 @@ impl ScriptOp for StopSound {
         !self.profile.is_empty()
             && self.profile.len() <= 128
             && !self.profile.chars().any(char::is_control)
+    }
+}
+
+/// Stop every sound attached to `object` with `profile`, or every attached
+/// sound on it when `profile` is `None`: a vehicle's nitro burn cutting off,
+/// not a cue to cut. Every client stops its copy with a short fade; sounds
+/// already finished or never started are unaffected.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StopSoundOn {
+    pub object: ObjectRef,
+    /// Which attached profile to stop; `None` stops every attached sound on
+    /// the object.
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+impl ScriptOp for StopSoundOn {
+    const CAPABILITY: &str = "effects";
+    const NAME: &str = "stop_sound_on";
+    fn bounded(&self) -> bool {
+        self.object.id() > 0
+            && self.profile.as_ref().is_none_or(|profile| {
+                !profile.is_empty()
+                    && profile.len() <= 128
+                    && !profile.chars().any(char::is_control)
+            })
     }
 }
 
@@ -387,6 +413,38 @@ impl ScriptOp for PlayThread {
 #[cfg(test)]
 mod world_volume_tests {
     use super::*;
+
+    #[test]
+    fn attaching_and_stopping_a_sound_names_a_live_object_and_valid_profile() {
+        let sound = |object| Sound {
+            profile: "probe:sound/burn".into(),
+            at: SoundAt::Attached(object),
+            volume: 1.0,
+            pitch: 1.0,
+            radius: 0.0,
+        };
+        for object in [
+            ObjectRef::Player(1),
+            ObjectRef::Vehicle(2),
+            ObjectRef::Entity(3),
+        ] {
+            assert!(sound(object).bounded());
+        }
+        for object in [
+            ObjectRef::Player(0),
+            ObjectRef::Vehicle(0),
+            ObjectRef::Entity(0),
+        ] {
+            assert!(!sound(object).bounded());
+        }
+        let stop = |object, profile| StopSoundOn { object, profile };
+        assert!(stop(ObjectRef::Vehicle(7), None).bounded());
+        assert!(stop(ObjectRef::Vehicle(7), Some("probe:sound/burn".into())).bounded());
+        assert!(!stop(ObjectRef::Vehicle(0), None).bounded());
+        assert!(!stop(ObjectRef::Vehicle(7), Some(String::new())).bounded());
+        assert!(!stop(ObjectRef::Vehicle(7), Some("x".repeat(129))).bounded());
+        assert!(!stop(ObjectRef::Vehicle(7), Some("bad\n".into())).bounded());
+    }
 
     #[test]
     fn music_volume_is_finite_and_bounded_independently_of_its_fade() {

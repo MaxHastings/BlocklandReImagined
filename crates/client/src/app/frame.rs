@@ -945,6 +945,30 @@ impl App {
                     }
                 }
                 self.audio.sync_engines(&engines);
+                let vehicles = &self.vehicles;
+                let entities = &view.entities;
+                self.audio.sync_attached(|object| {
+                    use bri_package_runtime::ops::ObjectRef;
+                    match object {
+                        ObjectRef::Vehicle(id) => {
+                            vehicles.frame(id).map(|frame| frame.position.to_array())
+                        }
+                        // A mounted player's centre is the kart's; on foot
+                        // it is the middle of the body, as the server's own
+                        // object centre is.
+                        ObjectRef::Player(id) => {
+                            if let Some((vehicle, _)) = view.vitals.get(&id).and_then(|v| v.mounted)
+                                && let Some(frame) = vehicles.frame(vehicle)
+                            {
+                                return Some(frame.position.to_array());
+                            }
+                            presented
+                                .get(&id)
+                                .map(|player| (Vec3::from(player.feet) + Vec3::Y * 1.3).to_array())
+                        }
+                        ObjectRef::Entity(id) => entities.get(&id).map(|entity| entity.position),
+                    }
+                });
                 let held = presented
                     .iter()
                     .filter_map(|(owner, player)| {
