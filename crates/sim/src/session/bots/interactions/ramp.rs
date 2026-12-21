@@ -33,22 +33,16 @@ impl Crossing {
 // Coplanar convex faces can return slightly different ray normals.
 // Treat a height change below one part in a thousand as level.
 const LEVEL_GRADE: f32 = 0.001;
-// Brick-built ramps and seams vary slightly across the chassis width
-// (a Blockland plate riser is 0.2 units).
-const RAMP_TOLERANCE: f32 = 0.6;
-
 /// Fraction of measured stopping room needed beyond touchdown.
 /// An unknown continuation is a stop, even on a previewed jump.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct LandingMargin(f32);
 
 impl LandingMargin {
-    pub(super) fn new(continues: bool, risk: f32) -> Self {
-        Self(if continues {
-            0.45 - 0.35 * risk.clamp(0., 1.)
-        } else {
-            1.
-        })
+    pub(super) fn new(continues: bool) -> Self {
+        // A through leg needs room to settle onto the road. The bend
+        // preview handles the exit. At a destination budget a full stop.
+        Self(if continues { 0.45 } else { 1. })
     }
 
     pub(super) fn reserve(self, stopping: f32) -> f32 {
@@ -291,8 +285,8 @@ impl Session {
             }
             if rise < 0.
                 || grade.is_some_and(|g| (g == 0.) != (rise == 0.))
-                || (high - low - rise * span).abs() > RAMP_TOLERANCE
-                || (high + rise * half * 0.25 - lip.y).abs() > RAMP_TOLERANCE
+                || (high - low - rise * span).abs() > crate::nav::HINT_BAND
+                || (high + rise * half * 0.25 - lip.y).abs() > crate::nav::HINT_BAND
             {
                 return Crossing::Blocked("grade-mismatch");
             }
@@ -394,7 +388,7 @@ impl Session {
                 return Crossing::Blocked("floor-step");
             }
             if [-side, side].into_iter().any(|offset| {
-                !floor(centre + offset).is_some_and(|(h, _)| (h - y).abs() <= RAMP_TOLERANCE)
+                !floor(centre + offset).is_some_and(|(h, _)| (h - y).abs() <= crate::nav::HINT_BAND)
             }) {
                 return Crossing::Blocked("side-support");
             }

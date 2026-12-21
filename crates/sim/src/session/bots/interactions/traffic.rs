@@ -323,7 +323,15 @@ impl Session {
             return follow;
         }
         let merge = at + axis * end;
-        let preferred = if lead.across > 0. { -1. } else { 1. };
+        // When both sides of a centered leader take nearly the same lane
+        // change, let the driver's stable preference break the tie. An
+        // offset leader still favors the shorter move, and either side
+        // must pass the same live space, support and merge checks.
+        let preferred = if lead.across.abs() <= size.x * 0.1 {
+            if style < 0. { -1. } else { 1. }
+        } else {
+            -lead.across.signum()
+        };
         for sign in [preferred, -preferred] {
             let shift = lead.across + sign * (lead.half_width + size.x * 1.25);
             let pass = Pass {
@@ -551,6 +559,38 @@ mod tests {
             .unwrap();
         s.observe_bot_objects();
         assert!(drive(&s, bot, Vec3::NEG_Z).1.is_infinite());
+    }
+
+    #[test]
+    fn centered_leaders_allow_different_passing_lines_without_ignoring_a_blocked_side() {
+        let lead = (Vec3::NEG_Z * 18., 4.);
+        let point = Vec3::NEG_Z * 100.;
+        for wall in [false, true] {
+            let (s, bot) = street(10., wall, &[lead]);
+            let car = &s.bots.objects[0];
+            let world = s.vehicles.world.as_ref().unwrap();
+            let handling = Handling::of(world, world.definition_of(car.id).unwrap(), 1.).unwrap();
+            let choose = |style| {
+                let (aim, _, pass) = s.bot_traffic(
+                    bot,
+                    car,
+                    Some(point),
+                    Some((point, point + Vec3::NEG_Z)),
+                    &handling,
+                    style,
+                );
+                assert!(pass.is_some(), "one passing side should be open");
+                aim.unwrap().x
+            };
+            let left = choose(0.3);
+            let right = choose(-0.3);
+            assert!(right > 0.);
+            if wall {
+                assert!(left > 0., "the preferred side must yield to the wall");
+            } else {
+                assert!(left < 0., "two drivers need not pick the same line");
+            }
+        }
     }
 
     #[test]

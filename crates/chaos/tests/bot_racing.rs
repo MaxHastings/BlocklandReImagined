@@ -597,11 +597,14 @@ fn a_driver_started_short_of_the_run_up_regains_speed_and_crosses() {
             .into_iter()
             .find(|t| t.bot == bot)
             .and_then(|t| t.driving);
-        if let Some(d) = driving
-            && z < 26.
-            && z > -2.
-        {
-            verdicts.push((d.edge, d.edge_stop, d.crossing));
+        if let Some(d) = driving {
+            assert!(
+                !d.brake || d.throttle == 0.,
+                "conflicting pedals during the run-up at tick {tick}: {d:?}"
+            );
+            if z < 26. && z > -2. {
+                verdicts.push((d.edge, d.edge_stop, d.crossing));
+            }
         }
         assert_eq!(arena.s.mounted(bot), Some((car, 0)), "left at {tick}: {z}");
         if arena.s.vitals()[&bot].score == 1 {

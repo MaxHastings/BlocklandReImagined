@@ -2190,17 +2190,17 @@ impl Session {
                     }
                 })
                 .or(strike);
-            // Continuous per-bot driving traits shared by every game mode.
-            let spread = super::cadence::spread(bot, super::cadence::salt::DRIVING, 0, -1., 1.);
-            let style = crate::route::DriverStyle::from_seed(
-                spread,
-                self.bots.brains[&bot].kind.surprise.strength,
-            );
-            let margin = ramp::LandingMargin::new(road.is_some(), style.risk);
-            let preview_margin = ramp::LandingMargin::new(
-                objective.is_some_and(|view| view.lookahead.first().is_some_and(Option::is_some)),
-                style.risk,
-            );
+            // Keep the existing tradeoff across modes. Faster cruisers leave
+            // more room for turns. A launch uses the measured approach pace.
+            let style = if jump.is_none() {
+                super::cadence::spread(bot, super::cadence::salt::DRIVING, 0, -1., 1.)
+                    * self.bots.brains[&bot].kind.surprise.strength
+            } else {
+                0.
+            };
+            let margin = ramp::LandingMargin::new(road.is_some());
+            let preview_margin =
+                ramp::LandingMargin::new(objective.is_some_and(|view| view.lookahead[0].is_some()));
             // A passed lip can remain on the offer until we reach the
             // landing. Start planning the following jump in the meantime.
             let estimate = jump.into_iter().chain(upcoming).find_map(|(lip, end)| {
@@ -2259,7 +2259,7 @@ impl Session {
                     .map(|(line, _)| line)
                     .filter(|_| jump.is_none() && upcoming.is_none()),
                 &handling,
-                style.pace,
+                style,
             );
             self.bots.brains.get_mut(&bot).unwrap().traffic_pass = pass;
             let error = toward.map_or(0.0, |d| wrap(yaw_to(d) - hull));
@@ -2278,7 +2278,7 @@ impl Session {
             let brain = self.bots.brains.get_mut(&bot).unwrap();
             let turn = handling.tightest;
             let cruise = (
-                (d.max_speed * (crate::route::CRUISE + style.pace))
+                (d.max_speed * (crate::route::CRUISE + style * 0.1))
                     .max(approach.unwrap_or_default()),
                 d.reverse_speed * crate::route::CRUISE,
             );
@@ -2327,9 +2327,7 @@ impl Session {
             } else {
                 travel_sign
             };
-            // More assertive drivers countersteer later. Variation comes from
-            // actual yaw, so an aligned car never weaves on a straight.
-            let steer = response_sign * (heading_error * 1.5 - yaw_rate * style.damping);
+            let steer = response_sign * (heading_error * 1.5 - yaw_rate * 0.25);
             let desired_steer = steer.clamp(-d.max_steering, d.max_steering);
             let previous = self.peers[&bot].input.yaw;
             // Mouse steering accumulates turn. Close its loop against the
@@ -2429,15 +2427,7 @@ impl Session {
             let pace =
                 crate::route::pace(&handling, &drive, gear, heading_error, distance).max(2.0);
             let bend = preview.map_or(f32::INFINITY, |((point, exit), beyond)| {
-                road::bend_limit(
-                    &handling,
-                    length,
-                    style.brake_margin,
-                    at,
-                    point,
-                    exit,
-                    &beyond,
-                )
+                road::bend_limit(&handling, length, style, at, point, exit, &beyond)
             });
             // It stops where its route ends, not at each point it steers
             // by; a chassis that runs its quarry over is the blow, and is
@@ -2454,8 +2444,6 @@ impl Session {
                 .stopping_speed(gap.map_or(end, |g| end.min(g)).max(0.0))
                 .max(2.0);
             let reserve = margin.reserve(stopping);
-            // Coast only through a small cruise overspeed. Braking curves
-            // for stops, traffic and bends already spend the available room.
             let safe_speed = arrival_speed.min(bend).min(if travel_sign > 0. {
                 traffic_limit
             } else {
@@ -2467,24 +2455,22 @@ impl Session {
                     && jump.is_some_and(|gap| {
                         self.overshoots_ramp(at, gap, length, speed, d.gravity(), reserve)
                     })
-                || speed > safe_speed.min(target_speed * (1.0 + crate::route::COAST_BAND))
+                || speed > target_speed
                 || gap.is_some_and(|g| g <= 0.0) && travel_sign > 0.0;
-            let coast = !hard_brake && speed > target_speed;
             let grounded = v.wheel_contact.iter().any(|c| *c);
-            input.forward = if obstacle || waiting {
-                0.0
-            } else if recovering {
-                if grounded && signed_speed * travel_sign >= -STOPPED_SPEED {
-                    0.5 * travel_sign
+            // A retreat has its own gear and pace. The forward plan must
+            // not apply its brakes while recovery asks for reverse torque.
+            let brake = obstacle
+                || waiting
+                || if recovering {
+                    !grounded || signed_speed * travel_sign < -STOPPED_SPEED
                 } else {
-                    0.0
-                }
-            } else if toward.is_none()
-                || hard_brake
-                || coast
-                || travel_sign > 0. && traffic_limit <= 0.
-            {
-                0.0
+                    toward.is_none() || hard_brake || travel_sign > 0. && traffic_limit <= 0.
+                };
+            input.forward = if brake {
+                0.
+            } else if recovering {
+                0.5 * travel_sign
             } else {
                 // Use the throttle in reserve when falling behind the run-up.
                 // Steering, traffic, braking and the live edge check still apply.
@@ -2556,13 +2542,7 @@ impl Session {
             if edge {
                 input.forward = 0.;
             }
-            input.jump = obstacle
-                || waiting
-                || edge
-                || toward.is_none()
-                || hard_brake
-                || (recovering && !(grounded && signed_speed * travel_sign >= -STOPPED_SPEED))
-                || (travel_sign > 0. && traffic_limit <= 0.);
+            input.jump = brake || edge;
             // Driven to where its objective's step needs its feet (a flag
             // to take up): near enough, it pulls up and walks the rest. A
             // step that is itself the drive (the vehicle delivered) keeps it
