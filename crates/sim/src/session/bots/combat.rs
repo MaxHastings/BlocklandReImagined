@@ -1814,6 +1814,7 @@ fn assess(
         harm.ally = harm.ally.max(off.ally);
         harm.own = harm.own.max(off.own);
         harm.kills_ally |= off.kills_ally;
+        harm.hurts_crew |= off.hurts_crew;
         for owner in &way.priced {
             if !shape.priced.contains(owner) {
                 shape.priced.push(*owner);
@@ -1845,6 +1846,7 @@ fn assess(
         harm.ally = harm.ally.max(over.ally);
         harm.own = harm.own.max(over.own);
         harm.kills_ally |= over.kills_ally;
+        harm.hurts_crew |= over.hurts_crew;
     }
     (harm, shape)
 }

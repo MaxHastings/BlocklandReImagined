@@ -3,9 +3,58 @@
 //! ally checks still apply, and no impulse or pose is supplied here.
 use super::*;
 
+/// Only distinctions that affect a control or a retry belong here.
+/// Other reasons explain the same decision to the diagnostic consumer.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Crossing {
+    Land,
+    Airborne,
+    OffLine,
+    NoSpeed,
+    NoTouchdown,
+    ShortRunUp,
+    Blocked(&'static str),
+}
+
+impl Crossing {
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::Land => "land",
+            Self::Airborne => "airborne",
+            Self::OffLine => "off-line",
+            Self::NoSpeed => "no-speed",
+            Self::NoTouchdown => "no-touchdown",
+            Self::ShortRunUp => "short-run-up",
+            Self::Blocked(why) => why,
+        }
+    }
+}
+
 // Coplanar convex faces can return slightly different ray normals.
 // Treat a height change below one part in a thousand as level.
 const LEVEL_GRADE: f32 = 0.001;
+// Brick-built ramps and seams vary slightly across the chassis width
+// (a Blockland plate riser is 0.2 units).
+const RAMP_TOLERANCE: f32 = 0.6;
+
+/// Fraction of measured stopping room needed beyond touchdown.
+/// An unknown continuation is a stop, even on a previewed jump.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LandingMargin(f32);
+
+impl LandingMargin {
+    pub(super) fn new(continues: bool, risk: f32) -> Self {
+        Self(if continues {
+            0.45 - 0.35 * risk.clamp(0., 1.)
+        } else {
+            1.
+        })
+    }
+
+    pub(super) fn reserve(self, stopping: f32) -> f32 {
+        self.0 * stopping
+    }
+}
 
 fn grade_or_level(grade: f32) -> f32 {
     if grade.abs() < LEVEL_GRADE { 0. } else { grade }
@@ -71,7 +120,7 @@ impl Session {
         length: f32,
         speed: f32,
         gravity: f32,
-        stopping: f32,
+        reserve: f32,
     ) -> bool {
         let road = flat(end - lip);
         let Some(axis) = road.try_normalize() else {
@@ -86,28 +135,28 @@ impl Session {
         // Allow a full chassis for the nose and the next control tick.
         grade >= 0.
             && flight(speed, grade, lip.y - end.y, gravity)
-                .is_some_and(|(run, t)| run * t + stopping + length >= road.length())
+                .is_some_and(|(run, t)| run * t + reserve + length >= road.length())
     }
 
     pub(super) fn can_land(
         &self,
         bot: OwnerId,
         v: &VehicleSnapshot,
-        lip: Vec3,
-        end: Vec3,
+        (lip, end): (Vec3, Vec3),
         handling: &crate::reach::Handling,
         target: Option<f32>,
-    ) -> (bool, &'static str) {
+        margin: LandingMargin,
+    ) -> Crossing {
         let Some(d) = self
             .vehicles
             .world
             .as_ref()
             .and_then(|w| w.definition_of(v.id))
         else {
-            return (false, "no-definition");
+            return Crossing::Blocked("no-definition");
         };
         let Some(forward) = flat(end - lip).try_normalize() else {
-            return (false, "no-axis");
+            return Crossing::Blocked("no-axis");
         };
         let size = (Vec3::from(d.bounds_max) - Vec3::from(d.bounds_min)) * v.scale;
         let half = size.z * 0.5;
@@ -136,22 +185,22 @@ impl Session {
                     && back <= 64. * half
                     && self.bot_vehicle_edge(v, at - forward * back, -forward)
                 {
-                    return (false, "short-run-up");
+                    return Crossing::ShortRunUp;
                 }
             }
-            (false, reason)
+            reason
         };
         if speed <= 0. {
-            return refusal("no-speed");
+            return refusal(Crossing::NoSpeed);
         }
         if ahead <= 0. {
-            return (false, "turned-away");
+            return Crossing::Blocked("turned-away");
         }
         if half <= 0. || side.length_squared() == 0. || size.y <= 0. || d.gravity() <= 0. {
-            return (false, "degenerate-hull");
+            return Crossing::Blocked("degenerate-hull");
         }
         if self.vehicles.powered_down.contains(&v.id) {
-            return (false, "unpowered");
+            return Crossing::Blocked("unpowered");
         }
         // The indicated line can share a wide road with parallel drivers.
         // Check the actual lane, including any sideways travel. Keep both
@@ -162,7 +211,7 @@ impl Session {
         if offset.length() > size.z
             || flat(at + heading * (distance / ahead) - lip).length() > size.z
         {
-            return (false, "off-line");
+            return Crossing::OffLine;
         }
         // An airborne vehicle has no braking surface. Resume checking
         // ordinary road as soon as a wheel touches down.
@@ -171,10 +220,10 @@ impl Session {
             && at.y > end.y
             && !v.wheel_contact.iter().any(|c| *c)
         {
-            return (true, "airborne");
+            return Crossing::Airborne;
         }
         if distance < -half || distance > stopping + size.length() {
-            return (false, "out-of-window");
+            return Crossing::Blocked("out-of-window");
         }
         // Only the indicated gap can be crossed. Check the run to its
         // lip too, or a missing approach could be mistaken for that gap.
@@ -183,7 +232,7 @@ impl Session {
             && ((way * before).length() > half * 64.
                 || self.bot_vehicle_edge(v, at + way * before, way))
         {
-            return (false, "approach-drop");
+            return Crossing::Blocked("approach-drop");
         }
         // Require one continuous takeoff across the vehicle. A level
         // road can carry momentum to a lower deck, but a curb or a mix
@@ -223,11 +272,11 @@ impl Session {
             let top = Vec3::new(origin.x, lip.y, origin.z) + offset;
             let near = top - way * (half * 0.25);
             let Some((high, rise)) = floor(near) else {
-                return (false, "no-floor");
+                return Crossing::Blocked("no-floor");
             };
             let span = if rise > 0. { wheelbase } else { size.z };
             let Some((low, rear_rise)) = floor(near - way * span) else {
-                return (false, "no-rear-floor");
+                return Crossing::Blocked("no-rear-floor");
             };
             // A flat takeoff must end here. A missing stretch farther
             // along a continuous road is a different, undeclared gap.
@@ -238,14 +287,14 @@ impl Session {
                     || floor(top + way * (half * 0.25))
                         .is_some_and(|(h, _)| h >= high - crate::nav::HINT_BAND))
             {
-                return (false, "flat-runs-on");
+                return Crossing::Blocked("flat-runs-on");
             }
             if rise < 0.
                 || grade.is_some_and(|g| (g == 0.) != (rise == 0.))
-                || (high - low - rise * span).abs() > crate::nav::HINT_BAND
-                || (high + rise * half * 0.25 - lip.y).abs() > crate::nav::HINT_BAND
+                || (high - low - rise * span).abs() > RAMP_TOLERANCE
+                || (high + rise * half * 0.25 - lip.y).abs() > RAMP_TOLERANCE
             {
-                return (false, "grade-mismatch");
+                return Crossing::Blocked("grade-mismatch");
             }
             grade = Some(grade.map_or(rise, |g| g.min(rise)));
         }
@@ -283,28 +332,52 @@ impl Session {
         let Some((far, deck)) = touchdown(length, end.y, half, height, |s, y| {
             floor(on_road(s, y)).map(|(h, _)| h)
         }) else {
-            return refusal("no-touchdown");
+            return refusal(Crossing::NoTouchdown);
         };
         let t = far / run;
         let short = far / (1. + d.drag / d.mass.max(0.01) * t);
-        if !(short > half && far + stopping + half < length) {
-            return (false, "short-flight");
+        let reserve = margin.reserve(stopping);
+        if !(short > half && far + reserve + half < length) {
+            return Crossing::Blocked("short-flight");
         }
         let drift = (way - forward) * far;
         if (offset + drift).length() > size.z {
-            return (false, "drift");
+            return Crossing::Blocked("drift");
+        }
+        let steps = (far / half).ceil() as usize;
+        if steps > 64 {
+            return Crossing::Blocked("sample-window");
         }
         // The overhang can still be above the gap as the leading wheels
         // touch. Check centre and sides from the earliest touchdown and
-        // sweep the full hull along the grade through the stop.
-        let span = far + stopping + half - short;
+        // sweep the full hull along the grade through the reserve.
+        let span = far + reserve + half - short;
         let samples = (span / half).ceil() as usize;
         if samples == 0 || samples > 64 {
-            return (false, "sample-window");
+            return Crossing::Blocked("sample-window");
         }
         // A short ramp's tangent may be far below the actual approach.
         let support = floor(at).map_or(lip.y - distance * grade, |(h, _)| h);
         let clearance = (at.y - support).clamp(0., size.y);
+        // Braking before takeoff can move touchdown back toward traffic
+        // we would currently fly over. Sweep for vehicles at deck height
+        // over that speed range. Only the predicted landing needs floor.
+        if distance > 0. && v.wheel_contact.iter().any(|&c| c) {
+            let slowed = handling.stopping_speed((stopping - distance).max(0.));
+            let range = flight(slowed, grade, lip.y - deck, g).map_or(0., |(v, t)| v * t);
+            if range < short
+                && !self.bot_hull_clear(
+                    bot,
+                    v,
+                    (on_road(range, deck + clearance) - at, glam::Quat::IDENTITY),
+                    way,
+                    short - range,
+                    Sweep::Traffic,
+                )
+            {
+                return Crossing::Blocked("landing-traffic");
+            }
+        }
         let mut ground_y = deck;
         let mut previous = None;
         let rotation = glam::Quat::from_array(v.transform.rotation);
@@ -312,18 +385,18 @@ impl Session {
             let s = short + span * i as f32 / samples as f32;
             let centre = on_road(s, ground_y);
             let Some((y, _)) = floor(centre) else {
-                return (false, "no-floor");
+                return Crossing::Blocked("no-floor");
             };
             if sim.liquid_at(on_road(s, y).to_array(), size.y).is_some() {
-                return (false, "liquid");
+                return Crossing::Blocked("liquid");
             }
             if (y - ground_y).abs() > half {
-                return (false, "floor-step");
+                return Crossing::Blocked("floor-step");
             }
             if [-side, side].into_iter().any(|offset| {
-                !floor(centre + offset).is_some_and(|(h, _)| (h - y).abs() <= crate::nav::HINT_BAND)
+                !floor(centre + offset).is_some_and(|(h, _)| (h - y).abs() <= RAMP_TOLERANCE)
             }) {
-                return (false, "side-support");
+                return Crossing::Blocked("side-support");
             }
             let now = on_road(s, y + clearance);
             if let Some(from) = previous {
@@ -342,7 +415,7 @@ impl Session {
                         Sweep::Clear,
                     )
                 {
-                    return (false, "hull-blocked");
+                    return Crossing::Blocked("hull-blocked");
                 }
             }
             ground_y = y;
@@ -353,10 +426,6 @@ impl Session {
             let p = origin + way * (run * s);
             Vec3::new(p.x, lip.y + clearance + up * s - 0.5 * g * s * s, p.z)
         };
-        let steps = (far / half).ceil() as usize;
-        if steps > 64 {
-            return (false, "sample-window");
-        }
         for i in 0..steps {
             let from = point(t * i as f32 / steps as f32);
             let to = point(t * (i + 1) as f32 / steps as f32);
@@ -372,9 +441,9 @@ impl Session {
                     Sweep::Clear
                 },
             ) {
-                return (false, "hull-blocked");
+                return Crossing::Blocked("hull-blocked");
             }
         }
-        (true, "land")
+        Crossing::Land
     }
 }

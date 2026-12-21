@@ -8,6 +8,7 @@ pub(super) use road::RunUp;
 mod traffic;
 use super::*;
 use bri_vehicles::{Family, VehicleId, VehicleSnapshot};
+use ramp::Crossing;
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude::*;
 use recovery::{VEHICLE_GIVE_UP, VEHICLE_STALLED, backing_up};
@@ -19,6 +20,7 @@ const DRIVE_FLOOR_COS: f32 = 0.85;
 #[derive(Clone, Copy)]
 enum Sweep {
     Clear,
+    Traffic,
     Climb,
     Touchdown(Vec3),
 }
@@ -1634,6 +1636,9 @@ impl Session {
             if c.user_data == own_tag {
                 return false;
             }
+            if matches!(sweep, Sweep::Traffic) {
+                return c.user_data >> 64 == super::super::vehicles::VEHICLE_TAG >> 64;
+            }
             if c.user_data >> 64 == 1 {
                 let owner = c.user_data as u64;
                 if owner == bot || self.mounted(owner).is_some_and(|(id, _)| id == v.id.0) {
@@ -1960,13 +1965,19 @@ impl Session {
         let handling = (d.family == Family::Wheeled)
             .then(|| crate::reach::Handling::of(w, d, v.scale))
             .flatten();
+        let speed = Vec3::from(v.velocity).length();
         let lost = if v.destroyed {
             Some(Leave::Wrecked)
         } else if d.family != Family::Wheeled {
             None
         } else if handling.is_none() {
             Some(Leave::Undrivable)
-        } else if d.wheeled_flight.is_none() && !crate::route::upright(v.transform.rotation) {
+        } else if d.wheeled_flight.is_none()
+            && speed <= STOPPED_SPEED
+            && !crate::route::upright(v.transform.rotation)
+        {
+            // A steep pitch during a jump or a roll is transient. Wait for
+            // the chassis to settle before giving up the seat.
             Some(Leave::Overturned)
         } else {
             None
@@ -2084,7 +2095,6 @@ impl Session {
         if let Some(handling) = handling.filter(|_| role.controls) {
             let hull = super::super::vehicles::heading(v.transform.rotation);
             let at = Vec3::from(v.transform.position);
-            let speed = Vec3::from(v.velocity).length();
             let stopping = handling.stopping(speed);
             let lookahead = (1.5 + speed * 0.35).min(8.0);
             let mut next = wanted;
@@ -2132,6 +2142,7 @@ impl Session {
             // the lookahead.
             if course && passed > 0 {
                 self.bots.brains.get_mut(&bot).unwrap().plan.drain(..passed);
+                passed = 0;
             }
             // A chassis that runs over the enemy it fights on foot is the
             // blow itself: with no route left to them (they are too close
@@ -2179,15 +2190,17 @@ impl Session {
                     }
                 })
                 .or(strike);
-            // A consistent tradeoff: sprinters carry more speed on the
-            // straight, technical drivers brake later for the same bend.
-            // Neither gets extra grip or a different launch requirement.
-            let style = if road.is_some() && jump.is_none() {
-                super::cadence::spread(bot, super::cadence::salt::DRIVING, 0, -1., 1.)
-                    * self.bots.brains[&bot].kind.surprise.strength
-            } else {
-                0.
-            };
+            // Continuous per-bot driving traits shared by every game mode.
+            let spread = super::cadence::spread(bot, super::cadence::salt::DRIVING, 0, -1., 1.);
+            let style = crate::route::DriverStyle::from_seed(
+                spread,
+                self.bots.brains[&bot].kind.surprise.strength,
+            );
+            let margin = ramp::LandingMargin::new(road.is_some(), style.risk);
+            let preview_margin = ramp::LandingMargin::new(
+                objective.is_some_and(|view| view.lookahead.first().is_some_and(Option::is_some)),
+                style.risk,
+            );
             // A passed lip can remain on the offer until we reach the
             // landing. Start planning the following jump in the meantime.
             let estimate = jump.into_iter().chain(upcoming).find_map(|(lip, end)| {
@@ -2196,17 +2209,23 @@ impl Session {
                 if remaining <= 0. {
                     return None;
                 }
+                let margin = if jump == Some((lip, end)) {
+                    margin
+                } else {
+                    preview_margin
+                };
                 let previous = self.bots.brains[&bot]
                     .run_up
                     .filter(|p| p.lip == lip && p.end == end);
                 let plan = previous
-                    .filter(|p| tick.saturating_sub(p.measured) < 30)
+                    .filter(|p| p.margin == margin && tick.saturating_sub(p.measured) < 30)
                     .unwrap_or_else(|| RunUp {
                         lip,
                         end,
                         measured: tick,
+                        margin,
                         missed_speed: previous.is_some_and(|p| p.missed_speed),
-                        target: self.launch_pace(lip, end, length, d.gravity(), &handling),
+                        target: self.launch_pace(lip, end, length, d.gravity(), &handling, margin),
                     });
                 Some((plan, remaining))
             });
@@ -2217,13 +2236,30 @@ impl Session {
                 // have to start. The live crossing still needs permission.
                 Some(handling.entry_speed(target, remaining - handling.stopping(target) - length))
             });
+            // A usable stretch of path can come from directions or navigation.
+            // Look past skipped vertices, but never through an action boundary.
+            let preview = road.zip(objective.map(|view| view.lookahead)).or_else(|| {
+                let first = next.filter(|p| p.through.is_none())?;
+                let mut path = self.bots.brains[&bot]
+                    .plan
+                    .iter()
+                    .skip(passed + 1)
+                    .take_while(|p| p.through.is_none());
+                let exit = path.next()?.feet;
+                Some((
+                    (first.feet, exit),
+                    std::array::from_fn(|_| path.next().map(|p| p.feet)),
+                ))
+            });
             let (toward, traffic_limit, pass) = self.bot_traffic(
                 bot,
                 &v,
                 toward,
-                road.filter(|_| jump.is_none() && upcoming.is_none()),
+                preview
+                    .map(|(line, _)| line)
+                    .filter(|_| jump.is_none() && upcoming.is_none()),
                 &handling,
-                style,
+                style.pace,
             );
             self.bots.brains.get_mut(&bot).unwrap().traffic_pass = pass;
             let error = toward.map_or(0.0, |d| wrap(yaw_to(d) - hull));
@@ -2242,7 +2278,7 @@ impl Session {
             let brain = self.bots.brains.get_mut(&bot).unwrap();
             let turn = handling.tightest;
             let cruise = (
-                (d.max_speed * (crate::route::CRUISE + style * 0.1))
+                (d.max_speed * (crate::route::CRUISE + style.pace))
                     .max(approach.unwrap_or_default()),
                 d.reverse_speed * crate::route::CRUISE,
             );
@@ -2291,8 +2327,10 @@ impl Session {
             } else {
                 travel_sign
             };
-            let desired_steer = (response_sign * (heading_error * 1.5 - yaw_rate * 0.25))
-                .clamp(-d.max_steering, d.max_steering);
+            // More assertive drivers countersteer later. Variation comes from
+            // actual yaw, so an aligned car never weaves on a straight.
+            let steer = response_sign * (heading_error * 1.5 - yaw_rate * style.damping);
+            let desired_steer = steer.clamp(-d.max_steering, d.max_steering);
             let previous = self.peers[&bot].input.yaw;
             // Mouse steering accumulates turn. Close its loop against the
             // actual steering angle rather than feeding enemy aim into it.
@@ -2304,7 +2342,7 @@ impl Session {
             let looks = d.steering.toward_look;
             if looks {
                 input.yaw = previous;
-                input.head_yaw = (response_sign * (heading_error * 1.5 - yaw_rate * 0.25)).clamp(
+                input.head_yaw = steer.clamp(
                     -bri_motor::player::MAX_FREELOOK,
                     bri_motor::player::MAX_FREELOOK,
                 );
@@ -2388,22 +2426,19 @@ impl Session {
                     && !runover
             });
             let gap = carried.map(|(_, enemy, _)| flat(enemy - at).length() - standoff);
-            let mut corner_speed =
+            let pace =
                 crate::route::pace(&handling, &drive, gear, heading_error, distance).max(2.0);
-            if travel_sign > 0. {
-                corner_speed = corner_speed.min(traffic_limit);
-            }
-            if let (Some((point, exit)), Some(view)) = (road, objective) {
-                corner_speed = corner_speed.min(road::bend_limit(
+            let bend = preview.map_or(f32::INFINITY, |((point, exit), beyond)| {
+                road::bend_limit(
                     &handling,
                     length,
-                    style,
+                    style.brake_margin,
                     at,
                     point,
                     exit,
-                    &view.lookahead,
-                ));
-            }
+                    &beyond,
+                )
+            });
             // It stops where its route ends, not at each point it steers
             // by; a chassis that runs its quarry over is the blow, and is
             // not braked short of them.
@@ -2418,13 +2453,23 @@ impl Session {
             let arrival_speed = handling
                 .stopping_speed(gap.map_or(end, |g| end.min(g)).max(0.0))
                 .max(2.0);
-            let brake = signed_speed * travel_sign < -0.5
+            let reserve = margin.reserve(stopping);
+            // Coast only through a small cruise overspeed. Braking curves
+            // for stops, traffic and bends already spend the available room.
+            let safe_speed = arrival_speed.min(bend).min(if travel_sign > 0. {
+                traffic_limit
+            } else {
+                f32::INFINITY
+            });
+            let target_speed = pace.min(safe_speed);
+            let hard_brake = signed_speed * travel_sign < -0.5
                 || travel_sign > 0.
                     && jump.is_some_and(|gap| {
-                        self.overshoots_ramp(at, gap, length, speed, d.gravity(), stopping)
+                        self.overshoots_ramp(at, gap, length, speed, d.gravity(), reserve)
                     })
-                || speed > corner_speed.min(arrival_speed)
+                || speed > safe_speed.min(target_speed * (1.0 + crate::route::COAST_BAND))
                 || gap.is_some_and(|g| g <= 0.0) && travel_sign > 0.0;
+            let coast = !hard_brake && speed > target_speed;
             let grounded = v.wheel_contact.iter().any(|c| *c);
             input.forward = if obstacle || waiting {
                 0.0
@@ -2434,7 +2479,11 @@ impl Session {
                 } else {
                     0.0
                 }
-            } else if toward.is_none() || brake || travel_sign > 0. && traffic_limit <= 0. {
+            } else if toward.is_none()
+                || hard_brake
+                || coast
+                || travel_sign > 0. && traffic_limit <= 0.
+            {
                 0.0
             } else {
                 // Use the throttle in reserve when falling behind the run-up.
@@ -2456,25 +2505,20 @@ impl Session {
             let drop = self.bot_vehicle_edge(&v, at + travel * (stopping + radius), travel);
             // The verdict at the lip is recorded for a stalled run-up:
             // why the edge stop holds or a crossing is admitted.
-            let mut verdict: Option<&'static str> = None;
-            let crossing = drop
-                && !recovering
-                && travel_sign > 0.
-                && response_sign > 0.
-                && jump.is_some_and(|(lip, end)| {
+            let verdict = jump
+                .filter(|_| drop && !recovering && travel_sign > 0. && response_sign > 0.)
+                .map(|(lip, end)| {
                     // Predict acceleration only for the current crossing, when
                     // actually asking for at least the measured throttle.
                     let target = estimate
                         .filter(|(p, _)| p.lip == lip && p.end == end)
                         .and_then(|(p, _)| p.target)
                         .filter(|&pace| {
-                            input.forward >= crate::route::DRIVE_THROTTLE
-                                && pace <= corner_speed.min(arrival_speed)
+                            input.forward >= crate::route::DRIVE_THROTTLE && pace <= target_speed
                         });
-                    let (allowed, reason) = self.can_land(bot, &v, lip, end, &handling, target);
-                    verdict = Some(reason);
-                    allowed
+                    self.can_land(bot, &v, (lip, end), &handling, target, margin)
                 });
+            let crossing = matches!(verdict, Some(Crossing::Land | Crossing::Airborne));
             // A new objective can identify a safe crossing one tick after
             // the previous leg detected a drop. Only a live, verified path
             // across that drop can release a stop already in progress.
@@ -2483,17 +2527,26 @@ impl Session {
             // Remember a failed flight through that stop, but never turn a
             // blocked landing or a steering error into an exhausted run-up.
             if let Some(reason) = verdict
-                && reason != "no-speed"
+                && reason != Crossing::NoSpeed
                 && let Some(plan) = brain.run_up.as_mut()
                 && jump == Some((plan.lip, plan.end))
             {
-                plan.missed_speed = matches!(reason, "no-touchdown" | "short-run-up");
+                plan.missed_speed = matches!(reason, Crossing::NoTouchdown | Crossing::ShortRunUp);
             }
             let braking = brain.edge_stop && speed > STOPPED_SPEED;
             let edge = (drop && !crossing) || (braking && !(grounded && crossing));
             brain.edge_stop = edge && speed > STOPPED_SPEED;
             let edge_stop = brain.edge_stop;
-            if edge || recovering {
+            // Allow steering correction when a ramp approach is merely off-line
+            // and still far enough back to line up before the lip.
+            let correcting_line = verdict == Some(Crossing::OffLine)
+                && grounded
+                && jump.is_some_and(|(lip, end)| {
+                    flat(end - lip)
+                        .try_normalize()
+                        .is_some_and(|axis| (lip - at).dot(axis) > length)
+                });
+            if (edge && !correcting_line) || recovering {
                 if looks {
                     input.head_yaw = 0.0;
                 } else {
@@ -2503,7 +2556,13 @@ impl Session {
             if edge {
                 input.forward = 0.;
             }
-            input.jump = input.forward == 0.0;
+            input.jump = obstacle
+                || waiting
+                || edge
+                || toward.is_none()
+                || hard_brake
+                || (recovering && !(grounded && signed_speed * travel_sign >= -STOPPED_SPEED))
+                || (travel_sign > 0. && traffic_limit <= 0.);
             // Driven to where its objective's step needs its feet (a flag
             // to take up): near enough, it pulls up and walks the rest. A
             // step that is itself the drive (the vehicle delivered) keeps it
@@ -2541,7 +2600,7 @@ impl Session {
             // rest at the lip, never abandoning a moving car to the drop.
             let attempt =
                 jump.is_some() && travel_sign > 0. && speed > STOPPED_SPEED && !recovering;
-            let short = verdict == Some("short-run-up");
+            let short = verdict == Some(Crossing::ShortRunUp);
             if !attempt && (stuck >= VEHICLE_GIVE_UP || short && stuck >= VEHICLE_STALLED) {
                 let failed_launch = grounded
                     && !obstacle
@@ -2584,7 +2643,7 @@ impl Session {
                     obstacle,
                     edge,
                     edge_stop,
-                    crossing: verdict,
+                    crossing: verdict.map(Crossing::reason),
                     waiting,
                     recovering,
                     idle_ticks: stuck,

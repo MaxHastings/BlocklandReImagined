@@ -752,6 +752,34 @@ pub const BOARD_SECONDS: f32 = 1.0;
 pub const DRIVE_THROTTLE: f32 = 0.8;
 /// The share of its top speed a driver cruises at.
 pub const CRUISE: f32 = 0.6;
+/// Fraction over target speed before a driver trades coasting for active braking.
+pub const COAST_BAND: f32 = 0.12;
+
+/// Continuous driving traits shared by every wheeled bot, in every game mode.
+/// Derived deterministically from the bot's identity and `surprise.strength`.
+/// Zero strength yields the neutral baseline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DriverStyle {
+    /// Additive cruise-speed fraction (positive: faster straights).
+    pub pace: f32,
+    /// Corner braking margin offset in chassis lengths (negative: brakes later).
+    pub brake_margin: f32,
+    /// Willingness to commit to tighter jump landings (0..=1).
+    pub risk: f32,
+    /// Yaw-rate feedback in seconds.
+    pub damping: f32,
+}
+impl DriverStyle {
+    pub fn from_seed(spread: f32, strength: f32) -> Self {
+        let s = spread.clamp(-1.0, 1.0) * strength.clamp(0.0, 1.0);
+        Self {
+            pace: s * 0.15,
+            brake_margin: -s * 0.8,
+            risk: (0.5 + 0.5 * s).clamp(0.0, 1.0) * strength.clamp(0.0, 1.0),
+            damping: 0.25 - 0.05 * s,
+        }
+    }
+}
 
 /// Whether a board-and-drive leg serves a goal `walk` away on foot at
 /// `walk_speed`: walking `to_seat` to the seat, boarding and driving

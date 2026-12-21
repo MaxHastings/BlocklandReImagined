@@ -725,6 +725,8 @@ pub struct Harm {
     /// It is expected to kill an ally: the harm to one ally reaches the
     /// health that ally has left.
     pub kills_ally: bool,
+    /// A teammate sharing the vehicle cannot independently dodge the shot.
+    pub hurts_crew: bool,
 }
 impl Harm {
     fn finite(self) -> bool {
@@ -795,9 +797,9 @@ pub fn suitability(weapon: Capability, context: Context) -> Result<f32, Unsuited
 /// to its enemies (its push's outcome added, the target losing no more than
 /// the `target_health` it has left), less what it does to its own side, one
 /// for one. `None`: no trade at all, it would kill a teammate or the
-/// shooter, with `own_health` left.
+/// shooter, or wound a teammate sharing the vehicle.
 pub fn trade(harm: Harm, target_health: f32, own_health: f32) -> Option<f32> {
-    if harm.kills_ally || (harm.own > 0.0 && harm.own >= own_health) {
+    if harm.hurts_crew || harm.kills_ally || (harm.own > 0.0 && harm.own >= own_health) {
         return None;
     }
     let enemy = harm.enemy + harm.push.min((target_health - harm.enemy).max(0.0));
@@ -1269,6 +1271,7 @@ mod tests {
                 own,
                 push: 0.0,
                 kills_ally,
+                hurts_crew: false,
             },
             ..context()
         };

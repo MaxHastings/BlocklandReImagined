@@ -210,10 +210,22 @@ fn grid(
 }
 
 fn race(kind: &str, pack: Option<bri_vehicles::Pack>, jump: Option<Jump>, through: bool) {
+    let nose = pack.as_ref().map_or_else(
+        || -bri_vehicles::testing::definition(kind).bounds_min[2],
+        |pack| {
+            -pack
+                .definitions
+                .iter()
+                .find(|d| d.id == kind)
+                .unwrap()
+                .bounds_min[2]
+        },
+    );
     let (mut arena, _, bot, car) = grid(kind, pack, jump, false, through);
     let mut bends = [false; 2];
     let (mut approach, mut airborne, mut landed) = (false, false, false);
     let mut caught_slope = false;
+    let mut first_contact = None;
     for tick in 0..7200 {
         arena.step(1);
         let p = arena.feet(bot).unwrap();
@@ -228,17 +240,19 @@ fn race(kind: &str, pack: Option<bri_vehicles::Pack>, jump: Option<Jump>, throug
             let [_, y, z] = pose.position;
             approach |= contact && z > 0.;
             airborne |= approach && !contact && z < 0. && z > -jump.gap();
+            if airborne && contact {
+                first_contact.get_or_insert((tick, y, z));
+            }
             if let Catch(gap) = jump {
-                // The test car extends 2.4 units ahead of its centre.
                 // Even its nose must still be short of the flat deck.
-                caught_slope |= airborne && contact && z < -gap && z - 2.4 > -gap - 16.;
+                caught_slope |= airborne && contact && z < -gap && z - nose > -gap - 16.;
             }
             landed |= airborne && contact && z < -jump.gap() && y >= 8.;
         }
         assert_eq!(
             arena.s.mounted(bot),
             Some((car, 0)),
-            "left at {tick}: {p:?}"
+            "{jump:?} left at {tick}: {p:?}, first contact {first_contact:?}"
         );
         bends[0] |= p.distance(Vec3::new(0., 0., 44.)) < 8.;
         bends[1] |= p.distance(Vec3::new(28., 0., 16.)) < 8.;
@@ -250,7 +264,7 @@ fn race(kind: &str, pack: Option<bri_vehicles::Pack>, jump: Option<Jump>, throug
             if jump.is_some() {
                 assert!(landed);
                 if matches!(jump, Some(Catch(_))) {
-                    assert!(caught_slope);
+                    assert!(caught_slope, "{jump:?} first contact {first_contact:?}");
                 }
             } else {
                 assert_eq!(bends, [true, true]);
@@ -480,7 +494,9 @@ fn stop_before_launch(kind: &str, pack: Option<bri_vehicles::Pack>, jump: Jump, 
         let [_, height, z] = pose.position;
         assert!(
             z > 0.0 && height > 7.0,
-            "drove off the ramp at {z}, {height}"
+            "{jump:?} blocked={blocked} drove off the ramp at {z}, {height}, velocity {:?}, {:?}",
+            pose.velocity,
+            arena.s.bot_thoughts()[0].driving
         );
         let thoughts = arena.s.bot_thoughts();
         braked |= z < 20.
@@ -540,7 +556,10 @@ fn external_kart_across_a_gap() {
     race(KART, kart_pack(), Some(Ramp(8.)), false);
     race(KART, kart_pack(), Some(Long(28.)), true);
     stop_before_launch(KART, kart_pack(), Long(28.), true);
-    for launch in [Ramp, Drop] {
+    // Leave room for the faster kart to descend onto the slope before the flat.
+    race(KART, kart_pack(), Some(Catch(22.)), true);
+    stop_before_launch(KART, kart_pack(), Catch(42.), false);
+    for launch in [Ramp, Drop, Short] {
         race(KART, kart_pack(), Some(launch(8.)), true);
         stop_before_launch(KART, kart_pack(), launch(42.), false);
         stop_before_launch(KART, kart_pack(), launch(8.), true);

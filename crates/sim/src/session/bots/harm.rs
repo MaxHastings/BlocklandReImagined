@@ -88,15 +88,15 @@ impl Bodies {
             if side == Side::Own {
                 centre += shift;
             }
+            let body_mount = session.mounted(*owner).map(|(v, _)| v);
             bodies.push(Body {
                 owner: *owner,
                 side,
-                crew: *owner != bot
-                    && mount.is_some()
-                    && mount == session.mounted(*owner).map(|(v, _)| v),
+                crew: *owner != bot && mount.is_some() && mount == body_mount,
                 centre,
                 half,
                 width: tuning.width * 0.5,
+                // The seat places its occupant with the chassis velocity.
                 velocity: Vec3::from(peer.player.state().velocity),
                 health: peer.combat.health,
                 direct: !protected && session.can_damage_player(bot, *owner, false),
@@ -433,6 +433,7 @@ pub(super) fn shot_harm(
             Side::Own => total.own += h,
             Side::Ally => {
                 total.ally += h;
+                total.hurts_crew |= b.crew;
                 total.kills_ally |= h >= b.health;
             }
             Side::Enemy => total.enemy += h,
@@ -509,6 +510,7 @@ pub(super) fn overshoot(
         ally: harm.ally,
         own: harm.own,
         kills_ally: harm.kills_ally,
+        hurts_crew: harm.hurts_crew,
         ..Harm::default()
     }
 }

@@ -6,7 +6,7 @@ use crate::reach::Handling;
 pub(super) fn bend_limit(
     handling: &Handling,
     length: f32,
-    style: f32,
+    brake_margin: f32,
     at: Vec3,
     point: Vec3,
     exit: Vec3,
@@ -26,7 +26,7 @@ pub(super) fn bend_limit(
             .arc_speed(radius)
             .min(handling.stopping_speed(radius))
             .max(handling.stopping_speed(handling.tightest));
-        let entry = (distance - length * (2. + style)).max(0.);
+        let entry = (distance - length * (2. + brake_margin)).max(0.);
         limit = limit.min(handling.stopping_speed(entry + handling.stopping(speed)));
         distance += out.length();
         if distance > handling.stopping(handling.top) + 3. * length {
@@ -45,6 +45,7 @@ pub(in crate::session::bots) struct RunUp {
     pub(super) lip: Vec3,
     pub(super) end: Vec3,
     pub(super) measured: u64,
+    pub(super) margin: ramp::LandingMargin,
     pub(super) target: Option<f32>,
     pub(super) missed_speed: bool,
 }
@@ -60,6 +61,7 @@ impl Session {
         length: f32,
         gravity: f32,
         handling: &Handling,
+        margin: ramp::LandingMargin,
     ) -> Option<f32> {
         let road = flat(end - lip);
         let axis = road.try_normalize()?;
@@ -93,8 +95,9 @@ impl Session {
             return None;
         }
         let speed = land * (gravity * (1. + grade * grade) / (2. * drop)).sqrt();
-        (speed <= handling.top && land + handling.stopping(speed) + half < road.length())
-            .then_some(speed)
+        (speed <= handling.top
+            && land + margin.reserve(handling.stopping(speed)) + half < road.length())
+        .then_some(speed)
     }
 }
 
