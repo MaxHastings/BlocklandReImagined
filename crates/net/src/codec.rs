@@ -528,6 +528,15 @@ mod tests {
             driver_steering: (false, false),
             steering_quiet: 0,
             actor: None,
+            // Worst case on the wire: the health stays an exact f32, and
+            // the wheels and sections ride at 1.0, the byte 255 that
+            // reads back exact — 0.5 would quantize to 128/255 and break
+            // the round trip.
+            damage: Some(bri_vehicles::Damage {
+                health: 0.5,
+                wheel_damage: vec![1.0; 16],
+                sections: vec![1.0; 3],
+            }),
         });
         eprintln!(
             "Datagrams: movement {} bytes, pose {} bytes, vehicle {} bytes",

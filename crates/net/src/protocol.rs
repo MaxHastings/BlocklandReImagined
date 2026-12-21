@@ -453,8 +453,8 @@ pub enum Datagram {
 /// without what only its crew's prediction reads (its spin, the driver's
 /// mouse steering, acknowledged move and steering prefs, the tyres' state,
 /// a mount's motor). Position, rotation and velocity are quantized like
-/// [`RemotePose`]'s, and the usual passage frame is left out. A driving
-/// jeep's pose was 276 bytes to every player at 40 Hz.
+/// [`RemotePose`]'s. A driving jeep's pose was 276 bytes to every player
+/// at 40 Hz.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VehicleView {
     pub id: u64,
@@ -476,10 +476,20 @@ pub struct VehicleView {
     #[serde(default)]
     pub driver_reversing: bool,
     pub driver_braking: bool,
-    /// None for the identity frame (no passage crossed). Last and left out
-    /// when none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// None for the identity frame (no passage crossed). Always written —
+    /// nil when none, one byte — because rmp reads structs positionally
+    /// and a skipped field here would shift the damage tail into its slot.
+    #[serde(default)]
     pub passage_frame: Option<bri_content::passage::PassageFrame>,
+    /// What hits left on the vehicle: the hull's health, which the client
+    /// darkens the body and pops the definition's `damage_parts` off by,
+    /// each wheel's landing damage, which it draws loose and spinier, and
+    /// each authored `damage_sections` section's health, whose parts fly
+    /// off as the section fails where the blow landed. `None` while all
+    /// hold whole. Last and left out while whole — see
+    /// [`bri_vehicles::Damage`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage: Option<bri_vehicles::Damage>,
 }
 impl VehicleView {
     pub fn of(pose: &bri_sim::session::VehiclePose) -> Self {
@@ -499,6 +509,7 @@ impl VehicleView {
             driver_reversing: pose.driver_reversing,
             driver_braking: pose.driver_braking,
             passage_frame: (pose.passage_frame != Default::default()).then_some(pose.passage_frame),
+            damage: pose.damage.clone(),
         }
     }
     /// The pose with the crew's prediction state blank, as for a vehicle
@@ -532,6 +543,7 @@ impl VehicleView {
             driver_steering: bri_sim::session::DEFAULT_STEERING,
             steering_quiet: 0,
             actor: None,
+            damage: self.damage,
         }
     }
 }
@@ -1637,6 +1649,62 @@ mod driver_input_tests {
         }
     }
 
+    #[test]
+    fn the_hulls_health_wheel_and_section_damage_travel_in_the_vehicle_view() {
+        let mut pose = sample_pose();
+        pose.damage = Some(bri_vehicles::Damage {
+            health: 0.5,
+            wheel_damage: vec![0.0, 0.25, 0.75, 1.0],
+            sections: vec![0.0, 0.5, 1.0],
+        });
+        let wire = crate::codec::encode_datagram(&VehicleView::of(&pose)).unwrap();
+        let decoded: VehicleView = crate::codec::decode_datagram(&wire).unwrap();
+        let round = decoded.into_pose().damage.unwrap();
+        assert_eq!(round.health, 0.5);
+        // The wheels ride the wire as a byte a wheel: each reads back
+        // within one 1/255 step of what was sent.
+        assert_eq!(round.wheel_damage.len(), 4);
+        for (got, sent) in round.wheel_damage.iter().zip([0.0, 0.25, 0.75, 1.0]) {
+            assert!((got - sent).abs() < 1.0 / 255.0, "{got} vs {sent}");
+        }
+        // The sections ride the same way, a byte a section.
+        assert_eq!(round.sections.len(), 3);
+        for (got, sent) in round.sections.iter().zip([0.0, 0.5, 1.0]) {
+            assert!((got - sent).abs() < 1.0 / 255.0, "{got} vs {sent}");
+        }
+        // A whole hull and sound wheels ride as no damage at all, and the
+        // always-written passage frame reads back as none.
+        let intact = VehicleView::of(&sample_pose());
+        let wire = crate::codec::encode_datagram(&intact).unwrap();
+        let decoded: VehicleView = crate::codec::decode_datagram(&wire).unwrap();
+        assert!(decoded.damage.is_none());
+        assert!(decoded.passage_frame.is_none());
+    }
+
+    #[test]
+    fn an_old_two_element_damage_array_decodes_its_sections_empty() {
+        // rmp-serde writes structs positionally, so a pose recorded before
+        // sections carried exactly [health, wheel damage bytes]: the
+        // sequence runs out after the wheels, and the third field falls
+        // back to its default — no sections, as if the definition had none.
+        // The mirror rides the same default config the wire uses, so its
+        // bytes are what an old two-element damage array looks like.
+        #[derive(serde::Serialize)]
+        struct OldDamage {
+            health: f32,
+            wheel_damage: Vec<u8>,
+        }
+        let old = rmp_serde::to_vec(&OldDamage {
+            health: 0.5,
+            wheel_damage: vec![0, 255],
+        })
+        .unwrap();
+        let damage: bri_vehicles::Damage = rmp_serde::from_slice(&old).unwrap();
+        assert_eq!(damage.health, 0.5);
+        assert_eq!(damage.wheel_damage, vec![0.0, 1.0]);
+        assert_eq!(damage.sections, Vec::<f32>::new());
+    }
+
     fn sample_pose() -> bri_sim::session::VehiclePose {
         VehicleView {
             id: 1,
@@ -1654,6 +1722,7 @@ mod driver_input_tests {
             driver_reversing: false,
             driver_braking: false,
             passage_frame: None,
+            damage: None,
         }
         .into_pose()
     }
