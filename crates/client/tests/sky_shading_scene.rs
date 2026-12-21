@@ -101,6 +101,7 @@ fn mixed_scene(avatar: AvatarFixture, car: VehicleFixture) -> Result<()> {
             driver_steering: (false, false),
             steering_quiet: 0,
             actor: None,
+            damage: None,
         },
     )]);
     let mut vehicles = ClientVehicles::default();

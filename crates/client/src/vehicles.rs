@@ -90,6 +90,29 @@ struct BoundLamp {
     lamp: bri_vehicles::schema::Lamp,
 }
 
+/// Whether the hull has lost the named part: under the whole-hull
+/// `damage_parts` threshold, or under the threshold of the section that
+/// names it (a section the pose does not carry reads whole). The draw
+/// loop hides a lost part and throws it off as debris; a lamp whose
+/// `lens_parts` name one goes dark with it.
+fn part_lost(d: &Definition, health: f32, sections: &[f32], name: &str) -> bool {
+    d.damage_parts
+        .iter()
+        .flatten()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .is_some_and(|(_, t)| health < *t)
+        || d.damage_sections
+            .iter()
+            .flatten()
+            .enumerate()
+            .any(|(i, s)| {
+                s.parts
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .is_some_and(|(_, t)| sections.get(i).copied().unwrap_or(1.) < *t)
+            })
+}
+
 /// A gunner model split into its fixed part and the parts its `look` clip
 /// moves (the barrel), so the barrel can follow any pitch exactly.
 struct LookRig {
@@ -440,6 +463,23 @@ impl VehicleAssets {
                         bri_console::warn(format!("{}: no node {} for its light", d.id, lamp.node));
                         continue;
                     };
+                    for part in &lamp.lens_parts {
+                        let listed = d
+                            .damage_parts
+                            .iter()
+                            .flatten()
+                            .any(|(k, _)| k.eq_ignore_ascii_case(part))
+                            || d.damage_sections
+                                .iter()
+                                .flatten()
+                                .any(|s| s.parts.keys().any(|k| k.eq_ignore_ascii_case(part)));
+                        if !listed {
+                            bri_console::warn(format!(
+                                "{}: light {} names lens part {part}, which no damage ladder lists",
+                                d.id, lamp.node
+                            ));
+                        }
+                    }
                     let transform =
                         rest.nodes[node] * Mat4::from_translation(Vec3::from(lamp.offset));
                     lamps.entry(d.id.clone()).or_default().push(BoundLamp {
@@ -655,12 +695,20 @@ impl VehicleAssets {
                 }
             }
         }
-        let sources = pack
+        let mut sources: BTreeMap<String, String> = pack
             .assets
             .iter()
             .filter(|a| a.kind == "model" && models.contains_key(&a.path))
             .map(|a| (a.virtual_path.to_ascii_lowercase(), a.path.clone()))
             .collect();
+        // A popped part's own model draws as debris under its part key.
+        for rig in bodies.values() {
+            for part in &rig.parts {
+                if part.damage.is_some() {
+                    sources.insert(part.on.to_ascii_lowercase(), part.on.clone());
+                }
+            }
+        }
         // The first definition of an id wins, as the scan it replaces did.
         let mut index = std::collections::HashMap::new();
         for (i, d) in pack.definitions.iter().enumerate() {
@@ -711,6 +759,12 @@ impl VehicleAssets {
                 frame.position,
             );
             let driver = self.driver_present(info);
+            // Borrowed at field level: the definition must not hold the
+            // whole of `self` while the loop below steps the lamp levels.
+            let d = self
+                .index
+                .get(&info.definition)
+                .map(|i| &self.pack.definitions[*i]);
             for (slot, bound) in self
                 .lamps
                 .get(&info.definition)
@@ -722,13 +776,21 @@ impl VehicleAssets {
                 if lamp.radius <= 0. {
                     continue;
                 }
+                // A lamp whose lens the hull has lost goes dark with it:
+                // the light does not shine on from a headlight that has
+                // popped off — one side at a time, as its parts name.
+                let broken = d.is_some_and(|d| {
+                    lamp.lens_parts
+                        .iter()
+                        .any(|part| part_lost(d, frame.health, &frame.sections, part))
+                });
                 let wanted = lamp.activation.enabled(
                     info.lights,
                     driver,
                     frame.driver_jump_held,
                     frame.driver_reversing,
                     frame.driver_braking,
-                );
+                ) && !broken;
                 // A lamp with a ramp fades toward its state; without one it
                 // switches at once.
                 let level = match lamp.ramp {
@@ -967,6 +1029,32 @@ pub fn wheel_transform(wheel: &Wheel, suspension: f32, spin: f32, steering: f32)
         * Mat4::from_quat(Quat::from_array(wheel.model_rotation))
 }
 
+/// A wheel wounded by its landings (`damage`, 0 whole to 1 ruined) — or
+/// by the hull's own wounds (`hull`, the whole kart's damage, 0 whole to
+/// 1 beaten up) — runs loose: its spin leads and lags by up to half a
+/// radian, and its plane wobbles off true by up to 0.06 radians an axis,
+/// at `seconds` with the wheel's own `phase`, so four wheels never
+/// wobble in step. The deeper wound of the two drives the looseness, so
+/// the more the kart is beaten up the more every wheel shakes. The
+/// looseness scales with the vehicle's `speed` (m/s) against
+/// [`WOBBLE_SPEED`]: a parked or crawling kart's wounded wheels sit
+/// true, the shake being a thing the road puts into them. Purely drawn:
+/// the kart's handling never reads the damage.
+const WOBBLE_SPEED: f32 = 3.5;
+fn wheel_wobble(damage: f32, hull: f32, speed: f32, seconds: f64, phase: f32) -> (f32, Quat) {
+    let damage = damage.max(hull.clamped(0.0, 1.0));
+    if damage <= 0.0 {
+        return (0.0, Quat::IDENTITY);
+    }
+    let motion = (speed / WOBBLE_SPEED).clamped(0.0, 1.0);
+    let (wound, phase) = (f64::from(damage * motion), f64::from(phase));
+    let lead = ((seconds * 4.0 + phase).sin() * wound * 0.5) as f32;
+    let tilt = wound * 0.06;
+    let wobble = Quat::from_rotation_z(((seconds * 19.0 + phase).sin() * tilt) as f32)
+        * Quat::from_rotation_x(((seconds * 23.0 + phase).cos() * tilt) as f32);
+    (lead, wobble)
+}
+
 /// Models without a barrel look clip aim the complete attachment. Models
 /// with one keep their fixed base level and pose the barrel separately.
 fn weapon_attachment(
@@ -1009,6 +1097,19 @@ pub struct VehicleFrame {
     /// the pose carries no tyre state, and the slide reads across the
     /// axle alone.
     pub wheel_spin: Vec<f32>,
+    /// Each wheel's landing damage, 0 whole to 1 ruined (from the newest
+    /// pose): the wheel is drawn looser and spinier the more it carries.
+    /// Empty when the pose carries none.
+    pub wheel_damage: Vec<f32>,
+    /// The hull's health left, 1 whole to 0 destroyed (from the newest
+    /// pose): the body darkens as it falls, and the definition's
+    /// `damage_parts` pop off as it crosses their thresholds.
+    pub health: f32,
+    /// Each [`Definition::damage_sections`] section's health left, 1 whole
+    /// to 0 destroyed (from the newest pose): the section's parts fly off
+    /// as its health crosses their thresholds. Empty when the pose carries
+    /// none, as the definition authors no sections.
+    pub sections: Vec<f32>,
     pub turret_aim: [f32; 2],
     /// The driver is holding the jump input (from the newest pose).
     pub driver_jump_held: bool,
@@ -1017,10 +1118,37 @@ pub struct VehicleFrame {
     pub driver_braking: bool,
 }
 
+/// A `damage_parts` object the hull's health fell through this frame:
+/// the debris to throw from where the part sat, carrying the vehicle's
+/// motion. `offset` is the middle of the part's posed geometry in body
+/// space, negated, so a chunk's transform centres its own geometry on
+/// the piece; `scale` is the vehicle's.
+pub struct PartPop {
+    /// The popped part's model key, as `VehicleAssets` knows it.
+    pub model: String,
+    /// Where the part sat, in world space.
+    pub at: Vec3,
+    /// The vehicle's velocity, which carries the chunk.
+    pub velocity: Vec3,
+    /// The part's baked offset, negated (see [`PartPop`]).
+    pub offset: Vec3,
+    pub scale: f32,
+}
+
 #[derive(Default)]
 pub struct ClientVehicles {
     history: BTreeMap<u64, VecDeque<VehiclePose>>,
     frames: BTreeMap<u64, VehicleFrame>,
+    /// Each vehicle's health as last prepared: the frame a `damage_parts`
+    /// threshold falls through is when the part flies off as debris.
+    prev_health: BTreeMap<u64, f32>,
+    /// Each vehicle's section healths as last prepared: the frame a
+    /// section's part threshold falls through is when that part flies
+    /// off, where the blow landed deciding which section it was.
+    prev_sections: BTreeMap<u64, Vec<f32>>,
+    /// Parts that popped off this frame, for the debris to throw
+    /// (`take_pops`).
+    pops: Vec<PartPop>,
     driven: Option<Warp>,
     /// Server ticks at the last update: the clock animation threads run on.
     clock: f64,
@@ -1133,6 +1261,12 @@ impl ClientVehicles {
                 frame.rotation,
                 frame.position,
             );
+            // Borrowed at field level, as `VehicleAssets::lamp_lights`
+            // does: the definition whose ladders say which lenses broke.
+            let d = assets
+                .index
+                .get(&info.definition)
+                .map(|i| &assets.pack.definitions[*i]);
             for (slot, bound) in assets
                 .lamps
                 .get(&info.definition)
@@ -1143,13 +1277,25 @@ impl ClientVehicles {
                 let Some(effect) = &bound.lamp.effect else {
                     continue;
                 };
+                // The mounted glow goes dark with its lens, exactly
+                // like the light itself (`VehicleAssets::lamp_lights`):
+                // it does not shine on from a headlight that has popped
+                // off — one side at a time, as its parts name.
+                let broken = d.is_some_and(|d| {
+                    bound
+                        .lamp
+                        .lens_parts
+                        .iter()
+                        .any(|part| part_lost(d, frame.health, &frame.sections, part))
+                });
                 if !bound.lamp.activation.enabled(
                     info.lights,
                     assets.driver_present(info),
                     frame.driver_jump_held,
                     frame.driver_reversing,
                     frame.driver_braking,
-                ) {
+                ) || broken
+                {
                     continue;
                 }
                 let at = self
@@ -1187,6 +1333,11 @@ impl ClientVehicles {
     pub fn clear(&mut self) {
         self.history.clear();
         self.frames.clear();
+        // Neither a stale health nor a pop owed to the last session
+        // carries over: a vehicle the next one meets starts whole.
+        self.prev_health.clear();
+        self.prev_sections.clear();
+        self.pops.clear();
         self.driven = None;
     }
     pub fn frame(&self, id: u64) -> Option<&VehicleFrame> {
@@ -1658,6 +1809,11 @@ impl ClientVehicles {
             .map_or([0.5; 3], |a| a.value());
         Some((overlays, value))
     }
+    /// The parts that popped off since the last call, for the debris to
+    /// throw (the app frame feeds them to the explosion debris).
+    pub fn take_pops(&mut self) -> Vec<PartPop> {
+        std::mem::take(&mut self.pops)
+    }
     /// Refresh per-model instance lists (chassis, wheels, turrets).
     pub fn prepare(&mut self, assets: &mut VehicleAssets, infos: &BTreeMap<u64, VehicleInfo>) {
         let VehicleAssets {
@@ -1769,7 +1925,17 @@ impl ClientVehicles {
             if d.family == bri_vehicles::Family::Horse {
                 continue;
             }
-            let tint = body_tint(d, info);
+            // A hull that authors damage parts darkens toward grime as
+            // its health falls; every other definition keeps its tint.
+            let tint = {
+                let base = body_tint(d, info);
+                if d.damage_parts.is_some() || d.damage_sections.is_some() {
+                    let shade = 0.55 + 0.45 * frame.health.clamped(0., 1.);
+                    [base[0] * shade, base[1] * shade, base[2] * shade, base[3]]
+                } else {
+                    base
+                }
+            };
             let phase = d.look_phase(frame.turret_aim[1]);
             let mut body_draws = vec![];
             if let Some(rig) = bodies.get(&d.model) {
@@ -1779,6 +1945,38 @@ impl ClientVehicles {
                             let Some(key) = part.key(d, info, frame) else {
                                 continue;
                             };
+                            // An object the hull has lost — through the
+                            // whole hull's `damage_parts` ladder or its
+                            // section's ladder, whichever names it — is
+                            // gone; a repair back above the threshold
+                            // brings it home. The frame it falls through,
+                            // the object flies off as debris.
+                            if let Some((name, origin)) = &part.damage
+                                && part_lost(d, frame.health, &frame.sections, name)
+                            {
+                                // The frame before decides whether
+                                // this is the frame it fell through:
+                                // a vehicle met already damaged starts
+                                // with its parts gone, silently.
+                                let fell = self
+                                    .prev_health
+                                    .get(id)
+                                    .zip(self.prev_sections.get(id))
+                                    .is_some_and(|(health, sections)| {
+                                        !part_lost(d, *health, sections, name)
+                                    });
+                                if fell {
+                                    let at = drawn_body.transform_point3(*origin);
+                                    self.pops.push(PartPop {
+                                        model: part.on.clone(),
+                                        at,
+                                        velocity: frame.velocity,
+                                        offset: -*origin,
+                                        scale: info.scale,
+                                    });
+                                }
+                                continue;
+                            }
                             let transform = part.node.map_or(drawn_body, |node| {
                                 drawn_body * pose.nodes[node] * part.inverse
                             });
@@ -1895,8 +2093,24 @@ impl ClientVehicles {
                     .copied()
                     .map(|world_extension| world_extension / info.scale)
                     .unwrap_or(wheel.rest_length);
-                let spin = frame.wheel_rotation.get(i).copied().unwrap_or(0.0);
-                let local = wheel_transform(wheel, suspension, spin, frame.steering);
+                let mut spin = frame.wheel_rotation.get(i).copied().unwrap_or(0.0);
+                // A wheel the landings wounded runs loose while the kart
+                // moves: its spin leads and lags and its plane wobbles
+                // off true, the shake scaled by the road speed. The hull's
+                // own wounds shake every wheel too: the more beaten-up
+                // the kart, the looser its wheels run.
+                let damage = frame.wheel_damage.get(i).copied().unwrap_or(0.0);
+                let hull = (1.0 - frame.health).clamped(0.0, 1.0);
+                let (lead, wobble) = wheel_wobble(
+                    damage,
+                    hull,
+                    frame.velocity.length(),
+                    seconds,
+                    i as f32 * 2.399_963,
+                );
+                spin += lead;
+                let local = wheel_transform(wheel, suspension, spin, frame.steering)
+                    * Mat4::from_quat(wobble);
                 push(&wheel.model, drawn_body * local, [1.0; 4]);
             }
             // A broken turret flew off as its explosion's debris.
@@ -1926,6 +2140,16 @@ impl ClientVehicles {
                 push(model, drawn_body * local, tint);
             }
         }
+        self.prev_health = self
+            .frames
+            .iter()
+            .map(|(id, frame)| (*id, frame.health))
+            .collect();
+        self.prev_sections = self
+            .frames
+            .iter()
+            .map(|(id, frame)| (*id, frame.sections.clone()))
+            .collect();
     }
     pub fn upload(
         assets: &mut VehicleAssets,
@@ -2051,6 +2275,17 @@ fn frame_of(pose: &VehiclePose) -> VehicleFrame {
         wheel_rotation: pose.wheel_rotation.clone(),
         wheel_contact: pose.wheel_contact.clone(),
         wheel_spin: pose.wheel_tire.iter().map(|t| t.spin).collect(),
+        // The damage tail: a whole vehicle draws a whole hull, sound
+        // wheels and whole sections.
+        wheel_damage: pose
+            .damage
+            .as_ref()
+            .map_or_else(Vec::new, |d| d.wheel_damage.clone()),
+        health: pose.damage.as_ref().map_or(1.0, |d| d.health),
+        sections: pose
+            .damage
+            .as_ref()
+            .map_or_else(Vec::new, |d| d.sections.clone()),
         turret_aim: pose.turret_aim,
         driver_jump_held: pose.driver_jump_held,
         driver_reversing: pose.driver_reversing,
@@ -2119,6 +2354,21 @@ fn sample(
             let lerp = |x: &[f32], y: &[f32]| -> Vec<f32> {
                 x.iter().zip(y).map(|(p, q)| p + (q - p) * t).collect()
             };
+            // A hull with no damage at all carries no damage tail; blended
+            // against a damaged partner pose, the missing entries stand in
+            // with healthy values rather than truncating the blend to the
+            // shorter side — interpolating onto a vehicle's first damaged
+            // pose would otherwise draw it whole for the whole step, and
+            // its lost parts would never fall.
+            let lerp_damage = |x: &[f32], y: &[f32], healthy: f32| -> Vec<f32> {
+                (0..x.len().max(y.len()))
+                    .map(|i| {
+                        let p = x.get(i).copied().unwrap_or(healthy);
+                        let q = y.get(i).copied().unwrap_or(healthy);
+                        p + (q - p) * t
+                    })
+                    .collect()
+            };
             let mut frame = VehicleFrame {
                 position: fa.position.lerp(fb.position, t),
                 rotation: fa.rotation.slerp(fb.rotation, t),
@@ -2131,6 +2381,13 @@ fn sample(
                 // the newer pose's, like the rotation's.
                 wheel_spin: fb.wheel_spin,
                 wheel_contact: fb.wheel_contact,
+                // Hull, wheel and section damage only ever move one way
+                // between poses; blended, the darkening, the looseness
+                // and the section's failing parts ramp instead of
+                // stepping at each pose.
+                health: fa.health + (fb.health - fa.health) * t,
+                wheel_damage: lerp_damage(&fa.wheel_damage, &fb.wheel_damage, 0.),
+                sections: lerp_damage(&fa.sections, &fb.sections, 1.),
                 // Turret yaw wraps at the hull's back; blend the short way
                 // or a barrel crossing it sweeps round the front for a frame.
                 turret_aim: [
@@ -2203,6 +2460,7 @@ pub(crate) mod tests {
             driver_steering: (false, false),
             steering_quiet: 0,
             actor: None,
+            damage: None,
         }
     }
     #[test]
@@ -3204,6 +3462,107 @@ pub(crate) mod tests {
         d.authored.retain(|k, _| !k.starts_with("damageemitter"));
         assert!(d.wreck_emitters().is_empty());
     }
+    /// A living vehicle smokes from each `damageEmitter` past its authored
+    /// `damageLevelTolerance` (Torque's `updateDamageSmoke`): whole or under
+    /// tolerance stays quiet, an unauthored tolerance defaults to 1.0 (never
+    /// smoking while it lives — wrecks still run every emitter), crossing one
+    /// runs it, and the same emitter in two slots fires once.
+    #[test]
+    fn a_living_vehicle_smokes_past_its_damage_level_tolerances() {
+        let plane: Pack = serde_json::from_slice(include_bytes!(
+            "../../vehicles/tests/fixtures/stand-in-plane/assets/vehicles.json"
+        ))
+        .unwrap();
+        let mut d = plane.definitions[0].clone();
+        let standin = "v20/emitter/standinwreckemitter";
+        // Whole, and even at death's door with no tolerance authored:
+        // a living vehicle never smokes on a defaulted 1.0.
+        assert!(d.damage_smoke(1.).is_empty());
+        assert!(d.damage_smoke(0.).is_empty());
+        // Slot 0's tolerance 0.6: only damage past 60% runs it.
+        d.authored
+            .insert("damageleveltolerance[0]".into(), "0.6".into());
+        assert!(d.damage_smoke(0.45).is_empty());
+        assert_eq!(d.damage_smoke(0.3), [standin]);
+        // Slot 1 takes the Add-On's own emitter at a lower tolerance: past
+        // both thresholds, both smoke — once each.
+        let own = d.effects.emitters[0].id.clone();
+        d.authored
+            .insert("damageemitter[1]".into(), "StandInSmokeEmitter".into());
+        d.authored
+            .insert("damageleveltolerance[1]".into(), "0.25".into());
+        assert!(d.damage_smoke(0.8).is_empty());
+        assert_eq!(d.damage_smoke(0.3), [standin, own.as_str()]);
+        // The same emitter in both slots fires once.
+        d.authored
+            .insert("damageemitter[1]".into(), "StandInWreckEmitter".into());
+        assert_eq!(d.damage_smoke(0.3), [standin]);
+    }
+    #[test]
+    fn a_wounded_wheel_wobbles_off_true_only_while_moving() {
+        // Whole: never loose, however long it runs.
+        assert_eq!(wheel_wobble(0., 0., 8., 12.5, 2.4), (0., Quat::IDENTITY));
+        // Ruined at full road speed: the lead stays inside half a radian
+        // and the tilt inside its 0.06 radians an axis, at any second of
+        // a run.
+        for tick in 0..7200 {
+            let (lead, wobble) = wheel_wobble(1., 0., WOBBLE_SPEED, tick as f64 / 60., 2.4);
+            assert!(lead.abs() <= 0.5 + 1e-6, "{lead}");
+            let angle = wobble.angle_between(Quat::IDENTITY).to_degrees();
+            assert!(angle <= 9.0, "{angle}");
+        }
+        // Parked or crawling: the road puts no shake into the wheel, so a
+        // wounded one sits true — and slower scales the looseness down
+        // with the speed.
+        assert_eq!(wheel_wobble(1., 0., 0., 0.3, 2.4), (0., Quat::IDENTITY));
+        let (full, _) = wheel_wobble(1., 0., WOBBLE_SPEED, 0.3, 2.4);
+        let (half, _) = wheel_wobble(1., 0., WOBBLE_SPEED / 2., 0.3, 2.4);
+        assert!((half - full / 2.).abs() < 1e-6, "{half} vs {full}");
+        // The phase keeps four wheels out of step, and the wound wheel
+        // moves while the whole one rests.
+        assert_ne!(
+            wheel_wobble(1., 0., 8., 0.3, 0.0),
+            wheel_wobble(1., 0., 8., 0.3, 2.4)
+        );
+        assert_eq!(wheel_wobble(0., 0., 8., 0.3, 2.4), (0., Quat::IDENTITY));
+    }
+
+    /// The hull's own wounds shake its wheels: a whole wheel on a
+    /// beaten-up kart runs loose, the deeper the hull damage the more it
+    /// shakes — while a parked kart's wheels sit true however beaten up
+    /// it is, the shake being a thing the road puts into them.
+    #[test]
+    fn the_harder_the_kart_is_beaten_up_the_more_its_wheels_wobble() {
+        // A whole wheel on a whole hull: true, however long it runs.
+        assert_eq!(
+            wheel_wobble(0., 0., WOBBLE_SPEED, 0.3, 2.4),
+            (0., Quat::IDENTITY)
+        );
+        // Whole wheels on a beaten-up hull: the lead peaks at half the
+        // hull damage in radians, the deeper the more.
+        let peak = |hull: f32| {
+            (0..7200)
+                .map(|tick| {
+                    wheel_wobble(0., hull, WOBBLE_SPEED, tick as f64 / 60., 2.4)
+                        .0
+                        .abs()
+                })
+                .fold(0., f32::max)
+        };
+        let (light, heavy) = (peak(0.4), peak(0.9));
+        assert!(light > 0.19 && light < 0.21, "{light}");
+        assert!(heavy > 0.44 && heavy < 0.51, "{heavy}");
+        assert!(heavy > light, "{heavy} vs {light}");
+        // The deeper wound of wheel and hull drives the looseness: a
+        // lightly beaten hull leaves a half-wounded wheel's shake as it
+        // was on its own.
+        let (mixed, _) = wheel_wobble(0., 0.4, WOBBLE_SPEED, 0.3, 2.4);
+        let (wheel, _) = wheel_wobble(0.4, 0., WOBBLE_SPEED, 0.3, 2.4);
+        assert_eq!(mixed, wheel);
+        // Parked: no shake however beaten up the kart is.
+        assert_eq!(wheel_wobble(0., 1., 0., 0.3, 2.4), (0., Quat::IDENTITY));
+    }
+
     /// Max's video: a Steel Ball rolled through a doorway portal. Drawn
     /// between two poses either side of it, the ball comes up to the
     /// doorway it went in by, cut there, and only then rolls on out of the
@@ -3257,6 +3616,174 @@ pub(crate) mod tests {
                 .x,
             0.0
         );
+    }
+    /// A hull with no damage at all carries no damage tail; blended
+    /// against a damaged partner pose, the missing entries stand in with
+    /// healthy values rather than truncating the blend to the shorter
+    /// side — interpolating onto a vehicle's first damaged pose would
+    /// otherwise draw it whole for the whole step, and its lost parts
+    /// would never fall.
+    #[test]
+    fn a_whole_hulls_missing_damage_tail_blends_with_healthy_stand_ins() {
+        let struck = |tick: u64| {
+            let mut p = pose(tick, 0.0);
+            p.damage = Some(
+                bri_vehicles::world::Damage::new(0.5, vec![0.2], vec![0.4, 0.9])
+                    .expect("a struck pose carries its damage tail"),
+            );
+            p
+        };
+        // Halfway between the poses, whole first: the hull's health blends
+        // from whole, the missing wheel damage stands in sound, and both
+        // sections stand in whole — the blend ramps instead of truncating.
+        let frame = sample(
+            &[pose(10, 0.0), struck(13)].into(),
+            11.5,
+            &Default::default(),
+            Vec3::ZERO,
+        );
+        assert!((frame.health - 0.75).abs() < 1e-5);
+        assert_eq!(frame.wheel_damage.len(), 1);
+        assert!((frame.wheel_damage[0] - 0.1).abs() < 1e-5);
+        assert_eq!(frame.sections.len(), 2);
+        assert!((frame.sections[0] - 0.7).abs() < 1e-5);
+        assert!((frame.sections[1] - 0.95).abs() < 1e-5);
+        // The reverse direction pads the same way: the whole hull's
+        // missing tail stands in healthy against the struck partner.
+        let frame = sample(
+            &[struck(10), pose(13, 0.0)].into(),
+            11.5,
+            &Default::default(),
+            Vec3::ZERO,
+        );
+        assert!((frame.health - 0.75).abs() < 1e-5);
+        assert_eq!(frame.wheel_damage.len(), 1);
+        assert!((frame.wheel_damage[0] - 0.1).abs() < 1e-5);
+        assert_eq!(frame.sections.len(), 2);
+        assert!((frame.sections[0] - 0.7).abs() < 1e-5);
+        assert!((frame.sections[1] - 0.95).abs() < 1e-5);
+    }
+    /// `part_lost` reads either ladder by name — the whole hull's
+    /// `damage_parts` or the section that names the part — whatever the
+    /// case, and a section the pose does not carry reads whole.
+    #[test]
+    fn part_lost_reads_either_ladder_by_name() -> Result<()> {
+        let dir = crate::testing::ScratchDir::new("part-lost")?;
+        crate::testing::vehicles::write_pack(dir.path())?;
+        let mut assets = VehicleAssets::load(dir.path())?;
+        let d = &mut assets.pack.definitions[assets.index[bri_vehicles::testing::CAR]];
+        d.damage_parts = Some([("spoiler".to_string(), 0.5)].into_iter().collect());
+        d.damage_sections = None;
+        // The whole-hull ladder: under its threshold the part is gone,
+        // above it the hull rides on.
+        assert!(part_lost(d, 0.4, &[], "spoiler"));
+        assert!(!part_lost(d, 0.6, &[], "spoiler"));
+        // Names match whatever the case.
+        assert!(part_lost(d, 0.4, &[], "SPOILER"));
+        // A part no ladder lists never reads lost.
+        assert!(!part_lost(d, 0.0, &[], "bumper"));
+        // The section ladder: the hull stays whole and the struck
+        // section's health — where the blow landed — decides.
+        d.damage_parts = None;
+        d.damage_sections = Some(vec![
+            bri_vehicles::schema::DamageSection {
+                z: [-2.0, 0.0],
+                parts: [("nose".to_string(), 0.5)].into_iter().collect(),
+            },
+            bri_vehicles::schema::DamageSection {
+                z: [0.0, 2.0],
+                parts: [("spoiler".to_string(), 0.5)].into_iter().collect(),
+            },
+        ]);
+        assert!(part_lost(d, 1.0, &[1.0, 0.4], "spoiler"));
+        assert!(!part_lost(d, 1.0, &[1.0, 0.4], "nose"));
+        assert!(!part_lost(d, 1.0, &[0.6, 0.4], "nose"));
+        // The pose carries no sections: every section reads whole.
+        assert!(!part_lost(d, 1.0, &[], "spoiler"));
+        Ok(())
+    }
+    /// A lamp goes dark with its lens in both presentations: the point
+    /// light (`lamp_lights`) and the mounted effect entity
+    /// (`lamp_effects`). A headlight whose lens has popped off must not
+    /// keep shining or keep glowing — the playtest met the switch still
+    /// lighting a car whose lens was gone.
+    #[test]
+    fn a_lamp_goes_dark_with_its_lens_in_both_presentations() -> Result<()> {
+        let dir = crate::testing::ScratchDir::new("lamp-dark")?;
+        crate::testing::vehicles::write_pack(dir.path())?;
+        let mut assets = VehicleAssets::load(dir.path())?;
+        let d = &mut assets.pack.definitions[assets.index[bri_vehicles::testing::CAR]];
+        // One lens part on the nose ladder: the lamp stands for it.
+        d.damage_parts = None;
+        d.damage_sections = Some(vec![bri_vehicles::schema::DamageSection {
+            z: [-2.0, 0.0],
+            parts: [("nose".to_string(), 0.5)].into_iter().collect(),
+        }]);
+        let lamp = bri_vehicles::schema::Lamp {
+            activation: Default::default(),
+            effect: Some("fixture:light/headlamp".into()),
+            node: "root".into(),
+            offset: [0.0; 3],
+            color: [4.0, 4.0, 4.0],
+            radius: 10.0,
+            cone: None,
+            ramp: None,
+            lens_parts: vec!["nose".into()],
+        };
+        assets.lamps.insert(
+            bri_vehicles::testing::CAR.into(),
+            vec![BoundLamp {
+                transform: Mat4::IDENTITY,
+                lamp,
+            }],
+        );
+        let infos = BTreeMap::from([(
+            1,
+            VehicleInfo {
+                id: 1,
+                definition: bri_vehicles::testing::CAR.into(),
+                color: None,
+                occupants: vec![],
+                destroyed: false,
+                turret_broken: false,
+                scale: 1.0,
+                lights: true,
+                powered_off: false,
+                stereo: None,
+            },
+        )]);
+        // One presented car per section health: whole when the pose
+        // carries no damage tail, struck at `sections` when it does.
+        let mut lit = |sections: Option<f32>| {
+            let mut p = pose(10, 0.0);
+            p.damage = sections.map(|h| {
+                bri_vehicles::world::Damage::new(1.0, vec![0.0], vec![h])
+                    .expect("a struck section carries its damage tail")
+            });
+            let mut vehicles = ClientVehicles::default();
+            vehicles.update(
+                &infos,
+                &BTreeMap::from([(1, p)]),
+                Some(10.0),
+                None,
+                &Default::default(),
+            );
+            let lights = assets.lamp_lights(&vehicles, &infos).len();
+            let effects = vehicles.lamp_effects(&assets, &infos).len();
+            (lights, effects)
+        };
+        // Whole: the light and the mounted glow both shine.
+        assert_eq!(lit(None), (1, 1), "a whole lens keeps its lamp lit");
+        // Under the threshold the lens is gone: both presentations go
+        // dark with it.
+        assert_eq!(
+            lit(Some(0.4)),
+            (0, 0),
+            "a popped lens must not keep its lamp lit"
+        );
+        // Above the threshold: still whole.
+        assert_eq!(lit(Some(0.6)), (1, 1), "a whole section keeps its lamp lit");
+        Ok(())
     }
     /// Max, v0.1.9: dragged about by a Gravity Gun, the held player saw
     /// their own body stutter. Their tumble was drawn as if they drove it,
@@ -3602,6 +4129,7 @@ pub(crate) mod tests {
                         axis: [0., 0., -1.],
                     }),
                     ramp: None,
+                    lens_parts: vec![],
                 });
                 d.lights.push(Lamp {
                     activation: LampActivation::When(serde_json::from_value(
@@ -3614,6 +4142,7 @@ pub(crate) mod tests {
                     radius: 6.,
                     cone: None,
                     ramp: None,
+                    lens_parts: vec![],
                 });
             }
         }

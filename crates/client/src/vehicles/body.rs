@@ -17,6 +17,12 @@ pub(super) struct BodyPart {
     pub node: Option<usize>,
     pub inverse: Mat4,
     pub skinned: bool,
+    /// The lowercased `damage_parts` object name this part pops off for,
+    /// and where its geometry sits in the body's space (the middle of
+    /// its posed vertices — [`geometry_centre`]), when the split gave
+    /// one object a part of its own. The debris chunk thrown off it
+    /// centres on that place.
+    pub damage: Option<(String, Vec3)>,
     objects: BTreeSet<usize>,
 }
 
@@ -52,6 +58,43 @@ impl BodyPart {
             .get(&d.id)
             .and_then(|keys| keys[usize::from(active)].as_deref())
     }
+}
+
+/// Where an object's geometry sits in the body's space: its node's rest
+/// place composed with the middle of the vertices its drawn mesh's frame
+/// holds — the way [`bri_content::animation::triangles`] poses them. A
+/// debris chunk thrown off the object centres on it, so it spins about
+/// its own middle rather than the body's. A model whose geometry is
+/// nowhere to be found (no visible detail, no mesh, a skinned one) falls
+/// back to the node's rest place alone.
+fn geometry_centre(shape: &Shape, rest: &Pose, i: usize) -> Vec3 {
+    let object = &shape.objects[i];
+    let node = object.node.map_or(Mat4::IDENTITY, |n| rest.nodes[n]);
+    // The scene draws the visible detail of the highest pixel threshold,
+    // as native_shape_scene picks it.
+    let drawn = shape
+        .details
+        .iter()
+        .filter(|d| !d.collision)
+        .max_by(|a, b| a.pixel_threshold.total_cmp(&b.pixel_threshold))
+        .filter(|d| (d.object_start..d.object_start + d.object_count).contains(&i))
+        .and_then(|d| object.meshes.get(d.mesh_offset))
+        .and_then(|m| shape.meshes.get(*m))
+        .and_then(Option::as_ref)
+        .filter(|m| m.skin.is_none());
+    let Some(mesh) = drawn else {
+        return node.w_axis.truncate();
+    };
+    let n = mesh.frame_vertices;
+    let start = rest.frames[i] * n;
+    if n == 0 || start + n > mesh.positions.len() {
+        return node.w_axis.truncate();
+    }
+    mesh.positions[start..start + n]
+        .iter()
+        .map(|p| node.transform_point3(Vec3::from(*p)))
+        .sum::<Vec3>()
+        / n as f32
 }
 
 impl BodyRig {
@@ -188,6 +231,59 @@ impl BodyRig {
                 .or_default()
                 .insert(i);
         }
+        // Definitions that author `damage_parts` or `damage_sections` name
+        // objects that pop off as the hull or their section fails. Split
+        // each into a part of its own so the draw loop can hide it alone —
+        // out of the plain static bucket only: bound, animated and skinned
+        // objects keep their group.
+        for d in pack.definitions.iter().filter(|d| d.model == model) {
+            for name in d.damage_parts.iter().flatten().map(|(k, _)| k).chain(
+                d.damage_sections
+                    .iter()
+                    .flatten()
+                    .flat_map(|s| s.parts.keys()),
+            ) {
+                if !shape
+                    .objects
+                    .iter()
+                    .any(|o| o.name.eq_ignore_ascii_case(name))
+                {
+                    bri_console::warn(format!(
+                        "{}: damage part {name} matches no object in {model}",
+                        d.id
+                    ));
+                }
+            }
+        }
+        let mut damage: BTreeSet<usize> = BTreeSet::new();
+        if let Some(bucket) = groups.get_mut(&(None, None, false)) {
+            let names: BTreeSet<String> = pack
+                .definitions
+                .iter()
+                .filter(|d| d.model == model)
+                .flat_map(|d| {
+                    d.damage_parts
+                        .iter()
+                        .flatten()
+                        .map(|(name, _)| name)
+                        .chain(
+                            d.damage_sections
+                                .iter()
+                                .flatten()
+                                .flat_map(|s| s.parts.keys()),
+                        )
+                        .map(|name| name.to_ascii_lowercase())
+                })
+                .collect();
+            if !names.is_empty() {
+                damage = bucket
+                    .iter()
+                    .copied()
+                    .filter(|i| names.contains(&shape.objects[*i].name.to_ascii_lowercase()))
+                    .collect();
+                bucket.retain(|i| !damage.contains(i));
+            }
+        }
         let mut rig = Self {
             shape: shape.clone(),
             steering,
@@ -202,6 +298,7 @@ impl BodyRig {
                 object_state,
                 node,
                 skinned,
+                damage: None,
                 objects,
                 inverse: node.map_or(Mat4::IDENTITY, |n| rest.nodes[n].inverse()),
             };
@@ -253,6 +350,28 @@ impl BodyRig {
                     part.variants.insert(d.id.clone(), keys);
                 }
             }
+            rig.parts.push(part);
+        }
+        // One part per popped object, each holding its own geometry, so
+        // the draw loop can hide a wound part alone and the rest rides on.
+        for i in damage {
+            let on = format!("{model}#damage{}", rig.parts.len());
+            // Where the object's geometry sits in the body's space: the
+            // middle of its posed vertices, wherever the model bakes the
+            // offset. A chunk thrown off it centres on it.
+            let origin = geometry_centre(shape, &rest, i);
+            let part = BodyPart {
+                on,
+                variants: BTreeMap::new(),
+                object_state: None,
+                node: None,
+                skinned: false,
+                damage: Some((shape.objects[i].name.to_ascii_lowercase(), origin)),
+                objects: [i].into_iter().collect(),
+                inverse: Mat4::IDENTITY,
+            };
+            let pose = rig.part_pose(&rest, &part);
+            insert(part.on.clone(), &pose, &refs)?;
             rig.parts.push(part);
         }
         Ok(rig)

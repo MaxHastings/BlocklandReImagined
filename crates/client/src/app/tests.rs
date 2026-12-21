@@ -1434,6 +1434,7 @@ fn a_driver_is_predicted_with_the_hosts_steering_prefs() {
         driver_steering: (false, false),
         steering_quiet: 0,
         actor: None,
+        damage: None,
     };
     // The host has not heard (or lost) the change: it still steers by
     // the mouse, so the client predicts the mouse too.

@@ -1189,6 +1189,7 @@ fn malformed_passage_frames_are_rejected_after_codec_decode_in_both_pose_streams
             driver_steering: (false, false),
             steering_quiet: 0,
             actor: None,
+            damage: None,
         };
         let bytes = codec::encode_datagram(&Datagram::Vehicle(bad_vehicle.clone())).unwrap();
         let Datagram::Vehicle(decoded) = codec::decode_datagram::<Datagram>(&bytes).unwrap() else {

@@ -25,6 +25,12 @@ const GRAVITY: f32 = 9.81;
 const RADIUS: f32 = 0.2;
 /// Longest simulation step; a slow frame is split into these.
 const MAX_STEP: f32 = 1.0 / 60.0;
+/// A part chunk settles only on ground-ish contact — the surface normal
+/// mostly up — and at a slow speed: explosion debris freezes wherever its
+/// bounce budget ran out, and a chunk frozen in mid-air off a wall or a
+/// wheel reads as a bug.
+const PART_GROUND_DOT: f32 = 0.7;
+const PART_SETTLE_SPEED: f32 = 0.5;
 
 struct Piece {
     id: u64,
@@ -40,6 +46,17 @@ struct Piece {
     life: f32,
     bounces: i32,
     settled: bool,
+    /// A chunk of a vehicle's own geometry ([`ExplosionDebris::launch_part`])
+    /// rather than an explosion's litter: it settles only on ground-ish
+    /// contact at a slow speed, never frozen in mid-air where its bounce
+    /// budget ran out.
+    part: bool,
+    /// The piece's baked geometry sits this far from its centre in model
+    /// space (a popped vehicle part's geometry centre, negated); `scale`
+    /// is the model-space scale its transform applies. Explosion debris
+    /// leaves both at rest, its models being centre-built.
+    offset: Vec3,
+    scale: f32,
 }
 
 /// One piece's trail emitter this frame.
@@ -52,6 +69,8 @@ pub struct Trail {
 pub struct ExplosionDebris {
     specs: Vec<DebrisSpec>,
     by_explosion: BTreeMap<String, usize>,
+    /// Popped vehicle parts' own model keys, to their shared datablock.
+    part_specs: BTreeMap<String, usize>,
     pieces: Vec<Piece>,
     cursor: u64,
     next_id: u64,
@@ -71,6 +90,7 @@ impl ExplosionDebris {
         Self {
             specs,
             by_explosion,
+            part_specs: BTreeMap::new(),
             pieces: Vec::new(),
             cursor: 0,
             next_id: 1,
@@ -165,9 +185,100 @@ impl ExplosionDebris {
                 life,
                 bounces,
                 settled: false,
+                part: false,
+                offset: Vec3::ZERO,
+                scale: 1.0,
             });
             self.next_id += 1;
         }
+    }
+    /// Throw one chunk of a vehicle's own geometry — a `damage_parts`
+    /// object that popped off the hull — from where it sat (`at`, in
+    /// world space), carrying the vehicle's `velocity`. The chunk's
+    /// model bakes the part's offset from the body, so `offset` (that
+    /// offset negated, in model space) and `scale` centre and size the
+    /// geometry on the piece.
+    pub fn launch_part(&mut self, model: &str, at: Vec3, velocity: Vec3, offset: Vec3, scale: f32) {
+        if self.pieces.len() >= MAX_PIECES {
+            self.dropped += 1;
+            return;
+        }
+        let index = match self.part_specs.get(model) {
+            Some(&index) => index,
+            None => {
+                // One shared datablock per part model: chunks of the same
+                // part fall alike. No trail emitters — a chunk is quiet.
+                self.specs.push(DebrisSpec {
+                    name: model.into(),
+                    model: model.into(),
+                    emitters: vec![],
+                    count: 1,
+                    count_variance: 0,
+                    theta: [0.0; 2],
+                    phi: [0.0, 360.0],
+                    launch_speed: 0.0,
+                    launch_variance: 0.0,
+                    speed: 0.0,
+                    speed_variance: 0.0,
+                    // A chunk of the hull lies where it fell for its
+                    // ten seconds — long enough to be seen among the
+                    // wreck, short enough not to litter the map — and
+                    // carries four bounces; how it settles is the
+                    // part-gated rule in `advance`, not the datablock's
+                    // freeze-on-max-bounce.
+                    lifetime: 10.0,
+                    lifetime_variance: 0.0,
+                    spin: [-400.0, 400.0],
+                    elasticity: 0.35,
+                    friction: 0.5,
+                    bounces: 4,
+                    bounce_variance: 0,
+                    static_on_max_bounce: false,
+                    snap_on_max_bounce: false,
+                    fade: true,
+                    gravity: 1.0,
+                    terminal_velocity: 0.0,
+                    radius_mass: None,
+                });
+                let index = self.specs.len() - 1;
+                self.part_specs.insert(model.into(), index);
+                index
+            }
+        };
+        let spec = &self.specs[index];
+        let mut rng = Rng(self.next_id.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        // The hull's motion carries the chunk; a kick tips it off the
+        // hull, mostly up and out, the wider the vehicle the wider it
+        // flies.
+        let kick = Vec3::new(
+            rng.range(-1.0, 1.0),
+            rng.range(0.5, 1.0),
+            rng.range(-1.0, 1.0),
+        )
+        .try_normalize()
+        .unwrap_or(Vec3::Y)
+            * rng.range(2.0, 5.0)
+            * scale.clamped(0.01, 100.0);
+        let x = rng.range(spec.spin[0], spec.spin[1]);
+        let z = rng.range(spec.spin[0], spec.spin[1]) * rng.range(0.1, 0.5);
+        self.pieces.push(Piece {
+            id: self.next_id,
+            spec: index,
+            position: at,
+            last: at,
+            velocity: velocity + kick,
+            rotation: Quat::IDENTITY,
+            spin: Vec3::new(x, z, 0.0),
+            elasticity: spec.elasticity,
+            friction: spec.friction,
+            life: spec.lifetime,
+            bounces: spec.bounces as i32,
+            settled: false,
+            part: true,
+            offset,
+            scale,
+        });
+        self.next_id += 1;
     }
     /// Move every piece; `sweep` finds static geometry between two points.
     pub fn advance(&mut self, dt: f32, mut sweep: impl FnMut(Vec3, Vec3) -> Option<DebrisHit>) {
@@ -227,20 +338,31 @@ impl ExplosionDebris {
                 p.spin *= p.elasticity;
                 p.bounces -= 1;
                 if p.bounces <= 0 {
-                    if spec.snap_on_max_bounce {
-                        // Lie flat along its heading, a little above the ground.
-                        let mut forward = p.rotation * Vec3::NEG_Z;
-                        forward.y = 0.0;
-                        p.rotation = if forward.length_squared() > 1e-6 {
-                            Quat::from_rotation_arc(Vec3::NEG_Z, forward.normalize())
-                        } else {
-                            Quat::IDENTITY
-                        };
-                        p.position.y += 0.1;
-                    }
-                    if spec.static_on_max_bounce {
-                        p.settled = true;
-                        p.velocity = Vec3::ZERO;
+                    if p.part {
+                        // The part-gated settle: ground-ish and slow,
+                        // or the chunk keeps tumbling under gravity
+                        // until it lands or its life runs out — never
+                        // frozen in mid-air.
+                        if n.y >= PART_GROUND_DOT && p.velocity.length() <= PART_SETTLE_SPEED {
+                            p.settled = true;
+                            p.velocity = Vec3::ZERO;
+                        }
+                    } else {
+                        if spec.snap_on_max_bounce {
+                            // Lie flat along its heading, a little above the ground.
+                            let mut forward = p.rotation * Vec3::NEG_Z;
+                            forward.y = 0.0;
+                            p.rotation = if forward.length_squared() > 1e-6 {
+                                Quat::from_rotation_arc(Vec3::NEG_Z, forward.normalize())
+                            } else {
+                                Quat::IDENTITY
+                            };
+                            p.position.y += 0.1;
+                        }
+                        if spec.static_on_max_bounce {
+                            p.settled = true;
+                            p.velocity = Vec3::ZERO;
+                        }
                     }
                 }
             }
@@ -262,7 +384,9 @@ impl ExplosionDebris {
             };
             Some((
                 spec.model.as_str(),
-                Mat4::from_rotation_translation(p.rotation, p.position),
+                Mat4::from_rotation_translation(p.rotation, p.position)
+                    * Mat4::from_scale(Vec3::splat(p.scale))
+                    * Mat4::from_translation(p.offset),
                 [1.0, 1.0, 1.0, alpha],
             ))
         })
@@ -349,6 +473,7 @@ mod tests {
         ExplosionDebris {
             specs: vec![spec("jeepTireDebris")],
             by_explosion: [("jeepexplosion".to_string(), 0)].into(),
+            part_specs: BTreeMap::new(),
             pieces: Vec::new(),
             cursor: 0,
             next_id: 1,
@@ -429,5 +554,53 @@ mod tests {
             let angle = p.velocity.normalize().dot(Vec3::X).acos().to_degrees();
             assert!((39.9..=85.1).contains(&angle), "{angle}");
         }
+    }
+
+    #[test]
+    fn a_popped_part_flys_off_as_a_chunk_of_its_own_geometry() {
+        let mut d = debris();
+        let at = Vec3::new(1.0, 2.0, 0.5);
+        let origin = Vec3::new(0.8, 0.4, 0.8);
+        d.launch_part("jeep#damage0", at, Vec3::new(10.0, 0.0, 0.0), -origin, 1.0);
+        assert_eq!(d.live_count(), 1);
+        let p = &d.pieces[0];
+        // The hull's motion carries the chunk, kicked off the hull and up.
+        let kick = p.velocity - Vec3::new(10.0, 0.0, 0.0);
+        assert!((2.0..=5.0).contains(&kick.length()), "{kick}");
+        assert!(p.velocity.y > 0.0);
+        // Chunks of one part share a datablock, and no trail follows.
+        d.launch_part("jeep#damage0", at, Vec3::ZERO, -origin, 1.0);
+        assert_eq!(d.specs.len(), 2, "the fixture's spec plus the part's");
+        assert!(d.trails().is_empty());
+        // The transform centres the baked geometry on the piece: the
+        // part's offset cancels, so the chunk spins about its own middle.
+        let (model, transform, tint) = d.models().next().unwrap();
+        assert_eq!(model, "jeep#damage0");
+        assert!((transform.transform_point3(origin) - at).length() < 1e-4);
+        assert_eq!(tint, [1.0, 1.0, 1.0, 1.0]);
+        // It bounces on the floor, settles, and lies ten seconds — a
+        // chunk of the hull, not the explosion's two-second litter —
+        // fading over its last second.
+        for _ in 0..150 {
+            d.advance(1.0 / 60.0, floor);
+        }
+        assert!(
+            d.pieces.iter().all(|p| p.position.y >= -0.01 && p.settled),
+            "settled on the floor"
+        );
+        assert!(
+            d.models().all(|(_, _, tint)| tint[3] == 1.0),
+            "no fade with its life to spare"
+        );
+        for _ in 0..27 {
+            d.advance(0.25, floor);
+        }
+        // Three quarters of a second into its last second: three
+        // quarters faded.
+        assert!(d.models().all(|(_, _, tint)| (tint[3] - 0.75).abs() < 0.02));
+        for _ in 0..3 {
+            d.advance(0.25, floor);
+        }
+        assert_eq!(d.live_count(), 0);
     }
 }

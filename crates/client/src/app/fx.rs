@@ -389,19 +389,21 @@ impl App {
             .collect();
         actor_effects.update_jet_dust(&dust)?;
         // A wreck burns with its own damage emitters, from the replicated
-        // destroyed state alone.
+        // destroyed state alone; a living kart that has taken real damage
+        // smokes from the emitters its `damageLevelTolerance`s crossed
+        // (Torque's `Vehicle::updateDamageSmoke`).
         let burning: Vec<_> = view
             .vehicles
             .values()
-            .filter(|info| info.destroyed)
             .filter_map(|info| {
                 let at = body(info.id)?;
                 let d = vehicle_assets.definition(&info.definition)?;
-                Some(
+                let emitters = if info.destroyed {
                     d.wreck_emitters()
-                        .into_iter()
-                        .map(move |e| (info.id, e, at)),
-                )
+                } else {
+                    d.damage_smoke(vehicles.frame(info.id)?.health)
+                };
+                Some(emitters.into_iter().map(move |e| (info.id, e, at)))
             })
             .flatten()
             .collect();

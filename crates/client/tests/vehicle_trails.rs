@@ -279,6 +279,7 @@ fn pose(tick: u64, v: &bri_vehicles::world::VehicleSnapshot) -> VehiclePose {
         driver_steering: (false, false),
         steering_quiet: 0,
         actor: None,
+        damage: bri_vehicles::Damage::new(1., v.wheel_damage.clone(), Vec::new()),
     }
 }
 
@@ -409,6 +410,7 @@ fn trails_stop_below_their_speed_and_their_particles_drain() -> Result<()> {
         driver_steering: (false, false),
         steering_quiet: 0,
         actor: None,
+        damage: None,
     };
     for tick in 1..=60 {
         assert_eq!(viewer.tick(d, &at(tick, 35.))?, 2);

@@ -2969,6 +2969,7 @@ mod tests {
                 driver_steering: steering,
                 steering_quiet: s.steering_quiet,
                 actor: s.actor,
+                damage: bri_vehicles::Damage::new(1., s.wheel_damage.clone(), Vec::new()),
             }
         };
         // The client, seated and predicting from the host's first pose.
@@ -3293,6 +3294,7 @@ mod tests {
             driver_steering: steering,
             steering_quiet: s.steering_quiet,
             actor: s.actor,
+            damage: bri_vehicles::Damage::new(1., s.wheel_damage.clone(), Vec::new()),
         };
         // The client, seated and predicting from that pose. No host pose
         // ever arrives again: everything the wheel draws comes from the

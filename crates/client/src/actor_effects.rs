@@ -1287,7 +1287,8 @@ impl ActorEffects {
     }
     /// Step image states, keep sources on their anchors and simulate particles.
     /// `jets`: jetting players' two foot transforms and velocity. `burning`:
-    /// destroyed vehicles' bodies with each of their wreck emitters. `lights`: players whose light is on. A source whose
+    /// vehicles' damage emitters — a wreck's every one until it is removed, a
+    /// living vehicle's past its `damageLevelTolerance`s. `lights`: players whose light is on. A source whose
     /// anchor is gone drains.
     pub fn advance(
         &mut self,
@@ -1408,7 +1409,8 @@ impl ActorEffects {
             ..Default::default()
         };
         sync_sources(world, &mut self.jets, &wanted, JET_EMITTER, options)?;
-        // `damageEmitter` fire on a destroyed vehicle until it is removed.
+        // Damage emitters ride one map: a wreck's fire until it is
+        // removed, a living kart's smoke past its tolerances.
         let wanted: BTreeMap<(u64, String), SourceTransform> = burning
             .iter()
             .map(|(vehicle, emitter, m)| {
@@ -1767,6 +1769,9 @@ mod tests {
             wheel_suspension: vec![],
             wheel_rotation: vec![],
             wheel_spin: spin,
+            wheel_damage: vec![],
+            health: 1.,
+            sections: vec![],
             wheel_contact: vec![true; d.wheels.len()],
             turret_aim: [0.; 2],
             driver_jump_held: false,

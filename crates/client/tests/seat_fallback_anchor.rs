@@ -226,6 +226,7 @@ fn vehicle() -> Result<(
         driver_braking: false,
         steering_quiet: 0,
         actor: None,
+        damage: None,
     };
     let mut vehicles = ClientVehicles::default();
     vehicles.update(
