@@ -1,0 +1,56 @@
+# 2026-12-21 A look-ahead wheel driver (unfinished)
+
+Goal (Max): rivals as fun as Mario Kart, from one generalized driver that
+cheats neither the physics nor the player. No recorded runs: a new or
+changed track must work from the world alone. Max playtests only once the
+work is finished.
+
+## State
+
+Branch commit "WIP: a new wheel driver..." replaces `ramp.rs`, `road.rs`
+and `traffic.rs` with `pilot.rs` (line and speed to pedals), `practice.rs`
+(look ahead on a private copy of the scenery with the same pedals) and
+`wheel.rs`. **Not mergeable**: it does not beat PR #515 across the 18
+tracks, its old tests were not run or replaced, and passing is a stub.
+
+## Evidence
+
+18 tracks, three rivals, one grid, one seed, private center routes,
+`df240bd32` as baseline. Furthest driver's route points; "finish" is a
+verified win.
+
+- Baseline: finishes Cavern Cross (198.7 s) and Red Raceway (173.6 s).
+  Three tracks crashed in `bri-vehicles` (fixed). Elsewhere the driver
+  brakes at a declared jump ("no-touchdown", "flat-runs-on"), stops,
+  gets out and never drives again.
+- Throwaway full throttle at every declared jump: Green Hills finished and
+  several tracks went much further, others got worse.
+- Continuous practice run, no path following: finishes Green Hills, After
+  Dark, Cavern Cross; Red Raceway 75/91.
+- Following the practice path: far worse (deaths in the first few points).
+- Live look-ahead (in the WIP commit): finishes Glacial Run only. Predicted
+  position after 1 s: median 0.48, p80 0.92, p95 3.95 units on Hydro Plant.
+- Removing passing and per-driver nerve, or driving 12% under the chosen
+  pace: no material change. Several tracks stop at the same point in every
+  variant (Descent 29, Lighthouse 38, After Dark 45, Neolith Cross 21).
+
+## Next
+
+1. At each identical stop, search many lines and speeds offline, with
+   run-ups. No success means route or map data, not the driver.
+2. Choose line and speed together in the look-ahead.
+3. Only then passing, styles and mistakes, a non-racing scenario, more
+   grids and seeds.
+
+## Running it
+
+`target/cavern-followup/harness.rs` copied to
+`crates/sim/tests/driver_rotation_local.rs` (not committed), built with
+`--release`; env `BRI_SPEEDKART_CONTENT`, `BRI_KART_VEHICLES`,
+`BRI_COURSE`, `BRI_RIVALS=3`. A single rival ends the race at once.
+
+## Crash fix
+
+`cargo test --release -p bri-vehicles` and clippy with warnings denied on
+`bri-vehicles` passed. `removed_contact` failed before the fix with the
+same panic the races hit.
