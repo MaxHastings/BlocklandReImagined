@@ -216,6 +216,9 @@ impl Session {
                 owner: self.bot_brick_owner(*owner),
                 package: String::new(),
                 liquid: peer.liquid,
+                drifting: false,
+                grounded: false,
+                roll_rate: 0.0,
             });
         }
         views
@@ -258,6 +261,12 @@ impl Session {
                         size.y,
                     )
                     .map_or(0.0, |(_, c)| c),
+                    drifting: v.drifting,
+                    grounded: v.wheel_contact.iter().any(|c| *c),
+                    roll_rate: {
+                        let forward = Quat::from_array(v.transform.rotation) * Vec3::NEG_Z;
+                        Vec3::from_array(v.angular_velocity).dot(forward)
+                    },
                 })
             })
             .collect()

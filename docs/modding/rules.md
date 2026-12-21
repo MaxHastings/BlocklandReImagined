@@ -185,7 +185,7 @@ unit direction their body looks), `tlx`, `tly`, `tlz`
 free-look head turn; holding freelook swings it up to ~172 deg off
 `lx`/`ly`/`lz`, and it springs back when released), `vx`, `vy`, `vz`, `item` (the id of the item
 in their hand, or `""`), `minigame` (its id, or `()` outside one),
-`health`, `max_health`, `archetype`, `crouched`, `grounded` (standing on something, not falling or jumping), `jet_held` (the jet button is held, whatever the body or tool makes of it: an aim-down-sights gun's aim), `mounted` (seated on a
+`health`, `max_health`, `archetype`, `crouched`, `grounded` (standing on something, not falling or jumping), `jet_held` (the jet button is held, whatever the body or tool makes of it: an aim-down-sights gun's aim), `crouch_held` (the crouch key is held right now, whatever the body makes of it: a seated driver's crouch reaches this while the walk motor sleeps), `mounted` (seated on a
 vehicle or riding a player), `mount` (the player/bot carrying this actor,
 or `()`; vehicle seats stay in `riding`/`seat`), `model` (current body model),
 `bot_kind` (the bot brain's authored kind, `""` for humans), `scale`, `cx`, `cy`, `cz` (the middle of the
@@ -1059,7 +1059,16 @@ jeeps, balls, the tumble of a knocked-down player) and package entities
 are *objects*, named by a string: `"player:3"`, `"vehicle:12"`,
 `"entity:7"`. `object(ref)` is a map with `ref`, `kind`, `id`,
 `definition`, `x`, `y`, `z` (its middle), `vx`, `vy`, `vz`, `speed`,
-`mass`, `radius`, `owner` and `spawner` (the Add-On that spawned it);
+`mass`, `radius`, `owner`, `spawner` (the Add-On that spawned it) and, on
+a vehicle, `drifting` (its tyres are sliding in a drift this tick: a tyre
+on the ground, the driver braking into a turn past the definition's drift
+minimum; a player, an entity or anything else always reads false),
+`grounded` (whether any tyre touches the ground this tick - the same
+contact the drift window and the tyre sprays read; false for anything that
+is not a vehicle) and `roll_rate` (how fast the body spins about its nose,
+radians a second: the angular velocity projected onto its forward axis, so
+a barrel roll reads fast and a straight line reads near zero; zero for
+anything that is not a vehicle);
 `objects()` lists every vehicle and bot and `objects_near(x, y, z, r)`
 everything near a point. A bot (a Blockhead Bot) is a `player:` object
 that is not among `players()`: its `definition` is its kind

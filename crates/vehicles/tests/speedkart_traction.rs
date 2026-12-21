@@ -1864,6 +1864,361 @@ fn drift_only_reaches_into_a_braking_turn_above_its_speed() {
 }
 
 #[test]
+fn the_drift_window_rides_on_the_snapshot() {
+    // The drift tunes the kart's slide, and scripts that charge on the
+    // slide (a kart's nitro, for one) read the same window the tyre
+    // solver runs: the snapshot reports `drifting` exactly while the
+    // pedal and a turn hold above `min_speed`, and steady grip in every
+    // window the drift's own conditions shut - the throttle alone, the
+    // pedal released mid-turn, and a braked turn below the floor.
+    let mut pack = speedkart();
+    pack.definitions
+        .iter_mut()
+        .find(|d| d.id == KART)
+        .unwrap()
+        .drift = Some(schema::Drift {
+        min_speed: 10.,
+        grip: 0.25,
+        brake: Some(0.03125),
+    });
+    let (mut v, mut w) = (VehiclesWorld::new(pack).unwrap(), flat());
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 8.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    // Build speed straight, as the drift runs do: full throttle never
+    // drifts, however fast the kart gets.
+    let mut entry = 0f32;
+    for _ in 0..seconds(4.5) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                throttle: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        entry = Vec3::from(s.velocity).length();
+        assert!(!s.drifting, "the throttle alone drifted at {entry:.1} m/s");
+    }
+    assert!(
+        entry > 10.,
+        "the run never reached the drift's floor: {entry:.1} m/s"
+    );
+    // The pedal into a held turn: the window is live every tick of it,
+    // and the kart carries its speed through (the brake share backs the
+    // demand off to 1/32).
+    let mut carried = f32::MAX;
+    for _ in 0..seconds(1.0) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                brake: true,
+                strafe: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        let speed = Vec3::from(s.velocity).length();
+        carried = carried.min(speed);
+        assert!(
+            s.drifting,
+            "the braked turn lost the drift at {speed:.1} m/s"
+        );
+    }
+    // The pedal released mid-turn: the turn alone never drifts, however
+    // hard the kart is cornering.
+    for _ in 0..seconds(0.5) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                strafe: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        assert!(!s.drifting, "a cornering turn with no brake drifted");
+    }
+    // Braked down below the floor, pedal and turn then held: a stop,
+    // not a drift.
+    let mut below = None;
+    for tick in 0..seconds(6.0) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                brake: true,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        if Vec3::from(s.velocity).length() < 10. {
+            below = Some(tick);
+            break;
+        }
+    }
+    let below = below.expect("the brake never brought the kart below the floor");
+    for _ in 0..seconds(0.25) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                brake: true,
+                strafe: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        assert!(!s.drifting, "a braked turn below the floor drifted");
+    }
+    eprintln!(
+        "{entry:.1} m/s in, {carried:.1} m/s carried through the drift, \
+         below the floor at tick {below}"
+    );
+}
+
+#[test]
+fn a_kart_in_the_air_never_drifts() {
+    // The nitro charges on the reported window: a kart launched off a
+    // ramp lip keeps its speed, the pedal and the turn held, and every
+    // airborne tick would open the drift - scripts would charge a slide
+    // the tyres never made, mid-air. The window needs a wheel on the
+    // ground: shut in the air, however the inputs read.
+    let mut pack = speedkart();
+    pack.definitions
+        .iter_mut()
+        .find(|d| d.id == KART)
+        .unwrap()
+        .drift = Some(schema::Drift {
+        min_speed: 10.,
+        grip: 0.25,
+        brake: Some(0.03125),
+    });
+    let (mut v, mut w) = (
+        VehiclesWorld::new(pack).unwrap(),
+        ramp(25f32.to_radians(), 14.),
+    );
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 8.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    // Full throttle straight up the face and over the lip: past it the
+    // kart is a projectile, and from there the pedal and the turn are
+    // held - the exact inputs a ground drift needs.
+    let mut launch = 0f32;
+    let mut flew = false;
+    for _ in 0..seconds(4.) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                throttle: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        launch = Vec3::from(s.velocity).length();
+        if s.transform.position[2] < -13.5 {
+            flew = true;
+            break;
+        }
+    }
+    assert!(flew, "the kart never reached the ramp lip: {launch:.1} m/s");
+    assert!(
+        launch > 10.,
+        "the lip was crossed below the drift floor: {launch:.1} m/s"
+    );
+    // Airborne in earnest - past the lip (its face reaches z -12.7, and
+    // the rear wheel's ray can still meet it while the nose is up) and
+    // above 2, where no ray reaches the floor: the window must stay shut
+    // while the speed carries over the drift's floor.
+    let mut air = 0u32;
+    let mut charged = 0u32;
+    for _ in 0..seconds(2.5) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                brake: true,
+                strafe: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        let y = s.transform.position[1];
+        let z = s.transform.position[2];
+        let speed = Vec3::from(s.velocity).length();
+        if y > 2.0 && z < -18.0 {
+            air += 1;
+            if speed > 10. {
+                charged += 1;
+                assert!(!s.drifting, "an airborne kart at {speed:.1} m/s drifted");
+            }
+        } else if air > 0 && y < 1.0 {
+            break; // landed
+        }
+    }
+    assert!(
+        air >= seconds(0.5) as u32,
+        "the launch never flew: {air} airborne ticks"
+    );
+    assert!(
+        charged >= seconds(0.3) as u32,
+        "the flight never carried speed over the floor: {charged} ticks"
+    );
+    eprintln!(
+        "{launch:.1} m/s off the lip, {air} airborne ticks, {charged} of them \
+         over the floor"
+    );
+}
+
+#[test]
+fn a_barrel_roll_spins_an_airborne_kart_about_its_nose() {
+    // The nitro's air tiers read two signals off a flying kart: that
+    // no tyre touches the ground, and how fast the body spins about
+    // its nose. Both are pinned here on the kart's own handling, off
+    // the same lip the never-drifts test launches from: past it, a
+    // hands-off flight spins nothing, and a held strafe - the v21
+    // rollForce leaning the body by its steer angle - keeps every
+    // wheel up through the clean-air window while it spins the nose
+    // past the rate a script gates a stunt on. Blockland puts the
+    // datablock's drag on the angular momentum too, so the spin tops
+    // out near a radian a second - rollForce 900 against drag 4.5
+    // over the kart's ~203 kg m^2 of roll inertia - but a held
+    // strafe still clears half a radian within a third of a second.
+    // The roll rate below is the projection the script object view
+    // derives: the angular velocity onto the kart's forward axis.
+    let (mut v, mut w) = (
+        VehiclesWorld::new(speedkart()).unwrap(),
+        ramp(25f32.to_radians(), 14.),
+    );
+    ride(
+        &mut v,
+        &mut w,
+        VehicleId(1),
+        OwnerId(10),
+        OccupantId(20),
+        Vec3::new(0., 0.5, 8.),
+        Quat::IDENTITY,
+    );
+    settle(&mut v, &mut w, 1.5);
+    // Full throttle straight up the face and over the lip.
+    let mut launch = 0f32;
+    let mut flew = false;
+    for _ in 0..seconds(4.) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                throttle: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        launch = Vec3::from(s.velocity).length();
+        if s.transform.position[2] < -13.5 {
+            flew = true;
+            break;
+        }
+    }
+    assert!(flew, "the kart never reached the ramp lip: {launch:.1} m/s");
+    let roll_rate = |s: &VehicleSnapshot| {
+        let forward = Quat::from_array(s.transform.rotation) * Vec3::NEG_Z;
+        Vec3::from(s.angular_velocity).dot(forward)
+    };
+    // Hands off past the lip: nothing may spin on its own. (The first
+    // ticks can still brush the lip's face with a rear wheel ray - the
+    // never-drifts test's comment - so the clean-air window below is
+    // the same one that test proves: past z -18, above 2.)
+    let mut idle_spin = 0f32;
+    for _ in 0..seconds(0.3) {
+        drive(&mut v, OwnerId(10), OccupantId(20), Controls::default());
+        let s = step(&mut v, &mut w).remove(0);
+        idle_spin = idle_spin.max(roll_rate(&s).abs());
+    }
+    // Now the strafe held: in the clean window every wheel stays up -
+    // the grounded signal a script reads - and the nose spin must
+    // build past a radian a second.
+    let mut spun = 0f32;
+    let mut held_air = 0u32;
+    for _ in 0..seconds(1.2) {
+        drive(
+            &mut v,
+            OwnerId(10),
+            OccupantId(20),
+            Controls {
+                strafe: 1.,
+                strafe_steering_off: false,
+                ..Default::default()
+            },
+        );
+        let s = step(&mut v, &mut w).remove(0);
+        let y = s.transform.position[1];
+        let z = s.transform.position[2];
+        spun = spun.max(roll_rate(&s).abs());
+        if y > 2.0 && z < -18.0 {
+            held_air += 1;
+            assert!(
+                s.wheel_contact.iter().all(|c| !*c),
+                "a tyre touched down {y:.1} m up, {z:.1} past the lip, in the \
+                 held-strafe flight"
+            );
+        } else if held_air > 0 && y < 1.0 {
+            break; // landed
+        }
+    }
+    eprintln!(
+        "{launch:.1} m/s off the lip: hands-off spun {idle_spin:.2} rad/s, held \
+         strafe spun up to {spun:.2} rad/s over {held_air} clean-air ticks"
+    );
+    assert!(
+        idle_spin < 0.15,
+        "the hands-off flight spun on its own: {idle_spin:.2} rad/s"
+    );
+    assert!(
+        held_air >= seconds(0.3) as u32,
+        "the held-strafe flight only stayed clean for {held_air} ticks"
+    );
+    assert!(
+        spun > 0.6,
+        "the held strafe only spun the kart to {spun:.2} rad/s - the \
+         half-radian-a-second gate a script opens its stunt tier on \
+         would never open"
+    );
+}
+
+#[test]
 fn the_drift_brake_share_reproduces_the_tuned_drift_bit_for_bit() {
     // The pedal-lock retune raised brake_force 3200 -> 12800 so a
     // straight brake saturates the tyres' grip and locks the wheels
