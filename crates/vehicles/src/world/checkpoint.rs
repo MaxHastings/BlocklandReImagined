@@ -31,6 +31,10 @@ pub struct VehicleSave {
     pub wheels: Vec<WheelState>,
     pub damage: f32,
     pub born_tick: u64,
+    /// The tick of the last blow that landed; older checkpoints restore
+    /// it at birth, so a restored vehicle heals on the usual grace.
+    #[serde(default)]
+    pub hurt_tick: u64,
     /// A tumble given a length ends at this tick.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends_tick: Option<u64>,
@@ -79,6 +83,12 @@ pub struct VehicleSave {
     /// Where a barrel with aim limits has followed its gunner's aim to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aim: Option<crate::aim::AimFollow>,
+    /// Each [`Definition::damage_sections`] section's damage pool, filled
+    /// by the impacts landing in its z window. Older checkpoints restore
+    /// it empty; the content fingerprint keeps a definition's section
+    /// count from changing under a saved checkpoint.
+    #[serde(default)]
+    pub section_pools: Vec<f32>,
 }
 impl Checkpoint {
     pub fn decode(bytes: &[u8]) -> Result<Self> {
@@ -116,7 +126,9 @@ impl VehiclesWorld {
                 controls: v.controls.clone(),
                 wheels: v.wheels.clone(),
                 damage: v.damage,
+                section_pools: v.section_pools.clone(),
                 born_tick: v.born,
+                hurt_tick: v.hurt_tick,
                 ends_tick: v.ends,
                 destroyed_tick: v.dead_at,
                 last_damage_owner: v.last_damage,
@@ -286,7 +298,9 @@ impl VehiclesWorld {
                     seats: saved.seats,
                     controls: saved.controls,
                     damage: saved.damage,
+                    section_pools: saved.section_pools,
                     born: saved.born_tick,
+                    hurt_tick: saved.hurt_tick.max(saved.born_tick),
                     ends: saved.ends_tick,
                     dead_at: saved.destroyed_tick,
                     last_damage: saved.last_damage_owner,
@@ -443,6 +457,13 @@ impl VehiclesWorld {
             ensure!(
                 v.damage.is_finite() && v.damage >= 0. && v.damage <= d.max_damage,
                 "invalid saved damage"
+            );
+            ensure!(
+                v.section_pools.len() == d.damage_sections.as_ref().map_or(0, Vec::len)
+                    && v.section_pools
+                        .iter()
+                        .all(|x| x.is_finite() && (0. ..=d.max_damage).contains(x)),
+                "invalid saved section damage"
             );
             ensure!(
                 v.born_tick <= c.tick

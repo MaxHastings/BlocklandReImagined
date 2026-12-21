@@ -455,3 +455,40 @@ fn the_shipped_speedkart_karts_keep_their_tyre_dust_on_the_slide() {
         );
     }
 }
+
+/// The playtest jeep must start to smoke once it is really damaged: its
+/// smoke emitter sits under a whole hull's damage, so a battered kart
+/// smokes while it still drives, the smoke is smoke and not fire, and the
+/// wreck still burns with its `VehicleBurnEmitter` — the playtest asked
+/// for the smoking, the wreck burning is v20's. This guard fails if the
+/// jeep goes quiet when damaged or its wreck stops burning.
+#[test]
+fn the_shipped_speedkart_jeep_smokes_when_really_damaged() {
+    let Some(pack) = karts_pack() else {
+        return;
+    };
+    let jeep = pack
+        .definitions
+        .iter()
+        .find(|d| d.id.contains("jeep"))
+        .expect("the pack ships the jeep");
+    assert!(jeep.damage_smoke(1.).is_empty(), "a whole jeep stays quiet");
+    let smoke = jeep.damage_smoke(0.4);
+    assert_eq!(
+        smoke,
+        ["v20/emitter/tanksmokeemitter"],
+        "a jeep past half its hull smokes"
+    );
+    let near_death = jeep.damage_smoke(0.05);
+    assert!(
+        !near_death.contains(&"v20/emitter/vehicleburnemitter".to_string()),
+        "smoking while it lives is smoke, not fire: {:?}",
+        near_death
+    );
+    assert!(
+        jeep.wreck_emitters()
+            .contains(&"v20/emitter/vehicleburnemitter".to_string()),
+        "the wreck still burns: {:?}",
+        jeep.wreck_emitters()
+    );
+}
