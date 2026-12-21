@@ -258,6 +258,7 @@ fn base(id: &str, name: &str, family: Family) -> Definition {
         yaw_force: 0.,
         pitch_force: 0.,
         roll_force: 0.,
+        air_roll_force: None,
         angular_drag: 1.,
         jump_speed: 0.,
         max_side_speed: 0.,

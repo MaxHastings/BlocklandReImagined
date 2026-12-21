@@ -1040,6 +1040,14 @@ pub struct Definition {
     pub yaw_force: f32,
     pub pitch_force: f32,
     pub roll_force: f32,
+    /// How hard the body rolls about its nose while no wheel touches
+    /// the ground, in place of `roll_force`: a pack that wants a barrel
+    /// roll in the air raises this alone, and the lean-into-turns on
+    /// the ground keeps `roll_force`'s share - the lean and the roll
+    /// shared v20's one knob, and raising it moved both. Left out,
+    /// `roll_force` rolls the air too, v20's single knob.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub air_roll_force: Option<f32>,
     pub angular_drag: f32,
     pub jump_speed: f32,
     pub max_side_speed: f32,
@@ -2158,6 +2166,10 @@ impl Pack {
                 d.gravity_scale
                     .is_none_or(|g| g.is_finite() && (0. ..=4.).contains(&g)),
                 "invalid gravity scale: 0 to 4"
+            );
+            ensure!(
+                d.air_roll_force.is_none_or(|f| f.is_finite() && f >= 0.),
+                "invalid air roll force: 0 and up"
             );
             ensure!(
                 d.wheels

@@ -634,6 +634,7 @@ pub fn lower(
         yaw_force: number(b, "yawForce", number(b, "steeringForce", 0.)),
         pitch_force: number(b, "pitchForce", 0.),
         roll_force: number(b, "rollForce", 0.),
+        air_roll_force: None,
         angular_drag: number(b, "rotationalDrag", 0.2),
         jump_speed: number(b, "jumpForce", 0.) / number(b, "mass", 90.),
         max_side_speed: number(b, "maxSideSpeed", 0.),

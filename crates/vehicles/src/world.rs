@@ -2238,9 +2238,22 @@ impl VehiclesWorld {
                         // balance controls without becoming flying vehicles.
                         let yaw = steer * steer.abs();
                         let pitch = pitch * pitch.abs();
+                        // The air roll: with no wheel on the ground - the
+                        // same contact the grounded view and the drift
+                        // window read - `air_roll_force` stands in for
+                        // `roll_force`, so a pack can raise the roll a
+                        // barrel stunt spins with without the lean-into-
+                        // turns on the ground moving. None: the one knob,
+                        // v20's. The contact is the last wheel update's.
+                        let airborne = v.wheels.iter().all(|w| !w.contact);
+                        let roll_force = if airborne {
+                            d.air_roll_force.unwrap_or(d.roll_force)
+                        } else {
+                            d.roll_force
+                        };
                         b.add_torque(
                             (-right * (pitch * d.pitch_force) - up * (yaw * d.yaw_force)
-                                + forward * (roll * d.roll_force))
+                                + forward * (roll * roll_force))
                                 * bite,
                             wake,
                         );

@@ -71,7 +71,23 @@ fn speedkart() -> Pack {
         d.angular_drag = 0.;
         d.pitch_force = -1000.;
         d.yaw_force = 600.;
+        // The ground keeps the Add-On's 900 for the lean-into-turns,
+        // untouched: raising it on the ground broke the stop-and-turn
+        // the reversed throttle's tuning rests on - measured, five
+        // times the force leans the body 5.9 degrees under a held
+        // strafe, the loaded rear lets go 426 of 720 wheel-ticks where
+        // 84 turned the kart around, and the turnaround never comes.
+        // The air carries more than four times it instead: Blockland
+        // puts the datablock's drag on angular momentum too, so at 900
+        // the airborne nose spin tops out near 0.9 rad/s and a ramp
+        // launch turns the kart 59 degrees - a tilt, not a roll -
+        // while air_roll_force 3750 tops the spin near four rad/s and
+        // a launch with the strafe held from the ramp's face carries
+        // 252 degrees of nose rotation through the jump's clean air,
+        // 291 over the whole flight - a near-full circle (the
+        // package's provenance notes the sweep behind them).
         d.roll_force = 900.;
+        d.air_roll_force = Some(3750.);
         d.max_steering = 0.6;
         d.strafe_steering = true;
         // The pack's second native addition: reversed throttle brakes
@@ -848,10 +864,10 @@ fn a_kart_reversing_into_a_held_turn_stops_rather_than_plowing_on() {
     // lets go — 72 wheel-ticks of slip, its stretch blown out to -58
     // against the other rear's -10. That's the slide. With the pack's
     // throttle_brakes, braking against the roll stops the kart in
-    // 0.11 s and turns it where the driver points it instead (+1.1°
-    // wrong way, -33.6° of heading at 1.5 s, 0.26 m of plow) — the
+    // 0.10 s and turns it where the driver points it instead (+1.1°
+    // wrong way, -33.8° of heading at 1.5 s, 0.26 m of plow) — the
     // locking pedal tightens that stop well past the ~0.26 s the
-    // pre-lock-up force measured. The loaded rear still lets go - 84
+    // pre-lock-up force measured. The loaded rear still lets go - 83
     // of the 720 wheel-ticks - but the hang pair's lighter gravity
     // transfers more load through the braking turn, and all of the
     // slide lands in the turnaround that follows the stop: the tyre's
@@ -2107,14 +2123,19 @@ fn a_barrel_roll_spins_an_airborne_kart_about_its_nose() {
     // no tyre touches the ground, and how fast the body spins about
     // its nose. Both are pinned here on the kart's own handling, off
     // the same lip the never-drifts test launches from: past it, a
-    // hands-off flight spins nothing, and a held strafe - the v21
-    // rollForce leaning the body by its steer angle - keeps every
-    // wheel up through the clean-air window while it spins the nose
-    // past the rate a script gates a stunt on. Blockland puts the
-    // datablock's drag on the angular momentum too, so the spin tops
-    // out near a radian a second - rollForce 900 against drag 4.5
-    // over the kart's ~203 kg m^2 of roll inertia - but a held
-    // strafe still clears half a radian within a third of a second.
+    // hands-off flight spins nothing, and a held strafe - the pack's
+    // airRollForce leaning the body by its steer angle - keeps every
+    // wheel up through the clean-air window while it turns the nose
+    // over 200 degrees of the jump: held from the ramp's face the
+    // same launch carries a near-full circle. Blockland puts the
+    // datablock's drag on the angular momentum too, so the pack
+    // carries the Add-On's rollForce more than four times over in
+    // the air - air_roll_force 3750 against drag 4.5 over the
+    // kart's ~203 kg m^2 of roll inertia - which tops the spin out
+    // near four rad/s, where the Add-On's single 900 knob tops out
+    // near 0.9 and a whole launch turns the kart but 59 degrees.
+    // The ground keeps the 900: the lean-into-turns still rides on
+    // it.
     // The roll rate below is the projection the script object view
     // derives: the angular velocity onto the kart's forward axis.
     let (mut v, mut w) = (
@@ -2168,11 +2189,14 @@ fn a_barrel_roll_spins_an_airborne_kart_about_its_nose() {
         idle_spin = idle_spin.max(roll_rate(&s).abs());
     }
     // Now the strafe held: in the clean window every wheel stays up -
-    // the grounded signal a script reads - and the nose spin must
-    // build past a radian a second.
+    // the grounded signal a script reads - the nose spin must build
+    // (the script's nitro tally integrates it against a half circle
+    // of one jump's air time), and the turn it integrates must clear
+    // 170 degrees of one jump.
     let mut spun = 0f32;
+    let mut turned = 0f32;
     let mut held_air = 0u32;
-    for _ in 0..seconds(1.2) {
+    for _ in 0..seconds(1.5) {
         drive(
             &mut v,
             OwnerId(10),
@@ -2186,9 +2210,15 @@ fn a_barrel_roll_spins_an_airborne_kart_about_its_nose() {
         let s = step(&mut v, &mut w).remove(0);
         let y = s.transform.position[1];
         let z = s.transform.position[2];
-        spun = spun.max(roll_rate(&s).abs());
+        let rate = roll_rate(&s).abs();
         if y > 2.0 && z < -18.0 {
             held_air += 1;
+            // Both numbers live in the clean window: past the lip's
+            // face and above the ground, where the roll rate is the
+            // one in flight - a touchdown while the strafe is still
+            // held collides the hull and spikes the spin past it.
+            spun = spun.max(rate);
+            turned += rate / 120.0;
             assert!(
                 s.wheel_contact.iter().all(|c| !*c),
                 "a tyre touched down {y:.1} m up, {z:.1} past the lip, in the \
@@ -2200,7 +2230,10 @@ fn a_barrel_roll_spins_an_airborne_kart_about_its_nose() {
     }
     eprintln!(
         "{launch:.1} m/s off the lip: hands-off spun {idle_spin:.2} rad/s, held \
-         strafe spun up to {spun:.2} rad/s over {held_air} clean-air ticks"
+         strafe spun up to {spun:.2} rad/s turning the nose {:.2} rad ({} deg) \
+         over {held_air} clean-air ticks",
+        turned,
+        turned.to_degrees()
     );
     assert!(
         idle_spin < 0.15,
@@ -2212,9 +2245,15 @@ fn a_barrel_roll_spins_an_airborne_kart_about_its_nose() {
     );
     assert!(
         spun > 0.6,
-        "the held strafe only spun the kart to {spun:.2} rad/s - the \
-         half-radian-a-second gate a script opens its stunt tier on \
-         would never open"
+        "the held strafe only spun the kart to {spun:.2} rad/s - at that \
+         spin a jump's air time could never reach the half circle the \
+         script's nitro tally pays on"
+    );
+    assert!(
+        turned > 3.0,
+        "the held strafe only turned the nose {turned:.2} rad through the \
+         clean air of one jump - a barrel roll must turn half the \
+         circle inside it"
     );
 }
 
