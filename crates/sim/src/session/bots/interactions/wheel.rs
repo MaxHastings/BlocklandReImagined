@@ -37,7 +37,7 @@ pub(super) struct Driven {
     pub waypoint: Option<Vec3>,
     pub obstacle: bool,
     pub edge: bool,
-    pub judged: Option<f32>,
+    pub judged: Option<practice::Plan>,
     pub waiting: bool,
     pub recovering: bool,
     pub stuck: u64,
@@ -103,7 +103,13 @@ impl Session {
         // Whether the current leg can be practised and trusted.
         let mut known_road = false;
         if let Some(view) = road {
-            let (from, known) = self.bots.brains.get_mut(&bot).unwrap().wheel.from(view.point, at);
+            let (from, known) = self
+                .bots
+                .brains
+                .get_mut(&bot)
+                .unwrap()
+                .wheel
+                .from(view.point, at);
             known_road = known;
             points.extend([from, view.point, view.exit.unwrap()]);
             points.extend(view.lookahead.iter().flatten().copied());
@@ -144,24 +150,20 @@ impl Session {
             self.bot_foresee(bot, v, gear, &points[usize::from(!known_road)..])
         });
         // Its own nerve: how much it dares at a corner.
-        let style = super::super::cadence::spread(
-            bot,
-            super::super::cadence::salt::DRIVING,
-            0,
-            -1.,
-            1.,
-        ) * self.bots.brains[&bot].kind.surprise.strength;
+        let style =
+            super::super::cadence::spread(bot, super::super::cadence::salt::DRIVING, 0, -1., 1.)
+                * self.bots.brains[&bot].kind.surprise.strength;
 
         let waiting = course.is_some_and(|view| view.waiting)
             && self.vehicles.powered_down.contains(&v.id)
             || self.bot_assembling_crew(bot, tick) && self.bot_coming_aboard(bot, v.id.0, tick);
         let toward = has_road.then(|| flat(points[1] - at));
-        let stuck =
-            self.bots
-                .brains
-                .get_mut(&bot)
-                .unwrap()
-                .drive_idle_ticks(at, toward, waiting, tick);
+        let stuck = self
+            .bots
+            .brains
+            .get_mut(&bot)
+            .unwrap()
+            .drive_idle_ticks(at, toward, waiting, tick);
         let recovering = backing_up(stuck);
 
         // Lining up a jump is no time to change lanes.
@@ -189,8 +191,12 @@ impl Session {
             line = pilot::Line {
                 points: &points,
                 stops,
-                pace: [judged, judged],
-                offset,
+                pace: [judged.map(|p| p.pace); 2],
+                offset: if offset == 0. {
+                    judged.map_or(0., |p| p.offset)
+                } else {
+                    offset
+                },
             };
             let limit = pilot::speed_limit(&rig, &line, at, 1. + 0.12 * style).min(follow);
             Some(pilot::pedals(&rig, &pose, &line, &mut gear, &drive, limit))

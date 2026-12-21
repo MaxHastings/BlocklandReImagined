@@ -79,7 +79,10 @@ fn aim(line: &Line, at: Vec3, reach: f32) -> Vec3 {
     // passes within reach of it.
     let turn = p.get(2).map_or(0., |next| {
         let (u, v) = (b - a, flat(*next) - b);
-        u.normalize_or_zero().dot(v.normalize_or_zero()).clamp(-1., 1.).acos()
+        u.normalize_or_zero()
+            .dot(v.normalize_or_zero())
+            .clamp(-1., 1.)
+            .acos()
     });
     let cut = CORNER_SLACK / (turn * 0.5).sin().max(1e-3);
     let near = flat(p[1] - at).length() < reach.min(cut).max(CORNER_SLACK);

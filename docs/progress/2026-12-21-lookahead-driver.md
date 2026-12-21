@@ -34,13 +34,35 @@ verified win.
   pace: no material change. Several tracks stop at the same point in every
   variant (Descent 29, Lighthouse 38, After Dark 45, Neolith Cross 21).
 
+## Are the stubborn spots drivable?
+
+A private probe tried 300 combinations (run-up, entry offset, aim offset,
+speed) per leg with the real kart from a standstill:
+
+| Leg | Got through |
+| --- | ---: |
+| Cavern Cross 15 | 300 |
+| Neolith Cross 21 | 238 |
+| Harbor 37 | 73 |
+| Lighthouse 38 | 64 |
+| Descent 29 | 39 (long run-up only) |
+| After Dark 45 | 37 (long run-up only) |
+| Eskimo Raceway 11 | 0 |
+
+So the driver, not the route, fails at six of seven. Putting the probe's
+plain steering into a race was far worse (no cornering or traffic sense).
+
+Trying three lines as well as five paces in the look-ahead helped (Sierra
+Castle 22 to 66 of 72, Neolith Cross 21 to 54) with one finish (Glacial
+Run).
+
 ## Next
 
-1. At each identical stop, search many lines and speeds offline, with
-   run-ups. No success means route or map data, not the driver.
-2. Choose line and speed together in the look-ahead.
-3. Only then passing, styles and mistakes, a non-racing scenario, more
-   grids and seeds.
+1. Run-up: back up when the look-ahead finds no pace that clears.
+2. Let the look-ahead choose among more lines, from further back.
+3. Check Eskimo Raceway leg 11 as route data.
+4. Only then passing, styles and mistakes, a non-racing scenario, more
+   grids and seeds. Replace the old driver's tests with tests of behaviour.
 
 ## Running it
 

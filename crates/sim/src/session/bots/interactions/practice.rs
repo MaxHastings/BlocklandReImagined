@@ -4,14 +4,29 @@
 //! still on its wheels and on the road a few seconds later. Nothing here
 //! touches the live world, and nothing is recorded per track.
 use super::*;
-use bri_vehicles::{
-    Occupant, OccupantId, OwnerId as Rider, Spawn, Transform, VehiclesWorld,
-};
+use bri_vehicles::{Occupant, OccupantId, OwnerId as Rider, Spawn, Transform, VehiclesWorld};
 use rapier3d::prelude::PhysicsWorld;
 use std::collections::BTreeMap;
 
-/// Paces tried, as shares of the chassis's top speed, boldest first.
-const PACES: [f32; 5] = [1.0, 0.8, 0.62, 0.46, 0.32];
+/// What is tried, boldest first: the pace as a share of the chassis's top
+/// speed, and how many chassis widths off the middle of the road it runs.
+const TRIES: [(f32, f32); 13] = [
+    (1.0, 0.),
+    (1.0, 1.),
+    (1.0, -1.),
+    (0.8, 0.),
+    (0.8, 1.),
+    (0.8, -1.),
+    (0.62, 0.),
+    (0.62, 1.),
+    (0.62, -1.),
+    (0.46, 0.),
+    (0.46, 1.),
+    (0.46, -1.),
+    (0.32, 0.),
+];
+/// How much nearer the next point a look must end, to count as getting on.
+const GAIN: f32 = 8.;
 /// Simulated ticks spent looking ahead each server tick, shared by all.
 const BUDGET: usize = 96;
 /// How far ahead one look goes, and how much longer a jump is followed
@@ -25,6 +40,14 @@ const REACHED: f32 = 5.5;
 const KART: VehicleId = VehicleId(1);
 const RIDER: Rider = Rider(1);
 const SEAT: OccupantId = OccupantId(1);
+
+/// The pace and line a look found.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Plan {
+    pub pace: f32,
+    /// Sideways shift of the aim, positive to the right of travel.
+    pub offset: f32,
+}
 
 /// The kart as it stands, and the road it sees.
 #[derive(Clone)]
@@ -61,7 +84,7 @@ struct Look {
 #[derive(Default)]
 struct Driver {
     now: Option<Now>,
-    pace: Option<f32>,
+    plan: Option<Plan>,
     looked: u64,
 }
 
@@ -84,7 +107,7 @@ impl Session {
         v: &VehicleSnapshot,
         gear: crate::route::Gear,
         road: &[Vec3],
-    ) -> Option<f32> {
+    ) -> Option<Plan> {
         let yaw = self.peers[&bot].input.yaw;
         let driver = self.bots.practice.drivers.entry(bot).or_default();
         driver.now = Some(Now {
@@ -95,7 +118,7 @@ impl Session {
             yaw,
             road: road.to_vec(),
         });
-        driver.pace
+        driver.plan
     }
 
     /// Spend this tick's share of looking ahead.
@@ -112,7 +135,9 @@ impl Session {
             practice.scene = None;
             practice.look = None;
         }
-        practice.drivers.retain(|bot, _| self.mounted(*bot).is_some());
+        practice
+            .drivers
+            .retain(|bot, _| self.mounted(*bot).is_some());
         let mut budget = BUDGET;
         while budget > 0 {
             if practice.look.is_none() {
@@ -137,14 +162,14 @@ impl Session {
                     slow: 0,
                     passed: 0,
                     started: false,
-                    best: (0, 0, PACES.len() - 1),
+                    best: (0, 0, TRIES.len() - 1),
                 });
             }
             let mut look = practice.look.take().unwrap();
             match self.look_ahead(&mut look, &mut practice.scene, &mut budget) {
                 Some(found) => {
                     if let Some(driver) = practice.drivers.get_mut(&look.bot) {
-                        driver.pace = found;
+                        driver.plan = found;
                     }
                 }
                 None => practice.look = Some(look),
@@ -159,7 +184,7 @@ impl Session {
         look: &mut Look,
         scene: &mut Option<Scene>,
         budget: &mut usize,
-    ) -> Option<Option<f32>> {
+    ) -> Option<Option<Plan>> {
         let vehicles = self.vehicles.world.as_ref()?;
         let Some(d) = vehicles.definition(&look.now.definition) else {
             return Some(None);
@@ -187,9 +212,19 @@ impl Session {
         if road.len() < 2 {
             return Some(None);
         }
-        let floor = road.iter().take(3).map(|p| p.y).fold(f32::INFINITY, f32::min) - 8.;
+        let floor = road
+            .iter()
+            .take(3)
+            .map(|p| p.y)
+            .fold(f32::INFINITY, f32::min)
+            - 8.;
+        let width = (d.bounds_max[0] - d.bounds_min[0]) * scale;
+        let plan = |index: usize| Plan {
+            pace: rig.handling.top * TRIES[index].0,
+            offset: width * TRIES[index].1,
+        };
         while *budget > 0 {
-            let pace = rig.handling.top * PACES[look.pace];
+            let Plan { pace, offset } = plan(look.pace);
             if !look.started {
                 if here
                     .vehicles
@@ -222,17 +257,21 @@ impl Session {
                 || look.slow > 150
                 || look.slow > 60 && !crate::route::upright(v.transform.rotation)
                 || self.simulation.liquid_at(pose.at.to_array(), 0.5).is_some();
-            let over = look.ticks >= HORIZON
-                && (pose.grounded || look.ticks >= HORIZON + LANDING);
-            if !failed && over && pose.grounded {
-                return Some(Some(pace));
+            let over = look.ticks >= HORIZON && (pose.grounded || look.ticks >= HORIZON + LANDING);
+            let next = road[look.passed + 1];
+            let gained = look.passed > 0
+                || flat(next - Vec3::from(look.now.motion.transform.position)).length()
+                    - flat(next - pose.at).length()
+                    > GAIN;
+            if !failed && over && pose.grounded && gained {
+                return Some(Some(plan(look.pace)));
             }
             if !failed && !over {
                 let line = pilot::Line {
                     points: &road[look.passed..],
                     stops: false,
                     pace: [Some(pace), Some(pace)],
-                    offset: 0.,
+                    offset,
                 };
                 let allowed = pilot::speed_limit(&rig, &line, pose.at, 1.);
                 let pedals = pilot::pedals(&rig, &pose, &line, &mut look.gear, &drive, allowed);
@@ -253,8 +292,8 @@ impl Session {
                 }
                 return None;
             }
-            if look.pace == PACES.len() {
-                return Some(Some(rig.handling.top * PACES[look.best.2]));
+            if look.pace == TRIES.len() {
+                return Some(Some(plan(look.best.2)));
             }
         }
         None
@@ -345,13 +384,8 @@ fn step(scene: &mut Scene, yaw: &mut f32, pedals: &pilot::Pedals) -> Result<()> 
         head_yaw: pedals.steer,
         ..Default::default()
     };
-    let controls = crate::session::vehicles::driver_controls(
-        &input,
-        (*yaw, 0.),
-        false,
-        (true, true),
-        false,
-    );
+    let controls =
+        crate::session::vehicles::driver_controls(&input, (*yaw, 0.), false, (true, true), false);
     *yaw = input.yaw;
     scene.vehicles.set_controls(RIDER, SEAT, controls)?;
     scene.vehicles.pre_step(&mut scene.world, &[])?;
