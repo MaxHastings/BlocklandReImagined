@@ -4,6 +4,7 @@ use wgpu::naga;
 
 #[test]
 fn scene_shader_validates() {
+    validate_source(include_str!("../src/sky_coverage.wgsl"));
     for source in [
         include_str!("../src/scene_original.wgsl"),
         include_str!("../src/scene.wgsl"),

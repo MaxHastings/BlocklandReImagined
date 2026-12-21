@@ -5445,7 +5445,7 @@ impl SceneRenderer {
             self.record_sky_depths(encoder, &v.sky, &layers, moving, true);
         }
         if changed || has_moving || v.sky.had_moving.get() {
-            v.sky.copy(encoder, has_moving);
+            v.sky.resolve(encoder, has_moving);
             self.mark(encoder, "sky exposure");
         }
         v.sky.had_moving.set(has_moving);

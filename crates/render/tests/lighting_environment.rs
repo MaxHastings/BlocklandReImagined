@@ -668,6 +668,33 @@ fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<(
             centre(&original)
         );
         assert_eq!(frame(&mut renderer, true, false, &moving)?, open);
+        // Narrow the roof to a 1.5-unit gantry ten units up. Sweep a
+        // projector texel and rotate off-axis. With no direct light, a
+        // narrow beam must not leave a bright stripe on the open floor.
+        for angle in [0.0, 0.4, std::f32::consts::FRAC_PI_4] {
+            for dz in [0., 0.65, 1.3] {
+                moving.update(
+                    &queue,
+                    &[SceneTransform {
+                        transform: Mat4::from_translation(Vec3::new(0., 4., dz))
+                            * Mat4::from_rotation_y(angle)
+                            * Mat4::from_scale(Vec3::new(1., 1., 1.5 / 60.)),
+                        ..Default::default()
+                    }],
+                )?;
+                let under = frame(&mut renderer, true, false, &moving)?;
+                let peak = (24..104)
+                    .flat_map(|y| (24..104).map(move |x| (y * 128 + x) * 4))
+                    .map(|i| under[i].abs_diff(open[i]))
+                    .max()
+                    .unwrap();
+                // Allow 5% of the 119-level open-to-roof red range.
+                assert!(
+                    peak <= 6,
+                    "mode {mode}, angle {angle}, dz {dz}, peak {peak}"
+                );
+            }
+        }
         moving.update(&queue, &[SceneTransform::default()])?;
         assert_eq!(
             centre(&frame(&mut renderer, true, false, &moving)?),

@@ -1,7 +1,7 @@
 //! Local, geometry-derived skylight visibility. Nine upper-hemisphere depth
 //! maps are cached per view, independent of the sun and Shadow Quality. Moving
 //! receivers sample the same world-space field; geometry edits invalidate it.
-//! Depth is copied to a storage buffer to stay within the renderer's existing
+//! Depth and coverage share a storage buffer to stay within the renderer's existing
 //! sixteen sampled-texture limit. No authored map names or indoor flags.
 //!
 //! The field is rebuilt when the eye crosses into another `STEP`-unit cell or
@@ -64,6 +64,7 @@ pub(crate) struct SkyExposure {
     /// What the moving casters in `depths` were last drawn from: while they
     /// and the field stand still, nothing is drawn or copied again.
     pub moving_key: std::cell::Cell<Option<u64>>,
+    coverage: Option<(wgpu::ComputePipeline, [wgpu::BindGroup; 2])>,
     pub depths: wgpu::Buffer,
     pub receiver: wgpu::Buffer,
     /// The current field's projectors, then the pending field's.
@@ -91,6 +92,7 @@ impl SkyExposure {
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -116,6 +118,7 @@ impl SkyExposure {
                 format: wgpu::TextureFormat::Depth32Float,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                     | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             })
@@ -134,6 +137,43 @@ impl SkyExposure {
             label: Some("sky exposure receiver"),
             contents: bytemuck::bytes_of(&<Receiver as bytemuck::Zeroable>::zeroed()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        // Only enabled views pay for the filter. Both sources use the same
+        // resolved buffer, so removing the last moving caster restores the
+        // static field through exactly the same path.
+        let coverage = enabled.then(|| {
+            let module = device.create_shader_module(wgpu::include_wgsl!("sky_coverage.wgsl"));
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("sky coverage"),
+                layout: None,
+                module: &module,
+                entry_point: None,
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let layout = pipeline.get_bind_group_layout(0);
+            let groups = [&texture, &working].map(|source| {
+                let view = source.create_view(&Default::default());
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("sky coverage"),
+                    layout: &layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: depths.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: receiver.as_entire_binding(),
+                        },
+                    ],
+                })
+            });
+            (pipeline, groups)
         });
         let caster = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sky exposure projectors"),
@@ -176,6 +216,7 @@ impl SkyExposure {
             matrices: std::cell::Cell::new([Mat4::IDENTITY; DIRECTIONS]),
             had_moving: std::cell::Cell::new(false),
             moving_key: Default::default(),
+            coverage,
             depths,
             receiver,
             caster,
@@ -345,27 +386,16 @@ impl SkyExposure {
         );
     }
 
-    pub fn copy(&self, encoder: &mut wgpu::CommandEncoder, moving: bool) {
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: if moving { &self.working } else { &self.texture },
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::DepthOnly,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &self.depths,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(SIZE * 4),
-                    rows_per_image: Some(SIZE),
-                },
-            },
-            wgpu::Extent3d {
-                width: SIZE,
-                height: SIZE,
-                depth_or_array_layers: DIRECTIONS as u32,
-            },
-        );
+    pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder, moving: bool) {
+        let Some((pipeline, groups)) = &self.coverage else {
+            return;
+        };
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("sky coverage"),
+            ..Default::default()
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &groups[usize::from(moving)], &[]);
+        pass.dispatch_workgroups(SIZE.div_ceil(8), SIZE.div_ceil(8), DIRECTIONS as u32);
     }
 }

@@ -9,7 +9,7 @@ struct SkyExposure {
     matrices:array<mat4x4<f32>,9>, directions:array<vec4<f32>,9>,
     centre:vec4<f32>, params:vec4<f32>,
 };
-@group(0) @binding(19) var<storage,read> sky_depths:array<f32>;
+@group(0) @binding(19) var<storage,read> sky_depths:array<u32>;
 @group(0) @binding(20) var<uniform> sky_exposure:SkyExposure;
 // Cosine-weighted visibility of the upper hemisphere, independent of sun
 // direction. Preserve authored ambient beyond this view's measured region.
@@ -65,73 +65,25 @@ fn sky_exposure_at(position:vec3<f32>,normal:vec3<f32>,surface:bool)->vec2<f32> 
         let part=fract(pixel);
         let share=sky_exposure.directions[i].y;
         var seen=0.0;
-        var pj=-1.0;
         for(var y=0;y<2;y+=1) {for(var x=0;x<2;x+=1) {
             let at=clamp(base+vec2<i32>(x,y),vec2<i32>(0),vec2<i32>(size-1));
             let index=i*u32(size*size)+u32(at.y*size+at.x);
             let depth=clip.z+dot(slope,vec2<f32>(at)-pixel);
-            let tap=select(0.0,1.0,depth-slack<=sky_depths[index]+0.000001);
-            pj=max(pj,depth-sky_depths[index]);
+            // The upper byte estimates coverage across the projector's
+            // footprint. Close cover fills more of the hemisphere, so keep
+            // the column test until the cone grows beyond a texel.
+            let packed=sky_depths[index];
+            let gap=depth-f32(packed & 0xffffffu)/16777215.0;
+            let coverage=f32(packed >> 24u)/255.0;
+            let radius=gap*select(0.4142136,0.5773503,i==0)/(slack*sky_exposure.params.y);
+            // Require support at two independent points in the footprint:
+            // one narrow strip has little influence, solid roofs keep it all.
+            let blocked=mix(1.0,coverage*coverage,smoothstep(1.0,4.0,radius));
+            let tap=select(1.0-blocked,1.0,gap<=slack+0.000001);
             let wx=select(1.0-part.x,part.x,x==1);
             let wy=select(1.0-part.y,part.y,y==1);
             seen+=tap*wx*wy;
         }}
-        // The column verdict answers "is cover above this texel", but a
-        // bin's weight stands for a cone of directions: a gantry one brick
-        // wide, ten units up, crosses the zenith column and the two rings
-        // that run along it while shading only a few percent of the dome,
-        // so a lone blocked tap charges the whole bin and paints a warm
-        // band across lit ground under it (the Sand Castle's catwalk: e.x
-        // 0.6 for ~5% of cover). When any tap reads cover, average the
-        // same verdict over the cone's footprint on the map - a disc of
-        // radius (path length to that cover) * tan(half-angle), 30 degrees
-        // for the zenith cap and 22.5 for a ring's azimuth wedge - so thin
-        // cover costs its solid angle while a roof that fills the footprint
-        // still costs the bin whole. The slack keeps sub-texel seams from
-        // triggering the sweep, which could not resolve them anyway.
-        if seen<1.0 {
-            let rs=6.0*sky_exposure.centre.w*sky_exposure.centre.w/(sky_exposure.params.x*sky_exposure.params.w);
-            // The footprint slides across the cover's own texel pattern as
-            // the receiver moves, so the tap fraction steps at that period -
-            // the bands beside the footprint. A wider footprint averages the
-            // pattern toward its mean coverage for the same tap count: the
-            // steps become one smooth dip instead of parallel ripples.
-            let rho=pj*rs*select(0.4142136,0.5773503,i==0)*2.5/sky_exposure.params.y;
-            var ring_open=0.0;
-            let offs=array<vec2<f32>,4>(vec2<f32>(rho,0.0),vec2<f32>(-rho,0.0),vec2<f32>(0.0,rho),vec2<f32>(0.0,-rho));
-            for(var k=0u;k<4u;k+=1u) {
-                let at=clamp(vec2<i32>(floor(pixel+offs[k])),vec2<i32>(0),vec2<i32>(size-1));
-                let dq=clip.z+dot(slope,vec2<f32>(at)-pixel);
-                ring_open+=select(0.0,1.0,dq-slack<=sky_depths[i*u32(size*size)+u32(at.y*size+at.x)]+0.000001);
-            }
-            var swept=1.0;
-            if ring_open==0.0 {
-                // Cover reaches every extreme: the disc is full, as before.
-                swept=0.0;
-            } else {
-                var disc_open=0.0;
-                var disc_total=0.0;
-                let spacing=rho/3.0;
-                for(var a=-3;a<=3;a+=1) {for(var b=-3;b<=3;b+=1) {
-                    if f32(a*a+b*b)>9.0 {continue;}
-                    let at=clamp(vec2<i32>(floor(pixel+vec2<f32>(f32(a),f32(b))*spacing)),vec2<i32>(0),vec2<i32>(size-1));
-                    let dq=clip.z+dot(slope,vec2<f32>(at)-pixel);
-                    disc_total+=1.0;
-                    disc_open+=select(0.0,1.0,dq-slack<=sky_depths[i*u32(size*size)+u32(at.y*size+at.x)]+0.000001);
-                }}
-                swept=disc_open/disc_total;
-            }
-            // Blend by the column's bilinear deficit so handing over from the
-            // column verdict to the disc is continuous: the deficit goes to
-            // zero exactly where the disc is about to fade back to open, so
-            // the switch cannot step. Swapping the estimators outright left a
-            // full-bin jump on the texel contour around every cover edge -
-            // one-pixel warm hairlines along the catwalk's footprint at every
-            // sun angle, the column verdict 0.98 just outside and the disc
-            // 0.86 just inside. A roof keeps its deficit of one and stays
-            // fully blocked; open ground keeps its zero and pays no taps.
-            seen=mix(1.0,swept,1.0-seen);
-        }
         open+=seen*share;
         weight+=share;
     }
