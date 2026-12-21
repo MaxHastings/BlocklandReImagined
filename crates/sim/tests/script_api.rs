@@ -4,7 +4,7 @@
 //! the held image, image ammo, the host's field of view, beams, body
 //! animations and an image's light-key command.
 use bri_package::packages::{PackageEntry, PackageSet, Side};
-use bri_package_runtime::Catalog;
+use bri_package_runtime::{Catalog, ops::ObjectRef};
 use bri_sim::{
     definitions::Definitions,
     presentation::CueKind,
@@ -182,6 +182,14 @@ fn cmd_my_music(p) { play_music(p, "probe:sound/theme"); }
 fn cmd_bed(p, key) { play_ambient_all(key, "probe:sound/theme", #{ volume: 0.5, fade: 1.0, at: [1.0, 2.0, 3.0], range: 40.0 }); }
 fn cmd_ring(p, scale) { world_volume(p, scale, 12, 2); }
 fn cmd_ring_all(p) { world_volume_all(0.15, 3); }
+fn cmd_sound_on(p, target, stop) {
+    let object = `player:${target}`;
+    if stop {
+        stop_sound_on(object, "probe:sound/burn");
+    } else {
+        sound_on(object, "probe:sound/burn", 0.5, 1.2, 18.0);
+    }
+}
 fn cmd_bed_stop(p, key) { stop_ambient_all(key, 2.0); }
 fn cmd_keep_game(p, v) { let s = get("per_game"); s[`${player(p).minigame}`] = v; set("per_game", s); }
 fn cmd_keep_large_game(p) {
@@ -279,6 +287,7 @@ fn behaviour() -> Value {
             command("bed_stop", &["string"]),
             command("ring", &["float"]),
             command("ring_all", &[]),
+            command("sound_on", &["int", "bool"]),
             command("keep_game", &["string"]),
             command("keep_large_game", &[]),
         ],
@@ -1394,6 +1403,58 @@ fn an_add_on_explosion_looks_and_sounds_like_its_own() {
         }),
     );
     assert!(g.s.take_cues().is_empty());
+}
+
+#[test]
+fn attached_sound_cues_follow_the_object_and_stop_on_request() {
+    let mut g = Game::new();
+    let a = g.join(Vec3::new(0.0, 0.05, 0.0));
+    let b = g.join(Vec3::new(6.0, 0.05, 2.0));
+    g.steps(2);
+    g.s.take_cues();
+    g.run(
+        a,
+        "sound_on",
+        vec![PackageArg::Int(b as i64), PackageArg::Bool(false)],
+    );
+    let cues = g.s.take_cues();
+    let cue = cues
+        .iter()
+        .find(|c| matches!(c.kind, CueKind::AttachedSound { object: ObjectRef::Player(id), .. } if id == b))
+        .unwrap_or_else(|| panic!("no attached cue: {:?}", cues.iter().map(|c| &c.kind).collect::<Vec<_>>()));
+    cue.validate().unwrap();
+    assert!((cue.position[0] - 6.0).abs() < 0.05, "{:?}", cue.position);
+    assert!((cue.position[2] - 2.0).abs() < 0.05, "{:?}", cue.position);
+    assert!(
+        (cue.position[1] - 1.35).abs() < 0.05,
+        "body centre: {:?}",
+        cue.position
+    );
+    assert!(matches!(
+        &cue.kind,
+        CueKind::AttachedSound { profile, volume, pitch, radius, .. }
+            if profile == "probe:sound/burn"
+                && (*volume - 0.5).abs() < 1e-6
+                && (*pitch - 1.2).abs() < 1e-6
+                && (*radius - 18.0).abs() < 1e-6
+    ));
+    g.run(
+        a,
+        "sound_on",
+        vec![PackageArg::Int(b as i64), PackageArg::Bool(true)],
+    );
+    let cues = g.s.take_cues();
+    let stop = cues
+        .iter()
+        .find(|c| matches!(c.kind, CueKind::StopAttachedSound { object: ObjectRef::Player(id), .. } if id == b))
+        .unwrap_or_else(|| panic!("no stop cue: {:?}", cues.iter().map(|c| &c.kind).collect::<Vec<_>>()));
+    stop.validate().unwrap();
+    assert!(matches!(
+        &stop.kind,
+        CueKind::StopAttachedSound { profile: Some(profile), .. }
+            if profile == "probe:sound/burn"
+    ));
+    assert!((stop.position[0] - 6.0).abs() < 0.05, "{:?}", stop.position);
 }
 
 #[test]

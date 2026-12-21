@@ -1098,6 +1098,7 @@ mod tests {
             driver_steering: (false, false),
             steering_quiet: 0,
             actor: None,
+            damage: None,
         };
         let items = stream.interval(
             3,
@@ -1148,6 +1149,7 @@ mod tests {
                 driver_steering: (false, false),
                 steering_quiet: 0,
                 actor: None,
+                damage: None,
             };
             let items = stream.interval(
                 tick,

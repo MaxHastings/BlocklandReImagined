@@ -1435,6 +1435,7 @@ impl Session {
                 .clone(),
             crouched: state.crouched,
             jet_held: p.input.jet,
+            crouch_held: p.input.crouch,
             grounded: state.grounded,
             prone: state.posture.prone,
             liquid: p.liquid,

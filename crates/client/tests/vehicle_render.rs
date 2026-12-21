@@ -144,6 +144,7 @@ fn vehicles_render_with_wheels_and_paint(f: &VehicleFixture) -> Result<()> {
                 driver_steering: (false, false),
                 steering_quiet: 0,
                 actor: None,
+                damage: None,
             },
         )]
         .into();
@@ -233,6 +234,7 @@ fn riders_tilt_with_a_car_on_a_slope(f: &VehicleFixture) -> Result<()> {
             driver_steering: (false, false),
             steering_quiet: 0,
             actor: None,
+            damage: None,
         },
     )]
     .into();
@@ -383,6 +385,7 @@ fn authored_vehicle_presentation_offscreen() -> Result<()> {
             driver_steering: (false, false),
             steering_quiet: 0,
             actor: None,
+            damage: None,
         };
         let infos = BTreeMap::from([(1, info.clone())]);
         let mut vehicles = ClientVehicles::default();

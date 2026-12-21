@@ -526,6 +526,11 @@ pub enum Element {
         digits: u8,
         #[serde(default)]
         align: Align,
+        /// The pack style whose font this line is drawn in — as the centre
+        /// print's `BlockChatTextSize4Profile`, say. Left out, the stock
+        /// HUD font (`BlockChatTextProfile`). Ignored with `glyphs`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<String>,
         #[serde(default = "white")]
         color: [f32; 4],
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2227,12 +2232,14 @@ pub enum Item {
         round: bool,
     },
     ClipEnd,
-    /// A line in the stock HUD font.
+    /// A line in a stock HUD font: drawn in the font of the pack style
+    /// `style` names, or in the stock HUD font when `None`.
     Text {
         at: [f32; 2],
         text: String,
         color: [f32; 4],
         align: Align,
+        style: Option<String>,
     },
     /// A line of text in several colours and icons, placed as a whole by
     /// `align` (a kill feed's line).
@@ -2379,6 +2386,7 @@ pub fn resolve_live(
                 value: source,
                 digits,
                 align,
+                style,
                 color,
                 glyphs,
                 shade,
@@ -2415,6 +2423,7 @@ pub fn resolve_live(
                         text: line,
                         color: *color,
                         align: *align,
+                        style: style.clone(),
                     }),
                     Some(g) => {
                         let Some((key, _)) = texture(&g.texture) else {
@@ -3574,8 +3583,31 @@ mod tests {
                 at: [0.0, 0.0],
                 text: "Carbine 12 / 48".into(),
                 color: [1.0; 4],
-                align: Align::Left
+                align: Align::Left,
+                style: None,
             }]
+        );
+    }
+
+    #[test]
+    fn text_takes_its_font_from_the_pack_style_it_names() {
+        let l = layout(serde_json::json!({
+            "schema_version": 1, "region": "bottom_center",
+            "elements": [
+                { "type": "text", "at": [0, 0], "text": "NITRO",
+                  "style": "BlockChatTextSize4Profile" },
+                { "type": "text", "at": [0, 20], "text": "plain" }
+            ]
+        }));
+        let items = resolve(&l, &values, &textures);
+        assert!(
+            matches!(&items[0], Item::Text { style, .. }
+                if style.as_deref() == Some("BlockChatTextSize4Profile")),
+            "{items:?}"
+        );
+        assert!(
+            matches!(&items[1], Item::Text { style: None, .. }),
+            "{items:?}"
         );
     }
 

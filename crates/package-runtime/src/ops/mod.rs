@@ -493,6 +493,9 @@ pub enum SoundAt {
     Speech { actor: u64, position: [f32; 3] },
     /// At one player's ears only.
     Player(u64),
+    /// Attached to a moving object (a player, vehicle or package entity):
+    /// heard in the world and follows it until stopped or it disappears.
+    Attached(ObjectRef),
 }
 /// Most tool slots `set_tools` lists.
 pub const MAX_TOOL_SLOTS: usize = 10;

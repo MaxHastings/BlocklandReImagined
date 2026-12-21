@@ -240,6 +240,24 @@ pub enum CueKind {
         pitch: f32,
         radius: f32,
     },
+    /// A sound attached to a moving object (`sound_on`, and the vehicle
+    /// horn): every client starts it on that object at the cue position and
+    /// moves it with the object until a `StopAttachedSound`, the object
+    /// disappears, or — a one-shot — its clip ends.
+    AttachedSound {
+        object: bri_package_runtime::ops::ObjectRef,
+        profile: String,
+        volume: f32,
+        pitch: f32,
+        radius: f32,
+    },
+    /// Stop attached sounds on `object` (`stop_sound_on`): one profile, or
+    /// every attached profile on it when `profile` is absent.
+    StopAttachedSound {
+        object: bri_package_runtime::ops::ObjectRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
     /// `actor`'s holder sees `image`'s `screen_flash` (`State::screen_flash`).
     ScreenFlash {
         actor: u64,
@@ -559,7 +577,9 @@ impl Cue {
             }
             _ => {}
         }
-        if let CueKind::WeaponSound { profile } | CueKind::SoundShaped { profile, .. } = &self.kind
+        if let CueKind::WeaponSound { profile }
+        | CueKind::SoundShaped { profile, .. }
+        | CueKind::AttachedSound { profile, .. } = &self.kind
         {
             ensure!(
                 !profile.is_empty()
@@ -567,6 +587,23 @@ impl Cue {
                     && !profile.chars().any(char::is_control),
                 "Invalid weapon sound profile"
             );
+        }
+        if let CueKind::StopAttachedSound {
+            profile: Some(profile),
+            ..
+        } = &self.kind
+        {
+            ensure!(
+                !profile.is_empty()
+                    && profile.len() <= 128
+                    && !profile.chars().any(char::is_control),
+                "Invalid attached sound profile"
+            );
+        }
+        if let CueKind::AttachedSound { object, .. } | CueKind::StopAttachedSound { object, .. } =
+            &self.kind
+        {
+            ensure!(object.id() > 0, "Invalid attached sound object");
         }
         if let CueKind::SoundShaped {
             speaker: Some(actor),
@@ -576,6 +613,12 @@ impl Cue {
             ensure!(*actor > 0, "Invalid speech actor");
         }
         if let CueKind::SoundShaped {
+            volume,
+            pitch,
+            radius,
+            ..
+        }
+        | CueKind::AttachedSound {
             volume,
             pitch,
             radius,
@@ -783,6 +826,86 @@ mod tests {
         );
         assert!(cue(-1.0).validate().is_err());
         assert!(cue(f32::NAN).validate().is_err());
+    }
+    #[test]
+    fn attached_sound_cues_check_object_profile_and_shape() {
+        let cue = |kind| Cue {
+            id: 1,
+            tick: 1,
+            position: [0.; 3],
+            kind,
+        };
+        let start = |object, profile, volume, pitch, radius| {
+            cue(CueKind::AttachedSound {
+                object,
+                profile,
+                volume,
+                pitch,
+                radius,
+            })
+        };
+        let object = bri_package_runtime::ops::ObjectRef::Vehicle(7);
+        assert!(
+            start(object, "probe:sound/burn".into(), 0.5, 1.25, 18.0)
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            start(
+                bri_package_runtime::ops::ObjectRef::Vehicle(0),
+                "probe:sound/burn".into(),
+                1.0,
+                1.0,
+                0.0,
+            )
+            .validate()
+            .is_err()
+        );
+        assert!(
+            start(object, String::new(), 1.0, 1.0, 0.0)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            start(object, "bad\n".into(), 1.0, 1.0, 0.0)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            start(object, "probe:sound/burn".into(), f32::NAN, 1.0, 0.0)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            start(object, "probe:sound/burn".into(), 1.0, 0.1, 0.0)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            start(
+                object,
+                "probe:sound/burn".into(),
+                1.0,
+                1.0,
+                bri_package_runtime::ops::MAX_SOUND_RADIUS + 1.0,
+            )
+            .validate()
+            .is_err()
+        );
+        let stop = |object, profile| cue(CueKind::StopAttachedSound { object, profile });
+        assert!(stop(object, None).validate().is_ok());
+        assert!(
+            stop(object, Some("probe:sound/burn".into()))
+                .validate()
+                .is_ok()
+        );
+        assert!(
+            stop(bri_package_runtime::ops::ObjectRef::Vehicle(0), None)
+                .validate()
+                .is_err()
+        );
+        assert!(stop(object, Some(String::new())).validate().is_err());
+        assert!(stop(object, Some("bad\n".into())).validate().is_err());
     }
     #[test]
     fn weapon_effect_pose_metadata_rejects_partial_or_invalid_identity() {

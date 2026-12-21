@@ -662,6 +662,7 @@ fn driving_jeep() -> bri_sim::session::VehiclePose {
         driver_steering: (false, false),
         steering_quiet: 0,
         actor: None,
+        damage: None,
     }
 }
 

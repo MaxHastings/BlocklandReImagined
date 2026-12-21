@@ -634,6 +634,7 @@ pub fn lower(
         yaw_force: number(b, "yawForce", number(b, "steeringForce", 0.)),
         pitch_force: number(b, "pitchForce", 0.),
         roll_force: number(b, "rollForce", 0.),
+        air_roll_force: None,
         angular_drag: number(b, "rotationalDrag", 0.2),
         jump_speed: number(b, "jumpForce", 0.) / number(b, "mass", 90.),
         max_side_speed: number(b, "maxSideSpeed", 0.),
@@ -644,6 +645,14 @@ pub fn lower(
             number(b, "minImpactSpeed", 250.),
         ),
         impact_damage: number(b, "collDamageMultiplier", 0.),
+        // Native additions with no Add-On field to map: `collDamage*` is
+        // dead data v20 never read, so imports stay damage-free until a
+        // pack opts a definition in through these fields in vehicles.json.
+        impact_damage_scale: 0.,
+        wheel_impact_threshold: 0.,
+        wheel_impact_scale: 0.,
+        damage_parts: None,
+        damage_sections: None,
         strafe_steering,
         // Native addition with no Add-On field to map: the imported kart
         // rides still until its pack opts into the lean with rider_lean.

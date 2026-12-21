@@ -1,5 +1,6 @@
 //! Native v20 vehicle data. No legacy reader or script execution is linked here.
 use anyhow::{Result, ensure};
+use bri_console::Clamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
@@ -902,6 +903,25 @@ impl CameraOrbit {
         (self.min_pitch.to_radians(), self.max_pitch.to_radians())
     }
 }
+/// A chassis section that comes apart where the vehicle was struck: a
+/// window along the body's z axis (model space, the nose at negative z,
+/// as the model's objects read) with the objects that fly off with it.
+/// Impact damage whose contact lands in a section's window fills that
+/// section's pool; a part leaves when the section's health — 1 whole,
+/// the pool against `max_damage` at nil — falls through its threshold,
+/// the same clunk and debris a [`Definition::damage_parts`] object gets.
+/// Where the blow landed decides what comes off, not the whole hull's
+/// health alone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DamageSection {
+    /// The section's window along the body's z axis, `[min, max]` in
+    /// model space. Sections tile the body front to back; a contact
+    /// past every window fills no pool.
+    pub z: [f32; 2],
+    /// Object name (as `visuals` bind them) to the section health
+    /// fraction (1 whole to 0 destroyed) it leaves at.
+    pub parts: BTreeMap<String, f32>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Definition {
     pub id: String,
@@ -1040,12 +1060,50 @@ pub struct Definition {
     pub yaw_force: f32,
     pub pitch_force: f32,
     pub roll_force: f32,
+    /// How hard the body rolls about its nose while no wheel touches
+    /// the ground, in place of `roll_force`: a pack that wants a barrel
+    /// roll in the air raises this alone, and the lean-into-turns on
+    /// the ground keeps `roll_force`'s share - the lean and the roll
+    /// shared v20's one knob, and raising it moved both. Left out,
+    /// `roll_force` rolls the air too, v20's single knob.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub air_roll_force: Option<f32>,
     pub angular_drag: f32,
     pub jump_speed: f32,
     pub max_side_speed: f32,
     pub run_surface_angle: f32,
     pub impact_threshold: f32,
     pub impact_damage: f32,
+    /// Opt-in body-impact damage: a collision changing speed by more than
+    /// `impact_threshold` deals `(delta - threshold) * impact_damage_scale`
+    /// to the hull through the usual damage path. 0 (the default — every
+    /// imported datablock's `impact_damage` is dead data v20 never read):
+    /// body collisions damage nothing, v20.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub impact_damage_scale: f32,
+    /// A wheel's landing damage: the tick a wheel out of the air meets
+    /// ground, a strut closing faster than `wheel_impact_threshold` scores
+    /// `(closing - threshold) * wheel_impact_scale` into that wheel's 0-to-1
+    /// damage. Drawn only — the wheel wobbles, spins loose and clunks, and
+    /// the kart's handling never reads it. 0 (the default) disables.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wheel_impact_threshold: f32,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub wheel_impact_scale: f32,
+    /// Model objects that come off as the hull fails: object name (as
+    /// `visuals` bind them) to the health fraction (1 whole to 0
+    /// destroyed) it leaves at — the client hides the object, and the
+    /// hull darkens as its health falls. Left out or empty, the model
+    /// fails whole, into its death blackening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_parts: Option<BTreeMap<String, f32>>,
+    /// Chassis sections that come apart positionally: impact damage
+    /// landing in a section's z window fills its pool, and its parts
+    /// fly off as the section's health fails, so where the vehicle was
+    /// struck decides what comes off. Left out, the hull fails whole
+    /// by [`Definition::damage_parts`] alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_sections: Option<Vec<DamageSection>>,
     /// `steeringUseStrafeSteering`: the strafe keys steer. Otherwise the
     /// mouse steers and pitches the vehicle (Torque `mSteering`).
     pub strafe_steering: bool,
@@ -1256,6 +1314,13 @@ pub struct Lamp {
     /// How fast it comes up to full light and goes out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ramp: Option<LampRamp>,
+    /// Damage parts this lamp stands for — object names of its model,
+    /// matched case-insensitively against the definition's damage ladders.
+    /// When any of them is lost the lamp goes out with it, one side at a
+    /// time: a headlight whose lens has popped off does not keep lighting
+    /// the road.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lens_parts: Vec<String>,
 }
 /// Shared native cone geometry; the vehicle only supplies its attachment frame.
 pub use bri_content::presentation::LightCone as LampCone;
@@ -1809,25 +1874,63 @@ impl Definition {
     /// every one it has; one without (a horse, a rowboat) does not burn.
     pub fn wreck_emitters(&self) -> Vec<String> {
         let mut ids: Vec<String> = vec![];
-        for i in 0..3 {
-            let Some(name) = self.authored.get(&format!("damageemitter[{i}]")) else {
+        for i in 0..3u8 {
+            let Some(name) = self.damage_emitter_name(i) else {
                 continue;
             };
-            let name = name.trim().to_ascii_lowercase();
-            if name.is_empty() {
-                continue;
-            }
-            let id = self
-                .effects
-                .emitters
-                .iter()
-                .find(|e| {
-                    e.id.rsplit_once(":emitter/")
-                        .is_some_and(|(_, n)| n == name)
-                })
-                .map_or_else(|| format!("v20/emitter/{name}"), |e| e.id.clone());
+            let id = self.resolve_emitter(&name);
             if !ids.contains(&id) {
                 ids.push(id);
+            }
+        }
+        ids
+    }
+    /// A living vehicle's `damageEmitter[i]` as a lowercased name, or
+    /// `None` when slot `i` is unauthored or empty.
+    fn damage_emitter_name(&self, i: u8) -> Option<String> {
+        let name = self.authored.get(&format!("damageemitter[{i}]"))?.trim();
+        if name.is_empty() {
+            return None;
+        }
+        Some(name.to_ascii_lowercase())
+    }
+    /// A lowercased `damageEmitter` name as a native emitter id: the
+    /// Add-On's own from `effects`, else the base game's.
+    fn resolve_emitter(&self, name: &str) -> String {
+        self.effects
+            .emitters
+            .iter()
+            .find(|e| {
+                e.id.rsplit_once(":emitter/")
+                    .is_some_and(|(_, n)| n == name)
+            })
+            .map_or_else(|| format!("v20/emitter/{name}"), |e| e.id.clone())
+    }
+    /// The emitters a *living* vehicle smokes: the same `damageEmitter[0..3]`
+    /// set, but each only past its authored `damageLevelTolerance[i]` share
+    /// of the hull's damage — Torque's `Vehicle::updateDamageSmoke` runs
+    /// emitter `i` once the damage passes `damageLevelTolerance[i]` of
+    /// `maxDamage`. `health` is the hull's share left, 1 whole to 0
+    /// destroyed. An unauthored tolerance is 1.0: that emitter never smokes
+    /// the vehicle while it lives (the wreck path runs every one on
+    /// destruction anyway), so a horse or a rowboat stays quiet.
+    pub fn damage_smoke(&self, health: f32) -> Vec<String> {
+        let damage = 1. - health.clamped(0., 1.);
+        let mut ids: Vec<String> = vec![];
+        for i in 0..3u8 {
+            let Some(name) = self.damage_emitter_name(i) else {
+                continue;
+            };
+            let tolerance: f32 = self
+                .authored
+                .get(&format!("damageleveltolerance[{i}]"))
+                .and_then(|t| t.trim().parse().ok())
+                .unwrap_or(1.);
+            if damage > tolerance.clamped(0., 1.) {
+                let id = self.resolve_emitter(&name);
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
             }
         }
         ids
@@ -2160,6 +2263,10 @@ impl Pack {
                 "invalid gravity scale: 0 to 4"
             );
             ensure!(
+                d.air_roll_force.is_none_or(|f| f.is_finite() && f >= 0.),
+                "invalid air roll force: 0 and up"
+            );
+            ensure!(
                 d.wheels
                     .iter()
                     .all(|w| w.rebound_damping.is_finite() && w.rebound_damping >= 0.),
@@ -2202,6 +2309,9 @@ impl Pack {
                 d.run_surface_angle,
                 d.impact_threshold,
                 d.impact_damage,
+                d.impact_damage_scale,
+                d.wheel_impact_threshold,
+                d.wheel_impact_scale,
                 d.runover_speed,
                 d.runover_damage,
                 d.runover_push,
@@ -2210,6 +2320,27 @@ impl Pack {
                 scalars.iter().all(|v| v.is_finite() && *v >= 0.),
                 "invalid physics coefficient"
             );
+            if let Some(parts) = &d.damage_parts {
+                ensure!(
+                    parts.keys().all(|k| !k.is_empty())
+                        && parts
+                            .values()
+                            .all(|v| v.is_finite() && (0. ..=1.).contains(v)),
+                    "invalid damage part: an object name and a health fraction in 0 to 1"
+                );
+            }
+            if let Some(sections) = &d.damage_sections {
+                ensure!(
+                    sections.iter().all(|s| s.z[0].is_finite()
+                        && s.z[1].is_finite()
+                        && s.z[0] <= s.z[1]
+                        && s.parts.keys().all(|k| !k.is_empty())
+                        && s.parts
+                            .values()
+                            .all(|v| v.is_finite() && (0. ..=1.).contains(v))),
+                    "invalid damage section: a z window low to high and object names with health fractions in 0 to 1"
+                );
+            }
             // `pitch_force` alone may be negative: it inverts the pitch
             // lean, a kart that dives when its driver pushes the mouse away.
             ensure!(d.pitch_force.is_finite(), "invalid physics coefficient");

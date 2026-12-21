@@ -32,6 +32,12 @@ pub struct WheelState {
     /// a skill, not a one-tick snap.
     #[serde(default)]
     pub brake_release_ease: f32,
+    /// Landing damage, 0 whole to 1 ruined: a touchdown harder than
+    /// `wheel_impact_threshold` (with `wheel_impact_scale` set) scores into
+    /// it, and the client draws the wheel looser and spinier the more it
+    /// carries. Drawn only — no handling ever reads it.
+    #[serde(default)]
+    pub damage: f32,
     pub tire: TireState,
 }
 impl Default for WheelState {
@@ -42,8 +48,32 @@ impl Default for WheelState {
             rotation: 0.,
             brake_release_from: 0.,
             brake_release_ease: 0.,
+            damage: 0.,
             tire: TireState::default(),
         }
+    }
+}
+/// `#[serde(with)]` for a list of [`WheelState::damage`] values crossing
+/// the wire: a byte a wheel, not the four of an `f32`. Landing damage is
+/// drawn only — a wheel drawn looser and spinier the more it carries — so
+/// 255 levels are all the eye can tell apart, and a pose's wheels cost a
+/// fraction of what floats would at 40 Hz. A byte reads back as
+/// `byte / 255`, within one step of the damage sent; a value outside 0
+/// whole to 1 ruined saturates onto its end, and a NaN lands on 0.
+pub mod wheel_damage {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(damage: &[f32], serializer: S) -> Result<S::Ok, S::Error> {
+        // `as u8` saturates, so nothing outside 0..=255 can corrupt it.
+        let bytes: Vec<u8> = damage.iter().map(|x| (x * 255.).round() as u8).collect();
+        bytes.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f32>, D::Error> {
+        Ok(Vec::<u8>::deserialize(deserializer)?
+            .into_iter()
+            .map(|byte| byte as f32 / 255.)
+            .collect())
     }
 }
 /// A tyre's motion state, which the next tick's forces start from.
@@ -186,6 +216,9 @@ impl Through {
             })
     }
 }
+/// Steps a vehicle's wheels one tick. Returns whether the tyres are
+/// drifting: the definition's `drift` window live with a tyre on the
+/// ground, the driver braking into a turn above its `min_speed`.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update(
     world: &mut PhysicsWorld,
@@ -197,7 +230,7 @@ pub(super) fn update(
     dt: f32,
     through: &Through,
     resolver: Option<&dyn SurfaceResolver>,
-) {
+) -> bool {
     let wake = drive.wake;
     let (origin, rotation, middle) = {
         let b = &world.bodies[body];
@@ -209,7 +242,7 @@ pub(super) fn update(
     let mount = |w: &Wheel| origin + rotation * (Vec3::from_array(w.position) * scale);
     // The ray runs from the hub's mount down the whole spring and tyre; a
     // hit within the tyre's radius of the mount compresses it fully.
-    let surfaces: Vec<Option<Surface>> = {
+    let surfaces: Vec<(Option<Surface>, bool)> = {
         // Through an opening too, the rays meet what the body itself meets.
         let groups = world.bodies[body]
             .colliders()
@@ -242,6 +275,10 @@ pub(super) fn update(
                 let (length, radius) = (w.rest_length * scale, w.radius * scale);
                 let start = mount(w);
                 let hit = through.cast(&q, middle, start, -up, length + radius);
+                // A touchdown: the wheel was in the air the tick before and
+                // meets ground now. How hard it lands scores below, off the
+                // strut's closing speed.
+                let landed = hit.is_some() && !s.contact;
                 s.contact = hit.is_some();
                 s.extension = hit.map_or(1., |h| ((h.distance - radius) / length).clamped(0., 1.));
                 // What the ground under the wheel is worth: the row's
@@ -257,15 +294,18 @@ pub(super) fn update(
                     .unwrap_or(1.),
                     _ => 1.,
                 };
-                hit.map(|h| Surface {
-                    normal: if h.normal.length_squared() > 0.5 {
-                        h.normal
-                    } else {
-                        up
-                    },
-                    point: start - up * h.distance,
-                    share,
-                })
+                (
+                    hit.map(|h| Surface {
+                        normal: if h.normal.length_squared() > 0.5 {
+                            h.normal
+                        } else {
+                            up
+                        },
+                        point: start - up * h.distance,
+                        share,
+                    }),
+                    landed,
+                )
             })
             .collect()
     };
@@ -317,8 +357,13 @@ pub(super) fn update(
     // `brake_force` — the plain pedal locking the wheels, as the
     // speedkart playtest asked — without moving the braking its tuned
     // drift was measured with.
+    // A slide is a tyre-on-the-ground thing: a kart launched off a lip
+    // keeps its speed, the pedal and the turn held, and the window must
+    // stay shut - scripts that charge on the drift (a kart's nitro, for
+    // one) would otherwise fill it in mid-air.
+    let grounded = wheels.iter().any(|s| s.contact);
     let drifting = d.drift.as_ref().filter(|drift| {
-        b.linvel().length() > drift.min_speed && drive.braking && drive.steering != 0.
+        grounded && b.linvel().length() > drift.min_speed && drive.braking && drive.steering != 0.
     });
     let drift_share = drifting.map_or(1., |drift| drift.grip);
     let drift_brake = drifting.map_or(1., |drift| drift.brake.unwrap_or(drift.grip));
@@ -361,7 +406,7 @@ pub(super) fn update(
     // turns by its own share of it (the Tank's rear, -0.8, against the front).
     let com = b.center_of_mass();
     let inverse_inertia = b.mass_properties().effective_world_inv_inertia;
-    for (i, ((w, s), surface)) in d
+    for (i, ((w, s), (surface, landed))) in d
         .wheels
         .iter()
         .zip(wheels.iter_mut())
@@ -421,6 +466,14 @@ pub(super) fn update(
             } else {
                 -up.dot(velocity)
             };
+            // The touchdown's score: the strut's closing speed past the
+            // definition's threshold, times its share, into this wheel's
+            // 0-to-1 landing damage. Drawn only — the client wobbles and
+            // spins the wheel loose off it; the forces below never read it.
+            if *landed && d.wheel_impact_scale > 0. && closing >= d.wheel_impact_threshold {
+                s.damage = (s.damage + (closing - d.wheel_impact_threshold) * d.wheel_impact_scale)
+                    .min(1.);
+            }
             let damping = if closing >= 0. {
                 w.damping * closing / length
             } else {
@@ -676,6 +729,7 @@ pub(super) fn update(
         }
         s.rotation = (s.rotation + tire.spin * dt).rem_euclid(std::f32::consts::TAU);
     }
+    drifting.is_some()
 }
 /// How fast a tyre's stretch relaxes as its wheel spins: Torque's
 /// `relaxation * |avel|`, at most `1 / dt`. Torque steps it explicitly, so

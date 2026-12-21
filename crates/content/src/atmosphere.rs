@@ -627,6 +627,19 @@ pub fn resolve(authored: &Authored, settings: &Settings, tick: f64) -> Live {
         vignette: settings.vignette,
     };
     let Some(cycle) = settings.day_cycle else {
+        // A sun below the horizon travels upward: every downward-facing
+        // face - a cave's ceiling, a bridge's underside - would take full
+        // direct light from underground, and the disc would draw beneath
+        // it. Fade the light and the disc out over the cycle's sunset
+        // window (nothing left by sin -0.05), continuous with the full
+        // light above the horizon. The direction stays as set: with the
+        // light gone, nothing downstream reads it as a source.
+        let height = elevation.to_radians().sin();
+        if height < 0.0 {
+            let fade = smoothstep(-0.05, 0.0, height);
+            live.direct_light = scale(live.direct_light, fade);
+            live.flare.0[3] *= fade;
+        }
         return live;
     };
     // The sun crosses the sky on a great circle: up on one side at 0.25,
@@ -736,6 +749,57 @@ mod tests {
         };
         // Fog never starts past where it is complete.
         assert_eq!(resolve(&map(), &s, 0.0).fog_start, 200.0);
+    }
+
+    #[test]
+    fn a_static_sun_below_the_horizon_lights_no_face_from_underneath() {
+        // A sun below the horizon travels upward: every downward-facing
+        // face - a cave's ceiling, a bridge's underside - would take full
+        // direct light from underground, and the disc would draw beneath
+        // it.
+        let s = Settings {
+            sun_azimuth: Some(200.0),
+            sun_elevation: Some(-30.0),
+            sun_flare: Some(SunFlare {
+                color: [1.0, 0.9, 0.8, 0.7],
+                size: 1.0,
+            }),
+            ..Default::default()
+        };
+        let live = resolve(&map(), &s, 0.0);
+        // The direction stays as set - with the light gone, nothing reads
+        // it as a source - but the light and the disc are.
+        assert!(live.sun_direction[1] > 0.0, "{:?}", live.sun_direction);
+        assert!(
+            live.direct_light.iter().all(|c| *c <= 1e-6),
+            "{:?}",
+            live.direct_light
+        );
+        assert_eq!(live.flare.0[3], 0.0);
+        // The map's own ambient stands: a dark map keeps its authored night.
+        assert_eq!(live.ambient_light, map().ambient_light);
+    }
+
+    #[test]
+    fn the_static_sun_fades_only_below_the_horizon() {
+        let light = |elevation: f32| {
+            let s = Settings {
+                sun_elevation: Some(elevation),
+                ..Default::default()
+            };
+            resolve(&map(), &s, 0.0).direct_light[0]
+        };
+        let full = map().direct_light[0];
+        // Above the horizon the authored light stands untouched: every
+        // shipped track keeps its look, however low its sun.
+        for elevation in [0.0, 5.51, 28.0, 65.0] {
+            assert_eq!(light(elevation), full);
+        }
+        // Below: continuous at the horizon, nothing left by -3 degrees.
+        assert!(light(-0.1) > 0.98 * full, "{}", light(-0.1));
+        let mid = light(-1.4);
+        assert!(mid > 0.3 * full && mid < 0.7 * full, "{mid}");
+        assert_eq!(light(-10.0), 0.0);
     }
 
     #[test]

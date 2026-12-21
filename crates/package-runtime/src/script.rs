@@ -127,6 +127,10 @@ pub struct PlayerView {
     /// makes of it (an aim-down-sights gun takes it as its aim).
     #[serde(default)]
     pub jet_held: bool,
+    /// Whether the crouch key is held right now, whatever the body makes of
+    /// it: a seated driver's crouch reaches this while the walk motor sleeps.
+    #[serde(default)]
+    pub crouch_held: bool,
     /// Standing on something (not falling or jumping).
     #[serde(default)]
     pub grounded: bool,
@@ -525,6 +529,22 @@ pub struct ObjectView {
     /// deepest coverage over all liquids, map waters and brick waters alike.
     #[serde(default)]
     pub liquid: f32,
+    /// Whether a vehicle's tyres are drifting this tick: its definition's
+    /// `drift` window live, the driver braking into a turn above its
+    /// `min_speed`. False for players, entities and every other object.
+    #[serde(default)]
+    pub drifting: bool,
+    /// Whether any of a vehicle's tyres touch the ground this tick - the
+    /// same contact the drift window and the tyre sprays read. False for
+    /// players, entities and every other object.
+    #[serde(default)]
+    pub grounded: bool,
+    /// How fast a vehicle spins about its nose, radians a second: its
+    /// angular velocity projected onto its forward axis, so a barrel roll
+    /// reads fast while a straight line reads near zero. Zero for players,
+    /// entities and every other object.
+    #[serde(default)]
+    pub roll_rate: f32,
 }
 /// What a player holds (`hold`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -667,6 +687,9 @@ impl Snapshot {
                     owner: Some(id),
                     package: String::new(),
                     liquid: p.liquid,
+                    drifting: false,
+                    grounded: false,
+                    roll_rate: 0.0,
                 })
                 // A bot: a player body among the objects.
                 .or_else(|| self.objects.iter().find(|o| o.object == object).cloned()),
@@ -684,6 +707,9 @@ impl Snapshot {
                         owner: None,
                         package: String::new(),
                         liquid: 0.0,
+                        drifting: false,
+                        grounded: false,
+                        roll_rate: 0.0,
                     })
             }
         }
@@ -983,6 +1009,7 @@ fn player_map(p: &PlayerView) -> Dynamic {
         ("archetype", p.archetype.clone().into()),
         ("crouched", p.crouched.into()),
         ("jet_held", p.jet_held.into()),
+        ("crouch_held", p.crouch_held.into()),
         ("grounded", p.grounded.into()),
         ("prone", p.prone.into()),
         float_entry("liquid", p.liquid),
@@ -1112,6 +1139,9 @@ fn object_map(o: &ObjectView) -> Dynamic {
         ),
         ("spawner", o.package.clone().into()),
         float_entry("liquid", o.liquid),
+        ("drifting", o.drifting.into()),
+        ("grounded", o.grounded.into()),
+        float_entry("roll_rate", o.roll_rate),
     ])
 }
 /// `[r, g, b]` or `[r, g, b, a]`, each 0 to 1.
@@ -3272,6 +3302,55 @@ fn register_api(engine: &mut Engine) {
         push(Op::StopSound(ops::StopSound {
             player: id(&player)?,
             profile: profile.to_string(),
+        }))
+    });
+    // A sound attached to an object, following it around the world until
+    // stopped or the object goes: a vehicle's nitro burn.
+    engine.register_fn("sound_on", |object: Dynamic, profile: &str| {
+        push(Op::Sound(sound(
+            profile,
+            SoundAt::Attached(object_ref(&object)?),
+            1.0,
+            1.0,
+            0.0,
+        )))
+    });
+    engine.register_fn(
+        "sound_on",
+        |object: Dynamic, profile: &str, volume: Dynamic| {
+            push(Op::Sound(sound(
+                profile,
+                SoundAt::Attached(object_ref(&object)?),
+                float(&volume)?,
+                1.0,
+                0.0,
+            )))
+        },
+    );
+    engine.register_fn(
+        "sound_on",
+        |object: Dynamic, profile: &str, volume: Dynamic, pitch: Dynamic, radius: Dynamic| {
+            push(Op::Sound(sound(
+                profile,
+                SoundAt::Attached(object_ref(&object)?),
+                float(&volume)?,
+                float(&pitch)?,
+                float(&radius)?,
+            )))
+        },
+    );
+    // Cut what `sound_on` attached: one profile, or every attached sound on
+    // the object when the profile is left out.
+    engine.register_fn("stop_sound_on", |object: Dynamic| {
+        push(Op::StopSoundOn(ops::StopSoundOn {
+            object: object_ref(&object)?,
+            profile: None,
+        }))
+    });
+    engine.register_fn("stop_sound_on", |object: Dynamic, profile: &str| {
+        push(Op::StopSoundOn(ops::StopSoundOn {
+            object: object_ref(&object)?,
+            profile: Some(profile.to_string()),
         }))
     });
     physics::register(engine);

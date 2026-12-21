@@ -397,8 +397,17 @@ fn hud_regions(pack: &Pack, dl: &mut DrawList, core: &Core) {
                 text,
                 color,
                 align,
+                style,
             } => {
-                let Some(font) = font.as_ref() else {
+                // The element's pack style picks the font; without one (or
+                // when the style or its font is missing) the stock HUD font
+                // stands in.
+                let font = style
+                    .as_deref()
+                    .and_then(|s| pack.data.styles.get(s).and_then(|s| s.font.as_deref()))
+                    .and_then(|f| crate::text::Font::get(pack, f))
+                    .or(font);
+                let Some(font) = font else {
                     return;
                 };
                 let (x, y) = px(at[0], at[1]);

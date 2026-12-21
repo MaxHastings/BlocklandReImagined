@@ -10,6 +10,9 @@ fn frame() -> VehicleFrame {
         wheel_suspension: vec![],
         wheel_rotation: vec![],
         wheel_spin: vec![],
+        wheel_damage: vec![],
+        health: 1.,
+        sections: vec![],
         wheel_contact: vec![],
         turret_aim: [0.; 2],
         driver_jump_held: false,
@@ -130,6 +133,7 @@ fn composed_body_parts_and_grips_follow_the_same_pose_and_shared_models_keep_the
         radius: 5.,
         cone: None,
         ramp: None,
+        lens_parts: vec![],
     }];
     d.visuals = serde_json::from_value(serde_json::json!([
         {"objects":["lens"],"when":{"all":["switch"],"none":["destroyed"]},"off":{"color":[0,0,0,255]}}
@@ -238,6 +242,182 @@ fn composed_body_parts_and_grips_follow_the_same_pose_and_shared_models_keep_the
             .abs()
             < 1e-5
     );
+    Ok(())
+}
+
+#[test]
+fn damage_parts_split_their_objects_into_parts_the_draw_hides_when_hurt() -> Result<()> {
+    let dir = crate::testing::ScratchDir::new("damage-parts")?;
+    crate::testing::vehicles::write_pack(dir.path())?;
+    let path = dir.path().join("vehicles.json");
+    let mut pack: Pack = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let car = pack
+        .definitions
+        .iter()
+        .find(|d| d.id == bri_vehicles::testing::CAR)
+        .unwrap()
+        .clone();
+    let model = dir.path().join(&car.model);
+    let mut shape: Shape = serde_json::from_slice(&std::fs::read(&model)?)?;
+    // A spoiler on a node no clip moves: the plain static bucket.
+    let post = shape.nodes.len();
+    shape.nodes.push(Node {
+        name: "post".into(),
+        parent: None,
+        translation: [0.8, 0.4, 0.8],
+        rotation: Quat::IDENTITY.to_array(),
+    });
+    shape.objects.push(Object {
+        name: "spoiler".into(),
+        node: Some(post),
+        meshes: shape.objects[0].meshes.clone(),
+        visibility: 1.,
+        frame: 0,
+        material_frame: 0,
+        live: None,
+    });
+    shape.details[0].object_count = shape.objects.len();
+    // The rig loads on a steering sequence; the clip rests, so nothing
+    // animates and both objects stay in the static bucket.
+    shape.animations.push(clip(
+        "steer",
+        &shape.nodes[0].name,
+        vec![Quat::IDENTITY.to_array(), Quat::IDENTITY.to_array()],
+        vec![],
+    ));
+    shape.validate()?;
+    let bytes = serde_json::to_vec(&shape)?;
+    std::fs::write(&model, &bytes)?;
+    for asset in pack.assets.iter_mut().filter(|a| a.path == car.model) {
+        asset.sha256 = crate::testing::sha256(&bytes);
+    }
+    let d = pack
+        .definitions
+        .iter_mut()
+        .find(|d| d.id == car.id)
+        .unwrap();
+    d.steering_sequence = Some("steer".into());
+    d.damage_parts = Some([("spoiler".to_string(), 0.5)].into_iter().collect());
+    pack.validate()?;
+    std::fs::write(&path, serde_json::to_vec(&pack)?)?;
+    let mut assets = VehicleAssets::load(dir.path())?;
+    let (popped_key, body_key) = {
+        let rig = &assets.bodies[&car.model];
+        let popped = rig
+            .parts
+            .iter()
+            .find(|p| p.damage.as_ref().is_some_and(|(name, _)| name == "spoiler"))
+            .expect("the damage part splits off");
+        assert_eq!(popped.objects.len(), 1);
+        assert_eq!(popped.node, None);
+        // The post node sits at (0.8, 0.4, 0.8) and the box's vertices
+        // centre (0, 0.5, 0) around it: the part remembers the middle of
+        // its posed geometry, not merely the node's place.
+        assert!(
+            popped
+                .damage
+                .as_ref()
+                .unwrap()
+                .1
+                .abs_diff_eq(Vec3::new(0.8, 0.9, 0.8), 1e-5),
+            "the part remembers where its geometry sits"
+        );
+        let body = rig
+            .parts
+            .iter()
+            .find(|p| p.damage.is_none() && p.node.is_none())
+            .expect("the rest stays in the static part");
+        assert_eq!(body.objects.len(), shape.objects.len() - 1);
+        (popped.on.clone(), body.on.clone())
+    };
+    let info = VehicleInfo {
+        id: 1,
+        definition: car.id.clone(),
+        color: None,
+        occupants: vec![Some(7)],
+        destroyed: false,
+        turret_broken: false,
+        scale: 1.0,
+        lights: false,
+        powered_off: false,
+        stereo: None,
+    };
+    let mut client = ClientVehicles {
+        clock: 60.,
+        ..Default::default()
+    };
+    let draw = |health: f32, client: &mut ClientVehicles, assets: &mut VehicleAssets| {
+        let mut frame = frame();
+        frame.health = health;
+        client.frames.insert(1, frame);
+        client.prepare(assets, &BTreeMap::from([(1, info.clone())]));
+    };
+    // Whole and merely wounded above the threshold: the spoiler draws,
+    // and nothing has popped.
+    draw(1.0, &mut client, &mut assets);
+    assert_eq!(assets.models[&popped_key].transforms.len(), 1);
+    assert!(client.take_pops().is_empty());
+    draw(0.5, &mut client, &mut assets);
+    assert_eq!(assets.models[&popped_key].transforms.len(), 1);
+    assert!(client.take_pops().is_empty());
+    // Below it the spoiler is gone while the hull rides on, and the
+    // frame it fell through threw it off as debris: from the middle of
+    // its geometry (the post's place turned by the frame's roll),
+    // carrying the frame's motion, that middle negated.
+    draw(0.4, &mut client, &mut assets);
+    assert!(assets.models[&popped_key].transforms.is_empty());
+    assert_eq!(assets.models[&body_key].transforms.len(), 1);
+    let pops = client.take_pops();
+    assert_eq!(pops.len(), 1);
+    assert_eq!(pops[0].model, popped_key);
+    let expected = super::super::to_transform(Vec3::new(2., 3., 4.), Quat::from_rotation_z(0.3))
+        .transform_point3(Vec3::new(0.8, 0.9, 0.8));
+    assert!(pops[0].at.abs_diff_eq(expected, 1e-5));
+    assert!(
+        pops[0]
+            .offset
+            .abs_diff_eq(Vec3::new(-0.8, -0.9, -0.8), 1e-5)
+    );
+    assert_eq!(pops[0].velocity, Vec3::ZERO);
+    assert_eq!(pops[0].scale, 1.0);
+    // A repair back above the threshold brings it home, without a pop.
+    draw(0.6, &mut client, &mut assets);
+    assert_eq!(assets.models[&popped_key].transforms.len(), 1);
+    assert!(client.take_pops().is_empty());
+    // The same object through a section's ladder: the hull stays whole
+    // and only the struck section's health — where the blow landed —
+    // takes the part off.
+    let d = pack
+        .definitions
+        .iter_mut()
+        .find(|d| d.id == car.id)
+        .unwrap();
+    d.damage_parts = None;
+    d.damage_sections = Some(vec![bri_vehicles::schema::DamageSection {
+        z: [-2.0, 2.0],
+        parts: [("spoiler".to_string(), 0.5)].into_iter().collect(),
+    }]);
+    pack.validate()?;
+    std::fs::write(&path, serde_json::to_vec(&pack)?)?;
+    let mut assets = VehicleAssets::load(dir.path())?;
+    let draw_sections = |health: f32, client: &mut ClientVehicles, assets: &mut VehicleAssets| {
+        let mut frame = frame();
+        frame.sections = vec![health];
+        client.frames.insert(1, frame);
+        client.prepare(assets, &BTreeMap::from([(1, info.clone())]));
+    };
+    // The whole section: the spoiler draws.
+    draw_sections(1.0, &mut client, &mut assets);
+    assert_eq!(assets.models[&popped_key].transforms.len(), 1);
+    assert!(client.take_pops().is_empty());
+    // The section fails past its threshold while the hull rides on: the
+    // spoiler flies off as debris.
+    draw_sections(0.4, &mut client, &mut assets);
+    assert!(assets.models[&popped_key].transforms.is_empty());
+    assert_eq!(assets.models[&body_key].transforms.len(), 1);
+    let pops = client.take_pops();
+    assert_eq!(pops.len(), 1);
+    assert_eq!(pops[0].model, popped_key);
     Ok(())
 }
 

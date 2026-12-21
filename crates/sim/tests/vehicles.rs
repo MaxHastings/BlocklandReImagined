@@ -419,6 +419,51 @@ fn a_seats_own_sounds_play_on_boarding_and_leaving(f: &Fixture) -> anyhow::Resul
 }
 
 on_both! {
+/// A rider's horn beep rides the kart like `sound_on` does, not at the
+/// spot it sounded from: the beep is an attached sound on the vehicle.
+fn the_horn_beep_attaches_to_the_kart_it_sounded_from(f: &Fixture) -> anyhow::Result<()> {
+    use bri_package_runtime::ops::ObjectRef;
+    use bri_sim::presentation::CueKind;
+    let mut s = session_changing(f, None, |d| d.horn_sound = Some("t:horn".into()))?;
+    let owner = s.join("Driver".into(), Vec3::new(0.0, 0.05, 0.0), true)?;
+    let mut p = Feeder { owner, sequence: 0 };
+    p.feed(&mut s, MoveInput::default(), 120)?;
+    p.board(&mut s, 0.0)?;
+    p.feed(&mut s, MoveInput::default(), 2)?;
+    let (vehicle, _) = s.mounted(owner).expect("still mounted");
+    s.take_cues();
+    p.sequence += 1;
+    s.command(owner, p.sequence, Command::WeaponTrigger { down: true })?;
+    p.feed(&mut s, MoveInput::default(), 2)?;
+    let cues = s.take_cues();
+    let horns: Vec<_> = cues
+        .iter()
+        .filter(|c| match &c.kind {
+            CueKind::AttachedSound { profile, .. } => profile == "t:horn",
+            CueKind::VehicleSound { sound, .. } => sound == "t:horn",
+            _ => false,
+        })
+        .collect();
+    assert_eq!(horns.len(), 1, "one horn beep: {horns:?}");
+    assert!(
+        matches!(
+            &horns[0].kind,
+            CueKind::AttachedSound {
+                object: ObjectRef::Vehicle(id),
+                ..
+            } if *id == vehicle
+        ),
+        "the beep rides the kart, not a world spot: {:?}",
+        horns[0].kind
+    );
+    for cue in &cues {
+        cue.validate()?;
+    }
+    Ok(())
+}
+}
+
+on_both! {
 /// A vehicle left empty away from its spawn brick for its return time goes
 /// back to the brick as a fresh one; while ridden it stays.
 fn an_abandoned_vehicle_returns_to_its_spawn(f: &Fixture) -> anyhow::Result<()> {

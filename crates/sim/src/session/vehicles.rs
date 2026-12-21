@@ -258,6 +258,16 @@ pub struct VehiclePose {
     /// A player-type mount's motor state (horse, rowboat, cannon, turret),
     /// which its rider's client predicts from; `None` for other vehicles.
     pub actor: Option<crate::player::PlayerState>,
+    /// What hits left on the vehicle — the hull's health, which the client
+    /// darkens the body and pops the definition's `damage_parts` off by,
+    /// and each wheel's landing damage, which it draws loose and spinier —
+    /// or `None` while the vehicle is whole. Last and left out while
+    /// whole: rmp reads structs positionally, so one optional tail field
+    /// is the only sound skipped shape, and a whole vehicle's pose stays
+    /// byte for byte what it was before the field for old recordings'
+    /// replay digests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage: Option<veh::Damage>,
 }
 impl VehiclePose {
     /// The motion a predicting client restores its vehicle to.
@@ -698,6 +708,15 @@ impl Session {
                 wheel_tire: v.wheel_tire,
                 turret_aim: v.turret_aim,
                 jetting: v.jetting,
+                // The hull's share left, 0 once destroyed: the clients'
+                // darkening and part pops run off it, with each wheel's
+                // landing damage and each authored section's health in
+                // the same tail.
+                damage: veh::Damage::new(
+                    world.health_fraction(v.id).unwrap_or(0.),
+                    v.wheel_damage,
+                    v.sections,
+                ),
                 driver_jump_held: v.driver_jump_held,
                 driver_reversing: v.driver_reversing,
                 driver_braking: v.driver_braking,
@@ -2588,16 +2607,29 @@ impl Session {
                         );
                     }
                 }
-                Intent::Audio { vehicle, id } => {
+                Intent::Audio {
+                    vehicle,
+                    id,
+                    attached,
+                } => {
                     if let Some(position) = self.vehicle_position(vehicle) {
-                        self.cues.emit(
-                            tick,
+                        // The horn rides the kart around the world like
+                        // `sound_on` does, not at the spot it sounded from.
+                        let kind = if attached {
+                            crate::presentation::CueKind::AttachedSound {
+                                object: bri_package_runtime::ops::ObjectRef::Vehicle(vehicle.0),
+                                profile: id,
+                                volume: 1.0,
+                                pitch: 1.0,
+                                radius: 0.0,
+                            }
+                        } else {
                             crate::presentation::CueKind::VehicleSound {
                                 vehicle: vehicle.0,
                                 sound: id,
-                            },
-                            position,
-                        );
+                            }
+                        };
+                        self.cues.emit(tick, kind, position);
                     }
                 }
                 // The hull grazed fixed ground or a wall: the row of the
@@ -3134,6 +3166,7 @@ mod tests {
             radius: 20.0,
             cone: None,
             ramp: None,
+            lens_parts: vec![],
         };
         let (mut s, tank) = tank_session_with(bri_vehicles::testing::pack_with(|d| {
             d.lights = vec![lamp.clone()]
@@ -3229,6 +3262,7 @@ mod tests {
             radius: 20.0,
             cone: None,
             ramp: None,
+            lens_parts: vec![],
         };
         let (mut s, tank) = tank_session_with(bri_vehicles::testing::pack_with(|d| {
             d.lights = vec![lamp.clone()]

@@ -172,6 +172,7 @@ fn step_phase(
         driver_steering: (false, false),
         steering_quiet: 0,
         actor: None,
+        damage: None,
     };
     vehicles.update(
         &infos,

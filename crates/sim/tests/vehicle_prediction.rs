@@ -552,6 +552,7 @@ fn remote_pose(id: u64, transform: &Transform) -> VehiclePose {
         driver_steering: (false, false),
         steering_quiet: 0,
         actor: None,
+        damage: None,
     }
 }
 /// A car dropped at `position` and settled on the host's own world, at the

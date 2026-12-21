@@ -109,6 +109,7 @@ fn main() -> Result<()> {
             driver_steering: (false, false),
             steering_quiet: 0,
             actor: None,
+            damage: None,
         };
 
         // Ramp toward the steady state with the switch on (the longest ramp

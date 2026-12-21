@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 mod checkpoint;
 mod tires;
-pub use tires::{TireState, WheelState};
+pub use tires::{TireState, WheelState, wheel_damage};
 /// The `user_data` tag namespace for vehicle colliders: this marker in the
 /// high bits, the vehicle's id in the low. The host stamps it on every
 /// collider a vehicle instance carries, and the client's prediction mirror
@@ -247,6 +247,11 @@ pub struct VehicleSnapshot {
     /// Each wheel touching the ground (`mWheel[i].surface.contact`): the
     /// client sprays the tire emitter from those.
     pub wheel_contact: Vec<bool>,
+    /// Each wheel's landing damage, 0 whole to 1 ruined
+    /// ([`WheelState::damage`]): the client draws a wheel looser and
+    /// spinier the more it carries. Older checkpoints restore it empty.
+    #[serde(default)]
+    pub wheel_damage: Vec<f32>,
     /// Each wheel's spin and tyre stretch, which a predicting client
     /// restores with the rest of the motion.
     #[serde(default)]
@@ -271,12 +276,24 @@ pub struct VehicleSnapshot {
     #[serde(default)]
     pub driver_reversing: bool,
     pub driver_braking: bool,
+    /// The tyres are drifting this tick: the definition's `drift` window
+    /// live with a tyre on the ground, the driver braking into a turn
+    /// above its `min_speed`. What a script charges on the slide reads.
+    #[serde(default)]
+    pub drifting: bool,
     pub turret_aim: [f32; 2],
     pub turret_damage: Option<f32>,
     pub turret_transform: Option<Transform>,
     /// A player-type mount's motor state.
     #[serde(default)]
     pub actor: Option<PlayerState>,
+    /// Each [`Definition::damage_sections`] section's health left, 1 whole
+    /// to 0 destroyed: an impact landing in a section's z window fills its
+    /// pool against the hull's `max_damage`, and the client flies that
+    /// section's parts off as the health fails. Empty when the definition
+    /// authors no sections; older snapshots restore it empty.
+    #[serde(default)]
+    pub sections: Vec<f32>,
 }
 impl VehicleSnapshot {
     /// Where to draw the vehicle. A player-type mount's body moves on the
@@ -312,6 +329,79 @@ pub struct Motion {
     pub wheel_tire: Vec<TireState>,
     /// A player-type mount's motor state, which it replays from exactly.
     pub actor: Option<PlayerState>,
+}
+/// What a vehicle's hits have left on it: the hull's health and each
+/// wheel's landing damage. A pose or a view carries one of these as its
+/// one optional tail field, `None` while the hull is whole and every
+/// wheel sound. One field and not two: rmp writes a struct as an array
+/// and reads it back positionally, so a skipped field with anything
+/// written after it shifts every later value into an earlier slot — and
+/// a whole hull riding on loose wheels is a state drives reach.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Damage {
+    /// The hull's health left, 1 whole to 0 destroyed.
+    pub health: f32,
+    /// Each wheel's landing damage, 0 whole to 1 ruined, quantized to a
+    /// byte a wheel on the wire ([`wheel_damage`]).
+    #[serde(with = "tires::wheel_damage")]
+    pub wheel_damage: Vec<f32>,
+    /// Each [`Definition::damage_sections`] section's health left, 1
+    /// whole to 0 destroyed, quantized to a byte a section on the wire
+    /// ([`sections`]). Empty when the definition authors no sections;
+    /// an old two-element array decodes it empty.
+    #[serde(default, with = "sections")]
+    pub sections: Vec<f32>,
+}
+impl Damage {
+    /// What a hit left on the vehicle, or `None` while the hull is whole
+    /// and every wheel and section sound: an untouched vehicle's pose then
+    /// stays byte for byte what it was before the field, and every old
+    /// recording's replay digest still matches.
+    pub fn new(health: f32, wheel_damage: Vec<f32>, sections: Vec<f32>) -> Option<Self> {
+        if health >= 1.0
+            && wheel_damage.iter().all(|x| *x <= 0.)
+            && sections.iter().all(|x| *x >= 1.)
+        {
+            return None;
+        }
+        Some(Self {
+            health,
+            wheel_damage,
+            sections,
+        })
+    }
+}
+impl Default for Damage {
+    /// A whole hull and no wheels or sections listed.
+    fn default() -> Self {
+        Self {
+            health: 1.0,
+            wheel_damage: Vec::new(),
+            sections: Vec::new(),
+        }
+    }
+}
+/// `#[serde(with)]` for [`Damage::sections`] crossing the wire: a byte a
+/// section, as [`tires::wheel_damage`] is for the wheels. Section health
+/// is drawn only — a section's parts fly off as it fails — so 255 levels
+/// are all the eye can tell apart. A byte reads back as `byte / 255`,
+/// within one step of the health sent; a value outside 0 whole to 1
+/// destroyed saturates onto its end, and a NaN lands on 0.
+pub mod sections {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(health: &[f32], serializer: S) -> Result<S::Ok, S::Error> {
+        // `as u8` saturates, so nothing outside 0..=255 can corrupt it.
+        let bytes: Vec<u8> = health.iter().map(|x| (x * 255.).round() as u8).collect();
+        bytes.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f32>, D::Error> {
+        Ok(Vec::<u8>::deserialize(deserializer)?
+            .into_iter()
+            .map(|byte| byte as f32 / 255.)
+            .collect())
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -352,9 +442,14 @@ pub enum Intent {
         id: String,
         active: bool,
     },
+    /// A sound at the vehicle: a trigger key or a sound profile.
+    /// `attached` makes it ride the vehicle around the world like
+    /// `sound_on` does instead of sounding at the spot it came from:
+    /// the driver's horn.
     Audio {
         vehicle: VehicleId,
         id: String,
+        attached: bool,
     },
     /// The hull slid along something at `slip` units a second
     /// ([`Definition::body_contacts`]): `point` is where, `normal` the
@@ -436,6 +531,14 @@ pub enum VehiclePart {
 }
 /// An attached turret's own damage pool, v20's `TankTurretVehicle`'s.
 pub const TURRET_MAX_DAMAGE: f32 = 250.;
+/// Damage heals ([`heal_instance`]): this long without a blow before a
+/// vehicle's pools start fading back, and the seconds a full
+/// `max_damage` pool takes to fade. A ladder that has already lost a
+/// part is latched — its pool never fades and what came off never
+/// reattaches — so healing only ever clears grazes that stacked up
+/// into a pop long after the hits.
+const HEAL_GRACE_SECONDS: f32 = 2.;
+const HEAL_FULL_SECONDS: f32 = 4.;
 #[derive(Clone, Copy, Debug)]
 pub enum DamageKind {
     Direct,
@@ -453,7 +556,15 @@ struct Instance {
     seats: Vec<Option<Occupant>>,
     controls: Vec<Controls>,
     damage: f32,
+    /// Each [`Definition::damage_sections`] section's damage pool, filled
+    /// by the impacts landing in its z window: the section's health is
+    /// `1 − pool / max_damage` ([`VehiclesWorld::snapshot_of`]). One entry
+    /// per section, empty when the definition authors none.
+    section_pools: Vec<f32>,
     born: u64,
+    /// The tick of the last blow that landed: past `HEAL_GRACE_SECONDS`
+    /// without one the damage heals ([`heal_instance`]).
+    hurt_tick: u64,
     /// A tumble body given a length (`tumble(%obj, %time)`): it ends at
     /// this tick, however it lies, instead of when it settles.
     ends: Option<u64>,
@@ -472,6 +583,11 @@ struct Instance {
     jump_held: bool,
     reversing: bool,
     braking: bool,
+    /// The tyres are drifting this tick: the definition's `drift` window
+    /// live with a tyre on the ground, the driver braking into a turn
+    /// above its `min_speed`. The wheel step restamps it every tick; a
+    /// vehicle without wheels never drifts.
+    drifting: bool,
     fire_held: bool,
     /// The tick of the driver's last horn beep, while `horn_sound` is set.
     last_horn: Option<u64>,
@@ -1061,7 +1177,9 @@ impl VehiclesWorld {
                 seats: vec![None; count],
                 controls: vec![Controls::default(); count],
                 damage: 0.,
+                section_pools: vec![0.; d.damage_sections.as_ref().map_or(0, Vec::len)],
                 born: self.tick,
+                hurt_tick: self.tick,
                 ends: None,
                 dead_at: None,
                 last_shot: None,
@@ -1076,6 +1194,7 @@ impl VehiclesWorld {
                 jump_held: false,
                 reversing: false,
                 braking: false,
+                drifting: false,
                 fire_held: false,
                 last_horn: None,
                 horn_held: false,
@@ -1214,6 +1333,7 @@ impl VehiclesWorld {
                     rotation: motion.wheel_rotation[i],
                     brake_release_from: 0.,
                     brake_release_ease: 0.,
+                    damage: 0.,
                     tire: motion.wheel_tire[i],
                 };
             }
@@ -1650,8 +1770,30 @@ impl VehiclesWorld {
         } else {
             amount
         };
+        let prev_damage = v.damage;
         v.damage = (v.damage + amount).min(d.max_damage);
         v.last_damage = by;
+        v.hurt_tick = self.tick;
+        // A `damage_parts` threshold this blow fell through: the client
+        // pops the part off the replicated health and throws it as
+        // debris, and the kart clunks here so every player hears the
+        // part go. One clunk per blow, however many parts it took.
+        if let Some(parts) = d.damage_parts.as_ref() {
+            let max = d.max_damage;
+            let before = (1. - prev_damage / max).clamped(0., 1.);
+            let after = (1. - v.damage / max).clamped(0., 1.);
+            if parts.values().any(|t| before >= *t && after < *t)
+                // `partpopsound` may list comma-separated ids and one
+                // rides each pop, fanfare-style.
+                && let Some(sound) = partpop_sound(d, self.tick, v.born)
+            {
+                self.intents.push(Intent::Audio {
+                    vehicle: id,
+                    id: sound,
+                    attached: false,
+                });
+            }
+        }
         if v.damage >= d.max_damage {
             v.dead_at = Some(self.tick);
             v.controls.fill(Controls::default());
@@ -1688,6 +1830,59 @@ impl VehiclesWorld {
             });
         }
         Ok(())
+    }
+    /// Impact damage landing at model-space z (`struck_z`, the nose at
+    /// negative z): fills the [`Definition::damage_sections`] window it
+    /// lands in. A section's health is its pool against the hull's
+    /// `max_damage`, and its parts fly off as the health falls through
+    /// their thresholds — where the blow landed decides what comes off,
+    /// not the whole hull's health alone. The clunk rides one blow once,
+    /// and only when no `damage_parts` ladder already clunks for it.
+    fn impact_sections(&mut self, id: VehicleId, amount: f32, struck_z: f32) {
+        let Some(v) = self.instances.get_mut(&id) else {
+            return;
+        };
+        let d = &self.catalog[&v.spawn.definition];
+        if v.dead_at.is_some() || self.tick - v.born < d.invulnerable_ticks {
+            return;
+        }
+        let Some(sections) = d.damage_sections.as_ref() else {
+            return;
+        };
+        let amount = if matches!(
+            d.family,
+            Family::Wheeled | Family::Flying | Family::Ball | Family::Skis | Family::Tumble
+        ) {
+            amount / v.spawn.scale
+        } else {
+            amount
+        };
+        let Some(i) = sections
+            .iter()
+            .position(|s| struck_z >= s.z[0] && struck_z <= s.z[1])
+        else {
+            return;
+        };
+        v.hurt_tick = self.tick;
+        let max = d.max_damage;
+        let before = (1. - v.section_pools[i] / max).clamped(0., 1.);
+        let pool = (v.section_pools[i] + amount).min(max);
+        let after = (1. - pool / max).clamped(0., 1.);
+        let fell_through = sections[i]
+            .parts
+            .values()
+            .any(|t| before >= *t && after < *t);
+        v.section_pools[i] = pool;
+        if fell_through
+            && d.damage_parts.is_none()
+            && let Some(sound) = partpop_sound(d, self.tick, v.born)
+        {
+            self.intents.push(Intent::Audio {
+                vehicle: id,
+                id: sound,
+                attached: false,
+            });
+        }
     }
     /// Attached Tank turret has its own 250 damage pool. Host routes a turret hit here.
     /// Disabling it returns the gunner to the hull's mount2 and removes its weapon.
@@ -2088,6 +2283,7 @@ impl VehiclesWorld {
                     self.intents.push(Intent::Audio {
                         vehicle: *id,
                         id: horn.clone(),
+                        attached: true,
                     });
                 }
             }
@@ -2227,9 +2423,22 @@ impl VehiclesWorld {
                         // balance controls without becoming flying vehicles.
                         let yaw = steer * steer.abs();
                         let pitch = pitch * pitch.abs();
+                        // The air roll: with no wheel on the ground - the
+                        // same contact the grounded view and the drift
+                        // window read - `air_roll_force` stands in for
+                        // `roll_force`, so a pack can raise the roll a
+                        // barrel stunt spins with without the lean-into-
+                        // turns on the ground moving. None: the one knob,
+                        // v20's. The contact is the last wheel update's.
+                        let airborne = v.wheels.iter().all(|w| !w.contact);
+                        let roll_force = if airborne {
+                            d.air_roll_force.unwrap_or(d.roll_force)
+                        } else {
+                            d.roll_force
+                        };
                         b.add_torque(
                             (-right * (pitch * d.pitch_force) - up * (yaw * d.yaw_force)
-                                + forward * (roll * d.roll_force))
+                                + forward * (roll * roll_force))
                                 * bite,
                             wake,
                         );
@@ -2432,7 +2641,7 @@ impl VehiclesWorld {
                     let rolling = b.linvel().dot(*b.rotation() * Vec3::NEG_Z);
                     rolling.abs() > THROTTLE_BRAKE_SPEED && c.throttle * rolling < 0.
                 };
-                tires::update(
+                v.drifting = tires::update(
                     world,
                     v.body,
                     d,
@@ -2543,6 +2752,11 @@ impl VehiclesWorld {
         self.tick = self.tick.checked_add(1).context("vehicle tick overflow")?;
         let mut removed = vec![];
         let mut wrecks = vec![];
+        // Opt-in impact damage, applied after the loop: `damage` needs the
+        // world mutable and this loop holds the instances only shared. The
+        // fourth element is where the blow landed — model-space z, the nose
+        // at negative z — for the `damage_sections` window it fills, if any.
+        let mut impacts: Vec<(VehicleId, f32, OwnerId, Option<f32>)> = vec![];
         for (id, v) in &self.instances {
             let d = &self.catalog[&v.spawn.definition];
             if matches!(d.family, Family::Skis | Family::Tumble)
@@ -2729,8 +2943,10 @@ impl VehiclesWorld {
                 // Vehicle::updatePos (0x56ecb1): a body collision raises
                 // `onImpact` and the impact sounds. v20 applies no damage
                 // for it: `collDamageThresholdVel`/`collDamageMultiplier`
-                // are only packed for the network (0x56a346), never read.
-                // Player-type mounts are Armor and never get here.
+                // are only packed for the network (0x56a346), never read —
+                // `impact_damage_scale` is the per-definition opt-in that
+                // changes that. Player-type mounts are Armor and never get
+                // here.
                 if !d.is_actor() {
                     let number = |key: &str, default: f32| {
                         d.authored
@@ -2740,17 +2956,50 @@ impl VehiclesWorld {
                     };
                     // Vehicle::resolveCollision: the body struck something,
                     // moving into it faster than `contactTol`. Resting
-                    // contacts and the wheels never count.
+                    // contacts and the wheels never count. The hardest blow
+                    // past the tolerance — not the first manifold the
+                    // iteration happened to reach — also records where the
+                    // body was struck: model-space z along the body, for the
+                    // `damage_sections` window the blow lands in. A tail blow
+                    // tallied against a nose manifold because it came up
+                    // first would strip the wrong end's parts.
                     let tolerance = number("contacttol", 0.1);
-                    let collided = b.colliders().iter().any(|c| {
-                        world.contact_pairs_with(*c).any(|p| {
+                    let mut struck_z = None;
+                    let mut collided = false;
+                    let mut hardest = tolerance;
+                    for c in b.colliders() {
+                        for p in world.contact_pairs_with(*c) {
                             let outward = if p.collider1 == *c { 1. } else { -1. };
-                            p.solver_manifolds().iter().any(|m| {
-                                m.data.num_active_contacts() > 0
-                                    && v.previous_velocity.dot(m.data.normal) * outward > tolerance
-                            })
-                        })
-                    });
+                            for m in p.solver_manifolds() {
+                                if m.data.num_active_contacts() == 0 {
+                                    continue;
+                                }
+                                let approach = v.previous_velocity.dot(m.data.normal) * outward;
+                                if approach > tolerance && approach > hardest {
+                                    collided = true;
+                                    hardest = approach;
+                                    // Where the blow landed: the body's
+                                    // own centre projected along the
+                                    // blow's normal — the manifold's
+                                    // tracked points are recycled
+                                    // solver anchors, not the live
+                                    // contact — onto the body's z axis,
+                                    // scaled to the body's model-space
+                                    // half-length. A nose blow reads
+                                    // negative z, a tail blow positive,
+                                    // for the `damage_sections` window
+                                    // it lands in.
+                                    let n = b
+                                        .position()
+                                        .inverse_transform_vector(m.data.normal * outward);
+                                    let half = (Vec3::from_array(d.bounds_max)
+                                        - Vec3::from_array(d.bounds_min))
+                                    .z * 0.5;
+                                    struck_z = Some(n.z * half);
+                                }
+                            }
+                        }
+                    }
                     if !collided {
                         continue;
                     }
@@ -2781,7 +3030,25 @@ impl VehiclesWorld {
                         self.intents.push(Intent::Audio {
                             vehicle: *id,
                             id: sound.into(),
+                            attached: false,
                         });
+                    }
+                    // The opt-in impact damage: the step's speed change
+                    // past the threshold becomes hull damage through the
+                    // usual path (applied below the loop — `damage` needs
+                    // the world mutable). The driver owns their own crash;
+                    // an empty kart's is the spawner's.
+                    if d.impact_damage_scale > 0. && delta > d.impact_threshold {
+                        let by = d
+                            .control_seat()
+                            .and_then(|seat| v.seats[seat])
+                            .map_or(v.spawn.owner, |o| o.owner);
+                        impacts.push((
+                            *id,
+                            (delta - d.impact_threshold) * d.impact_damage_scale,
+                            by,
+                            struck_z,
+                        ));
                     }
                     // `onWreck` (0x572348): the collision came with none of
                     // the first three wheels on the ground. skiVehicle's
@@ -2801,7 +3068,28 @@ impl VehiclesWorld {
         if self.prediction {
             removed.clear();
             wrecks.clear();
+            // The host owns the damage: a predicting client's own copy
+            // would only diverge from it.
+            impacts.clear();
             self.respawns.clear();
+        }
+        // The step's opt-in impact damage: through the usual path, which
+        // divides by the spawn scale, checks the invulnerability window
+        // and blows the hull up on the kill. The blow's landing point
+        // fills the `damage_sections` window it struck, if any.
+        for (id, amount, by, struck_z) in impacts {
+            let _ = self.damage(world, id, amount, by);
+            if let Some(struck_z) = struck_z {
+                self.impact_sections(id, amount, struck_z);
+            }
+        }
+        // Damage heals past its grace: scattered clips no longer stack
+        // into a part coming off long after the hits. Each ladder
+        // carries its own latch — a hull or section that has already
+        // lost a part never heals, so what came off never reattaches.
+        for v in self.instances.values_mut() {
+            let d = &self.catalog[&v.spawn.definition];
+            heal_instance(v, d, self.tick);
         }
         for id in removed {
             self.remove(world, id)?;
@@ -2894,6 +3182,7 @@ impl VehiclesWorld {
                 .collect(),
             wheel_rotation: v.wheels.iter().map(|w| w.rotation).collect(),
             wheel_contact: v.wheels.iter().map(|w| w.contact).collect(),
+            wheel_damage: v.wheels.iter().map(|w| w.damage).collect(),
             wheel_tire: v.wheels.iter().map(|w| w.tire).collect(),
             actor: v.actor.as_ref().map(|a| a.state().clone()),
             steering: v.steering,
@@ -2906,6 +3195,7 @@ impl VehiclesWorld {
             driver_jump_held: v.jump_held,
             driver_reversing: v.reversing,
             driver_braking: v.braking,
+            drifting: v.drifting,
             turret_aim: [if d.is_actor() { 0. } else { barrel[0] }, barrel[1]],
             turret_damage: v.turret_damage,
             turret_transform: d
@@ -2916,6 +3206,66 @@ impl VehiclesWorld {
                         .is_none_or(|damage| damage < TURRET_MAX_DAMAGE)
                 })
                 .map(|t| transform(&(b.position() * local_pose(t, v.spawn.scale)))),
+            sections: v
+                .section_pools
+                .iter()
+                .map(|pool| (1. - *pool / d.max_damage).clamped(0., 1.))
+                .collect(),
+        }
+    }
+}
+/// One member of a comma-separated `partpopsound` list: the pick mixes
+/// the tick with the spawn tick through the golden ratio, so there is no
+/// rand dependency in this crate, and replays hear the same sounds.
+fn partpop_sound(d: &Definition, tick: u64, born: u64) -> Option<String> {
+    let ids: Vec<&str> = d
+        .authored
+        .get("partpopsound")?
+        .split(',')
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let mix = tick.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ born.wrapping_mul(0xD6E8_FEB8_6659_FD93);
+    Some(ids[(mix >> 32) as usize % ids.len()].into())
+}
+/// One tick of healing: past `HEAL_GRACE_SECONDS` since the last blow,
+/// each ladder's pool fades toward whole — a full `max_damage` in
+/// `HEAL_FULL_SECONDS`. A ladder that has already lost a part is
+/// latched: its health sits under the ladder's loosest (first to fall)
+/// threshold, so its pool never fades and the part never reattaches.
+/// A wreck never heals.
+fn heal_instance(v: &mut Instance, d: &Definition, tick: u64) {
+    if v.dead_at.is_some() || d.max_damage <= 0. {
+        return;
+    }
+    if (tick.saturating_sub(v.hurt_tick)) as f32 * FIXED_DT <= HEAL_GRACE_SECONDS {
+        return;
+    }
+    let fade = d.max_damage * FIXED_DT / HEAL_FULL_SECONDS;
+    // A ladder loses its first part as its health falls through the
+    // loosest of its thresholds: under that one, healing is latched.
+    let lost = |health: f32, parts: &BTreeMap<String, f32>| {
+        health < parts.values().copied().fold(f32::MIN, f32::max)
+    };
+    if v.damage > 0.
+        && !d
+            .damage_parts
+            .as_ref()
+            .is_some_and(|parts| lost((1. - v.damage / d.max_damage).clamped(0., 1.), parts))
+    {
+        v.damage = (v.damage - fade).max(0.);
+    }
+    if let Some(sections) = d.damage_sections.as_ref() {
+        for (i, s) in sections.iter().enumerate() {
+            let Some(pool) = v.section_pools.get_mut(i) else {
+                continue;
+            };
+            if *pool > 0. && !lost((1. - *pool / d.max_damage).clamped(0., 1.), &s.parts) {
+                *pool = (*pool - fade).max(0.);
+            }
         }
     }
 }
@@ -3025,6 +3375,7 @@ fn actor_step(
         intents.push(Intent::Audio {
             vehicle: id,
             id: "HorseJumpSound".into(),
+            attached: false,
         });
     }
     let state = actor.state();
@@ -3149,6 +3500,7 @@ fn weapon_step(
             intents.push(Intent::Audio {
                 vehicle: id,
                 id: weapon.sound.clone(),
+                attached: false,
             });
         }
         if !weapon.effect.is_empty() {

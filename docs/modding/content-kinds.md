@@ -621,7 +621,10 @@ no seats cannot be mounted. These fields exist for Add-Ons:
   each a point light at a node of its model, moved `offset` along the
   node's axes so it lights the road ahead rather than the lens. The light
   key in the driving seat (`controls`) turns them all on or off for
-  everyone; they go out when the vehicle is destroyed. Rules that declare
+  everyone; they go out when the vehicle is destroyed. A lamp's
+  `lens_parts` names the model objects that come off with it: when damage
+  pops one off, the light — and any mounted glow the lamp names — goes
+  dark with its lens, one side at a time. Rules that declare
   `"on_vehicle_lights"` (rules.md) are told each time a driver toggles them,
   so one can play a switch click or dim a garage map. Colour is linear
   RGB, 0 to 8 (above 1 is brighter); radius above 0 up to 100 units.
@@ -670,6 +673,7 @@ engine changes. The fields that decide how it flies and looks:
 | `wheeled_flight` | Blockland's flying forces on a wheeled vehicle: `max_forward_vel`, `max_reverse_vel`, `horizontal_surface_force`, `vertical_surface_force`, `stall_speed`, `sled`. `null` for a car | `maxForwardVel`, `maxReverseVel`, `horizontalSurfaceForce`, `verticalSurfaceForce`, `stallSpeed`, `isSled` |
 | `thrust`, `reverse_thrust`, `lift` | push along the nose; lift along the roof, speed × `lift`, capped at 4000 | `forwardThrust`, `reverseThrust`, `lift`; `maneuveringForce` for `Flying` |
 | `pitch_force`, `yaw_force`, `roll_force` | how hard the mouse and strafe keys turn it in the air | `pitchForce`, `yawForce`, `rollForce` |
+| `air_roll_force` | how hard the body rolls about its nose while no wheel touches the ground, in place of `roll_force`: a pack that wants an air barrel roll raises this alone and the ground lean-into-turns keeps `roll_force`'s share - the lean and the roll shared v20's one knob, and raising it moved both. Absent: `roll_force` rolls the air too, v20's single knob | none (new) |
 | `flight` | a hovering vehicle's hover height, drag, auto-levelling, damping surfaces and steering | the `FlyingVehicleData` fields |
 | `strafe_steering` | the strafe keys steer; otherwise the mouse steers and pitches | `steeringUseStrafeSteering` |
 | `rider_lean` | a control-seat driver's body leans into the steering like v21's SpeedKart rider: it rolls about the seat's forward by the steer angle, and a mouse-steered driver pitches forward with the nose. Off, the default - the lean was the SpeedKart's - so a jeep's or plane's rider sits still in the seat | none (new) |
@@ -696,6 +700,10 @@ engine changes. The fields that decide how it flies and looks:
 | `weapon.recoil` | each shot's kick, as a speed change in units a second back from the shot and up (the impulse is that times `mass`). Absent: v20's 5, and 0 for a cannon | the fixed kick in v20's vehicle gun |
 | `threads` | animations the model plays by itself, like a propeller | `playThread` and `setThreadDir` in `onAdd` and the functions it calls |
 | `trails`, `effects` | emitters run at the model's nodes within a speed range, like wing-tip contrails; `effects` holds the vehicle's own particles and emitters | `mountImage` of an image whose state holds a `stateEmitter`, in `onAdd` and the functions it calls |
+| `damage_parts` | the hull's ladder of coming-apart parts: object name to the health fraction (1 whole to 0) it leaves at — as the hull's health falls through a threshold the object comes off as debris and the kart clunks the `partpopsound` key names. Damage heals past a grace without a blow, unless a part already went. Absent: the hull fails whole into its death blackening | none (new) |
+| `damage_sections` | chassis sections that come apart positionally: a window along the body's z axis (model space, the nose at negative z) with the objects that fly off as the section's health fails. Impact damage landing in a window fills that section's pool, so where the kart was struck decides what comes off; a section that lost a part never heals back | none (new) |
+| `impact_damage_scale` | a body collision changing speed by more than `impact_threshold` deals `(delta - threshold) * impact_damage_scale` to the hull. 0, the default: body collisions damage nothing, v20 | none (new) |
+| `wheel_impact_threshold`, `wheel_impact_scale` | landing damage: a wheel out of the air meets ground with its strut closing faster than `wheel_impact_threshold`, scoring `(closing - threshold) * wheel_impact_scale` into that wheel's 0-to-1 damage — drawn only, the wheel wobbles and clunks and the handling never reads it. 0, the default: landings hurt nothing | none (new) |
 
 A Warthog is a wheeled vehicle with these set, as the Playground buggy has
 them from Halo's own Warthog tags at 4.12 units to a Halo unit
