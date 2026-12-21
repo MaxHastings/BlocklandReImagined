@@ -431,6 +431,8 @@ const SWIM_COVERAGE: f32 = 0.5;
 
 #[derive(Default)]
 pub(super) struct Bots {
+    /// What drivers have learned of the roads they race (`practice`).
+    practice: interactions::practice::Practice,
     /// Kinds the enabled Add-Ons provide.
     kinds: Vec<BotKind>,
     by_brick: BTreeMap<BrickId, OwnerId>,
@@ -708,9 +710,8 @@ struct Brain {
     sweep: Option<claims::Harmed>,
     /// Its chassis is braking to rest for a drop ahead (`bot_seated_input`).
     edge_stop: bool,
-    /// Side committed to for the current overtake.
-    traffic_pass: Option<interactions::Pass>,
-    run_up: Option<interactions::RunUp>,
+    /// Its road and the pass it has committed to, at the wheel.
+    wheel: interactions::wheel::Wheel,
     /// The jet leg of its route it is flying, if any.
     jet_leg: Option<crate::route::JetLeg>,
     /// Where its feet last stood on something: where a walk it got nowhere
@@ -958,8 +959,7 @@ impl Brain {
             hull: None,
             sweep: None,
             edge_stop: false,
-            traffic_pass: None,
-            run_up: None,
+            wheel: Default::default(),
             jet_leg: None,
             footing: home,
             leap_leg: None,
@@ -1935,8 +1935,7 @@ impl Session {
             brain.hull = None;
             brain.sweep = None;
             brain.edge_stop = false;
-            brain.traffic_pass = None;
-            brain.run_up = None;
+            brain.wheel = Default::default();
             brain.vehicle_headway.clear();
             brain.fire_down = false;
             brain.objective_tool = false;
@@ -2889,8 +2888,7 @@ impl Session {
             brain.hull = None;
             brain.sweep = None;
             brain.edge_stop = false;
-            brain.traffic_pass = None;
-            brain.run_up = None;
+            brain.wheel = Default::default();
             brain.vehicle_headway.clear();
             brain.mount_anchor = None;
         }
