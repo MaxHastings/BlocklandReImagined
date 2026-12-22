@@ -344,16 +344,12 @@ impl CollisionMirror {
             };
         }
         let definitions = &self.definitions;
-        self.chunks.flush(
-            &mut self.physics,
-            &mut self.parked,
-            |id| {
+        self.chunks
+            .flush(&mut self.physics, &mut self.parked, |id| {
                 let brick = bricks.get(&id)?;
                 let definition = definitions.get(brick).ok()?;
                 Some(crate::simulation::brick_shape(brick, definition))
-            },
-            None,
-        );
+            });
         self.waters = self
             .map_waters
             .iter()
