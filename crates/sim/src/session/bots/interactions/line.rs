@@ -26,6 +26,27 @@ const RUN_IN: usize = 8;
 const SLOWEST: f32 = 8.;
 /// Times the same place is eased before the line is left as it stands.
 const CORRECTIONS: usize = 8;
+/// How far to the side of its line a driver may be and still get through.
+const MARGIN: f32 = 0.7;
+/// A line holds when it gets through from each of these: a driver a little
+/// to one side, or a little faster or slower, than the line asks. One run
+/// down the middle would pass a near miss.
+const HELD: [Entry; 5] = [
+    Entry { side: 0., pace: 1. },
+    Entry { side: MARGIN, pace: 1. },
+    Entry { side: -MARGIN, pace: 1. },
+    Entry { side: 0., pace: 1.05 },
+    Entry { side: 0., pace: 0.93 },
+];
+
+/// How far from the line a practice run is driven.
+#[derive(Clone, Copy)]
+struct Entry {
+    /// To the right of the line.
+    side: f32,
+    /// Times the line's speed.
+    pace: f32,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Station {
@@ -104,17 +125,39 @@ impl Line {
 
     /// The pedals and steering for one tick, abreast of station `here`.
     pub fn follow(&self, v: &VehicleSnapshot, here: usize, chassis: &Chassis) -> Controls {
+        self.follow_off(v, here, chassis, HELD[0])
+    }
+
+    /// To the right of the line at a station, seen from above.
+    fn right(&self, station: usize) -> Vec3 {
+        let last = self.stations.len() - 1;
+        let way = flat(
+            self.stations[(station + 1).min(last)].at
+                - self.stations[station.saturating_sub(1)].at,
+        )
+        .normalize_or_zero();
+        Vec3::new(-way.z, 0., way.x)
+    }
+
+    fn follow_off(
+        &self,
+        v: &VehicleSnapshot,
+        here: usize,
+        chassis: &Chassis,
+        entry: Entry,
+    ) -> Controls {
         let pose = pilot::Pose6::of(v);
         let speed = flat(pose.velocity).length();
         let signed = flat(pose.velocity).dot(pose.forward());
         let reach = (speed * 0.35).clamp(5., 16.);
         let last = self.stations.len() - 1;
         let aim = (here + (reach / SPACING).ceil() as usize).min(last);
-        let error = wrap(yaw_to(flat(self.stations[aim].at - pose.at)) - pose.heading);
+        let goal = self.stations[aim].at + self.right(aim) * entry.side;
+        let error = wrap(yaw_to(flat(goal - pose.at)) - pose.heading);
         let response = if signed < -0.5 { -1. } else { 1. };
         let steer = (response * (error * 1.8 - pose.yaw_rate * 0.25))
             .clamp(-chassis.max_steering, chassis.max_steering);
-        let wanted = self.stations[(here + 1).min(last)].speed;
+        let wanted = self.stations[(here + 1).min(last)].speed * entry.pace;
         let brake = pose.grounded && (signed < -0.5 || signed > wanted + 1.5);
         Controls {
             throttle: if brake || signed >= wanted { 0. } else { 1. },
@@ -129,9 +172,9 @@ impl Line {
         }
     }
 
-    /// Drive the line from `state`, easing it wherever that fails, until it
-    /// gets through or one place will not yield. The station reached, and
-    /// the drives it took.
+    /// Drive the line from `state` as each of [`HELD`], correcting it
+    /// wherever one fails, until all get through or one place will not
+    /// yield. The station reached by all, and the drives it took.
     pub fn prove(
         &mut self,
         rig: &mut Rig,
@@ -140,19 +183,35 @@ impl Line {
         waters: &[bri_content::water::Water],
         handling: &Handling,
     ) -> (usize, usize) {
+        let last = self.stations.len() - 1;
         let (mut furthest, mut tries_here, mut drives) = (0, 0, 0);
         loop {
-            let reached = self.drive(rig, state, chassis, waters).unwrap_or(0);
-            drives += 1;
+            let mut failed = None;
+            for entry in HELD {
+                let reached = self.drive(rig, state, chassis, waters, entry).unwrap_or(0);
+                drives += 1;
+                if reached < last {
+                    failed = Some((reached, entry));
+                    break;
+                }
+            }
+            let Some((reached, entry)) = failed else {
+                return (last, drives);
+            };
             if reached > furthest {
                 (furthest, tries_here) = (reached, 0);
             }
             tries_here += 1;
-            if reached + 1 >= self.stations.len() || tries_here > CORRECTIONS {
+            if tries_here > CORRECTIONS {
                 return (furthest, drives);
             }
             let from = reached.saturating_sub(RUN_IN);
-            for s in &mut self.stations[from..=reached] {
+            // Slower, and, when it was a driver to one side that failed,
+            // further from that side.
+            for i in from..=reached {
+                let away = self.right(i) * -entry.side * 0.5;
+                let s = &mut self.stations[i];
+                s.at += away;
                 s.speed = (s.speed * EASE).max(SLOWEST);
             }
             self.brake(handling);
@@ -167,6 +226,7 @@ impl Line {
         state: &State,
         chassis: &Chassis,
         waters: &[bri_content::water::Water],
+        entry: Entry,
     ) -> Option<usize> {
         rig.vehicles
             .restore_motion(&mut rig.world, KART, &state.motion)
@@ -196,7 +256,7 @@ impl Line {
             {
                 break;
             }
-            let controls = self.follow(&v, here, chassis);
+            let controls = self.follow_off(&v, here, chassis, entry);
             rig.vehicles.set_controls(RIDER, SEAT, controls).ok()?;
             rig.vehicles.pre_step(&mut rig.world, &[]).ok()?;
             rig.world.step();
