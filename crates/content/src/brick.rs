@@ -174,16 +174,19 @@ impl Reflection {
 }
 /// Sides of a brick that open onto a linked brick: each shows the view out
 /// of its partner, and with `pass` bodies crossing it come out of the
-/// partner. Two placed bricks of one definition and one owner with the same
-/// brick name are linked (more than two form a ring, each leading to the
-/// next); placing two in a row names them alike, as v20 teledoors do. The
-/// view is drawn by each player's game; crossing is decided by the host.
+/// partner. Two placed bricks of one owner with the same brick name are
+/// linked whatever their definitions (more than two form a ring, each
+/// leading to the next), so a floor portal leads to a ceiling portal of
+/// another definition; placing two in a row names them alike, as v20
+/// teledoors do. The view is drawn by each player's game; crossing is
+/// decided by the host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Link {
     /// The open sides, in the brick's unrotated frame (not `omni`). Going
-    /// in through one comes out of the partner's opposite side when that
-    /// is open too (a doorway), else out of the same side (a wall portal).
+    /// in through one comes out of the partner's opposite side when the
+    /// partner opens it too (a doorway), else out of the same side (a wall
+    /// portal, or a floor leading to a floor).
     pub faces: Vec<Face>,
     /// Where each opening sits between its side (0) and the opposite side
     /// (1): a window's pane is 0.5.
@@ -361,22 +364,34 @@ impl Link {
     pub fn passages(&self, mesh: &Brick) -> Vec<Opening> {
         self.faces.iter().map(|&f| self.passage(mesh, f)).collect()
     }
-    /// The side a body going in through `face` comes out of.
-    pub fn exit(&self, face: Face) -> Face {
+    /// The side a body going in through `face` comes out of: the partner's
+    /// opposite side when `partner_faces` (the partner definition's open
+    /// sides) opens it too — a doorway — else the same side (a wall portal,
+    /// or a floor leading to a floor).
+    pub fn exit(&self, face: Face, partner_faces: &[Face]) -> Face {
         let opposite = opposite(face);
-        if self.faces.contains(&opposite) {
+        if partner_faces.contains(&opposite) {
             opposite
         } else {
             face
         }
     }
     /// Takes a point in this brick's frame, going in through `face`, to
-    /// where it comes out in the partner's frame: `face`'s opening onto the
-    /// exit side's, what lies behind the one in front of the other.
-    pub fn carry(&self, mesh: &Brick, face: Face) -> glam::Affine3A {
+    /// where it comes out in the partner's frame: `face`'s opening on this
+    /// mesh onto the exit side's opening on the partner's mesh (which may
+    /// be another definition), what lies behind the one in front of the
+    /// other.
+    pub fn carry(
+        &self,
+        mesh: &Brick,
+        face: Face,
+        partner_mesh: &Brick,
+        partner_faces: &[Face],
+    ) -> glam::Affine3A {
         let from = self.opening(mesh, face, Frame::default());
-        let to = self.opening(mesh, self.exit(face), Frame::default());
-        let turn = if to.face == face {
+        let exit = self.exit(face, partner_faces);
+        let to = self.opening(partner_mesh, exit, Frame::default());
+        let turn = if exit == face {
             // Half a turn about the side's upright (a wall's up stays up).
             let axis = if from.normal.y.abs() > 0.5 {
                 from.u
@@ -843,7 +858,9 @@ mod tests {
             faces: vec![Face::South],
             ..link
         };
-        let carry = wall.carry(&mesh, Face::South);
+        // Paired with another wall portal (the same open sides), so the
+        // north side is shut and going in the south comes out it turned.
+        let carry = wall.carry(&mesh, Face::South, &mesh, &wall.faces);
         assert!(
             carry
                 .transform_vector3(glam::Vec3::Y)

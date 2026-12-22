@@ -26,9 +26,9 @@ const SWAP_COOLDOWN_TICKS: u64 = 30;
 #[derive(Default)]
 pub(super) struct Progress {
     checkpoint: Option<BrickId>,
-    /// Name given to the next teledoor (or linked brick of the same kind)
-    /// this player plants, pairing them.
-    teledoor_name: Option<(String, u8, bri_world::ContentRef)>,
+    /// Name given to the next teledoor (or linked brick sharing its name
+    /// stem) this player plants, pairing them.
+    teledoor_name: Option<(String, u8, String)>,
     last_teledoor: u64,
     /// Treasure chests found, by position and rotation like the original hash.
     chests: BTreeSet<([u32; 3], u8)>,
@@ -88,8 +88,8 @@ impl Session {
         {
             self.simulation.mutate(brick, |b| b.events.push(row))?;
         }
-        // Linked bricks (an Add-On's portals) pair the same way, each kind
-        // under its own stem.
+        // Linked bricks (an Add-On's portals) pair the same way, under the
+        // stem of their link name (the stock portals all share "Portal").
         let stem = match special {
             Special::Teledoor => Some("Teledoor".to_string()),
             _ => self
@@ -101,19 +101,15 @@ impl Session {
                 .and_then(|d| d.link.as_ref())
                 .map(|l| l.name.clone()),
         };
-        let kind = self
-            .simulation
-            .state()
-            .bricks
-            .get(&brick)
-            .map(|b| b.definition.clone());
         if let Some(stem) = stem
-            && let Some(kind) = kind
             && let Some(peer) = self.peers.get_mut(&owner)
         {
-            // Consecutive teledoors share a name so they lead to each other.
+            // Consecutive bricks of one name stem share a name so they lead
+            // to each other: teledoors, and linked bricks whatever their
+            // definitions (a floor portal pairs with a ceiling portal, as
+            // the definition left the pairing key).
             let pending = match &peer.special.teledoor_name {
-                Some((_, _, of)) if *of == kind => peer.special.teledoor_name.take(),
+                Some((_, _, of)) if of == &stem => peer.special.teledoor_name.take(),
                 _ => None,
             };
             let (name, count) = match pending {
@@ -133,7 +129,7 @@ impl Session {
                 }
             };
             if count + 1 < 2 {
-                peer.special.teledoor_name = Some((name.clone(), count + 1, kind));
+                peer.special.teledoor_name = Some((name.clone(), count + 1, stem.clone()));
             }
             self.simulation
                 .mutate(brick, |b| b.name = Some(name.into()))?;

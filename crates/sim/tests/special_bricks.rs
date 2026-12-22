@@ -210,6 +210,47 @@ fn consecutive_teledoors_pair_and_carry_players_through(f: &Fixture) -> anyhow::
 }
 }
 
+/// Planted floor portals pair under the stem of their link name however
+/// their definitions differ, as the pack's floor and ceiling sizes do.
+#[test]
+fn consecutive_floor_portals_pair_by_stem_across_definitions() -> anyhow::Result<()> {
+    use bri_content::brick::Face;
+    use bri_sim::testing::portal;
+    let mut small = portal("floor_small", None);
+    {
+        let link = small.link.as_mut().expect("a portal links");
+        link.faces = vec![Face::Top];
+        link.name = "FloorPortal".into();
+    }
+    let mut big = portal("floor_big", Some([8, 1, 10]));
+    {
+        let link = big.link.as_mut().expect("a portal links");
+        link.faces = vec![Face::Top];
+        link.name = "FloorPortal".into();
+    }
+    let mut h = Harness::with(bri_sim::definitions::Definitions {
+        entries: [
+            ("floor_small".to_string(), small),
+            ("floor_big".to_string(), big),
+        ]
+        .into(),
+    })?;
+    let a = h.plant("floor_small", 0, -8, 0)?;
+    let b = h.plant("floor_big", 40, 0, 0)?;
+    let bricks = &h.s.simulation().state().bricks;
+    let first = bricks[&a].name.clone().expect("named");
+    assert!(first.starts_with("FloorPortal_"), "{first}");
+    assert_eq!(
+        bricks[&b].name,
+        Some(first.clone().into()),
+        "definitions apart, the stem pairs them"
+    );
+    // A third starts a new pair.
+    let c = h.plant("floor_small", -20, 0, 0)?;
+    assert_ne!(h.s.simulation().state().bricks[&c].name, Some(first.into()));
+    Ok(())
+}
+
 on_both! {
 fn treasure_chest_opens_once_per_player_and_closes(f: &Fixture) -> anyhow::Result<()> {
     let mut h = Harness::new(f)?;
