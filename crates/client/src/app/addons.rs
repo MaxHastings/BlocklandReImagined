@@ -1125,8 +1125,7 @@ mod tests {
     #[test]
     fn installed_effects_replace_the_atlas_but_failed_and_cancelled_reloads_do_not() -> Result<()> {
         let (_content, _state, mut app) = app()?;
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = bri_render::offscreen::instance();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
         let format = wgpu::TextureFormat::Rgba8Unorm;

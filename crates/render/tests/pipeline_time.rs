@@ -1,5 +1,5 @@
 //! How long the world's pipelines take to build on this machine's adapter (a number for the log, not a pass/fail check).
-//! `cargo test -p bri-render --test pipeline_time -- --ignored --nocapture`; `WGPU_BACKEND` and `WGPU_DX12_SHADER_COMPILER` choose.
+//! `cargo test -p bri-render --test pipeline_time -- --ignored --nocapture`; `WGPU_BACKEND` and `WGPU_DX12_COMPILER` choose.
 use anyhow::Result;
 use bri_render::scene::SceneRenderer;
 use std::time::Instant;
@@ -9,7 +9,7 @@ use std::time::Instant;
 fn world_pipelines_build_time() -> Result<()> {
     let (device, info) = pollster::block_on(async {
         // A game's flags, without the debug shaders (-Zi -Od) a debug build asks for.
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        let mut descriptor = bri_render::offscreen::instance_descriptor();
         descriptor.flags = wgpu::InstanceFlags::empty();
         let instance = wgpu::Instance::new(descriptor);
         let adapter = instance

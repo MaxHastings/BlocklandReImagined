@@ -565,8 +565,7 @@ fn gpu_frames(
     public: &PublicWorld,
     spawn: Vec3,
 ) -> Result<serde_json::Value> {
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let instance = bri_render::offscreen::instance();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()

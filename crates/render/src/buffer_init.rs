@@ -45,8 +45,7 @@ mod tests {
     use super::*;
 
     fn device() -> Option<wgpu::Device> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = crate::offscreen::instance();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
         pollster::block_on(adapter.request_device(&Default::default()))
             .ok()

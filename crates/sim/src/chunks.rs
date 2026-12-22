@@ -9,7 +9,7 @@
 //! keep a collider each. A chunk's collider is tagged `CHUNK_TAG | serial`;
 //! `Chunks::part_brick` maps a compound part back to its brick, for contact
 //! and hit identity.
-use crate::{changes::Changes, parking::Parking};
+use crate::parking::Parking;
 use bri_motor::torque::Faces;
 use bri_world::BrickId;
 use rapier3d::prelude::*;
@@ -81,6 +81,9 @@ pub struct Chunks {
     by_serial: BTreeMap<u64, ChunkKey>,
     dirty: BTreeSet<ChunkKey>,
     next_serial: u64,
+    /// Boxes of collision rebuilt since `take_changed`, while someone reads
+    /// them (`track_changes`): bots' walk grid forgets what lies inside.
+    changed: Option<Vec<([f32; 3], [f32; 3])>>,
     /// Bricks already in the chunks marked dirty since `take_rebuilt`: what
     /// the next `flush` builds again besides the bricks changed.
     rebuilt: usize,
@@ -150,8 +153,7 @@ impl Chunks {
         let key = self.by_serial.get(&(tag as u64))?;
         self.chunks.get(key)?.parts.get(part).copied()
     }
-    /// Rebuild every chunk changed since the last flush, each once, telling
-    /// `changes` where the world is different.
+    /// Rebuild every chunk changed since the last flush, each once.
     /// `shape_of` gives a brick's collision shape and world pose. An emptied
     /// chunk's collider leaves through `parking`.
     pub fn flush(
@@ -159,7 +161,6 @@ impl Chunks {
         physics: &mut PhysicsWorld,
         parking: &mut Parking,
         shape_of: impl Fn(BrickId) -> Option<(Pose, SharedShape)>,
-        mut changes: Option<&mut Changes>,
     ) {
         let mut retired = Vec::new();
         // The shapes rebuilt chunks had, freed off the tick.
@@ -191,7 +192,7 @@ impl Chunks {
             // Only the parts that differ from the chunk's last build are
             // changes: a brick knocked out of a crowded chunk forgets the
             // bots' samples over its own box, not over the whole chunk.
-            if let Some(changes) = changes.as_deref_mut().filter(|c| c.wants_boxes()) {
+            if let Some(changed) = &mut self.changed {
                 let mut before = BTreeMap::new();
                 if let Some(handle) = chunk.handle
                     && let Some(compound) = physics.colliders[handle].shared_shape().as_compound()
@@ -213,14 +214,10 @@ impl Chunks {
                 for (ours, theirs) in [(&before, &after), (&after, &before)] {
                     for (id, built) in ours {
                         if theirs.get(id) != Some(built) {
-                            for part in built {
-                                changes.note(part.aabb);
-                            }
+                            changed.extend(built.iter().map(|part| part.aabb));
                         }
                     }
                 }
-            } else if let Some(changes) = changes.as_deref_mut() {
-                changes.touch();
             }
             if parts.is_empty() {
                 if let Some(handle) = chunk.handle.take() {
@@ -269,6 +266,27 @@ impl Chunks {
         if !old.is_empty() {
             crate::drop_later::drop_later(old);
         }
+    }
+    /// Start or stop recording the boxes of rebuilt chunks.
+    pub fn track_changes(&mut self, track: bool) {
+        match (track, self.changed.is_some()) {
+            (true, false) => self.changed = Some(Vec::new()),
+            (false, true) => self.changed = None,
+            _ => {}
+        }
+    }
+    /// Record a changed box from outside the chunks (map collision).
+    pub fn note_changed(&mut self, b: &Aabb) {
+        if let Some(changed) = &mut self.changed {
+            changed.push(aabb(b));
+        }
+    }
+    /// Boxes of collision rebuilt since the last take (old and new shapes).
+    pub fn take_changed(&mut self) -> Vec<([f32; 3], [f32; 3])> {
+        self.changed
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
     /// Chunks waiting for `flush`.
     pub fn is_dirty(&self) -> bool {

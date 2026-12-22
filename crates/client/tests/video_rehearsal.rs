@@ -92,7 +92,7 @@ struct Gpu {
 }
 /// The game's adapter choice: the high-performance GPU with timestamps.
 fn gpu() -> Result<Gpu> {
-    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    let mut descriptor = bri_render::offscreen::instance_descriptor();
     // Every primary backend except Vulkan first (DX12 on Windows, Metal on
     // a Mac), then Vulkan — the primary on Linux.
     descriptor.backends = wgpu::Backends::from_env().unwrap_or_else(|| {
