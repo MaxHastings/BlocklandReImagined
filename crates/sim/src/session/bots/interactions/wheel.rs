@@ -282,19 +282,29 @@ impl Session {
                     trusted: true,
                 };
             }
-            // A way onward, or a declared jump, is road too.
-            if view.exit.is_some() || view.launch.is_some() {
+            // So is the way to the points it names: onward, over a declared
+            // jump, or straight to the one point when nothing is in the way.
+            let onward = view.exit.is_some() || view.launch.is_some();
+            let straight = flat(view.point - at);
+            if onward
+                || self.bot_vehicle_clear(
+                    s.bot,
+                    s.v,
+                    straight.normalize_or_zero(),
+                    straight.length(),
+                )
+            {
                 let brain = self.bots.brains.get_mut(&s.bot).unwrap();
                 let mut points = vec![brain.wheel.stretch(view.point, at), view.point];
                 points.extend(view.exit);
                 points.extend(view.lookahead.iter().flatten().copied());
-                let road = Arc::new(Course::new(&points, &s.handling, s.d.gravity(), false));
+                let road = Arc::new(Course::new(&points, &s.handling, s.d.gravity(), !onward));
                 return Way::Road {
                     passed: false,
                     here: road.locate(None, at),
                     course: road,
                     to: view.point,
-                    trusted: true,
+                    trusted: onward,
                 };
             }
         }
@@ -308,24 +318,6 @@ impl Session {
             // Points under the chassis steer nothing.
             .skip_while(|p| flat(*p - at).length() < s.size().x)
             .collect();
-        // A course reached by a walking path pulls up at the path's end.
-        if course.is_some() && !points.is_empty() {
-            let to = points[0];
-            points.insert(0, at);
-            let road = Arc::new(Course::new(
-                &points,
-                &s.handling,
-                s.d.gravity(),
-                strike.is_none(),
-            ));
-            return Way::Road {
-                passed: false,
-                here: road.locate(None, at),
-                course: road,
-                to,
-                trusted: false,
-            };
-        }
         let to = points
             .first()
             .copied()
