@@ -6,6 +6,10 @@ use crate::reach::Handling;
 
 /// How far along a navigation path a driver looks.
 const PATH_AHEAD: usize = 24;
+/// Forward speed above which a chassis is getting somewhere, not stuck.
+const CRAWL: f32 = 4.;
+/// Ticks spent backing away from a drop.
+const RETREAT: u64 = 150;
 /// A first stretch this long is road rather than a way out of a bay.
 const FAR: f32 = 30.;
 /// How near another chassis has to be for a driver to plan around it.
@@ -14,6 +18,8 @@ const NOTICE: f32 = 18.;
 /// What the driver remembers between ticks.
 #[derive(Default)]
 pub(in crate::session::bots) struct Wheel {
+    /// Backing away from a drop until this tick.
+    retreat: u64,
     /// The course point it drives to, and where that leg set out from.
     leg: Option<(Vec3, Vec3, bool)>,
     /// The move it is making for a point, or when it last found none.
@@ -170,7 +176,9 @@ impl Session {
             .attempt
             .and_then(|a| a.1)
             .is_some_and(|a| a.backing() && !a.overdue());
-        let jammed = !running_up && backing_up(self.bots.brains[&bot].vehicle_headway.idle(tick));
+        let jammed = !running_up
+            && flat(pose.velocity).dot(pose.forward()) < CRAWL
+            && backing_up(self.bots.brains[&bot].vehicle_headway.idle(tick));
         let judged = road
             .filter(|view| {
                 // Getting out of a start bay is manoeuvring; a jump or a
@@ -234,7 +242,8 @@ impl Session {
             .get_mut(&bot)
             .unwrap()
             .drive_idle_ticks(at, toward, waiting, tick);
-        let recovering = !running_up && backing_up(stuck);
+        let recovering =
+            !running_up && flat(pose.velocity).dot(pose.forward()) < CRAWL && backing_up(stuck);
 
         // Lining up a jump is no time to change lanes.
         let rig = pilot::Rig {
@@ -397,6 +406,29 @@ impl Session {
             pedals.map_or(0., |p| p.forward)
         };
         input.jump = brake;
+        // Stopped at a drop with no way over it: give ground and look again,
+        // rather than hang on the lip.
+        if drop && speed < STOPPED_SPEED && !recovering {
+            self.bots.brains.get_mut(&bot).unwrap().wheel.retreat = tick + RETREAT;
+        }
+        let behind = self.bot_vehicle_edge(
+            v,
+            at - pose.forward() * (rig.handling.stopping(speed) + radius * 2.),
+            -pose.forward(),
+        );
+        if tick < self.bots.brains[&bot].wheel.retreat && !waiting {
+            let wheel = &mut self.bots.brains.get_mut(&bot).unwrap().wheel;
+            if behind {
+                wheel.retreat = 0;
+                input.forward = 0.;
+                input.jump = true;
+            } else {
+                input.forward = -0.6;
+                input.jump = false;
+                input.yaw = wrap(previous - pose.steering.clamp(-0.05, 0.05));
+            }
+        }
+
         Driven {
             input,
             waypoint: has_road.then(|| points[1]),
