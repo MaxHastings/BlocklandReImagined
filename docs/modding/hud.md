@@ -160,9 +160,12 @@ back to the stock HUD when nothing claims a region.
 - `text`: `at` [x, y] (the left, centre or right of the line by `align`,
   and its top), `text` (a fixed line, `{}` where the value goes), `value`,
   `digits` (zero padding), `color`. Without `glyphs` it uses the game's
+  font, or the font of the pack style an optional `style` names — as the
+  centre print's `BlockChatTextSize4Profile`, say; left out, the stock HUD
   font. With `glyphs` `{ "texture", "charset", "columns", "size": [w, h],
   "spacing" }` it draws from your sprite font, one equal cell per character
-  of `charset`; a character not in it leaves a space.
+  of `charset`; a character not in it leaves a space, and `style` is
+  ignored.
 - `kill_feed`: the latest deaths, one line each from `at` (`align` as
   for text), the newest at the bottom: `lines` (most shown, 4), `seconds`
   (how long a line stays, 6; it fades over its last half second),
