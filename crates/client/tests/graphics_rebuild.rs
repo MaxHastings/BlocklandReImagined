@@ -28,9 +28,9 @@ use support::{content_root::ContentRoot, wait};
 synthetic_and_release_content!(ContentRoot: a_shadow_quality_change_keeps_the_world_uploaded);
 
 const SIZE: (u32, u32) = (320, 240);
-/// The frames the staged skylight field takes to draw (`bri-render`'s
-/// `sky_exposure::DIRECTIONS`, one a frame), and one more.
-const SETTLE_FRAMES: usize = 10;
+/// Frames for a first sky visibility field to reach every cascade
+/// (`bri-render`'s `sky_visibility`, 8 directions a frame), with margin.
+const SETTLE_FRAMES: usize = 64;
 
 fn pump(app: &mut App) -> Result<()> {
     ensure!(

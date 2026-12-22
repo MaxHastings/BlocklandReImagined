@@ -1,10 +1,8 @@
 //! Player graphics options. Each reads v20's own option pref where v20 had
 //! one, so the authored Graphics options drive the modern renderer. Brick
-//! shadows are always on, soft sun shadows come with the Best shadow
-//! quality, and soft shading is permanently disabled for now: ambient
-//! ships flat and uniform, with no pref that could resurrect it. Only
-//! that ambient layer changes - directional sun shading, the relit
-//! lightmaps and the lamps are untouched by the toggle.
+//! shadows are always on, soft shading follows the Shadow Quality menu (on
+//! at Best and High), and soft sun shadows come with the Best shadow
+//! quality; none of the three is a pref any more.
 use bri_render::{reflection::ReflectionSettings, scene::TextureFiltering, shadow::ShadowSettings};
 use bri_ui::{api::Settings, prefs::Prefs};
 use std::collections::BTreeMap;
@@ -23,16 +21,10 @@ pub struct Graphics {
     /// 0 Best .. 4 Minimum, v20 default 0). Minimum turns them off; Best
     /// alone draws them soft (`pcss`).
     pub shadows: Option<ShadowSettings>,
-    /// Soft shading - the sky-tinted hemisphere ambient of Unified and
-    /// Dynamic lighting, where up-facing surfaces take the sky's colour
-    /// and down-facing ones a darker hemisphere tint, damped by how much
-    /// sky the surface sees - permanently disabled for now: beyond the
-    /// flat uniform ambient it replaces, its only visible effect was
-    /// band lighting on lit ground. It is one ambient layer, not the
-    /// lighting model: the sun's directional shading, the relit lightmaps
-    /// and the lamps draw the same with it off. Nothing reads a pref for
-    /// it, so no saved settings key can resurrect it; Classic never
-    /// draws it either way.
+    /// Soft shading - the sky-tinted ambient of Unified and Dynamic
+    /// lighting, damped by how much sky each place sees - follows the same
+    /// menu: on at Best and High, off at the softer qualities. Classic never
+    /// draws it.
     pub soft_shading: bool,
     /// Mirrors an Add-On's bricks carry.
     pub reflections: ReflectionSettings,
@@ -114,9 +106,8 @@ impl Graphics {
                 pcss: shadow_quality <= 0,
                 ..s
             }),
-            // Soft shading is permanently disabled for now; see the
-            // field doc. A literal, not a pref: no saved key revives it.
-            soft_shading: false,
+            // Soft shading runs at the Best and High shadow qualities.
+            soft_shading: shadow_quality <= 1,
             reflections: reflection_settings(bri_ui::screens::options::reflections(&prefs)),
             lighting,
             render_scale: bri_ui::screens::options::render_scale(&prefs),
@@ -176,32 +167,17 @@ mod tests {
         }
     }
 
-    /// Soft shading (the sky-tinted ambient) is permanently disabled for
-    /// now - the flat ambient like v21's "shaders off" ships, and nothing
-    /// may turn it back on: not the Shadow Quality menu, not a lighting
-    /// mode, not the `with_lighting` mirror, and not a stale pref key a
-    /// toggle-era settings save left behind.
+    /// Soft shading (the sky-tinted ambient) follows the Shadow Quality
+    /// menu: the Best and High qualities draw it, the softer ones leave it
+    /// off, and lighting modes leave the choice alone.
     #[test]
-    fn soft_shading_stays_disabled_for_now() {
-        assert!(!graphics(&[]).soft_shading, "the flat ambient ships");
-        for quality in ["0", "1", "2", "3", "4"] {
-            assert!(
-                !graphics(&[("$pref::ShadowQuality", quality)]).soft_shading,
-                "quality {quality} turned soft shading on"
-            );
+    fn soft_shading_runs_only_at_shadow_quality_high_or_above() {
+        assert!(graphics(&[]).soft_shading, "the v20 default is Best");
+        for (quality, on) in [("0", true), ("1", true), ("2", false), ("4", false)] {
+            let g = graphics(&[("$pref::ShadowQuality", quality)]);
+            assert_eq!(g.soft_shading, on, "quality {quality}");
+            assert_eq!(g.with_lighting(3).soft_shading, on, "quality {quality}");
         }
-        // The stale-key trap: settings saved by the toggle era still carry
-        // "$pref::Video::SoftShading"; it must stay inert.
-        assert!(
-            !graphics(&[("$pref::Video::SoftShading", "1")]).soft_shading,
-            "a stale toggle-era pref key resurrected soft shading"
-        );
-        assert!(
-            !graphics(&[(LIGHTING, "3"), ("$pref::Video::SoftShading", "1")])
-                .with_lighting(3)
-                .soft_shading,
-            "Dynamic plus a stale key resurrected soft shading"
-        );
     }
 
     #[test]

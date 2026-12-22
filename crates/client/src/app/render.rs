@@ -1911,31 +1911,22 @@ impl App {
             models.extend(self.addons.package_models.own_draws());
             (bodies, models, blockers, blocking)
         };
-        let sky_exposure = |encoder: &mut wgpu::CommandEncoder, view: usize| {
+        let sky_visibility = |encoder: &mut wgpu::CommandEncoder| {
             let sky_scenes: Vec<_> = self
                 .gpu
                 .gpu_scene
                 .iter()
                 .chain(self.gpu.gpu_chunks.values())
                 .collect();
-            let mut sky_moving = cast_models.clone();
-            sky_moving.extend(blocking.iter().copied());
-            let sky_fading: Vec<_> = self.fx.fade_models.scenes().collect();
-            renderer.render_view_sky_exposure_with_moving(
+            renderer.render_sky_visibility(
                 encoder,
-                view,
                 ShadowCasters {
                     scenes: &sky_scenes,
                     instances: &terrain_map,
                 },
-                ShadowCasters {
-                    scenes: &sky_fading,
-                    instances: &sky_moving,
-                },
             );
         };
         let shadows = |encoder: &mut wgpu::CommandEncoder, view: usize| {
-            sky_exposure(encoder, view);
             renderer.render_view_shadows(
                 encoder,
                 view,
@@ -1952,11 +1943,9 @@ impl App {
             );
         };
         let _recording = crate::frame_trace::span("record passes");
-        // Prepare environmental occlusion from the world, never from only the
-        // rifle supplied to the later model-only pass. Sun shadow inputs stay main.
-        for index in 0..local_views.len() {
-            sky_exposure(frame.encoder, LOCAL_IMAGE_FIRST_VIEW + index);
-        }
+        // From the world only, never from the rifle supplied to the later
+        // model-only pass of a local view.
+        sky_visibility(frame.encoder);
         renderer.begin_timing(frame.encoder);
         // Live mirror and window planes record the player's shadows
         // themselves, after those with their own.
