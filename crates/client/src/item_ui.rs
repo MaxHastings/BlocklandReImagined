@@ -328,24 +328,32 @@ mod tests {
             first.unwrap_or_default()
         ))
     }
-    /// The real catalog: the stock 21 items plus the 3 Add-On-namespace
-    /// items the registry enables, 20 with icons, the rest balls showing
-    /// the B print.
+    /// The real catalog: every item the registry's packs offer, stock
+    /// weapons and Add-Ons alike — 26 with icons of their own, the 4
+    /// balls and the 5 Slayer CTF flags showing a first-letter print.
     #[test]
     #[ignore = "requires generated v20 content"]
     fn original_item_hud_catalog() -> Result<()> {
         let fx = Hud::content()?;
         let weapons = fx.weapons()?;
         let ui = ItemUi::new(&fx.items.assets()?, &weapons.item_choices, &fx.ui)?;
-        assert_eq!(ui.catalog.len(), 24);
-        assert_eq!(ui.icons.len(), 20);
+        assert_eq!(ui.catalog.len(), 35);
+        assert_eq!(ui.icons.len(), 26);
         for (id, info) in &ui.catalog {
             if !matches!(info.icon, IconRef::External(_)) {
-                assert!(id.contains("ballitem"));
-                assert_eq!(
-                    info.icon,
-                    IconRef::Pack("add-ons/print_letters_default/icons/b".into())
+                // Balls and the Slayer CTF flags ship no icon; the
+                // vanilla first-letter print stands in, the balls a B.
+                assert!(
+                    id.contains("ballitem") || id.contains("slyrctf_flagitem"),
+                    "{id}"
                 );
+                if id.contains("ballitem") {
+                    assert_eq!(
+                        info.icon,
+                        IconRef::Pack("add-ons/print_letters_default/icons/b".into()),
+                        "{id}"
+                    );
+                }
             }
         }
         Ok(())

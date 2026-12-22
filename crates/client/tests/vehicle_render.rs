@@ -261,13 +261,14 @@ fn riders_tilt_with_a_car_on_a_slope(f: &VehicleFixture) -> Result<()> {
 
 #[test]
 #[ignore = "requires generated v20 content"]
-fn the_stock_weapons_have_eight_debris_explosions() -> Result<()> {
+fn the_stock_weapons_have_nine_debris_explosions() -> Result<()> {
     let f = VehicleFixture::content()?;
-    // The merged pack's stock debris explosions — jeep, cannon, tank and
-    // stunt plane, named one by one in the weapons runtime's pin.
+    // The merged pack's stock debris explosions — jeep, cannon, tank,
+    // stunt plane and the mini nuke, named one by one in the weapons
+    // runtime's pin.
     let debris = bri_weapons::debris::explosion_debris(&f.weapons);
     ensure!(
-        debris.len() == 8,
+        debris.len() == 9,
         "stock debris explosions: {}",
         debris.len()
     );
