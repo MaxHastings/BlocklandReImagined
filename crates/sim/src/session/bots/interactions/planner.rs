@@ -13,6 +13,8 @@ const ARRIVALS: usize = 9;
 const ROUNDS: usize = 40;
 /// Times one stretch may send the search back to arrive differently.
 const RETREATS: u32 = 6;
+/// How far down the road a move being made is checked.
+const AHEAD: f32 = 90.;
 
 type Key = [[i32; 3]; 2];
 
@@ -321,9 +323,20 @@ impl Session {
         stretch: &[Vec3],
     ) -> Move {
         let known = self.bot_known_move(definition, stretch[0], stretch[1]);
-        let after = stretch
-            .get(2)
-            .and_then(|&next| self.bot_known_move(definition, stretch[1], next));
+        // The stretches a move must leave room for: by distance, since a
+        // few short ones pass in an instant.
+        let mut beyond = Vec::new();
+        let mut seen = stretch[0].distance(stretch[1]);
+        for i in 1..stretch.len().saturating_sub(1) {
+            if seen >= AHEAD {
+                break;
+            }
+            let Some(next) = self.bot_known_move(definition, stretch[i], stretch[i + 1]) else {
+                break;
+            };
+            beyond.push(next);
+            seen += stretch[i].distance(stretch[i + 1]);
+        }
         let first = known.unwrap_or(Move::PLAIN);
         let mut planner = std::mem::take(&mut self.bots.planner);
         self.bot_copies_scenery(&mut planner);
@@ -342,6 +355,7 @@ impl Session {
             let waters = &self.simulation.waters;
             let from = [state];
             let mut moves = vec![first];
+            let mut furthest = None;
             for round in 0..5 {
                 let results = trial(
                     road,
@@ -360,26 +374,35 @@ impl Session {
                 through.sort_by_key(|(_, r)| r.1);
                 // Reaching the point is no good if the road beyond cannot
                 // be driven from how it arrives there.
-                let onward = through.iter().take(8).find(|(_, r)| {
-                    let Some(after) = after else { return true };
-                    trial(
-                        road,
-                        d,
-                        &planner.colliders,
-                        waters,
-                        &r.2,
-                        &stretch[1..],
-                        &[after],
-                    )
-                    .first()
-                    .is_some_and(|r| r.0 > 0)
-                });
-                if let Some(&(&step, _)) = onward {
-                    chosen = step;
-                    break;
+                for &(&step, ref result) in through.iter().take(8) {
+                    let mut at = result.2.clone();
+                    let mut clear = 0;
+                    for (i, &next) in beyond.iter().enumerate() {
+                        let on = trial(
+                            road,
+                            d,
+                            &planner.colliders,
+                            waters,
+                            &at,
+                            &stretch[i + 1..],
+                            &[next],
+                        );
+                        match on.into_iter().next() {
+                            Some((1.., _, ends)) => at = ends,
+                            _ => break,
+                        }
+                        clear += 1;
+                    }
+                    if furthest.is_none_or(|f| clear > f) {
+                        furthest = Some(clear);
+                        chosen = step;
+                    }
+                    if clear == beyond.len() {
+                        break;
+                    }
                 }
-                if let Some(&(&step, _)) = through.first() {
-                    chosen = step;
+                if furthest == Some(beyond.len()) {
+                    break;
                 }
                 moves = (0..road.rigs.len() * 2)
                     .map(|i| Move::guess(&mut dice, (i % 2 == 0 && round < 3).then_some(first)))
