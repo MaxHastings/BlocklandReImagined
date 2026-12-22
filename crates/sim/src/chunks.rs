@@ -9,10 +9,15 @@
 //! keep a collider each. A chunk's collider is tagged `CHUNK_TAG | serial`;
 //! `Chunks::part_brick` maps a compound part back to its brick, for contact
 //! and hit identity.
-use crate::parking::Parking;
+use crate::{changes::Changes, parking::Parking};
+use bri_motor::torque::Faces;
 use bri_world::BrickId;
 use rapier3d::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Collider tag of a chunk: this, or'ed with the chunk's serial.
 pub const CHUNK_TAG: u128 = 4 << 64;
@@ -21,6 +26,27 @@ pub const CHUNK_SIZE: f32 = 8.0;
 
 fn aabb(b: &Aabb) -> ([f32; 3], [f32; 3]) {
     (b.mins.to_array(), b.maxs.to_array())
+}
+
+/// One brick part as a chunk was built with it. A part turned in place
+/// keeps its box, so its pose and shape are compared too.
+#[derive(PartialEq)]
+struct Part {
+    aabb: ([f32; 3], [f32; 3]),
+    pose: [u32; 7],
+    shape: usize,
+}
+
+impl Part {
+    fn of(pose: &Pose, shape: &SharedShape) -> Self {
+        let t = pose.translation.to_array();
+        let r = pose.rotation.to_array();
+        Self {
+            aabb: aabb(&shape.compute_aabb(pose)),
+            pose: [t[0], t[1], t[2], r[0], r[1], r[2], r[3]].map(f32::to_bits),
+            shape: Arc::as_ptr(&shape.0).cast::<u8>() as usize,
+        }
+    }
 }
 
 /// Whether a collider tag is a chunk's.
@@ -41,7 +67,13 @@ struct Chunk {
     handle: Option<ColliderHandle>,
     /// The brick of each compound part, in part order.
     parts: Vec<BrickId>,
+    /// The ready-made faces of each compound part, in part order.
+    faces: Vec<Option<Arc<Faces>>>,
 }
+
+/// Faces by shape and rotation: all the bricks of one kind turned one way
+/// share one set. The shape is held so its address stays its own.
+type FaceCache = FxHashMap<(usize, [u32; 4]), (SharedShape, Option<Arc<Faces>>)>;
 
 #[derive(Default)]
 pub struct Chunks {
@@ -49,12 +81,10 @@ pub struct Chunks {
     by_serial: BTreeMap<u64, ChunkKey>,
     dirty: BTreeSet<ChunkKey>,
     next_serial: u64,
-    /// Boxes of collision rebuilt since `take_changed`, while someone reads
-    /// them (`track_changes`): bots' walk grid forgets what lies inside.
-    changed: Option<Vec<([f32; 3], [f32; 3])>>,
     /// Bricks already in the chunks marked dirty since `take_rebuilt`: what
     /// the next `flush` builds again besides the bricks changed.
     rebuilt: usize,
+    faces: FaceCache,
 }
 
 impl Chunks {
@@ -70,6 +100,7 @@ impl Chunks {
                 members: BTreeSet::new(),
                 handle: None,
                 parts: Vec::new(),
+                faces: Vec::new(),
             }
         });
         let had = chunk.members.len();
@@ -119,7 +150,8 @@ impl Chunks {
         let key = self.by_serial.get(&(tag as u64))?;
         self.chunks.get(key)?.parts.get(part).copied()
     }
-    /// Rebuild every chunk changed since the last flush, each once.
+    /// Rebuild every chunk changed since the last flush, each once, telling
+    /// `changes` where the world is different.
     /// `shape_of` gives a brick's collision shape and world pose. An emptied
     /// chunk's collider leaves through `parking`.
     pub fn flush(
@@ -127,6 +159,7 @@ impl Chunks {
         physics: &mut PhysicsWorld,
         parking: &mut Parking,
         shape_of: impl Fn(BrickId) -> Option<(Pose, SharedShape)>,
+        mut changes: Option<&mut Changes>,
     ) {
         let mut retired = Vec::new();
         // The shapes rebuilt chunks had, freed off the tick.
@@ -158,7 +191,7 @@ impl Chunks {
             // Only the parts that differ from the chunk's last build are
             // changes: a brick knocked out of a crowded chunk forgets the
             // bots' samples over its own box, not over the whole chunk.
-            if let Some(changed) = &mut self.changed {
+            if let Some(changes) = changes.as_deref_mut().filter(|c| c.wants_boxes()) {
                 let mut before = BTreeMap::new();
                 if let Some(handle) = chunk.handle
                     && let Some(compound) = physics.colliders[handle].shared_shape().as_compound()
@@ -167,7 +200,7 @@ impl Chunks {
                         before
                             .entry(id)
                             .or_insert_with(Vec::new)
-                            .push(aabb(&part.compute_aabb(pose)));
+                            .push(Part::of(pose, part));
                     }
                 }
                 let mut after = BTreeMap::new();
@@ -175,18 +208,19 @@ impl Chunks {
                     after
                         .entry(id)
                         .or_insert_with(Vec::new)
-                        .push(aabb(&part.compute_aabb(pose)));
+                        .push(Part::of(pose, part));
                 }
-                for (id, boxes) in &before {
-                    if after.get(id) != Some(boxes) {
-                        changed.extend(boxes.iter().copied());
+                for (ours, theirs) in [(&before, &after), (&after, &before)] {
+                    for (id, built) in ours {
+                        if theirs.get(id) != Some(built) {
+                            for part in built {
+                                changes.note(part.aabb);
+                            }
+                        }
                     }
                 }
-                for (id, boxes) in &after {
-                    if before.get(id) != Some(boxes) {
-                        changed.extend(boxes.iter().copied());
-                    }
-                }
+            } else if let Some(changes) = changes.as_deref_mut() {
+                changes.touch();
             }
             if parts.is_empty() {
                 if let Some(handle) = chunk.handle.take() {
@@ -197,6 +231,21 @@ impl Chunks {
                 self.by_serial.remove(&serial);
                 continue;
             }
+            let faces = parts
+                .iter()
+                .map(|(pose, part)| {
+                    let shape = Arc::as_ptr(&part.0).cast::<u8>() as usize;
+                    let rotation = pose.rotation.to_array().map(f32::to_bits);
+                    self.faces
+                        .entry((shape, rotation))
+                        .or_insert_with(|| {
+                            let faces = Faces::of(part.as_ref(), pose.rotation).map(Arc::new);
+                            (part.clone(), faces)
+                        })
+                        .1
+                        .clone()
+                })
+                .collect();
             let shape = SharedShape::compound(parts);
             match chunk.handle {
                 Some(handle) => {
@@ -212,6 +261,7 @@ impl Chunks {
                 }
             }
             chunk.parts = owners;
+            chunk.faces = faces;
         }
         if !retired.is_empty() {
             parking.remove(physics, &retired);
@@ -219,27 +269,6 @@ impl Chunks {
         if !old.is_empty() {
             crate::drop_later::drop_later(old);
         }
-    }
-    /// Start or stop recording the boxes of rebuilt chunks.
-    pub fn track_changes(&mut self, track: bool) {
-        match (track, self.changed.is_some()) {
-            (true, false) => self.changed = Some(Vec::new()),
-            (false, true) => self.changed = None,
-            _ => {}
-        }
-    }
-    /// Record a changed box from outside the chunks (map collision).
-    pub fn note_changed(&mut self, b: &Aabb) {
-        if let Some(changed) = &mut self.changed {
-            changed.push(aabb(b));
-        }
-    }
-    /// Boxes of collision rebuilt since the last take (old and new shapes).
-    pub fn take_changed(&mut self) -> Vec<([f32; 3], [f32; 3])> {
-        self.changed
-            .as_mut()
-            .map(std::mem::take)
-            .unwrap_or_default()
     }
     /// Chunks waiting for `flush`.
     pub fn is_dirty(&self) -> bool {
@@ -257,5 +286,12 @@ impl Chunks {
 impl bri_motor::torque::PartTags for Chunks {
     fn part_tag(&self, collider: u128, part: usize) -> Option<u128> {
         self.part_brick(collider, part).map(u128::from)
+    }
+    fn faces(&self, collider: u128, part: usize) -> Option<&Faces> {
+        if !is_chunk(collider) {
+            return None;
+        }
+        let key = self.by_serial.get(&(collider as u64))?;
+        self.chunks[key].faces.get(part)?.as_deref()
     }
 }
