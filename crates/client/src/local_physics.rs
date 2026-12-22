@@ -650,8 +650,7 @@ pub fn carry_through_openings(
                 // plane, where a body at rest never crosses; the mouth
                 // commits it out of the partner's front, reached by the
                 // body's rotated vertical reach.
-                let reach =
-                    (Mat3::from_quat(position.rotation).row(1).abs() * half).element_sum();
+                let reach = (Mat3::from_quat(position.rotation).row(1).abs() * half).element_sum();
                 passages.mouth(position.translation, reach, body.linvel())
             }
         };

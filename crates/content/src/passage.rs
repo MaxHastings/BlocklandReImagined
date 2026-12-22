@@ -117,7 +117,10 @@ impl Passage {
         // partner's own mouth band, plus the body's reach.
         let stand_off = self.depth + 2.0 * MOUTH + extent;
         let moved = there + out * stand_off + across;
-        Some(Affine3A::from_rotation_translation(turn, moved - turn * centre))
+        Some(Affine3A::from_rotation_translation(
+            turn,
+            moved - turn * centre,
+        ))
     }
 }
 
@@ -402,9 +405,7 @@ mod tests {
         // plane. The mouth commits it.
         assert!(opening.at_mouth(Vec3::new(0.2, 1.3, 0.0), 0.1, Vec3::ZERO));
         // Entering the column from above: committed.
-        assert!(
-            opening.at_mouth(Vec3::new(0.0, 1.05, 0.0), 0.0, Vec3::NEG_Y * 2.0)
-        );
+        assert!(opening.at_mouth(Vec3::new(0.0, 1.05, 0.0), 0.0, Vec3::NEG_Y * 2.0));
         // Flying over the opening, above the mouth: not committed.
         assert!(!opening.at_mouth(Vec3::new(0.0, 2.0, 0.0), 0.6, Vec3::ZERO));
         // Beside the opening, or behind its plane (crossing's work): not.
@@ -438,15 +439,30 @@ mod tests {
         // 2*MOUTH + extent along the partner's normal, laid where it went
         // in across (0.2 in x).
         let landed = moved.transform_point3(centre);
-        assert!(landed.abs_diff_eq(Vec3::new(0.2, 5.5, 0.0), 1e-4), "{landed:?}");
+        assert!(
+            landed.abs_diff_eq(Vec3::new(0.2, 5.5, 0.0), 1e-4),
+            "{landed:?}"
+        );
         // A doorway does not turn the body it carries.
         assert!(moved.transform_vector3(Vec3::X).abs_diff_eq(Vec3::X, 1e-4));
         // Flying over the mouth, moving away from it, or beside it: no carry.
-        assert!(opening.mouth_carry(Vec3::new(0.0, 2.0, 0.0), 0.2, Vec3::ZERO).is_none());
+        assert!(
+            opening
+                .mouth_carry(Vec3::new(0.0, 2.0, 0.0), 0.2, Vec3::ZERO)
+                .is_none()
+        );
         assert!(opening.mouth_carry(centre, 0.2, Vec3::Y * 2.0).is_none());
-        assert!(opening.mouth_carry(Vec3::new(1.5, 1.3, 0.0), 0.2, Vec3::ZERO).is_none());
+        assert!(
+            opening
+                .mouth_carry(Vec3::new(1.5, 1.3, 0.0), 0.2, Vec3::ZERO)
+                .is_none()
+        );
         // A wall opening never commits by its mouth.
-        assert!(door(Affine3A::IDENTITY).mouth_carry(Vec3::new(0.0, 1.5, 0.3), 0.3, Vec3::ZERO).is_none());
+        assert!(
+            door(Affine3A::IDENTITY)
+                .mouth_carry(Vec3::new(0.0, 1.5, 0.3), 0.3, Vec3::ZERO)
+                .is_none()
+        );
     }
 
     #[test]
@@ -463,12 +479,18 @@ mod tests {
         let centre = Vec3::new(0.2, 1.3, 0.0);
         let moved = passages.mouth(centre, 0.2, Vec3::ZERO).unwrap();
         assert!(
-            moved.transform_point3(centre).abs_diff_eq(Vec3::new(0.2, 5.5, 0.0), 1e-4),
+            moved
+                .transform_point3(centre)
+                .abs_diff_eq(Vec3::new(0.2, 5.5, 0.0), 1e-4),
             "{moved:?}"
         );
         // The wall opening never holds a body by its mouth, and a body
         // flying over the floor opening is held by nothing.
-        assert!(passages.mouth(Vec3::new(0.0, 2.0, 0.0), 0.2, Vec3::ZERO).is_none());
+        assert!(
+            passages
+                .mouth(Vec3::new(0.0, 2.0, 0.0), 0.2, Vec3::ZERO)
+                .is_none()
+        );
     }
 
     #[test]
@@ -501,7 +523,10 @@ mod tests {
         let opening = floor(carry);
         let centre = Vec3::new(0.0, 1.15, 0.0); // its reach down to the plane
         let extent = 0.15;
-        let landed = opening.mouth_carry(centre, extent, Vec3::ZERO).unwrap().transform_point3(centre);
+        let landed = opening
+            .mouth_carry(centre, extent, Vec3::ZERO)
+            .unwrap()
+            .transform_point3(centre);
         // The partner's opening is at y = 6 facing down; the body's nearest
         // point toward it stands outside the partner's band (depth + MOUTH).
         let nearest = (6.0 - landed.y) - extent;

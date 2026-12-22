@@ -140,9 +140,8 @@ fn same_mouth(
     to: &bri_content::brick::Opening,
     turn: Quat,
 ) -> bool {
-    let aligned = |a: Vec3, ha: f32, b: Vec3, hb: f32| {
-        a.dot(b).abs() > 0.999 && (ha - hb).abs() < 1e-4
-    };
+    let aligned =
+        |a: Vec3, ha: f32, b: Vec3, hb: f32| a.dot(b).abs() > 0.999 && (ha - hb).abs() < 1e-4;
     let (u, v) = (turn * from.u, turn * from.v);
     (aligned(u, from.half.x, to.u, to.half.x) && aligned(v, from.half.y, to.v, to.half.y))
         || (aligned(u, from.half.x, to.v, to.half.y) && aligned(v, from.half.y, to.u, to.half.x))
