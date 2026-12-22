@@ -708,8 +708,6 @@ struct Brain {
     /// What the chassis it drives sweeps before it can stop, while that
     /// runs people over: published as its harm (`team`), taken each tick.
     sweep: Option<claims::Harmed>,
-    /// Its chassis is braking to rest for a drop ahead (`bot_seated_input`).
-    edge_stop: bool,
     /// Its road and the pass it has committed to, at the wheel.
     wheel: interactions::wheel::Wheel,
     /// The jet leg of its route it is flying, if any.
@@ -958,7 +956,6 @@ impl Brain {
             vehicle_since: None,
             hull: None,
             sweep: None,
-            edge_stop: false,
             wheel: Default::default(),
             jet_leg: None,
             footing: home,
@@ -1934,7 +1931,6 @@ impl Session {
             brain.vehicle_since = None;
             brain.hull = None;
             brain.sweep = None;
-            brain.edge_stop = false;
             brain.wheel = Default::default();
             brain.vehicle_headway.clear();
             brain.fire_down = false;
@@ -2887,7 +2883,6 @@ impl Session {
             brain.vehicle_since = None;
             brain.hull = None;
             brain.sweep = None;
-            brain.edge_stop = false;
             brain.wheel = Default::default();
             brain.vehicle_headway.clear();
             brain.mount_anchor = None;

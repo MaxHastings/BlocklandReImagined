@@ -1,7 +1,7 @@
 //! How a bot drives a line: where to steer and how hard to press, as a
-//! pure function of the chassis it sits in. The live driver and the
-//! rehearsal (`practice`) both call it, so what was practised is what is
-//! driven. It only ever produces a driver's pedals and mouse turn.
+//! pure function of the chassis it sits in: the driving done by eye, where
+//! there is no rehearsed move. It only ever produces a driver's pedals and
+//! mouse turn.
 use super::*;
 use crate::reach::Handling;
 
@@ -23,12 +23,8 @@ pub(super) struct Line<'a> {
     pub points: &'a [Vec3],
     /// The road ends at its last point: stop there.
     pub stops: bool,
-    /// The pace each of the first two legs was practised at.
-    pub pace: [Option<f32>; 2],
     /// Steer straight at `points[1]` itself, as a walking path is driven.
     pub direct: bool,
-    /// Sideways shift of the aim, positive to the right of travel.
-    pub offset: f32,
 }
 
 /// Where the chassis is now.
@@ -126,29 +122,19 @@ fn corner_speed(h: &Handling, a: Vec3, b: Vec3, c: Vec3) -> f32 {
     h.arc_speed(wide.min(room.max(h.tightest)))
 }
 
-/// The speed to be doing here: the practised pace of this leg, and slow
-/// enough to brake for every corner and slower leg ahead. `verve` scales
-/// what it dares at a corner.
+/// The speed to be doing here: slow enough to brake for every corner
+/// ahead. `verve` scales what it dares at a corner.
 pub(super) fn speed_limit(rig: &Rig, line: &Line, at: Vec3, verve: f32) -> f32 {
     let h = &rig.handling;
     let p = line.points;
-    let mut limit = line.pace[0].unwrap_or(f32::INFINITY);
+    let mut limit = f32::INFINITY;
     let mut distance = flat(p[1] - at).length();
     for i in 1..p.len() {
-        let slack = (distance - rig.length).max(0.);
-        let brake_to = |speed: f32| h.stopping_speed(slack + h.stopping(speed));
-        if i == 1
-            && let Some(next) = line.pace[1]
-        {
-            limit = limit.min(brake_to(next));
-        }
         if i + 1 < p.len() {
-            // A practised leg has already proven its corner.
-            if line.pace[0].is_none() || i > 1 {
-                let corner = corner_speed(h, p[i - 1], p[i], p[i + 1]) * verve;
-                if corner.is_finite() {
-                    limit = limit.min(brake_to(corner));
-                }
+            let corner = corner_speed(h, p[i - 1], p[i], p[i + 1]) * verve;
+            if corner.is_finite() {
+                let slack = (distance - rig.length).max(0.);
+                limit = limit.min(h.stopping_speed(slack + h.stopping(corner)));
             }
             distance += flat(p[i + 1] - p[i]).length();
         } else if line.stops {
@@ -184,15 +170,11 @@ pub(super) fn pedals(
 ) -> Pedals {
     let speed = flat(pose.velocity).length();
     let reach = (speed * AIM_SECONDS).clamp(rig.length, 4. * rig.length);
-    let mut target = if line.direct {
+    let target = if line.direct {
         line.points[1]
     } else {
         aim(line, pose.at, reach)
     };
-    if line.offset != 0. {
-        let along = flat(target - pose.at).normalize_or_zero();
-        target += along.cross(Vec3::Y) * line.offset;
-    }
     let delta = flat(target - pose.at);
     let error = wrap(yaw_to(delta) - pose.heading);
     *gear = crate::route::gear(drive, error, delta.length(), *gear);
