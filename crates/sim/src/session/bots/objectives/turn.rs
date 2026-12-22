@@ -149,6 +149,16 @@ impl Session {
                 state.next = if replaced { tick } else { tick + REPLAN_TICKS };
                 state.paused = replaced;
                 state.diagnostic = Some(diagnostic);
+            } else if tick > step.deadline
+                && step
+                    .view(self, bot)
+                    .is_some_and(|view| view.drive.is_some() && view.exit.is_some())
+            {
+                // A driver on a road keeps at it, as a player would: the
+                // mode's own clock decides when the race is over.
+                if let Some(step) = state.step.as_mut() {
+                    step.deadline = tick.saturating_add(APPROACH_TIMEOUT);
+                }
             } else if tick > step.deadline {
                 if step.waiting.is_none()
                     && step.view(self, bot).is_some_and(|view| view.feet_only())

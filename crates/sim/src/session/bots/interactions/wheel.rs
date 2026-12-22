@@ -14,8 +14,8 @@ pub(in crate::session::bots) struct Wheel {
     leg: Option<(Vec3, Vec3, bool)>,
     /// The side it has committed to for a pass, and until when.
     pass: Option<(f32, u64)>,
-    /// The move it is making, and the point it makes it for.
-    attempt: Option<(Vec3, wheeled::Attempt)>,
+    /// The move it is making for a point, or when it last found none.
+    attempt: Option<(Vec3, Option<wheeled::Attempt>, u64)>,
 }
 
 impl Wheel {
@@ -70,7 +70,6 @@ impl Session {
             objective,
             seat,
         } = s;
-        self.bot_plan();
         let pose = pilot::Pose6::of(v);
         let at = pose.at;
         let speed = flat(pose.velocity).length();
@@ -154,20 +153,30 @@ impl Session {
         };
         // On a course, the move worked out for this stretch.
         let jammed = backing_up(self.bots.brains[&bot].vehicle_headway.idle(tick));
-        let judged = road.filter(|_| has_road && known_road && !jammed).map(|_| {
-            // Getting out of a garage is manoeuvring, not road.
-            self.bot_sees_road(&v.definition, chassis, &points);
-            let to = points[1];
-            match self.bots.brains[&bot].wheel.attempt {
-                Some((at, attempt)) if at.distance(to) < 0.5 => attempt,
-                _ => {
-                    let state = wheeled::State::of(v);
-                    let step =
-                        self.bot_checked_move(&v.definition, chassis, state, &points);
-                    wheeled::Attempt::new(step, pose.at, to)
+        let judged = road
+            .filter(|_| has_road && known_road && !jammed)
+            .and_then(|_| {
+                let to = points[1];
+                match self.bots.brains[&bot].wheel.attempt {
+                    Some((at, attempt, since))
+                        if at.distance(to) < 0.5
+                            && attempt.map_or(tick < since + 60, |a| !a.overdue()) =>
+                    {
+                        attempt
+                    }
+                    _ => {
+                        let state = wheeled::State::of(v);
+                        let attempt = self
+                            .bot_plan_move(&v.definition, chassis, state, &points)
+                            .map(|(step, ticks)| {
+                                wheeled::Attempt::new(step, pose.at, to).expecting(ticks)
+                            });
+                        self.bots.brains.get_mut(&bot).unwrap().wheel.attempt =
+                            Some((to, attempt, tick));
+                        attempt
+                    }
                 }
-            }
-        });
+            });
         // Its own nerve: how much it dares at a corner.
         let style =
             super::super::cadence::spread(bot, super::super::cadence::salt::DRIVING, 0, -1., 1.)
@@ -186,7 +195,7 @@ impl Session {
         let recovering = backing_up(stuck);
 
         // Lining up a jump is no time to change lanes.
-                let (offset, follow) = if road.is_some() && has_road {
+        let (offset, follow) = if road.is_some() && has_road {
             self.bot_pass(bot, v, d, &points, tick, style)
         } else {
             (0., f32::INFINITY)
@@ -289,7 +298,8 @@ impl Session {
             attempt.shift = offset;
             attempt.cap = follow;
             let controls = attempt.press(v, &points, &chassis);
-            self.bots.brains.get_mut(&bot).unwrap().wheel.attempt = Some((points[1], attempt));
+            self.bots.brains.get_mut(&bot).unwrap().wheel.attempt =
+                Some((points[1], Some(attempt), tick));
             input.jump = controls.brake || obstacle || waiting;
             input.forward = if input.jump { 0. } else { controls.throttle };
             input.yaw = wrap(previous + controls.look_delta[0]);

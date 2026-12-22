@@ -3,9 +3,9 @@
 //! and translates the chosen action into ordinary player controls.
 mod pilot;
 pub(super) mod planner;
-mod wheeled;
 mod recovery;
 pub(super) mod wheel;
+mod wheeled;
 use super::*;
 use bri_vehicles::{Family, VehicleId, VehicleSnapshot};
 use rapier3d::parry::query::ShapeCastOptions;

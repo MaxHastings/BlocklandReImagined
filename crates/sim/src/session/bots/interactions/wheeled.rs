@@ -12,7 +12,9 @@ const KART: VehicleId = VehicleId(1);
 const RIDER: Rider = Rider(1);
 const SEAT: OccupantId = OccupantId(1);
 /// A route point counts as reached this near (in all three axes).
-const REACHED: f32 = 5.8;
+const REACHED: f32 = 4.5;
+/// Where a road ends is a finish, to be driven through the middle of.
+const ARRIVED: f32 = 2.5;
 /// Braking a move plans on when it slows for its end.
 const BRAKING: f32 = 18.;
 /// Below the road by this much, the chassis has fallen off it.
@@ -113,6 +115,9 @@ pub(in crate::session::bots) struct Attempt {
     backing: bool,
     back_until: f32,
     ticks: u32,
+    /// How long it should take, as rehearsed.
+    expected: u32,
+    still: u32,
     /// What others on the road ask of it: a sideways shift of the aim and a
     /// speed not to exceed. Nothing in a rehearsal.
     pub shift: f32,
@@ -126,9 +131,21 @@ impl Attempt {
             backing: step.runup > 0.,
             back_until: flat(at - to).length() + step.runup,
             ticks: 0,
+            expected: u32::MAX,
+            still: 0,
             shift: 0.,
             cap: f32::INFINITY,
         }
+    }
+
+    pub fn expecting(mut self, ticks: u32) -> Self {
+        self.expected = ticks;
+        self
+    }
+
+    /// Well past when it should have arrived: it has not gone as rehearsed.
+    pub fn overdue(&self) -> bool {
+        self.ticks > self.expected.saturating_add(self.expected / 3 + 90)
     }
 
     /// This tick's pedals and steering: `road[0]` to `road[1]` is the
@@ -139,7 +156,11 @@ impl Attempt {
         let (at, from, to) = (pose.at, road[0], road[1]);
         let speed = flat(pose.velocity).length();
         let signed = flat(pose.velocity).dot(pose.forward());
-        if self.backing && (flat(at - to).length() >= self.back_until || self.ticks > 600) {
+        // Backed far enough, or into something.
+        self.still = if speed < 0.5 { self.still + 1 } else { 0 };
+        if self.backing
+            && (flat(at - to).length() >= self.back_until || self.ticks > 600 || self.still > 60)
+        {
             self.backing = false;
         }
         let span = flat(to - from);
@@ -158,7 +179,8 @@ impl Attempt {
             k += 1;
         }
         let way = (target - flat(at)).normalize_or_zero();
-        target += way.cross(Vec3::Y) * (along(self.step.offset, share) * chassis.width + self.shift);
+        target +=
+            way.cross(Vec3::Y) * (along(self.step.offset, share) * chassis.width + self.shift);
         // Driven past the point without making it: turn back for it.
         let past = flat(at - to).dot(span) > 0. && flat(at - to).length() > 6.;
         if past {
@@ -363,6 +385,7 @@ impl Rig {
         road: &[Vec3],
         chassis: &Chassis,
         waters: &[bri_content::water::Water],
+        ending: bool,
     ) -> Option<(State, u32)> {
         self.vehicles
             .restore_motion(&mut self.world, KART, &state.motion)
@@ -376,7 +399,11 @@ impl Rig {
         for tick in 0..limit {
             let v = self.vehicles.vehicle_snapshot(&self.world, KART)?;
             let at = Vec3::from(v.transform.position);
-            if at.distance(to) < REACHED {
+            let seat = self
+                .vehicles
+                .seat_position(&self.world, KART, 0)
+                .map_or(at, Vec3::from);
+            if seat.distance(to) < if ending { ARRIVED } else { REACHED } {
                 return Some((State::of(&v), tick));
             }
             let speed = flat(Vec3::from(v.velocity)).length();
