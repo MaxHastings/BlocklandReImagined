@@ -239,9 +239,14 @@ pub(crate) fn attachment_delta(
 }
 impl Falling {
     fn position(&self) -> Vec3 {
-        self.through.transform_point3(
-            self.start + self.velocity * self.age - Vec3::Y * (0.5 * KILL_GRAVITY * self.age * self.age),
-        )
+        // The carry moves the thrown arc into the partner's frame, but
+        // gravity is the world's, not the portal's: it is left outside the
+        // carry so a turning carry (a floor-to-floor half-turn, say) moves
+        // where the brick is without rotating the fall it is still under.
+        // Carried inside, the same half-turn would tip -Y over to +Y and
+        // the brick would fly up out of its partner.
+        self.through.transform_point3(self.start + self.velocity * self.age)
+            - Vec3::Y * (0.5 * KILL_GRAVITY * self.age * self.age)
     }
     fn rotation(&self) -> Quat {
         let (_, turn, _) = self.through.to_scale_rotation_translation();
@@ -2419,6 +2424,45 @@ pub(crate) mod tests {
         let at = debris.falling[0].position();
         assert!(at.x > 5.0, "not carried out: {at}");
         assert!(at.y < 2.0, "still above the opening: {at}");
+    }
+
+    /// A floor-to-floor pair's carry turns half about a horizontal axis.
+    /// The turn must move the brick out of its partner without tipping the
+    /// fall it is still under: gravity stays world-down, so the brick keeps
+    /// falling instead of being flipped upward out of the partner.
+    #[test]
+    fn a_turning_portal_carry_does_not_tip_the_fall_upward() {
+        let (building, _) = building(&[]);
+        let mut debris = BrickDebris::new();
+        // A floor opening at y = 2 whose carry turns half about x and sets
+        // what crosses it down at x + 6, the floor-to-floor pair's move.
+        let turn = Quat::from_axis_angle(Vec3::X, std::f32::consts::PI);
+        debris.set_passages(&bri_content::passage::Passages {
+            list: vec![bri_content::passage::Passage {
+                brick: 1,
+                centre: Vec3::new(0.0, 2.0, 0.0),
+                normal: Vec3::Y,
+                u: Vec3::X,
+                v: Vec3::Z,
+                half: glam::Vec2::splat(1.0),
+                depth: 0.2,
+                carry: Affine3A::from_translation(Vec3::new(6.0, 2.0, 0.0))
+                    * Affine3A::from_quat(turn)
+                    * Affine3A::from_translation(Vec3::new(0.0, -2.0, 0.0)),
+            }],
+            closed: vec![],
+        });
+        debris
+            .cues(&[tool_kill(1, 1, [0.0, 2.6, 0.0])], &building)
+            .unwrap();
+        // Straight down through the middle of the opening, whatever the throw.
+        debris.falling[0].velocity = Vec3::ZERO;
+        run(&mut debris, &building, 0.5);
+        let at = debris.falling[0].position();
+        assert!(at.x > 5.0, "not carried out: {at}");
+        // The half-turn about x would tip world-down gravity to world-up if
+        // the carry rotated it; the brick must still be below the opening.
+        assert!(at.y < 2.0, "the carry's turn tipped the fall upward: {at}");
     }
 
     #[test]
