@@ -3,6 +3,9 @@
 //! moves with that chassis on a private copy of the scenery. A move that
 //! leads nowhere is taken back. Moves that worked are remembered by place
 //! and tried first next time. Nothing here touches the live world.
+//!
+//! The copy of the scenery is thrown away when the scenery changes; the
+//! remembered moves stay, since every one is tried again before it is used.
 use super::wheeled::{Chassis, Dice, Move, Other, Outcome, Rig, State};
 use super::*;
 use std::collections::BTreeMap;
@@ -33,8 +36,7 @@ fn key(from: Vec3, to: Vec3) -> Key {
 #[derive(Default)]
 pub(in crate::session::bots) struct Planner {
     known: BTreeMap<(String, Key), Move>,
-    /// The size of the build it was learned on, and the scenery copied.
-    bricks: usize,
+    /// The scenery as last copied, and chassis standing in copies of it.
     colliders: Vec<Collider>,
     rigs: BTreeMap<(String, u32), Vec<Option<Rig>>>,
     dice: u64,
@@ -59,6 +61,9 @@ struct Search<'a> {
     best: Vec<Move>,
     /// How long the first of them took.
     first: u32,
+    /// A move for the stretch in hand that got through only from exactly
+    /// here: better than none, when nothing sturdier does.
+    fragile: Option<(Move, u32)>,
 }
 
 impl Search<'_> {
@@ -114,7 +119,9 @@ impl Search<'_> {
         if chain.len() > self.best.len() {
             self.best.clone_from(chain);
         }
-        if leg + 1 >= self.road.len() || seen >= AHEAD {
+        // However long the stretch in hand, look past it: how to arrive
+        // depends on what comes next.
+        if leg + 1 >= self.road.len() || leg >= 2 && seen >= AHEAD {
             return true;
         }
         let length = self.road[leg].distance(self.road[leg + 1]);
@@ -126,8 +133,11 @@ impl Search<'_> {
             ))
             .copied();
         let mut taken = 0;
-        for round in 0..ROUNDS {
-            if self.tried >= TRIES {
+        for round in 0.. {
+            // Having found nothing at all for the stretch in hand is worth
+            // the whole budget; anything further on only its share.
+            let empty_handed = chain.is_empty() && self.best.is_empty() && self.fragile.is_none();
+            if self.tried >= TRIES || round >= ROUNDS && !empty_handed {
                 break;
             }
             let count = self.rigs.len();
@@ -179,7 +189,8 @@ impl Search<'_> {
                 through.swap(1, slowest);
             }
             for (step, end, ticks, _) in through {
-                // A move that only works from exactly here is a coin flip.
+                // A move that only works from exactly here is a coin flip,
+                // for this stretch and for how the next one is taken.
                 if chain.is_empty() {
                     let mut dice = self.dice;
                     let close = [state.roughened(&mut dice), state.roughened(&mut dice)];
@@ -189,6 +200,9 @@ impl Search<'_> {
                             .first()
                             .is_none_or(Option::is_none)
                     }) {
+                        if chain.is_empty() {
+                            self.fragile.get_or_insert((step, ticks));
+                        }
                         continue;
                     }
                 }
@@ -247,6 +261,7 @@ impl Planner {
             tried: 0,
             best: Vec::new(),
             first: 0,
+            fragile: None,
         };
         // What stands still is scenery, and stays in the way.
         let parked: Vec<Other> = q
@@ -256,19 +271,19 @@ impl Planner {
             .filter(|o| o.velocity.length() < STOPPED_SPEED)
             .collect();
         search.extend(0, &q.state, 0., &mut Vec::new());
-        if search.best.is_empty() && parked.len() < q.others.len() {
+        if search.best.is_empty() && search.fragile.is_none() && parked.len() < q.others.len() {
             // No way through without touching someone moving: go anyway.
             search.others = &parked;
             search.tried = 0;
             search.extend(0, &q.state, 0., &mut Vec::new());
         }
-        let (dice, best, ticks) = (search.dice, search.best, search.first);
+        let (dice, best, ticks, fragile) = (search.dice, search.best, search.first, search.fragile);
         self.dice = dice.0;
         for (leg, &step) in best.iter().enumerate() {
             let at = key(q.points[leg], q.points[leg + 1]);
             self.known.insert((q.definition.id.clone(), at), step);
         }
-        best.first().map(|&step| (step, ticks))
+        best.first().map(|&step| (step, ticks)).or(fragile)
     }
 }
 
@@ -281,9 +296,20 @@ pub(in crate::session) struct Planning {
     /// Answer on a thread of its own, as a live game does, instead of
     /// within the tick.
     pub background: bool,
+    /// The scenery has changed since it was last copied.
+    stale: bool,
     planner: Planner,
     working: Option<Working>,
     ready: BTreeMap<OwnerId, (Vec3, Answer)>,
+}
+
+impl Planning {
+    /// Bricks or map geometry changed: rehearse on a fresh copy from now on,
+    /// and drop answers worked out on the old one.
+    pub fn scenery_changed(&mut self) {
+        self.stale = true;
+        self.ready.clear();
+    }
 }
 
 impl Session {
@@ -348,14 +374,10 @@ impl Session {
         if planning.working.is_some() {
             return None;
         }
-        let bricks = self.simulation.state().bricks.len();
         let planner = &mut planning.planner;
-        if planner.bricks != bricks {
-            *planner = Planner {
-                bricks,
-                dice: planner.dice,
-                ..Default::default()
-            };
+        if std::mem::take(&mut planning.stale) {
+            planner.colliders.clear();
+            planner.rigs.clear();
         }
         // Every rehearsal needs the road under it.
         if planner.colliders.is_empty() {
