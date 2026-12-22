@@ -154,9 +154,9 @@ impl Session {
         };
         // On a course, the move worked out for this stretch.
         let jammed = backing_up(self.bots.brains[&bot].vehicle_headway.idle(tick));
-        let judged = road.filter(|_| has_road && !jammed).map(|_| {
-            // From the garage the first point is where the road begins.
-            self.bot_sees_road(&v.definition, chassis, &points[usize::from(!known_road)..]);
+        let judged = road.filter(|_| has_road && known_road && !jammed).map(|_| {
+            // Getting out of a garage is manoeuvring, not road.
+            self.bot_sees_road(&v.definition, chassis, &points);
             let to = points[1];
             match self.bots.brains[&bot].wheel.attempt {
                 Some((at, attempt)) if at.distance(to) < 0.5 => attempt,

@@ -76,3 +76,28 @@ Run).
 `cargo test --release -p bri-vehicles` and clippy with warnings denied on
 `bri-vehicles` passed. `removed_contact` failed before the fix with the
 same panic the races hit.
+
+## Update: a planner per stretch of road (branch tip)
+
+`practice.rs` is gone. `planner.rs` finds and remembers a move per stretch
+by trying moves with the kart on a private copy of the scenery;
+`wheeled.rs` holds everything specific to wheels (move, pedals, failure),
+so another kind of vehicle needs its own moves and not a new search.
+
+Offline proof (one kart, private `driver_solve_local` test): 13 of 18
+tracks solved end to end; Descent 90/95, Sand Castle 102/107, Volcano
+44/70, Lighthouse 48/86, Voyage 18/63. Replays from fresh starts finish
+6 to 30 of 30 on the solved tracks.
+
+In game (three karts) it is far weaker: one finish seen (After Dark,
+141 s). Two real faults were found and fixed: rehearsals built before the
+scenery was copied (empty world, kept), and a live check looking only two
+points ahead on 10-unit stretches. Still open:
+
+- The planner tests moves from its own arrivals; a racing kart arrives
+  otherwise, and the live check has one stretch boundary to react.
+- Moves ignore other karts; side-stepping is crude. Max wants bots to
+  avoid each other by default, aggressive ones to bump on purpose.
+- Planning runs on the server tick (hitches); it needs its own thread.
+- Old driver tests not run or replaced; no styles; no brick-change
+  invalidation beyond clearing on a brick-count change.
