@@ -216,11 +216,28 @@ fn layout(probe: &Dedicated, map: &str) -> Result<Layout> {
     .into_iter()
     .find(|id| definitions.contains_key(*id))
     .context("no vehicle spawn brick")?;
-    let portal = definitions
+    let portals: Vec<(&String, &bri_sim::definitions::Definition)> = definitions
         .iter()
         .filter(|(id, d)| id.starts_with("brick_portal:") && d.link.is_some())
+        .collect();
+    // The pair faces each other across the ring, so prefer a wall doorway
+    // (vertical opening faces) over the pack's floor and ceiling slabs.
+    let vertical = |d: &bri_sim::definitions::Definition| {
+        d.link.as_ref().is_some_and(|l| {
+            l.faces.iter().any(|f| {
+                !matches!(
+                    f,
+                    bri_content::brick::Face::Top | bri_content::brick::Face::Bottom
+                )
+            })
+        })
+    };
+    let portal = portals
+        .iter()
+        .filter(|(_, d)| vertical(d))
+        .chain(portals.iter().filter(|(_, d)| !vertical(d)))
         .min_by_key(|(_, d)| d.mesh.footprint_studs[0] * d.mesh.height_plates)
-        .map(|(id, _)| id.clone())
+        .map(|(id, _)| (*id).clone())
         .context("no Portal brick (brick_portal) among the bricks")?;
     let bot_kinds: Vec<String> = s.bot_choices().into_iter().map(|(id, _)| id).collect();
     ensure!(!bot_kinds.is_empty(), "no bot kind is enabled");

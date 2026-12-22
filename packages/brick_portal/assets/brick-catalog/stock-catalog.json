@@ -1,82 +1,345 @@
 {
-  "schema_version": 1,
-  "bricks": [
-    {
-      "id": "brick_portal:brick/brickportal1x4x5data",
-      "display_name": "1x4x5 Portal",
-      "category": "Special",
-      "subcategory": "Portals",
-      "mesh_id": "v20/base/data/bricks/special/4x1x5window.blb",
-      "collision_source": null,
-      "icon_source": "",
-      "print_aspect_ratio": null,
-      "orientation_fix": 1,
-      "can_cover": false,
-      "indestructible": false,
-      "special_kind": null,
-      "other_properties": {},
-      "link": {
-        "faces": ["north", "south"],
-        "depth": 0.5,
-        "inset": 0.0,
-        "tint": [1.0, 1.0, 1.0],
-        "idle": [0.35, 0.42, 0.55],
-        "pass": true,
-        "frame": { "sides": 0.05, "top": 0.05, "bottom": 0.2 },
-        "name": "Portal"
-      }
+ "schema_version": 1,
+ "bricks": [
+  {
+   "id": "brick_portal:brick/brickportal1x4x5data",
+   "display_name": "1x4x5 Portal",
+   "category": "Special",
+   "subcategory": "Portals",
+   "mesh_id": "v20/base/data/bricks/special/4x1x5window.blb",
+   "collision_source": null,
+   "icon_source": "",
+   "print_aspect_ratio": null,
+   "orientation_fix": 1,
+   "can_cover": false,
+   "indestructible": false,
+   "special_kind": null,
+   "other_properties": {},
+   "link": {
+    "faces": [
+     "north",
+     "south"
+    ],
+    "depth": 0.5,
+    "inset": 0.0,
+    "tint": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "idle": [
+     0.35,
+     0.42,
+     0.55
+    ],
+    "pass": true,
+    "frame": {
+     "sides": 0.05,
+     "top": 0.05,
+     "bottom": 0.2
     },
-    {
-      "id": "brick_portal:brick/brickportal1x14x10data",
-      "display_name": "1x14x10 Portal",
-      "category": "Special",
-      "subcategory": "Portals",
-      "mesh_id": "v20/base/data/bricks/special/4x1x5window.blb",
-      "collision_source": null,
-      "icon_source": "",
-      "print_aspect_ratio": null,
-      "orientation_fix": 1,
-      "can_cover": false,
-      "indestructible": false,
-      "special_kind": null,
-      "other_properties": {},
-      "link": {
-        "faces": ["north", "south"],
-        "depth": 0.5,
-        "inset": 0.0,
-        "tint": [1.0, 1.0, 1.0],
-        "idle": [0.35, 0.42, 0.55],
-        "pass": true,
-        "frame": { "sides": 0.05, "top": 0.05, "bottom": 0.2 },
-        "name": "Portal"
-      },
-      "stretch": [14, 1, 30]
+    "name": "Portal"
+   }
+  },
+  {
+   "id": "brick_portal:brick/brickportal1x14x10data",
+   "display_name": "1x14x10 Portal",
+   "category": "Special",
+   "subcategory": "Portals",
+   "mesh_id": "v20/base/data/bricks/special/4x1x5window.blb",
+   "collision_source": null,
+   "icon_source": "",
+   "print_aspect_ratio": null,
+   "orientation_fix": 1,
+   "can_cover": false,
+   "indestructible": false,
+   "special_kind": null,
+   "other_properties": {},
+   "link": {
+    "faces": [
+     "north",
+     "south"
+    ],
+    "depth": 0.5,
+    "inset": 0.0,
+    "tint": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "idle": [
+     0.35,
+     0.42,
+     0.55
+    ],
+    "pass": true,
+    "frame": {
+     "sides": 0.05,
+     "top": 0.05,
+     "bottom": 0.2
     },
-    {
-      "id": "brick_portal:brick/brickportal1x20x12data",
-      "display_name": "1x20x12 Portal",
-      "category": "Special",
-      "subcategory": "Portals",
-      "mesh_id": "v20/base/data/bricks/special/4x1x5window.blb",
-      "collision_source": null,
-      "icon_source": "",
-      "print_aspect_ratio": null,
-      "orientation_fix": 1,
-      "can_cover": false,
-      "indestructible": false,
-      "special_kind": null,
-      "other_properties": {},
-      "link": {
-        "faces": ["north", "south"],
-        "depth": 0.5,
-        "inset": 0.0,
-        "tint": [1.0, 1.0, 1.0],
-        "idle": [0.35, 0.42, 0.55],
-        "pass": true,
-        "frame": { "sides": 0.05, "top": 0.05, "bottom": 0.2 },
-        "name": "Portal"
-      },
-      "stretch": [20, 1, 36]
-    }
-  ]
+    "name": "Portal"
+   },
+   "stretch": [
+    14,
+    1,
+    30
+   ]
+  },
+  {
+   "id": "brick_portal:brick/brickportal1x20x12data",
+   "display_name": "1x20x12 Portal",
+   "category": "Special",
+   "subcategory": "Portals",
+   "mesh_id": "v20/base/data/bricks/special/4x1x5window.blb",
+   "collision_source": null,
+   "icon_source": "",
+   "print_aspect_ratio": null,
+   "orientation_fix": 1,
+   "can_cover": false,
+   "indestructible": false,
+   "special_kind": null,
+   "other_properties": {},
+   "link": {
+    "faces": [
+     "north",
+     "south"
+    ],
+    "depth": 0.5,
+    "inset": 0.0,
+    "tint": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "idle": [
+     0.35,
+     0.42,
+     0.55
+    ],
+    "pass": true,
+    "frame": {
+     "sides": 0.05,
+     "top": 0.05,
+     "bottom": 0.2
+    },
+    "name": "Portal"
+   },
+   "stretch": [
+    20,
+    1,
+    36
+   ]
+  },
+  {
+   "id": "brick_portal:brick/brickportalfloor4x4data",
+   "display_name": "4x4 Floor Portal",
+   "category": "Special",
+   "subcategory": "Portals",
+   "mesh_id": "brick_portal:brick_geometry/floorportal4x4.blb",
+   "collision_source": null,
+   "icon_source": "",
+   "print_aspect_ratio": null,
+   "orientation_fix": 0,
+   "can_cover": false,
+   "indestructible": false,
+   "special_kind": null,
+   "other_properties": {},
+   "link": {
+    "faces": [
+     "top"
+    ],
+    "depth": 0.5,
+    "inset": 0.2,
+    "tint": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "idle": [
+     0.35,
+     0.42,
+     0.55
+    ],
+    "pass": true,
+    "frame": 0.2,
+    "name": "FloorPortal"
+   }
+  },
+  {
+   "id": "brick_portal:brick/brickportalfloor8x13data",
+   "display_name": "8x13 Floor Portal",
+   "category": "Special",
+   "subcategory": "Portals",
+   "mesh_id": "brick_portal:brick_geometry/floorportal8x13.blb",
+   "collision_source": null,
+   "icon_source": "",
+   "print_aspect_ratio": null,
+   "orientation_fix": 0,
+   "can_cover": false,
+   "indestructible": false,
+   "special_kind": null,
+   "other_properties": {},
+   "link": {
+    "faces": [
+     "top"
+    ],
+    "depth": 0.5,
+    "inset": 0.2,
+    "tint": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "idle": [
+     0.35,
+     0.42,
+     0.55
+    ],
+    "pass": true,
+    "frame": 0.2,
+    "name": "FloorPortal"
+   }
+  },
+  {
+   "id": "brick_portal:brick/brickportalceiling4x4data",
+   "display_name": "4x4 Ceiling Portal",
+   "category": "Special",
+   "subcategory": "Portals",
+   "mesh_id": "brick_portal:brick_geometry/ceilingportal4x4.blb",
+   "collision_source": null,
+   "icon_source": "",
+   "print_aspect_ratio": null,
+   "orientation_fix": 0,
+   "can_cover": false,
+   "indestructible": false,
+   "special_kind": null,
+   "other_properties": {},
+   "link": {
+    "faces": [
+     "bottom"
+    ],
+    "depth": 0.5,
+    "inset": 0.2,
+    "tint": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "idle": [
+     0.35,
+     0.42,
+     0.55
+    ],
+    "pass": true,
+    "frame": 0.2,
+    "name": "FloorPortal"
+   }
+  },
+  {
+   "id": "brick_portal:brick/brickportalceiling8x13data",
+   "display_name": "8x13 Ceiling Portal",
+   "category": "Special",
+   "subcategory": "Portals",
+   "mesh_id": "brick_portal:brick_geometry/ceilingportal8x13.blb",
+   "collision_source": null,
+   "icon_source": "",
+   "print_aspect_ratio": null,
+   "orientation_fix": 0,
+   "can_cover": false,
+   "indestructible": false,
+   "special_kind": null,
+   "other_properties": {},
+   "link": {
+    "faces": [
+     "bottom"
+    ],
+    "depth": 0.5,
+    "inset": 0.2,
+    "tint": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "idle": [
+     0.35,
+     0.42,
+     0.55
+    ],
+    "pass": true,
+    "frame": 0.2,
+    "name": "FloorPortal"
+   }
+  },
+  {
+   "id": "brick_portal:brick/brickportalfloor12x16data",
+   "display_name": "12x16 Floor Portal",
+   "category": "Special",
+   "subcategory": "Portals",
+   "mesh_id": "brick_portal:brick_geometry/floorportal12x16.blb",
+   "collision_source": null,
+   "icon_source": "",
+   "print_aspect_ratio": null,
+   "orientation_fix": 0,
+   "can_cover": false,
+   "indestructible": false,
+   "special_kind": null,
+   "other_properties": {},
+   "link": {
+    "faces": [
+     "top"
+    ],
+    "depth": 0.5,
+    "inset": 0.2,
+    "tint": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "idle": [
+     0.35,
+     0.42,
+     0.55
+    ],
+    "pass": true,
+    "frame": 0.2,
+    "name": "FloorPortal"
+   }
+  },
+  {
+   "id": "brick_portal:brick/brickportalceiling12x16data",
+   "display_name": "12x16 Ceiling Portal",
+   "category": "Special",
+   "subcategory": "Portals",
+   "mesh_id": "brick_portal:brick_geometry/ceilingportal12x16.blb",
+   "collision_source": null,
+   "icon_source": "",
+   "print_aspect_ratio": null,
+   "orientation_fix": 0,
+   "can_cover": false,
+   "indestructible": false,
+   "special_kind": null,
+   "other_properties": {},
+   "link": {
+    "faces": [
+     "bottom"
+    ],
+    "depth": 0.5,
+    "inset": 0.2,
+    "tint": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "idle": [
+     0.35,
+     0.42,
+     0.55
+    ],
+    "pass": true,
+    "frame": 0.2,
+    "name": "FloorPortal"
+   }
+  }
+ ]
 }
