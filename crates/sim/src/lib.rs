@@ -6,7 +6,6 @@
 pub mod archetype;
 pub mod blueprint;
 pub mod bot_kind;
-pub mod changes;
 pub mod chunks;
 pub mod cpu_time;
 pub mod crouch;
@@ -34,7 +33,6 @@ pub mod route;
 pub mod session;
 pub mod simulation;
 pub mod spawn;
-pub mod static_world;
 pub mod testing;
 pub mod tool_catalog;
 pub mod tuning;
