@@ -1,21 +1,24 @@
 //! Linked bricks ([`bri_content::brick::Link`]): which placed brick each
 //! leads to, and its open sides in world space. A pure function of the
 //! world's bricks, so the host (crossing) and each player's game (views,
-//! prediction) agree without anything sent: two bricks of one definition
-//! and one owner with the same brick name are linked, and more than two
-//! form a ring in brick id order, each leading to the next, as v20
-//! teledoors of one name do.
+//! prediction) agree without anything sent: two bricks of one owner with
+//! the same brick name are linked whatever their definitions, and more
+//! than two form a ring in brick id order, each leading to the next, as
+//! v20 teledoors of one name do. A floor portal therefore pairs with a
+//! ceiling portal even though they are different definitions.
 use crate::definitions::Definitions;
 use bri_content::{
     brick::Face,
     passage::{Passage, Passages},
 };
 use bri_world::{Brick, BrickId, ContentRef, OwnerId};
-use glam::{Affine3A, Vec3};
+use glam::{Affine3A, Quat, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What links bricks: their definition, owner and name (ignoring case).
-type Key = (String, OwnerId, String);
+/// What links bricks: their owner and name (ignoring case). The
+/// definition is deliberately not part of it, so a floor portal pairs with
+/// a ceiling portal of another definition that shares its name.
+type Key = (OwnerId, String);
 
 /// None for a brick that does not link; Some(None) for one that could but
 /// has no name.
@@ -29,7 +32,7 @@ fn key(brick: &Brick, definitions: &Definitions) -> Option<Option<Key>> {
             .name
             .as_deref()
             .filter(|n| !n.is_empty())
-            .map(|name| (definition.clone(), brick.owner, name.to_ascii_lowercase())),
+            .map(|name| (brick.owner, name.to_ascii_lowercase())),
     )
 }
 
@@ -39,7 +42,10 @@ pub struct Side {
     pub brick: BrickId,
     pub partner: BrickId,
     pub face: Face,
-    /// Whether it leads anywhere (`partner` is itself when not).
+    /// Whether it leads somewhere: a partner stands behind it and the
+    /// partner's exit opening has this one's footprint — a mismatched
+    /// mouth stays shut, as an unlinked one does (`partner` is itself
+    /// when not).
     pub linked: bool,
     /// The picture: corners counterclockwise seen from in front.
     pub view: [Vec3; 4],
@@ -47,8 +53,9 @@ pub struct Side {
     pub passage: Passage,
 }
 
-/// The open sides of `brick`, linked to `partner` (both of `definitions`'
-/// one linking definition).
+/// The open sides of `brick`, linked to `partner`. The two may be
+/// definitions apart (a floor portal and a ceiling portal); each side's
+/// carry is computed from both meshes and open sides.
 pub fn sides(
     definitions: &Definitions,
     id: BrickId,
@@ -63,6 +70,18 @@ pub fn sides(
         return vec![];
     };
     let mesh = &definition.mesh;
+    // The partner may be a different definition (a floor leading to a
+    // ceiling): its own mesh places the exit opening and its own open sides
+    // decide whether crossing is a doorway or a turn. Unpaired, the partner
+    // is this brick, so this is its own mesh and faces all over.
+    let (partner_mesh, partner_faces): (&bri_content::brick::Brick, &[Face]) =
+        match definitions.get(partner) {
+            Ok(other) => (
+                &other.mesh,
+                other.link.as_ref().map_or(&[], |l| l.faces.as_slice()),
+            ),
+            Err(_) => (mesh, link.faces.as_slice()),
+        };
     let here = Affine3A::from_mat4(brick.transform());
     let there = Affine3A::from_mat4(partner.transform());
     link.views(mesh)
@@ -77,11 +96,20 @@ pub fn sides(
                 let c = o.centre + o.normal * 0.001;
                 [c - du - dv, c + du - dv, c + du + dv, c - du + dv].map(point)
             };
+            // Only equal footprints pair: the carry is rigid, so mapping a
+            // mouth onto a differently sized or turned one would stretch
+            // the world seen through the pair or squash its collision. A
+            // side whose mouths do not match stays shut, as an unlinked
+            // one does.
+            let mouth = link.carry(mesh, view.face, partner_mesh, partner_faces);
+            let to = link.passage(partner_mesh, link.exit(view.face, partner_faces));
+            let (_, turn, _) = mouth.to_scale_rotation_translation();
+            let paired = same_mouth(&pass, &to, turn);
             Side {
                 brick: id,
                 partner: partner_id,
                 face: view.face,
-                linked: partner_id != id,
+                linked: partner_id != id && paired,
                 view: corners(&view),
                 passage: Passage {
                     brick: id,
@@ -90,11 +118,33 @@ pub fn sides(
                     u: vector(pass.u),
                     v: vector(pass.v),
                     half: pass.half,
-                    carry: there * link.carry(mesh, pass.face) * here.inverse(),
+                    // The face's distance from the plane in world units —
+                    // how deep the mouth reaches into the slab.
+                    depth: mesh.half_extent(pass.normal) * 2.0 * link.depth,
+                    carry: there * mouth * here.inverse(),
                 },
             }
         })
         .collect()
+}
+
+/// Whether the carry's turn lays `from`'s mouth exactly onto `to`'s: each
+/// of its edges lands along one of `to`'s with the same half. The two
+/// mouths may name the same rectangle on different axes (a doorway's
+/// north and south sides do), so either edge pairing counts. A rigid
+/// carry cannot lay one mouth onto a differently sized or turned one
+/// without stretching the world seen through the pair or squashing its
+/// collision, so mouths that do not match this do not pair.
+fn same_mouth(
+    from: &bri_content::brick::Opening,
+    to: &bri_content::brick::Opening,
+    turn: Quat,
+) -> bool {
+    let aligned =
+        |a: Vec3, ha: f32, b: Vec3, hb: f32| a.dot(b).abs() > 0.999 && (ha - hb).abs() < 1e-4;
+    let (u, v) = (turn * from.u, turn * from.v);
+    (aligned(u, from.half.x, to.u, to.half.x) && aligned(v, from.half.y, to.v, to.half.y))
+        || (aligned(u, from.half.x, to.v, to.half.y) && aligned(v, from.half.y, to.u, to.half.x))
 }
 
 /// The linked bricks of a world, kept up to date as bricks change.

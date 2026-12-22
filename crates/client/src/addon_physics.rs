@@ -443,6 +443,26 @@ impl AddOnPhysics {
                         });
                     }
                 }
+                PhysicsCommand::Move {
+                    body,
+                    position,
+                    rotation: turn,
+                    velocity,
+                    spin,
+                } => {
+                    if let Some(handle) = self.bodies.get(&body).map(|b| b.handle) {
+                        let rb = &mut self.world.bodies[handle];
+                        rb.set_position(
+                            Pose::from_parts(
+                                vector(Vec3::from(position)),
+                                rotation(Quat::from_array(turn)),
+                            ),
+                            true,
+                        );
+                        rb.set_linvel(vector(Vec3::from(velocity)), true);
+                        rb.set_angvel(vector(Vec3::from(spin)), true);
+                    }
+                }
             }
         }
     }

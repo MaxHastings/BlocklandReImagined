@@ -1337,6 +1337,11 @@ impl Building {
             self.passages = passages.clone();
         }
     }
+    /// The world's openings (portals), as [`Self::set_passages`] last set
+    /// them: what carries ragdolls and debris out of a partner.
+    pub fn passages(&self) -> &bri_content::passage::Passages {
+        &self.passages
+    }
     /// [`Self::target`] on through portals, as the host's tools and clicks
     /// aim ([`bri_sim::simulation::Simulation::target_through`]): the hit,
     /// its distance along the whole sight, and the leg it lies on.
@@ -2604,6 +2609,7 @@ mod tests {
                 u: Vec3::X,
                 v: Vec3::Z,
                 half: glam::Vec2::new(1.0, 1.0),
+                depth: 0.2,
                 carry,
             }],
             closed: vec![],
@@ -3272,6 +3278,7 @@ mod tests {
             u: Vec3::X,
             v: Vec3::Y,
             half: glam::Vec2::new(1.0, 1.5),
+            depth: 0.2,
             carry: glam::Affine3A::from_translation(Vec3::new(20.0, 0.0, 0.0)),
         };
         let passages = |z| bri_content::passage::Passages {

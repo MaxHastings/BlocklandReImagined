@@ -368,6 +368,7 @@ fn the_beam_bends_through_a_portal() {
                 u: Vec3::X,
                 v: Vec3::Y,
                 half: Vec2::new(1.5, 2.5),
+                depth: 0.2,
                 carry: Affine3A::from_translation(Vec3::new(40.0, 0.0, 0.0)),
             }],
             closed: vec![],

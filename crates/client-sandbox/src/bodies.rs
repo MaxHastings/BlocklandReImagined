@@ -169,6 +169,15 @@ pub enum PhysicsCommand {
         velocity: [f32; 3],
         max_accel: f32,
     },
+    /// Places the body exactly here and now, with this velocity and spin,
+    /// waking it: a portal's carry moving it out of its partner.
+    Move {
+        body: u32,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        velocity: [f32; 3],
+        spin: [f32; 3],
+    },
 }
 impl PhysicsCommand {
     /// The body it acts on.
@@ -179,7 +188,8 @@ impl PhysicsCommand {
             | Self::Push { body, .. }
             | Self::PushAt { body, .. }
             | Self::Freeze { body }
-            | Self::Hold { body, .. } => Some(body),
+            | Self::Hold { body, .. }
+            | Self::Move { body, .. } => Some(body),
             Self::Joint { .. } => None,
         }
     }

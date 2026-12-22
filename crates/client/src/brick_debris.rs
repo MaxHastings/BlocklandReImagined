@@ -39,7 +39,7 @@ use bri_net::protocol::PublicWorld;
 use bri_render::scene::{GpuInstances, GpuScene, SceneData, SceneRenderer, SceneTransform};
 use bri_sim::presentation::{BrickDeath, Cue, CueKind};
 use bri_world::{BrickId, ContentRef};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Affine3A, Mat4, Quat, Vec3};
 use rapier3d::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f32::consts::FRAC_PI_2;
@@ -170,6 +170,10 @@ struct Body {
     look: Look,
     age: f32,
     collision: crate::local_physics::CollisionWindow,
+    /// The body's own half extents about its middle, in its birth frame:
+    /// what a floor or ceiling opening's mouth reaches by, to tell a body
+    /// resting in the opening's column from one flying over it.
+    half: Vec3,
 }
 impl Body {
     /// How opaque the body is at its age.
@@ -180,18 +184,31 @@ impl Body {
 
 /// A killed brick as v20 draws it: no physics, just a hop, a spin and a
 /// fall straight through everything while it fades. It moves in closed
-/// form, so every frame rate draws the same path.
+/// form, so every frame rate draws the same path — a portal's carry
+/// restarts the path at the opening the brick crosses, in world space.
 struct Falling {
     brick: BrickId,
     cue: u64,
     look: Look,
+    /// The birth place, which the attachment delta measures from.
     start: Vec3,
     rotation: Quat,
+    /// The arc's own state in world space: where this leg of the path
+    /// began and what it set off with, until the next crossing.
+    origin: Vec3,
     velocity: Vec3,
     axis: Vec3,
     /// Radians per second about `axis`.
     spin: f32,
+    /// The whole life, for the spin and the fade.
     age: f32,
+    /// Seconds since the arc's origin — the fall's own clock, which each
+    /// crossing resets.
+    arc: f32,
+    /// The carries through portals since the throw, composed (the latest
+    /// last): the turn the brick's orientation follows out of its
+    /// partner.
+    through: Affine3A,
 }
 
 /// A visual parent's delta from its birth pose, stamped with the death cue.
@@ -230,10 +247,17 @@ pub(crate) fn attachment_delta(
 }
 impl Falling {
     fn position(&self) -> Vec3 {
-        self.start + self.velocity * self.age - Vec3::Y * (0.5 * KILL_GRAVITY * self.age * self.age)
+        // The arc is in world space and each crossing restarts it: the
+        // carry moves the brick out of its partner's opening and turns
+        // the velocity it had there, then the world's gravity takes over.
+        // A floor-to-floor pair's half-turn tips the fall upward, so the
+        // brick rises out of its opening first.
+        self.origin + self.velocity * self.arc
+            - Vec3::Y * (0.5 * KILL_GRAVITY * self.arc * self.arc)
     }
     fn rotation(&self) -> Quat {
-        Quat::from_axis_angle(self.axis, self.spin * self.age) * self.rotation
+        let (_, turn, _) = self.through.to_scale_rotation_translation();
+        turn * (Quat::from_axis_angle(self.axis, self.spin * self.age) * self.rotation)
     }
     fn fade(&self) -> f32 {
         (-KILL_FADE_RATE * (self.age - KILL_SOLID_SECONDS).max(0.0)).exp()
@@ -805,10 +829,13 @@ impl BrickDebris {
             rotation: Quat::from_rotation_y(
                 -f32::from(quarter_turns) * std::f32::consts::FRAC_PI_2,
             ),
+            origin: center,
             velocity,
             axis,
             spin,
             age: 0.0,
+            arc: 0.0,
+            through: Affine3A::IDENTITY,
         });
     }
     /// Throw one piece of a blasted brick: the whole brick, or one `shard`
@@ -880,6 +907,18 @@ impl BrickDebris {
             .angular_damping(0.4)
             .ccd_enabled(true);
         let h = half * BODY_SHRINK;
+        // The body's own half extents about its middle: the shard's hull box
+        // (as wide as it is tall about its middle, so the reach never falls
+        // short), or the cuboid it falls back to.
+        let local_half = shard.as_ref().map_or(h, |s| {
+            let mut lo = Vec3::splat(f32::INFINITY);
+            let mut hi = Vec3::splat(f32::NEG_INFINITY);
+            for p in &s.hull {
+                lo = lo.min(*p);
+                hi = hi.max(*p);
+            }
+            hi.max(lo.abs()) * BODY_SHRINK
+        });
         let hull = shard.and_then(|s| {
             let points: Vec<Vector> = s
                 .hull
@@ -908,6 +947,7 @@ impl BrickDebris {
                 look,
                 age: 0.0,
                 collision: Default::default(),
+                half: local_half,
             },
         );
     }
@@ -916,8 +956,27 @@ impl BrickDebris {
         ensure!(dt.is_finite() && dt >= 0.0, "Invalid debris frame time");
         let started = std::time::Instant::now();
         self.foley.begin(dt);
+        let passages = &self.passages;
         for falling in &mut self.falling {
+            let before = falling.position();
             falling.age += dt;
+            falling.arc += dt;
+            if !passages.list.is_empty() {
+                let after = falling.position();
+                if let (_, Some(carry)) = passages.travel(before, after) {
+                    // Through a portal: the arc restarts at the crossing.
+                    // The carried point becomes the new origin, the
+                    // carry's turn takes the velocity the brick has there
+                    // (the fall it gained under gravity included), and
+                    // the world's gravity resumes from there.
+                    let (_, turn, _) = carry.to_scale_rotation_translation();
+                    let gained = Vec3::Y * (KILL_GRAVITY * falling.arc);
+                    falling.origin = carry.transform_point3(after);
+                    falling.velocity = turn * (falling.velocity - gained);
+                    falling.arc = 0.0;
+                    falling.through = carry * falling.through;
+                }
+            }
         }
         self.falling.retain(|f| f.fade() > KILL_GONE);
         for ghost in &mut self.ghosts {
@@ -982,8 +1041,8 @@ impl BrickDebris {
                     &self.world,
                     self.bodies
                         .values()
-                        .map(|b| b.handle)
-                        .chain(self.chunk_handles()),
+                        .map(|b| (b.handle, b.half))
+                        .chain(self.chunk_extents()),
                 ),
             };
             let simulation_span = crate::frame_trace::span("debris simulation");
@@ -2351,6 +2410,82 @@ pub(crate) mod tests {
         assert!(back.transform_point3(at).z < 0.0, "at {at}");
         let along = back.transform_vector3(velocity);
         assert!(along.z < -8.0, "going {velocity} ({along} as A sees it)");
+    }
+
+    /// A killed brick falling through a floor portal's opening is carried
+    /// out the other side of its carry, still falling, instead of through
+    /// the floor it went in through.
+    #[test]
+    fn a_killed_brick_falling_through_a_portal_is_carried_out_of_its_partner() {
+        let (building, _) = building(&[]);
+        let mut debris = BrickDebris::new();
+        // A floor opening at y = 2 carrying what crosses it to x + 6.
+        debris.set_passages(&bri_content::passage::Passages {
+            list: vec![bri_content::passage::Passage {
+                brick: 1,
+                centre: Vec3::new(0.0, 2.0, 0.0),
+                normal: Vec3::Y,
+                u: Vec3::X,
+                v: Vec3::Z,
+                half: glam::Vec2::splat(1.0),
+                depth: 0.2,
+                carry: Affine3A::from_translation(Vec3::X * 6.0),
+            }],
+            closed: vec![],
+        });
+        debris
+            .cues(&[tool_kill(1, 1, [0.0, 2.6, 0.0])], &building)
+            .unwrap();
+        // Straight down through the middle of the opening, whatever the throw.
+        debris.falling[0].velocity = Vec3::ZERO;
+        run(&mut debris, &building, 0.5);
+        let at = debris.falling[0].position();
+        assert!(at.x > 5.0, "not carried out: {at}");
+        assert!(at.y < 2.0, "still above the opening: {at}");
+    }
+
+    /// A floor-to-floor pair's carry turns half about a horizontal axis.
+    /// The turn carries the velocity with it: a fall in at -Y comes out
+    /// at +Y, so the arc restarts at the crossing and the brick rises
+    /// out of its partner's opening before the world's gravity brings it
+    /// back down.
+    #[test]
+    fn a_turning_portal_carry_launches_the_brick_up_out_of_its_partner() {
+        let (building, _) = building(&[]);
+        let mut debris = BrickDebris::new();
+        // A floor opening at y = 2 whose carry turns half about x and sets
+        // what crosses it down at x + 6, the floor-to-floor pair's move.
+        let turn = Quat::from_axis_angle(Vec3::X, std::f32::consts::PI);
+        debris.set_passages(&bri_content::passage::Passages {
+            list: vec![bri_content::passage::Passage {
+                brick: 1,
+                centre: Vec3::new(0.0, 2.0, 0.0),
+                normal: Vec3::Y,
+                u: Vec3::X,
+                v: Vec3::Z,
+                half: glam::Vec2::splat(1.0),
+                depth: 0.2,
+                carry: Affine3A::from_translation(Vec3::new(6.0, 2.0, 0.0))
+                    * Affine3A::from_quat(turn)
+                    * Affine3A::from_translation(Vec3::new(0.0, -2.0, 0.0)),
+            }],
+            closed: vec![],
+        });
+        debris
+            .cues(&[tool_kill(1, 1, [0.0, 2.6, 0.0])], &building)
+            .unwrap();
+        // Straight down through the middle of the opening, whatever the throw.
+        debris.falling[0].velocity = Vec3::ZERO;
+        run(&mut debris, &building, 0.5);
+        let at = debris.falling[0].position();
+        assert!(at.x > 5.0, "not carried out: {at}");
+        // The half-turn about x tips the fall's velocity upward with it:
+        // out of the floor opening the brick rises first, above the
+        // opening it came out of, before gravity pulls it back down.
+        assert!(
+            at.y > 2.0,
+            "the brick did not rise out of the opening: {at}"
+        );
     }
 
     #[test]

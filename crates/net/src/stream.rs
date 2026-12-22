@@ -709,6 +709,7 @@ mod tests {
             u: glam::Vec3::X,
             v: glam::Vec3::Y,
             half: glam::Vec2::new(1.0, 1.5),
+            depth: 0.2,
             carry: glam::Affine3A::from_translation(glam::Vec3::new(500.0, 0.0, 0.0)),
         };
         let passages = Passages {

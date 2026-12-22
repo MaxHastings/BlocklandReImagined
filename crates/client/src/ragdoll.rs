@@ -105,7 +105,10 @@ impl Ragdolls {
     }
 
     /// Simulate every body for `dt` seconds. Over the Add-On physics
-    /// budget, the oldest moving body is laid still.
+    /// budget, the oldest moving body is laid still. A body whose middle
+    /// (its first bone) went in through an opening of a linked brick comes
+    /// out of its partner: every bone is carried together, turned with its
+    /// velocity and spin, as a host carries a player or a vehicle.
     pub fn advance(&mut self, dt: f32, building: &Building) -> Result<()> {
         for live in self.live.values_mut() {
             live.age += dt;
@@ -117,11 +120,90 @@ impl Ragdolls {
                 }
             }
         }
+        let passages = building.passages();
+        let before: Vec<(u64, u32, Vec3)> = if passages.list.is_empty() {
+            Vec::new()
+        } else {
+            let states = self.physics.snapshot();
+            self.live
+                .iter()
+                .filter_map(|(owner, live)| {
+                    let (_, root) = *live.bones.first()?;
+                    let state = states.get(&root)?;
+                    Some((*owner, root, Vec3::from(state.position)))
+                })
+                .collect()
+        };
         let started = std::time::Instant::now();
         self.physics.advance(dt, building, &[], &[])?;
         let ms = started.elapsed().as_secs_f32() * 1000.0;
         if ms > bri_client_sandbox::Budgets::default().physics_ms_per_frame {
             self.physics.settle_oldest();
+        }
+        if !before.is_empty() {
+            let states = self.physics.snapshot();
+            let mut moves: Vec<PhysicsCommand> = Vec::new();
+            for (owner, root, from) in &before {
+                let Some(live) = self.live.get(owner) else {
+                    continue;
+                };
+                let Some(state) = states.get(root) else {
+                    continue;
+                };
+                // The carry: through an opening its middle went in, or
+                // through a mouth a bone resting in the opening's column.
+                let carry = match passages.travel(*from, Vec3::from(state.position)).1 {
+                    Some(carry) => Some(carry),
+                    None => {
+                        // Ground set flush with a slab stands above the
+                        // opening plane, where a body at rest never crosses;
+                        // the lowest bone's sphere marks that rest, and the
+                        // mouth commits the whole body out of the partner's
+                        // front instead.
+                        let lowest = live
+                            .bones
+                            .iter()
+                            .filter_map(|(_, body)| {
+                                let s = states.get(body)?;
+                                let at = Vec3::from(s.position);
+                                Some((at.y - s.radius, *body, at, s.radius))
+                            })
+                            .min_by(|a, b| a.0.total_cmp(&b.0));
+                        match lowest {
+                            Some((_, body, at, radius)) => {
+                                let velocity = states
+                                    .get(&body)
+                                    .map_or(Vec3::ZERO, |s| Vec3::from(s.velocity));
+                                passages.mouth(at, radius, velocity)
+                            }
+                            None => None,
+                        }
+                    }
+                };
+                let Some(carry) = carry else {
+                    continue;
+                };
+                let (_, turn, _) = carry.to_scale_rotation_translation();
+                for &(_, body) in &live.bones {
+                    let Some(state) = states.get(&body) else {
+                        continue;
+                    };
+                    moves.push(PhysicsCommand::Move {
+                        body,
+                        position: carry
+                            .transform_point3(Vec3::from(state.position))
+                            .to_array(),
+                        rotation: (turn * Quat::from_array(state.rotation))
+                            .normalize()
+                            .to_array(),
+                        velocity: (turn * Vec3::from(state.velocity)).to_array(),
+                        spin: (turn * Vec3::from(state.spin)).to_array(),
+                    });
+                }
+            }
+            if !moves.is_empty() {
+                self.physics.apply(&moves);
+            }
         }
         Ok(())
     }
@@ -540,6 +622,46 @@ mod tests {
         }
         ragdolls.stop(7);
         assert!(!ragdolls.is_live(7));
+    }
+
+    /// A corpse falling through a floor portal's opening is carried out of
+    /// its partner's carry, bones still joined, instead of landing under
+    /// the floor it went in through.
+    #[test]
+    fn a_ragdoll_falling_through_a_portal_is_carried_out_of_its_partner() {
+        let ragdoll = ragdoll();
+        let mut ragdolls = Ragdolls::default();
+        ragdolls.start(7, &frames(2.0), &death(&ragdoll)).unwrap();
+        let (mut building, _) = crate::brick_debris::tests::building(&[]);
+        // A floor opening at y = 1 carrying what crosses it up to y + 5.
+        building.set_passages(&bri_content::passage::Passages {
+            list: vec![bri_content::passage::Passage {
+                brick: 1,
+                centre: Vec3::new(0.0, 1.0, 0.0),
+                normal: Vec3::Y,
+                u: Vec3::X,
+                v: Vec3::Z,
+                half: glam::Vec2::splat(3.0),
+                depth: 0.2,
+                carry: glam::Affine3A::from_translation(Vec3::Y * 5.0),
+            }],
+            closed: vec![],
+        });
+        let mut highest = f32::MIN;
+        for _ in 0..120 {
+            ragdolls.advance(1.0 / 60.0, &building).unwrap();
+            highest = highest.max(at(&ragdolls.nodes(7), 0).y);
+        }
+        // Carried up out of the opening: on the floor without one (y < 0.5).
+        assert!(highest > 3.0, "never carried out: hip reached {highest}");
+        let nodes = ragdolls.nodes(7);
+        let (hip, thigh, shin) = (at(&nodes, 0), at(&nodes, 1), at(&nodes, 2));
+        for (a, b) in [(hip, thigh), (thigh, shin)] {
+            assert!(
+                (a.distance(b) - 0.4).abs() < 0.08,
+                "bones stay joined: {a:?} {b:?}"
+            );
+        }
     }
 
     /// A joint with a soft cone has no stop: its spring and damper pull the

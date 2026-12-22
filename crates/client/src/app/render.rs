@@ -944,10 +944,10 @@ impl App {
             }
         }
         camera.ambient[3] = f32::from(self.lighting.light_volume.mode(self.graphics.lighting));
-        // Classic stays exactly v20's flat shade; soft shading is
-        // permanently disabled for now, so the Unified and Dynamic
-        // ambient is flat and uniform - the directional sun shading,
-        // relit lightmaps and lamps are untouched by it.
+        // Classic stays exactly v20's flat shade; the Unified and
+        // Dynamic ambient carries the sky tint where soft shading
+        // runs - Shadow Quality Best or High - and the directional
+        // sun shading, relit lightmaps and lamps are untouched by it.
         let modern = camera.ambient[3] >= 0.5;
         camera.set_sky_ambient(modern && self.graphics.soft_shading);
         camera.set_lightmap_scale(self.lighting.lightmap_scale);

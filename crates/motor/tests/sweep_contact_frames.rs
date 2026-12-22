@@ -14,6 +14,7 @@ fn openings() -> Passages {
             u: Vec3::X,
             v: Vec3::Y,
             half: Vec2::splat(3.0),
+            depth: 0.2,
             carry: Affine3A::from_rotation_translation(
                 Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
                 Vec3::new(20.0, 0.0, 10.0),

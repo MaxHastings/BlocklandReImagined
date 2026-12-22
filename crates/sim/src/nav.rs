@@ -4259,6 +4259,7 @@ mod tests {
                 u: Vec3::Z,
                 v: Vec3::Y,
                 half: glam::Vec2::new(1.0, 1.5),
+                depth: 0.2,
                 carry,
             }],
             closed: vec![],

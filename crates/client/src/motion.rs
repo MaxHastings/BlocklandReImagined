@@ -1763,6 +1763,7 @@ mod tests {
                     u: Vec3::X,
                     v: Vec3::Y,
                     half: glam::Vec2::splat(4.),
+                    depth: 0.2,
                     carry,
                 },
             });

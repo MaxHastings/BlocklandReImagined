@@ -1,7 +1,37 @@
 {
-  "resolved_meshes": [
-    { "id": "brick_portal:brick/brickportal1x4x5data" },
-    { "id": "brick_portal:brick/brickportal1x14x10data" },
-    { "id": "brick_portal:brick/brickportal1x20x12data" }
-  ]
+ "resolved_meshes": [
+  {
+   "id": "brick_portal:brick/brickportal1x4x5data"
+  },
+  {
+   "id": "brick_portal:brick/brickportal1x14x10data"
+  },
+  {
+   "id": "brick_portal:brick/brickportal1x20x12data"
+  },
+  {
+   "id": "brick_portal:brick/brickportalfloor4x4data",
+   "native_mesh": "floorportal4x4.brick.json"
+  },
+  {
+   "id": "brick_portal:brick/brickportalfloor8x13data",
+   "native_mesh": "floorportal8x13.brick.json"
+  },
+  {
+   "id": "brick_portal:brick/brickportalceiling4x4data",
+   "native_mesh": "ceilingportal4x4.brick.json"
+  },
+  {
+   "id": "brick_portal:brick/brickportalceiling8x13data",
+   "native_mesh": "ceilingportal8x13.brick.json"
+  },
+  {
+   "id": "brick_portal:brick/brickportalfloor12x16data",
+   "native_mesh": "floorportal12x16.brick.json"
+  },
+  {
+   "id": "brick_portal:brick/brickportalceiling12x16data",
+   "native_mesh": "ceilingportal12x16.brick.json"
+  }
+ ]
 }

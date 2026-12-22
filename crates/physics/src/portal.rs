@@ -361,6 +361,7 @@ mod tests {
             u: Vec3::Z,
             v: Vec3::Y,
             half: Vec2::new(3.0, 2.0),
+            depth: 0.2,
             carry: Affine3A::from_translation(Vec3::new(100.0, 0.0, 0.0)),
         }
     }

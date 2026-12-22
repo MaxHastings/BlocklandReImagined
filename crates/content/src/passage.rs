@@ -18,6 +18,10 @@ pub struct Passage {
     pub u: Vec3,
     pub v: Vec3,
     pub half: Vec2,
+    /// How far the opening's face stands from its plane, in world units:
+    /// where a floor or ceiling opening's mouth reaches, ground set flush
+    /// with the slab resting at that distance above the plane.
+    pub depth: f32,
     /// Takes a point behind this opening to where it is behind the
     /// partner's: a rigid move (quarter turns only, as bricks turn).
     pub carry: Affine3A,
@@ -58,7 +62,72 @@ impl Passage {
         let reach = self.u.abs() * self.half.x + self.v.abs() * self.half.y + Vec3::splat(margin);
         (self.centre - reach, self.centre + reach)
     }
+    /// Whether a floor or ceiling opening's mouth commits a body whose
+    /// centre is at `centre`, whose closest point toward the plane is
+    /// `closest_side` in front of it, and whose velocity is `velocity`:
+    /// the centre still in front, within the rectangle, the closest point
+    /// at or within the opening's face (plus a hair) so the body is
+    /// resting in or entering the mouth's column rather than flying over
+    /// it, and the body at rest or moving toward the opening, never away
+    /// from it (a body leaving a mouth keeps leaving). A slab set flush
+    /// with the ground leaves that ground above its plane, where a
+    /// falling body comes to rest without ever crossing; the mouth
+    /// commits it anyway, so ragdolls, debris and items travel where
+    /// players do. Wall openings commit only by crossing, so they answer
+    /// `false`.
+    pub fn at_mouth(&self, centre: Vec3, closest_side: f32, velocity: Vec3) -> bool {
+        self.normal.abs().dot(Vec3::Y) > 0.9
+            && velocity.dot(self.normal) <= 0.0
+            && self.side(centre) > 0.0
+            && closest_side <= self.depth + MOUTH
+            && self.within(centre, 0.0)
+    }
+    /// The rigid move that carries a body out of this opening's mouth: one
+    /// [`at_mouth`] commits — its centre at `centre`, reaching `extent`
+    /// toward the plane along its lowest/highest reach, moving with
+    /// `velocity` — lands out of the partner's opening, on the side the
+    /// partner opens to and clear of its slab, turned as the carry turns and
+    /// laid where it went in across the opening. This is not the carry
+    /// itself: the carry takes what crosses to the partner's *back*, which
+    /// would stand a body that never crossed in the solid behind the partner
+    /// slab. The mouth instead sets it out the partner's *front*, far enough
+    /// along the partner's normal that the body's own reach does not stand
+    /// back in the mouth — which would carry it straight through again.
+    /// `None` for a wall opening (which commits only by crossing) or a body
+    /// the mouth does not hold.
+    pub fn mouth_carry(&self, centre: Vec3, extent: f32, velocity: Vec3) -> Option<Affine3A> {
+        let side = self.side(centre);
+        if !self.at_mouth(centre, side - extent, velocity) {
+            return None;
+        }
+        // The partner's opening: this one's carry sets its centre there, and
+        // its normal is the carry's turn of this one's, flipped — what goes
+        // in one's front comes out of the partner's front.
+        let (_, turn, _) = self.carry.to_scale_rotation_translation();
+        let there = self.carry.transform_point3(self.centre);
+        let out = -self.carry.transform_vector3(self.normal);
+        // The body's reach across this opening, turned onto the partner's
+        // plane, so it comes out where it went in.
+        let across = self
+            .carry
+            .transform_vector3(centre - self.centre - self.normal * side);
+        // Stood off this opening's own face-to-plane distance — the carry
+        // reads the partner's opening at this link's depth, so the pair's
+        // slabs stand alike — twice the mouth's hair, clear of the
+        // partner's own mouth band, plus the body's reach.
+        let stand_off = self.depth + 2.0 * MOUTH + extent;
+        let moved = there + out * stand_off + across;
+        Some(Affine3A::from_rotation_translation(
+            turn,
+            moved - turn * centre,
+        ))
+    }
 }
+
+/// How far past a floor or ceiling opening's face its mouth still
+/// commits: a body resting on the face, or a hair into it, is in the
+/// opening's column, not above it.
+pub const MOUTH: f32 = 0.1;
 
 /// Most openings one move is carried through (two openings facing each
 /// other a hair apart could otherwise hand a point back and forth).
@@ -111,6 +180,17 @@ impl Passages {
             a += rest.normalize() * PAST.min(rest.length());
         }
         (b, total)
+    }
+    /// The rigid move of the opening whose mouth commits a body: its centre
+    /// at `centre`, its reach toward the plane `extent` and its velocity
+    /// `velocity` (see [`Passage::mouth_carry`]), or None when no opening's
+    /// mouth holds it. Ragdolls, debris and items resting in or entering a
+    /// floor or ceiling opening's column — as on ground set flush with the
+    /// slab — travel out of the partner this way, where players cross.
+    pub fn mouth(&self, centre: Vec3, extent: f32, velocity: Vec3) -> Option<Affine3A> {
+        self.list
+            .iter()
+            .find_map(|passage| passage.mouth_carry(centre, extent, velocity))
     }
     /// A sight (a ray) from `from` along unit `direction` for `length`,
     /// through the openings it goes in by: one straight leg per side, in
@@ -295,8 +375,162 @@ mod tests {
             u: Vec3::X,
             v: Vec3::Y,
             half: Vec2::new(1.0, 1.5),
+            depth: 0.1,
             carry,
         }
+    }
+
+    /// A 2x2 floor opening in the plane y = 1 facing up, its face a tenth
+    /// above the plane: a plate's slab with the opening at its middle, as
+    /// the flush portal bricks are.
+    fn floor(carry: Affine3A) -> Passage {
+        Passage {
+            brick: 2,
+            centre: Vec3::new(0.0, 1.0, 0.0),
+            normal: Vec3::Y,
+            u: Vec3::X,
+            v: Vec3::Z,
+            half: Vec2::new(1.0, 1.0),
+            depth: 0.1,
+            carry,
+        }
+    }
+
+    #[test]
+    fn a_mouth_commits_what_rests_in_its_column_but_not_what_flies_over() {
+        let carry = Affine3A::IDENTITY;
+        let opening = floor(carry);
+        // A body resting on the slab's top face, flush with the ground
+        // above: its closest point sits at the face, the depth above the
+        // plane. The mouth commits it.
+        assert!(opening.at_mouth(Vec3::new(0.2, 1.3, 0.0), 0.1, Vec3::ZERO));
+        // Entering the column from above: committed.
+        assert!(opening.at_mouth(Vec3::new(0.0, 1.05, 0.0), 0.0, Vec3::NEG_Y * 2.0));
+        // Flying over the opening, above the mouth: not committed.
+        assert!(!opening.at_mouth(Vec3::new(0.0, 2.0, 0.0), 0.6, Vec3::ZERO));
+        // Beside the opening, or behind its plane (crossing's work): not.
+        assert!(!opening.at_mouth(Vec3::new(1.5, 1.3, 0.0), 0.1, Vec3::ZERO));
+        assert!(!opening.at_mouth(Vec3::new(0.0, 0.5, 0.0), -0.5, Vec3::ZERO));
+        // A body leaving the mouth (rising away from a floor's) keeps
+        // leaving rather than being committed back.
+        assert!(!opening.at_mouth(Vec3::new(0.0, 1.05, 0.0), 0.0, Vec3::Y * 2.0));
+    }
+
+    #[test]
+    fn a_wall_opening_never_commits_by_mouth() {
+        let door = door(Affine3A::IDENTITY);
+        // A body resting against a wall opening's face is met by crossing
+        // only: the mouth is a wall's, not a floor's.
+        assert!(!door.at_mouth(Vec3::new(0.0, 1.5, 0.3), 0.3, Vec3::ZERO));
+    }
+
+    #[test]
+    fn a_mouth_carries_a_resting_body_out_of_the_partners_front() {
+        // A floor opening (y = 1, facing up) paired with a ceiling opening
+        // at y = 6 facing down: a doorway, so the carry is a straight move.
+        let carry = Affine3A::from_translation(Vec3::new(0.0, 5.0, 0.0));
+        let opening = floor(carry);
+        // A body resting on the slab's top face, flush with the ground above
+        // it: its centre a reach above the plane, at rest, within the rect.
+        let centre = Vec3::new(0.2, 1.3, 0.0);
+        let moved = opening.mouth_carry(centre, 0.2, Vec3::ZERO).unwrap();
+        // Out of the partner's opening (y = 6), on the side it opens to
+        // (down), clear of its slab: the centre stands off depth +
+        // 2*MOUTH + extent along the partner's normal, laid where it went
+        // in across (0.2 in x).
+        let landed = moved.transform_point3(centre);
+        assert!(
+            landed.abs_diff_eq(Vec3::new(0.2, 5.5, 0.0), 1e-4),
+            "{landed:?}"
+        );
+        // A doorway does not turn the body it carries.
+        assert!(moved.transform_vector3(Vec3::X).abs_diff_eq(Vec3::X, 1e-4));
+        // Flying over the mouth, moving away from it, or beside it: no carry.
+        assert!(
+            opening
+                .mouth_carry(Vec3::new(0.0, 2.0, 0.0), 0.2, Vec3::ZERO)
+                .is_none()
+        );
+        assert!(opening.mouth_carry(centre, 0.2, Vec3::Y * 2.0).is_none());
+        assert!(
+            opening
+                .mouth_carry(Vec3::new(1.5, 1.3, 0.0), 0.2, Vec3::ZERO)
+                .is_none()
+        );
+        // A wall opening never commits by its mouth.
+        assert!(
+            door(Affine3A::IDENTITY)
+                .mouth_carry(Vec3::new(0.0, 1.5, 0.3), 0.3, Vec3::ZERO)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_passages_mouth_finds_the_opening_holding_the_body() {
+        let passages = Passages {
+            list: vec![
+                floor(Affine3A::from_translation(Vec3::new(0.0, 5.0, 0.0))),
+                door(Affine3A::IDENTITY),
+            ],
+            closed: Vec::new(),
+        };
+        // A body resting in the floor opening's column: out of the
+        // ceiling's front, stood off and laid where it went in across.
+        let centre = Vec3::new(0.2, 1.3, 0.0);
+        let moved = passages.mouth(centre, 0.2, Vec3::ZERO).unwrap();
+        assert!(
+            moved
+                .transform_point3(centre)
+                .abs_diff_eq(Vec3::new(0.2, 5.5, 0.0), 1e-4),
+            "{moved:?}"
+        );
+        // The wall opening never holds a body by its mouth, and a body
+        // flying over the floor opening is held by nothing.
+        assert!(
+            passages
+                .mouth(Vec3::new(0.0, 2.0, 0.0), 0.2, Vec3::ZERO)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_ceiling_opening_commits_what_rises_into_its_column_and_not_what_falls_away() {
+        // A ceiling opening in the plane y = 6 facing down, its face a
+        // tenth below it.
+        let ceiling = Passage {
+            brick: 3,
+            centre: Vec3::new(0.0, 6.0, 0.0),
+            normal: Vec3::NEG_Y,
+            u: Vec3::X,
+            v: Vec3::Z,
+            half: Vec2::new(1.0, 1.0),
+            depth: 0.1,
+            carry: Affine3A::from_translation(Vec3::new(0.0, -5.0, 0.0)),
+        };
+        // Rising into the opening's column, its highest point at the face:
+        // committed.
+        assert!(ceiling.at_mouth(Vec3::new(0.0, 5.7, 0.0), 0.1, Vec3::Y * 2.0));
+        // Falling away from it: keeps falling rather than being committed
+        // back.
+        assert!(!ceiling.at_mouth(Vec3::new(0.0, 5.7, 0.0), 0.0, Vec3::NEG_Y * 2.0));
+    }
+
+    #[test]
+    fn a_mouth_carried_body_does_not_stand_back_in_the_partners_mouth() {
+        // The stand-off keeps the body's own reach from reaching back into
+        // the partner's mouth band, where it would be carried through again.
+        let carry = Affine3A::from_translation(Vec3::new(0.0, 5.0, 0.0));
+        let opening = floor(carry);
+        let centre = Vec3::new(0.0, 1.15, 0.0); // its reach down to the plane
+        let extent = 0.15;
+        let landed = opening
+            .mouth_carry(centre, extent, Vec3::ZERO)
+            .unwrap()
+            .transform_point3(centre);
+        // The partner's opening is at y = 6 facing down; the body's nearest
+        // point toward it stands outside the partner's band (depth + MOUTH).
+        let nearest = (6.0 - landed.y) - extent;
+        assert!(nearest > opening.depth + MOUTH, "{nearest}");
     }
 
     #[test]

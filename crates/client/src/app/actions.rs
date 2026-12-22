@@ -159,6 +159,20 @@ impl App {
                 return true;
             }
             if swallowed {
+                // The release never reaches `Controls::action`, but the key
+                // is up all the same: a hold left in the set rides across
+                // the spectate -> body transition, and the motor hops again
+                // on every landing while jump is held (its `jumpDelay`), so
+                // a respawn would bounce non-stop. Fire is already let go of
+                // by `note_trigger` above; this covers Jump and Jet, the
+                // same let-go an Add-On's capture performs each frame.
+                if let UiAction::Game(GameAction::Held {
+                    control,
+                    down: false,
+                }) = action
+                {
+                    self.controls.let_go(*control);
+                }
                 self.answer(id, Ok(()));
                 return true;
             }

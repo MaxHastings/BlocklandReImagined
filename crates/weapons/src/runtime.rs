@@ -403,6 +403,14 @@ pub trait Query {
     fn passage(&mut self, _start: Vec3, _end: Vec3) -> Option<(f32, glam::Affine3A)> {
         None
     }
+    /// The rigid move of the opening whose mouth commits a body: its
+    /// centre at `centre`, its reach toward the opening's face `extent`
+    /// (a box's lowest-corner depth) and its velocity `velocity`, when a
+    /// floor or ceiling opening's mouth holds it there
+    /// (`bri_content::passage::Passage::at_mouth`).
+    fn mouth(&self, _centre: Vec3, _extent: f32, _velocity: Vec3) -> Option<glam::Affine3A> {
+        None
+    }
 }
 /// Follow a path of points through the openings of linked bricks it goes
 /// in through: where its last point ends up and the carries applied,
@@ -3623,6 +3631,18 @@ impl WeaponsWorld {
                         && hit.normal.length_squared() > 0.1
                         && hit.normal.y * gravity > 0.0
                 }) {
+                    // Through a mouth: ground set flush with a slab stands
+                    // above the slab's opening plane, where a resting item
+                    // never crosses; the mouth commits it out of the
+                    // partner's front instead, turned as the carry turns.
+                    let extent = ItemBounds::lowest(half, d.rotation);
+                    if let Some(mouth) = q.mouth(start, extent, d.velocity) {
+                        let (moved, velocity, turn) = carried(&mouth, start, d.velocity);
+                        d.rotation = (turn * d.rotation).normalize();
+                        d.velocity = velocity;
+                        d.position = moved - turn * offset;
+                        continue;
+                    }
                     d.velocity = Vec3::ZERO;
                     continue;
                 }
@@ -3645,6 +3665,18 @@ impl WeaponsWorld {
                     d.position = moved - turn * offset;
                     continue;
                 }
+            }
+            // Through a mouth: an item whose lowest face rests in or enters
+            // a floor or ceiling opening's column without its centre
+            // crossing — as on ground set flush with the slab, which stands
+            // above the opening's plane — is committed out of the partner's
+            // front, turned as the carry turns.
+            if let Some(mouth) = q.mouth(start, ItemBounds::lowest(half, d.rotation), d.velocity) {
+                let (moved, velocity, turn) = carried(&mouth, start, d.velocity);
+                d.rotation = (turn * d.rotation).normalize();
+                d.velocity = velocity;
+                d.position = moved - turn * offset;
+                continue;
             }
             let hit = if shape.is_some() {
                 q.sweep_box(start, end, half, d.rotation, filter)

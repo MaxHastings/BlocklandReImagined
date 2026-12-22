@@ -1,4 +1,113 @@
 {
-  "schema_version": 1,
-  "bodies": []
+ "schema_version": 1,
+ "bodies": [
+  {
+   "id": "brick_portal:brick/brickportalfloor4x4data",
+   "parts": [
+    {
+     "type": "box",
+     "center": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "size": [
+      2.0,
+      0.2,
+      2.0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "brick_portal:brick/brickportalfloor8x13data",
+   "parts": [
+    {
+     "type": "box",
+     "center": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "size": [
+      4.0,
+      0.2,
+      6.5
+     ]
+    }
+   ]
+  },
+  {
+   "id": "brick_portal:brick/brickportalceiling4x4data",
+   "parts": [
+    {
+     "type": "box",
+     "center": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "size": [
+      2.0,
+      0.2,
+      2.0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "brick_portal:brick/brickportalceiling8x13data",
+   "parts": [
+    {
+     "type": "box",
+     "center": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "size": [
+      4.0,
+      0.2,
+      6.5
+     ]
+    }
+   ]
+  },
+  {
+   "id": "brick_portal:brick/brickportalfloor12x16data",
+   "parts": [
+    {
+     "type": "box",
+     "center": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "size": [
+      6.0,
+      0.2,
+      8.0
+     ]
+    }
+   ]
+  },
+  {
+   "id": "brick_portal:brick/brickportalceiling12x16data",
+   "parts": [
+    {
+     "type": "box",
+     "center": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "size": [
+      6.0,
+      0.2,
+      8.0
+     ]
+    }
+   ]
+  }
+ ]
 }
