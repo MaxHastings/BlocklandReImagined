@@ -380,7 +380,13 @@ impl Link {
     /// where it comes out in the partner's frame: `face`'s opening on this
     /// mesh onto the exit side's opening on the partner's mesh (which may
     /// be another definition), what lies behind the one in front of the
-    /// other.
+    /// other. The pair need not be the same size: the offset from one
+    /// opening's centre is scaled along each world axis onto the other's,
+    /// so what enters near a large opening's edge comes out inside a
+    /// smaller partner's, not in the wall or floor around it. The scale
+    /// maps points; a direction (a velocity, a facing, a look) is the
+    /// carry's turn of it — what `to_scale_rotation_translation` gives as
+    /// its rotation — which the scale would shear.
     pub fn carry(
         &self,
         mesh: &Brick,
@@ -388,9 +394,9 @@ impl Link {
         partner_mesh: &Brick,
         partner_faces: &[Face],
     ) -> glam::Affine3A {
-        let from = self.opening(mesh, face, Frame::default());
+        let from = self.passage(mesh, face);
         let exit = self.exit(face, partner_faces);
-        let to = self.opening(partner_mesh, exit, Frame::default());
+        let to = self.passage(partner_mesh, exit);
         let turn = if exit == face {
             // Half a turn about the side's upright (a wall's up stays up).
             let axis = if from.normal.y.abs() > 0.5 {
@@ -402,8 +408,27 @@ impl Link {
         } else {
             glam::Quat::IDENTITY
         };
+        // Each world axis's share of the two mouths, so the offset from
+        // one centre scales onto the other. The turn only flips signs
+        // within the plane, never swaps its axes, so scaling along the
+        // world axes lands the same on either side of the turn. The
+        // normal axis keeps its length: depth is depth.
+        let normal = from.normal.abs().max_position();
+        let share = |o: &Opening, a: usize| o.u[a].abs() * o.half.x + o.v[a].abs() * o.half.y;
+        let mut scale = glam::Vec3::splat(1.0);
+        for a in (0..3).filter(|a| *a != normal) {
+            // A partner too small for this frame has no mouth to map onto:
+            // leave that axis rigid rather than divide by nothing.
+            let (from_share, to_share) = (share(&from, a), share(&to, a));
+            scale[a] = if from_share > 0.0 && to_share > 0.0 {
+                to_share / from_share
+            } else {
+                1.0
+            };
+        }
         glam::Affine3A::from_translation(to.centre)
             * glam::Affine3A::from_quat(turn)
+            * glam::Affine3A::from_mat3(glam::Mat3::from_diagonal(scale))
             * glam::Affine3A::from_translation(-from.centre)
     }
     /// The brick's collision when bodies pass: its box less a hole through
@@ -870,6 +895,59 @@ mod tests {
             carry
                 .transform_vector3(glam::Vec3::NEG_Z)
                 .abs_diff_eq(glam::Vec3::Z, 1e-5)
+        );
+    }
+
+    /// A floor slab `width` x `depth` studs and one plate thick.
+    fn slab(width: u32, depth: u32) -> Brick {
+        Brick {
+            schema_version: BRICK_SCHEMA,
+            id: format!("mesh/slab{width}x{depth}"),
+            footprint_studs: [width, depth],
+            height_plates: 1,
+            attachment_rows: vec!["b".repeat(width as usize); depth as usize],
+            collision_boxes: vec![],
+            needs_external_collision: false,
+            coverage: None,
+            quads: vec![],
+        }
+    }
+
+    /// Any two definitions pair by name, so a big opening and a small one
+    /// meet: what enters near the big one's edge has to come out inside
+    /// the small one's, not in the wall or floor around it.
+    #[test]
+    fn an_opening_maps_its_offset_onto_a_partner_of_another_size() {
+        let link: Link = serde_json::from_str(
+            r#"{"faces": ["top"], "depth": 0.5, "pass": true, "name": "FloorPortal", "frame": 0.2}"#,
+        )
+        .unwrap();
+        // A 12x16 floor portal paired with a 4x4 ceiling portal. Depth
+        // 0.5 stands each opening's plane at its slab's middle, so both
+        // centres are the origin and the carry is all the offset.
+        let big = slab(12, 16);
+        let small = slab(4, 4);
+        link.validate(&big).unwrap();
+        link.validate(&small).unwrap();
+        let carry = link.carry(&big, Face::Top, &small, &[Face::Bottom]);
+        // The 0.2 frame leaves the big mouth's half at 2.8 along x and
+        // 3.8 along z (the slab's 3 and 4 less it), the small one's at
+        // 0.8 along each. Entering 2.5 of the big mouth's 2.8 near its
+        // +x edge: a carried offset that keeps its size lands 2.5 out of
+        // the small mouth's 0.8, in the frame around the exit. Scaled
+        // onto the partner, it lands inside.
+        let at_x = carry.transform_point3(glam::Vec3::X * 2.5);
+        assert!(at_x.x.abs() < 0.8, "outside the small opening: {at_x}");
+        // The same near the +z edge: 3.5 of the big mouth's 3.8.
+        let at_z = carry.transform_point3(glam::Vec3::Z * 3.5);
+        assert!(at_z.z.abs() < 0.8, "outside the small opening: {at_z}");
+        // Sized alike, the carry is the rigid move it always was: the
+        // offset comes out as it went in.
+        let even = link.carry(&small, Face::Top, &small, &[Face::Bottom]);
+        assert!(
+            even.transform_point3(glam::Vec3::new(0.7, 0.2, -0.9))
+                .abs_diff_eq(glam::Vec3::new(0.7, 0.2, -0.9), 1e-5),
+            "a same-size pair moved its point"
         );
     }
 

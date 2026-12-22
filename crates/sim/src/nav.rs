@@ -30,7 +30,7 @@
 //! from the body's tuning and turns each leg into controls.
 
 use crate::route::Costs;
-use bri_content::passage::Passages;
+use bri_content::passage::{Passages, carry_turn};
 use bri_content::water::Water;
 use glam::Vec3;
 use rapier3d::prelude::*;
@@ -1528,7 +1528,8 @@ impl Nav {
                 // In through an opening: out by the partner, a little past
                 // its plane so the cell is one in front of it.
                 // The first cell it can stand in, within a body's width.
-                let ahead = carry.transform_vector3(Vec3::new(dx as f32, 0.0, dz as f32));
+                // The step is a direction: the carry's turn of it.
+                let ahead = carry_turn(&carry) * Vec3::new(dx as f32, 0.0, dz as f32);
                 let out_at = carry.transform_point3(past + middle) - middle + ahead * 0.2;
                 for k in 0..3 {
                     let at = out_at + ahead * (CELL * k as f32);

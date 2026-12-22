@@ -828,7 +828,7 @@ impl Motion {
                         mounted_carry = unshown.carry * mounted_carry;
                         self.passed =
                             Some(unshown.carry * self.passed.unwrap_or(glam::Affine3A::IDENTITY));
-                        let (_, turn, _) = unshown.carry.to_scale_rotation_translation();
+                        let turn = bri_content::passage::carry_turn(&unshown.carry);
                         self.drive_offset = unshown.carry.transform_vector3(self.drive_offset);
                         self.drive_turn = (turn * self.drive_turn * turn.inverse()).normalize();
                     }
@@ -1110,7 +1110,7 @@ impl Motion {
         self.shown_frame = Some(unshown.frame);
         self.unshown = None;
         if self.mounted {
-            let (_, turn, _) = carry.to_scale_rotation_translation();
+            let turn = bri_content::passage::carry_turn(&carry);
             self.drive_offset = carry.transform_vector3(self.drive_offset);
             self.drive_turn = (turn * self.drive_turn * turn.inverse()).normalize();
         }

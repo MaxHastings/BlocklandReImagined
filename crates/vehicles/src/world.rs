@@ -1041,7 +1041,9 @@ impl VehiclesWorld {
             let impulse = impulse.clamp_length_max(room * total);
             b.apply_impulse(-impulse * (b.mass() / total), true);
             let kick = -impulse / total;
-            change += carry.map_or(kick, |c| c.transform_vector3(kick));
+            // The kick is a velocity change: the carry's turn of it, its
+            // scale shearing directions off an opening of another size.
+            change += carry.map_or(kick, |c| bri_content::passage::carry_turn(&c) * kick);
         }
         change
     }
@@ -2331,7 +2333,8 @@ impl VehiclesWorld {
                     passages,
                     &mut self.intents,
                 )? {
-                    v.previous_velocity = carry.transform_vector3(v.previous_velocity);
+                    v.previous_velocity =
+                        bri_content::passage::carry_turn(&carry) * v.previous_velocity;
                     v.relocations += 1;
                     carried.push((*id, carry));
                 }
@@ -2746,7 +2749,9 @@ impl VehiclesWorld {
                 let carry = opening.carry;
                 world.bodies[v.body].apply_impulse(-impulse * (mass / total), true);
                 world.bodies[other].apply_impulse_at_point(
-                    carry.transform_vector3(-impulse) * (theirs / total),
+                    // The impulse is a velocity change: the carry's turn
+                    // of it; the point where it lands is the carry's.
+                    bri_content::passage::carry_turn(&carry) * -impulse * (theirs / total),
                     carry.transform_point3(at),
                     true,
                 );
@@ -2868,8 +2873,8 @@ impl VehiclesWorld {
                                     other_part: part,
                                     point: carry.transform_point3(point).to_array(),
                                     speed,
-                                    velocity: carry
-                                        .transform_vector3(v.previous_velocity)
+                                    velocity: (bri_content::passage::carry_turn(&carry)
+                                        * v.previous_velocity)
                                         .to_array(),
                                 });
                             }

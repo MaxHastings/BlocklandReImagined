@@ -1,7 +1,7 @@
 //! Fixed-tick player motor. Inputs contain intentions, never a client position.
 use anyhow::{Result, ensure};
 use bri_console::Clamp;
-use bri_content::passage::Passages;
+use bri_content::passage::{Passages, carry_turn};
 /// A brick or other contact id (`user_data`), and a player owner id.
 type BrickId = u64;
 type OwnerId = u64;
@@ -725,13 +725,9 @@ impl PlayerState {
         out.feet = feet(self.feet);
         out.tick.feet = feet(self.tick.feet);
         out.tick.from = feet(self.tick.from);
-        out.velocity = carry
-            .transform_vector3(Vec3::from(self.velocity))
-            .to_array();
+        out.velocity = (carry_turn(carry) * Vec3::from(self.velocity)).to_array();
         out.yaw = bri_content::passage::carried_yaw(carry, self.yaw);
-        out.jump.normal = carry
-            .transform_vector3(Vec3::from(self.jump.normal))
-            .to_array();
+        out.jump.normal = (carry_turn(carry) * Vec3::from(self.jump.normal)).to_array();
         out
     }
     /// The way the body faces: its movement controller's own heading when
@@ -3143,12 +3139,11 @@ impl Player {
         if let Some(carry) = &passed {
             let out = carry_feet(carry, moved.feet, middle.y);
             self.state.feet = out.to_array();
-            let velocity = carry.transform_vector3(velocity);
+            let velocity = carry_turn(carry) * velocity;
             self.state.velocity = velocity.to_array();
             self.state.yaw = bri_content::passage::carried_yaw(carry, self.state.yaw);
-            self.state.jump.normal = carry
-                .transform_vector3(Vec3::from(self.state.jump.normal))
-                .to_array();
+            self.state.jump.normal =
+                (carry_turn(carry) * Vec3::from(self.state.jump.normal)).to_array();
         }
         // A fall or a push past what a player may hold (a light body's long
         // fall, strong jets) goes on at the limit.

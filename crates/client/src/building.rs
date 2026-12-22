@@ -1374,7 +1374,7 @@ impl Building {
         let body = body_forward(player)?;
         let eye = self.archetypes.posed_eye(player, self.seated);
         Ok(match self.passages.shortest(eye, at).1 {
-            Some(carry) => carry.transform_vector3(body),
+            Some(carry) => bri_content::passage::carry_turn(&carry) * body,
             None => body,
         })
     }
@@ -2085,7 +2085,8 @@ impl Building {
                 let Some((hit, leg)) = self.aim(eye, player.forward(), DEPLOY_REACH)? else {
                     return Ok(());
                 };
-                let facing = leg.carry.transform_vector3(body_forward(player)?);
+                let facing =
+                    bri_content::passage::carry_turn(&leg.carry) * body_forward(player)?;
                 let definition = &self.definitions.entries[id];
                 let mut brick = Brick::new(
                     ContentRef::Resolved(id.clone()),

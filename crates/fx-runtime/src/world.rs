@@ -1,7 +1,7 @@
 use crate::EffectsPack;
 use anyhow::{Context, Result, ensure};
 use bri_console::Clamp;
-use bri_content::passage::Passages;
+use bri_content::passage::{Passages, carry_turn};
 use glam::{Mat4, Quat, Vec3, Vec4};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -1467,7 +1467,7 @@ impl EffectsWorld {
                 Self::free_step(p, def, step, wind, Self::decay(def.drag, step));
                 let end = p.position;
                 if let (end, Some(carry)) = passages.travel(start, end) {
-                    let (_, turn, _) = carry.to_scale_rotation_translation();
+                    let turn = carry_turn(&carry);
                     p.position = end;
                     p.velocity = turn * p.velocity;
                     p.acceleration = turn * p.acceleration;
@@ -1547,7 +1547,7 @@ impl EffectsWorld {
             return;
         }
         if let (end, Some(carry)) = passages.travel(before, p.position) {
-            let (_, turn, _) = carry.to_scale_rotation_translation();
+            let turn = carry_turn(&carry);
             p.position = end;
             p.velocity = turn * p.velocity;
             p.acceleration = turn * p.acceleration;

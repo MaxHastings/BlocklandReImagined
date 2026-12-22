@@ -1272,7 +1272,9 @@ impl Session {
             // Aim for where the point will be when this tick's step ends,
             // through the openings between the holder and the object.
             let offset = hold.through.transform_point3(point + hold.lead * DT) - at;
-            let lead = hold.through.transform_vector3(hold.lead);
+            // The lead is how fast the point moves: the carry's turn of
+            // it, a direction, not its scaled transform.
+            let lead = bri_content::passage::carry_turn(&hold.through) * hold.lead;
             let gap = offset.length();
             if gap > HOLD_BREAK {
                 self.movables.holds.remove(&player);
@@ -1630,9 +1632,10 @@ impl Session {
 /// Where a hold floats its object: `distance` along the holder's look,
 /// but never inside the holder, so looking down sets it before their feet
 /// instead of pulling it into them.
-/// The turn a carry (a rigid move) makes.
+/// The turn a carry makes: its rotation alone, the way that survives a
+/// scale mapping points between openings of different sizes.
 fn turn_of(carry: &Affine3A) -> Quat {
-    Quat::from_mat3a(&carry.matrix3).normalize()
+    bri_content::passage::carry_turn(carry)
 }
 
 fn hold_point(eye: Vec3, look: Vec3, feet: Vec3, distance: f32, radius: f32) -> Vec3 {
