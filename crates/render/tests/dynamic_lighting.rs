@@ -76,7 +76,7 @@ fn dynamic_lighting_lights_map_surfaces_live_from_every_light() -> Result<()> {
             light_cubes: true,
             ..ShadowSettings::BEST
         };
-        let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
+        let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
         renderer.set_map_lighting(&device, &queue, Some(&lighting), true)?;
         let floor = renderer.upload(&device, &queue, &floor_data)?;
         let wall_data = &wall;
@@ -195,7 +195,7 @@ fn dynamic_cube_refresh_never_blacks_out_current_lamps() -> Result<()> {
         light_cubes: true,
         ..ShadowSettings::BEST
     };
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
     let lights = vec![
         MapLight {
             position: [0.0, 12.0, 0.0],
@@ -267,7 +267,7 @@ fn dynamic_sun_ignores_baked_masks_and_uses_current_geometry() -> Result<()> {
         light_cubes: true,
         ..ShadowSettings::LOW
     };
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
     let mut lighting = lamp_lighting(Vec3::new(0.0, 12.0, 0.0));
     lighting.lights.clear();
     for texel in &mut lighting.visibility.texels {

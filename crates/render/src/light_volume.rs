@@ -750,7 +750,7 @@ impl LightVolume {
 
     /// The light the shader adds for a surface at `position` facing
     /// `normal`, before combining it with the sun: a CPU mirror of
-    /// `baked_surroundings` in scene.wgsl, with trilinear filtering.
+    /// `baked_surroundings` in world/common.wgsl, with trilinear filtering.
     pub fn light(&self, position: [f32; 3], normal: [f32; 3]) -> [f32; 3] {
         let dims = glam::UVec3::from(self.dims).as_vec3();
         let t = (Vec3::from(position) - Vec3::from(self.origin)) / self.cell - 0.5;

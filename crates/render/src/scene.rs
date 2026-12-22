@@ -2884,11 +2884,56 @@ pub struct ShadowReach {
     pub spheres: Vec<(Vec3, f32)>,
 }
 
-/// Assemble a scene variant with the shared sun-shadow, color and fog code.
-pub fn scene_shader_source(variant: &str) -> String {
-    let shadows = include_str!("sun_shadows.wgsl");
-    let variant = variant.replace("// @sky_ambient", include_str!("sky_ambient.wgsl"));
-    crate::color::shader_source(&format!("{shadows}\n{variant}"))
+/// How one world shader lights what it draws (`camera.ambient.w` names the
+/// mode: 0 Classic, 3 Dynamic, else Unified). Each is its own program, made of
+/// the shared surface code and only its own mode's lighting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneLighting {
+    Classic,
+    Unified,
+    Dynamic,
+}
+
+impl SceneLighting {
+    pub const ALL: [Self; 3] = [Self::Classic, Self::Unified, Self::Dynamic];
+}
+
+/// The world shader for `lighting`, reading the sky field (Soft Shading) when
+/// `sky` is set. Classic never reads it.
+pub fn scene_shader_source(lighting: SceneLighting, sky: bool) -> String {
+    let common = [
+        include_str!("sun_shadows.wgsl"),
+        include_str!("world/common.wgsl"),
+    ];
+    let lit: &[&str] = match lighting {
+        SceneLighting::Classic => &[
+            include_str!("world/lightmapped.wgsl"),
+            include_str!("world/classic.wgsl"),
+        ],
+        SceneLighting::Unified => &[
+            include_str!("world/lightmapped.wgsl"),
+            include_str!("world/shaded.wgsl"),
+            include_str!("world/unified.wgsl"),
+        ],
+        SceneLighting::Dynamic => &[
+            include_str!("world/shaded.wgsl"),
+            include_str!("world/dynamic.wgsl"),
+        ],
+    };
+    let sky = if sky && lighting != SceneLighting::Classic {
+        include_str!("world/sky.wgsl")
+    } else {
+        include_str!("world/no_sky.wgsl")
+    };
+    let mut parts = common.to_vec();
+    parts.extend_from_slice(lit);
+    parts.push(sky);
+    crate::color::shader_source(&parts.join("\n"))
+}
+
+/// Where [`SceneRenderer`] keeps a mode's pipelines.
+fn lit_slot(lighting: SceneLighting, sky: bool) -> usize {
+    usize::from(lighting == SceneLighting::Dynamic) * 2 + usize::from(sky)
 }
 
 pub const MAX_POINT_LIGHTS: usize = 256;
@@ -2981,7 +3026,7 @@ struct MapLightBinding {
 /// Light cube faces drawn in one frame (the Dynamic mode), so the map's
 /// lights gain their cubes over a few frames instead of one long one.
 const CUBE_FACES_PER_FRAME: usize = 24;
-/// `MapLights` in scene.wgsl: volume origin and cell, dimensions and 1 when
+/// `MapLights` in world/common.wgsl: volume origin and cell, dimensions and 1 when
 /// bound, the counts of lights objects shade and of all uploaded (with the
 /// tint flag between), then each light's position and inner radius, colour
 /// and outer radius, and visibility channel (-1 for none) with its tint;
@@ -3489,22 +3534,9 @@ impl WorldPipelines {
         samples: u32,
         layout: wgpu::PipelineLayout,
         shader: wgpu::ShaderModule,
-        modern: bool,
-        lighting_mode: Option<i32>,
         cache: Option<Arc<wgpu::PipelineCache>>,
     ) -> Self {
-        let mut constants = crate::color::output_constants(color_format).to_vec();
-        if modern {
-            constants.push(("MODERN_SKY_SHADING", 1.0));
-        }
-        // Lighting-mode specialization: each pipeline family is compiled for
-        // one mode (0 classic, 2 unified, 3 dynamic), so branches on
-        // lighting_mode() become compile-time constants and the other modes'
-        // code is dropped by DCE, freeing registers. `None` (the pristine
-        // shader, which declares no override) keeps the runtime uniform.
-        if let Some(mode) = lighting_mode {
-            constants.push(("LIGHTING_MODE", mode as f64));
-        }
+        let constants = crate::color::output_constants(color_format).to_vec();
         Self {
             device: device.clone(),
             color_format,
@@ -3722,18 +3754,12 @@ pub struct SceneRenderer {
     camera_layout: wgpu::BindGroupLayout,
     views: Vec<View>,
     material_layout: wgpu::BindGroupLayout,
-    /// On specialized GPUs this is Classic only. On other GPUs it reads
-    /// the camera's mode and can also draw views without sky exposure.
+    /// Classic's pipelines, built at once: it also stands in while another
+    /// mode's compile.
     pipelines: Arc<WorldPipelines>,
-    /// Unified and Dynamic lighting. Without specialization both share slot 0.
-    /// Each is `Some` once `build_modern_pipelines` has run for its mode.
-    modern_pipelines: [Option<Arc<WorldPipelines>>; 2],
-    /// Whether lighting-mode specialization is enabled for this GPU.
-    /// Only true for vendors where we've measured a benefit (NVIDIA):
-    /// their pipelines compile from the specialized WGSL variants, one
-    /// family per lighting mode. Other vendors draw the pristine shaders,
-    /// which read lighting_mode from the runtime uniform.
-    use_specialization: bool,
+    /// Unified without and with the sky, then Dynamic the same
+    /// ([`lit_slot`]). Each is `Some` once something has needed it.
+    lit_pipelines: [Option<Arc<WorldPipelines>>; 4],
     /// The device's pipeline cache, when the caller gave one: the scene,
     /// lighting and shadow pipelines are all created through it, so the
     /// next renderer on this device reuses what the driver compiled.
@@ -3777,13 +3803,6 @@ pub struct SceneRenderer {
 }
 
 impl SceneRenderer {
-    /// Match the game's shader selection in offscreen captures. Per-mode
-    /// constants help NVIDIA, but regressed Intel heavily. Other adapters
-    /// keep the uniform path (see the 2026-12-08 specialization measurements).
-    pub fn prefer_lighting_specialization(device: &wgpu::Device) -> bool {
-        device.adapter_info().vendor == 0x10DE
-    }
-
     pub fn new(device: &wgpu::Device, color_format: wgpu::TextureFormat) -> Self {
         Self::with_samples(device, color_format, 1)
     }
@@ -3794,29 +3813,17 @@ impl SceneRenderer {
         color_format: wgpu::TextureFormat,
         samples: u32,
     ) -> Self {
-        Self::with_settings(device, color_format, samples, None, false)
+        Self::with_settings(device, color_format, samples, None)
     }
     /// As `with_samples`, with cascaded sun shadows (None disables them).
-    /// `use_specialization` compiles one pipeline family per lighting mode
-    /// from the specialized WGSL variants (NVIDIA only, where it is measured
-    /// faster); `false` draws the pristine shaders, which read the mode from
-    /// the runtime uniform. Call `render_shadows` before the world pass each
-    /// frame.
+    /// Call `render_shadows` before the world pass each frame.
     pub fn with_settings(
         device: &wgpu::Device,
         color_format: wgpu::TextureFormat,
         samples: u32,
         shadows: Option<crate::shadow::ShadowSettings>,
-        use_specialization: bool,
     ) -> Self {
-        Self::with_settings_and_cache(
-            device,
-            color_format,
-            samples,
-            shadows,
-            use_specialization,
-            None,
-        )
+        Self::with_settings_and_cache(device, color_format, samples, shadows, None)
     }
     /// As [`with_settings`](Self::with_settings), with the device's pipeline
     /// cache: every pipeline built from here on is remembered by the driver
@@ -3827,7 +3834,6 @@ impl SceneRenderer {
         color_format: wgpu::TextureFormat,
         samples: u32,
         shadows: Option<crate::shadow::ShadowSettings>,
-        use_specialization: bool,
         pipeline_cache: Option<Arc<wgpu::PipelineCache>>,
     ) -> Self {
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -4028,12 +4034,7 @@ impl SceneRenderer {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("world-space scene"),
             source: wgpu::ShaderSource::Wgsl(
-                scene_shader_source(if use_specialization {
-                    include_str!("scene_original_specialized.wgsl")
-                } else {
-                    include_str!("scene_original.wgsl")
-                })
-                .into(),
+                scene_shader_source(SceneLighting::Classic, false).into(),
             ),
         });
         let pipelines = Arc::new(WorldPipelines::new(
@@ -4042,8 +4043,6 @@ impl SceneRenderer {
             samples,
             layout,
             shader,
-            false,
-            use_specialization.then_some(0),
             pipeline_cache.clone(),
         ));
         pipelines.warm_basics();
@@ -4100,8 +4099,7 @@ impl SceneRenderer {
             views: Vec::new(),
             material_layout,
             pipelines,
-            modern_pipelines: [None, None],
-            use_specialization,
+            lit_pipelines: [None, None, None, None],
             pipeline_cache,
             used_modes: Default::default(),
             background_pipelines: std::cell::Cell::new(false),
@@ -4879,13 +4877,13 @@ impl SceneRenderer {
             .collect();
         if self.background_pipelines.get() {
             self.pipelines.request_modes(&modes);
-            for modern in self.modern_pipelines.iter().flatten() {
-                modern.request_modes(&modes);
+            for lit in self.lit_pipelines.iter().flatten() {
+                lit.request_modes(&modes);
             }
         } else {
             self.pipelines.warm(&modes);
-            for modern in self.modern_pipelines.iter().flatten() {
-                modern.warm(&modes);
+            for lit in self.lit_pipelines.iter().flatten() {
+                lit.warm(&modes);
             }
         }
         self.used_modes.borrow_mut().extend(modes.iter().copied());
@@ -4932,7 +4930,7 @@ impl SceneRenderer {
         use std::sync::atomic::Ordering;
         self.pipelines.outstanding.load(Ordering::Acquire)
             + self
-                .modern_pipelines
+                .lit_pipelines
                 .iter()
                 .flatten()
                 .map(|m| m.outstanding.load(Ordering::Acquire))
@@ -4941,7 +4939,7 @@ impl SceneRenderer {
 
     fn ready_pipeline(&self, slot: Option<usize>, index: usize) -> Option<&wgpu::RenderPipeline> {
         let set = slot.map_or(&self.pipelines, |slot| {
-            self.modern_pipelines[slot]
+            self.lit_pipelines[slot]
                 .as_ref()
                 .expect("prepared lighting slot")
         });
@@ -4953,12 +4951,14 @@ impl SceneRenderer {
             return Some(pipeline);
         }
         set.request(index);
-        // Only the uniform-driven base can interpret another mode's data
-        // while the requested material compiles on a worker.
-        if slot.is_some() && !self.use_specialization {
-            return self.pipelines.ready(index);
-        }
-        None
+        // While it compiles, so the world never vanishes: the same lighting
+        // without the sky, else Classic.
+        let slot = slot?;
+        let without_sky = self.lit_pipelines[slot & !1]
+            .as_ref()
+            .filter(|_| slot & 1 == 1)
+            .and_then(|set| set.ready(index));
+        without_sky.or_else(|| self.pipelines.ready(index))
     }
     pub fn samples(&self) -> u32 {
         self.samples
@@ -5118,65 +5118,60 @@ impl SceneRenderer {
             self.build_occlusion_mask_pipelines();
         }
     }
-    /// Soft Shading controls sky exposure, never the mode used to interpret
-    /// map data. Keep specializing live lighting even with a dark or disabled
-    /// sky. Other adapters can use the base shader whenever the sky is off.
+    /// The pipelines a view in `mode` draws with, made if new: None for
+    /// Classic. Soft Shading chooses the program that reads the sky, never
+    /// the mode used to interpret map data.
     fn prepare_lighting_slot(&mut self, mode: i32, sky_on: bool) -> Option<usize> {
-        if mode == 0 || (!self.use_specialization && !sky_on) {
+        if mode == 0 {
             return None;
         }
         // Legacy mode 1 is Unified too.
-        let mode = if mode == 3 { 3 } else { 2 };
-        let slot = usize::from(self.use_specialization && mode == 3);
-        if self.modern_pipelines[slot].is_none() {
-            self.build_modern_pipelines(mode, slot);
+        let lighting = if mode == 3 {
+            SceneLighting::Dynamic
+        } else {
+            SceneLighting::Unified
+        };
+        let slot = lit_slot(lighting, sky_on);
+        if self.lit_pipelines[slot].is_none() {
+            self.build_lit_pipelines(lighting, sky_on);
         }
         Some(slot)
     }
-    fn build_modern_pipelines(&mut self, lighting_mode: i32, slot: usize) {
+    fn build_lit_pipelines(&mut self, lighting: SceneLighting, sky: bool) {
         let layout = self
             .device
             .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("modern scene"),
+                label: Some("lit scene"),
                 bind_group_layouts: &[Some(&self.camera_layout), Some(&self.material_layout)],
                 immediate_size: 0,
             });
         let shader = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("modern scene"),
-                source: wgpu::ShaderSource::Wgsl(
-                    scene_shader_source(if self.use_specialization {
-                        include_str!("scene_specialized.wgsl")
-                    } else {
-                        include_str!("scene.wgsl")
-                    })
-                    .into(),
-                ),
+                label: Some("lit scene"),
+                source: wgpu::ShaderSource::Wgsl(scene_shader_source(lighting, sky).into()),
             });
-        let modern = Arc::new(WorldPipelines::new(
+        let lit = Arc::new(WorldPipelines::new(
             &self.device,
             self.color_format,
             self.samples,
             layout,
             shader,
-            true,
-            self.use_specialization.then_some(lighting_mode),
             self.pipeline_cache.clone(),
         ));
         let used: Vec<_> = self.used_modes.borrow().iter().copied().collect();
         if !self.background_pipelines.get() {
-            modern.warm_basics();
-            modern.warm(&used);
+            lit.warm_basics();
+            lit.warm(&used);
         } else {
             for blend in [0, 1] {
                 for double_sided in [false, true] {
-                    modern.request(WorldPipelines::index(0, false, blend, double_sided));
+                    lit.request(WorldPipelines::index(0, false, blend, double_sided));
                 }
             }
-            modern.request_modes(&used);
+            lit.request_modes(&used);
         }
-        self.modern_pipelines[slot] = Some(modern);
+        self.lit_pipelines[lit_slot(lighting, sky)] = Some(lit);
     }
     /// Call once before encoding/submitting a frame. Multiple writes before a
     /// single submission would intentionally use the latest camera everywhere.
@@ -6686,7 +6681,7 @@ impl SceneRenderer {
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("occlusion exclusion mask"),
                 source: wgpu::ShaderSource::Wgsl(
-                    scene_shader_source(include_str!("scene.wgsl")).into(),
+                    scene_shader_source(SceneLighting::Classic, false).into(),
                 ),
             });
         for double_sided in [false, true] {
@@ -7274,20 +7269,18 @@ mod tests {
     #[test]
     fn the_scene_shaders_validate() {
         use wgpu::naga;
-        for variant in [
-            include_str!("scene.wgsl"),
-            include_str!("scene_original.wgsl"),
-            include_str!("scene_specialized.wgsl"),
-            include_str!("scene_original_specialized.wgsl"),
-        ] {
-            let module =
-                naga::front::wgsl::parse_str(&super::scene_shader_source(variant)).expect("parses");
-            naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::empty(),
-            )
-            .validate(&module)
-            .expect("validates");
+        for lighting in super::SceneLighting::ALL {
+            for sky in [false, true] {
+                let source = super::scene_shader_source(lighting, sky);
+                let module = naga::front::wgsl::parse_str(&source)
+                    .unwrap_or_else(|e| panic!("{lighting:?} {sky}: {e}"));
+                naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::empty(),
+                )
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{lighting:?} {sky}: {e:?}"));
+            }
         }
     }
 

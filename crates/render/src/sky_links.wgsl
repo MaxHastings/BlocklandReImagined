@@ -17,7 +17,7 @@ struct Axis {
 @group(1) @binding(0) var layer0: texture_2d<f32>;
 @group(1) @binding(15) var<uniform> material: array<vec4<f32>, 5>;
 
-// Must match `sky_visibility::DIMS`, `sky_visibility.wgsl` and `sky_ambient.wgsl`.
+// Must match `sky_visibility::DIMS`, `sky_visibility.wgsl` and `world/sky.wgsl`.
 const DIMS = vec3<i32>(128, 64, 128);
 
 struct VertexOut {

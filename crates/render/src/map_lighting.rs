@@ -464,7 +464,7 @@ impl DynamicSheet {
     /// Gives a map scene the legacy switchable lightmaps: each sheet's images
     /// join the scene, and every decomposed material drawing from it reads
     /// them (slot 10 the leftover light, 1..=6 the visibility) with its
-    /// light channels in its parameters (`scene.wgsl` `channel_light`).
+    /// light channels in its parameters (`world/common.wgsl` `channel_light`).
     /// Returns whether anything changed; upload the scene again after.
     pub fn equip(sheets: &[DynamicSheet], scene: &mut crate::scene::SceneData) -> bool {
         use crate::scene::{DECOMPOSED_LIGHTMAP, MaterialKind};
@@ -2544,8 +2544,8 @@ mod tests {
     fn the_shader_decodes_shares_as_stored() {
         let line = format!("const SHARE_SCALE:f32=255.0/{SHARE_ONE:.1};");
         assert!(
-            include_str!("scene.wgsl").contains(&line),
-            "scene.wgsl lacks {line}"
+            include_str!("world/common.wgsl").contains(&line),
+            "world/common.wgsl lacks {line}"
         );
     }
 

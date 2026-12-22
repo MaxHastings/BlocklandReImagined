@@ -78,11 +78,11 @@ fn surface() -> Surface {
 }
 
 /// Measure the same floor through a roof edit and Soft Shading toggles.
-fn check_reflection(specialize: bool) -> Result<()> {
+fn check_reflection() -> Result<()> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let target = color_target(&device, format, 64, 64);
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None, specialize);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, None);
     renderer.sky_visibility_budget(128);
     let floor = renderer.upload(&device, &queue, &floor([128, 128, 255, 255], &surface()))?;
     let roof = renderer.upload(
@@ -145,8 +145,5 @@ fn check_reflection(specialize: bool) -> Result<()> {
 
 #[test]
 fn a_roof_keeps_the_open_skys_reflection_off_the_floor() -> Result<()> {
-    for specialize in [false, true] {
-        check_reflection(specialize)?;
-    }
-    Ok(())
+    check_reflection()
 }

@@ -50,7 +50,7 @@ fn check_frames(soft: bool) -> Result<()> {
         light_cubes: true,
         ..bri_render::shadow::ShadowSettings::BEST
     };
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
     renderer.set_dynamic_lights(&device, &queue, &[])?;
     let scene = renderer.upload(&device, &queue, &floor())?;
     let mut camera = Camera::perspective([0., 22., 0.1], [0.; 3], 1.0, 1.0, 0.05, 400.0);

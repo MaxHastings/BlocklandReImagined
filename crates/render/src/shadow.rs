@@ -145,7 +145,7 @@ const MAP_REACH: f32 = 10000.0;
 /// for the receiver bias push that scales with the coarse texel.
 const FAR_PAGE_MARGIN_TEXELS: f32 = 4.0;
 /// The stride of one `FarPageEntry`, pinned to the WGSL `FarPage` struct in
-/// `scene.wgsl`/`scene_original.wgsl`: cell, tile, matrix, texel, padding.
+/// the world shader: cell, tile, matrix, texel, padding.
 pub(crate) const FAR_PAGE_STRIDE: u64 = 96;
 /// Caster uniform stride; dynamic offsets must be 256-byte aligned.
 const CASTER_STRIDE: u64 = 256;

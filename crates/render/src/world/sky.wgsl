@@ -3,7 +3,6 @@
 // turned down a darker one, level faces the flat ambient unchanged. Nothing
 // gets brighter, so enclosed rooms stay as dark as before. `normal` is unit
 // length.
-override MODERN_SKY_SHADING:bool=false;
 const HEMISPHERE_DOWN:f32=0.75;
 // The field `sky_visibility.rs` builds: per cascade the position of voxel
 // zero and the voxel spacing (zero: nothing to read yet), finest first.
@@ -148,20 +147,25 @@ fn sky_exposure_at(position:vec3<f32>,normal:vec3<f32>,surface:bool)->vec2<f32> 
 // Tint and room lighting read the same field. Sample it once, and only when
 // it can change this pixel's ambient term.
 fn sky_ambient(position:vec3<f32>,normal:vec3<f32>,ambient:vec3<f32>,room:bool)->vec3<f32> {
-    if !MODERN_SKY_SHADING || camera.shading.x<=0.0 {return ambient;}
+    if camera.shading.x<=0.0 {return ambient;}
     let enclosed=room && camera.enclosed.w>=0.5;
-    let tint=lighting_mode()!=0;
     let colour=select(mix(vec3<f32>(1.0),vec3<f32>(HEMISPHERE_DOWN),-normal.y),
         mix(vec3<f32>(1.0),camera.shading.yzw,normal.y),normal.y>0.0);
-    if !enclosed && (!tint || all(colour==vec3<f32>(1.0))) {return ambient;}
+    if !enclosed && all(colour==vec3<f32>(1.0)) {return ambient;}
     let e=sky_exposure_at(position,normal,true);
     var outside=ambient;
-    if tint {
-        // The tint follows the sky actually seen; the authored tint stands
-        // beyond the measured region (#459).
-        let visibility=mix(1.0,e.x,e.y);
-        outside*=mix(vec3<f32>(1.0),colour,camera.shading.x*visibility);
-    }
+    // The tint follows the sky actually seen; the authored tint stands
+    // beyond the measured region (#459).
+    let visibility=mix(1.0,e.x,e.y);
+    outside*=mix(vec3<f32>(1.0),colour,camera.shading.x*visibility);
     if !enclosed {return outside;}
     return mix(outside,camera.enclosed.rgb,e.y*(1.0-e.x));
+}
+// What a mirror sees along `r` with no probe to ask: the sky where it is
+// open overhead, the room's own ambient where something covers it.
+fn covered_sky_along(position:vec3<f32>,r:vec3<f32>)->vec3<f32> {
+    let sky=sky_along(r);
+    let e=sky_exposure_at(position,r,false);
+    let room=linear_color(clamp(select(camera.ambient.rgb,camera.enclosed.rgb,camera.enclosed.w>=0.5),vec3<f32>(0.0),vec3<f32>(1.0)));
+    return mix(sky,room,e.y*(1.0-e.x));
 }

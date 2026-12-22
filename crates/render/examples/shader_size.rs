@@ -4,7 +4,7 @@ use naga::ShaderStage;
 use naga::back::{hlsl, pipeline_constants};
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 
-fn report(name: &str, wgsl: &str, modern: bool) {
+fn report(name: &str, wgsl: &str) {
     let module = naga::front::wgsl::parse_str(wgsl).expect("parse");
     let validator = || Validator::new(ValidationFlags::all(), Capabilities::all());
     let info = validator().validate(&module).expect("validate");
@@ -25,9 +25,6 @@ fn report(name: &str, wgsl: &str, modern: bool) {
             ("RAMP_GAMMA".to_string(), 1.2),
         ];
         list.push(("SURFACE_GROUP".to_string(), f64::from(group)));
-        if modern {
-            list.push(("MODERN_SKY_SHADING".to_string(), 1.0));
-        }
         let constants = list.into_iter().collect();
         let (module, info) =
             pipeline_constants::process_overrides(&module, &info, Some((stage, entry)), &constants)
@@ -76,19 +73,14 @@ fn report(name: &str, wgsl: &str, modern: bool) {
 }
 
 fn main() {
-    use bri_render::scene::scene_shader_source;
-    report(
-        "scene_original.wgsl (classic)",
-        &scene_shader_source(include_str!("../src/scene_original.wgsl")),
-        false,
-    );
-    report(
-        "scene.wgsl (modern)",
-        &scene_shader_source(
-            &std::env::var("SHADER_SIZE_MODERN")
-                .map(|p| std::fs::read_to_string(p).unwrap())
-                .unwrap_or_else(|_| include_str!("../src/scene.wgsl").to_string()),
-        ),
-        true,
-    );
+    use bri_render::scene::{SceneLighting, scene_shader_source};
+    for lighting in SceneLighting::ALL {
+        for sky in [false, true] {
+            if sky && lighting == SceneLighting::Classic {
+                continue;
+            }
+            let name = format!("{lighting:?}{}", if sky { "-sky" } else { "" });
+            report(&name, &scene_shader_source(lighting, sky));
+        }
+    }
 }

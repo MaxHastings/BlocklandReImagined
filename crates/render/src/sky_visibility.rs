@@ -8,7 +8,7 @@
 //! filter removes them without inventing others. So the integral is taken
 //! here, once, over `DIRECTIONS` directions: each is drawn as a depth map
 //! and gathered into every voxel by a compute pass. A receiver only
-//! interpolates the finished field (`sky_ambient.wgsl`).
+//! interpolates the finished field (`world/sky.wgsl`).
 //!
 //! Interpolating voxels blindly would carry the sky through walls, so the
 //! field also holds where surfaces cross each voxel's three edges: the

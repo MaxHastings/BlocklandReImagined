@@ -227,7 +227,7 @@ impl TerrainScene {
 const REFERENCE_WORLD_TO_SCREEN: f32 = 512.0;
 
 /// Terrain material uniforms reproducing the classic detail and emboss-bump
-/// passes (see `terrain_passes` in scene.wgsl). `detail_size` is the detail
+/// passes (see `terrain_passes` in world/common.wgsl). `detail_size` is the detail
 /// image size in pixels when bound; `sun_direction` is the native light
 /// direction (pointing away from the sun).
 pub fn parameters(
@@ -547,39 +547,27 @@ mod tests {
     /// `terrain_passes` is this report coming back.
     #[test]
     fn terrain_detail_passes_ignore_the_lighting_mode() {
-        for (name, source) in [
-            ("scene.wgsl", include_str!("scene.wgsl")),
-            (
-                "scene_specialized.wgsl",
-                include_str!("scene_specialized.wgsl"),
-            ),
-            ("scene_original.wgsl", include_str!("scene_original.wgsl")),
-            (
-                "scene_original_specialized.wgsl",
-                include_str!("scene_original_specialized.wgsl"),
-            ),
-        ] {
-            let start = source
-                .find("fn terrain_passes")
-                .unwrap_or_else(|| panic!("{name} lost terrain_passes"));
-            let end = start
-                + source[start..]
-                    .find("\n}\n")
-                    .unwrap_or_else(|| panic!("{name}'s terrain_passes never closes"));
-            let body = &source[start..end];
-            assert!(
-                !body.contains("lighting_mode"),
-                "{name} gates the terrain passes by lighting mode"
-            );
-            assert!(
-                body.contains("(flags&2u)!=0u && distance<zero_bump"),
-                "{name} lost the emboss bump gate"
-            );
-            assert!(
-                body.contains("(flags&1u)!=0u && distance<zero_detail"),
-                "{name} lost the detail gate"
-            );
-        }
+        let (name, source) = ("world/common.wgsl", include_str!("world/common.wgsl"));
+        let start = source
+            .find("fn terrain_passes")
+            .unwrap_or_else(|| panic!("{name} lost terrain_passes"));
+        let end = start
+            + source[start..]
+                .find("\n}\n")
+                .unwrap_or_else(|| panic!("{name}'s terrain_passes never closes"));
+        let body = &source[start..end];
+        assert!(
+            !body.contains("lighting_mode"),
+            "{name} gates the terrain passes by lighting mode"
+        );
+        assert!(
+            body.contains("(flags&2u)!=0u && distance<zero_bump"),
+            "{name} lost the emboss bump gate"
+        );
+        assert!(
+            body.contains("(flags&1u)!=0u && distance<zero_detail"),
+            "{name} lost the detail gate"
+        );
     }
 
     /// The ground detail pictures sample through the filtered repeat sampler
@@ -590,44 +578,30 @@ mod tests {
     /// must stay hoisted into the uniform flow above the branches.
     #[test]
     fn terrain_detail_passes_filter_their_samples() {
-        for (name, source) in [
-            ("scene.wgsl", include_str!("scene.wgsl")),
-            (
-                "scene_specialized.wgsl",
-                include_str!("scene_specialized.wgsl"),
-            ),
-            ("scene_original.wgsl", include_str!("scene_original.wgsl")),
-            (
-                "scene_original_specialized.wgsl",
-                include_str!("scene_original_specialized.wgsl"),
-            ),
-        ] {
-            let start = source
-                .find("fn terrain_passes")
-                .unwrap_or_else(|| panic!("{name} lost terrain_passes"));
-            let end = start
-                + source[start..]
-                    .find("\n}\n")
-                    .unwrap_or_else(|| panic!("{name}'s terrain_passes never closes"));
-            let body = &source[start..end];
-            assert!(
-                !body.contains("textureSampleLevel") && !body.contains("tiled_exact"),
-                "{name} samples the terrain passes at level 0 with the exact sampler"
-            );
-            assert!(
-                body.contains("textureSampleGrad(bump,tiled,bump_uv,bump_dx,bump_dy)")
-                    && body
-                        .contains("textureSampleGrad(detail,tiled,detail_uv,detail_dx,detail_dy)"),
-                "{name} lost the filtered terrain sampling"
-            );
-            let branch = body
-                .find("if (flags&2u)!=0u")
-                .unwrap_or_else(|| panic!("{name} lost the emboss branch"));
-            assert!(
-                body[..branch].contains("dpdx(bump_uv)")
-                    && body[..branch].contains("dpdx(detail_uv)"),
-                "{name} takes the sample gradients inside a branch"
-            );
-        }
+        let (name, source) = ("world/common.wgsl", include_str!("world/common.wgsl"));
+        let start = source
+            .find("fn terrain_passes")
+            .unwrap_or_else(|| panic!("{name} lost terrain_passes"));
+        let end = start
+            + source[start..]
+                .find("\n}\n")
+                .unwrap_or_else(|| panic!("{name}'s terrain_passes never closes"));
+        let body = &source[start..end];
+        assert!(
+            !body.contains("textureSampleLevel") && !body.contains("tiled_exact"),
+            "{name} samples the terrain passes at level 0 with the exact sampler"
+        );
+        assert!(
+            body.contains("textureSampleGrad(bump,tiled,bump_uv,bump_dx,bump_dy)")
+                && body.contains("textureSampleGrad(detail,tiled,detail_uv,detail_dx,detail_dy)"),
+            "{name} lost the filtered terrain sampling"
+        );
+        let branch = body
+            .find("if (flags&2u)!=0u")
+            .unwrap_or_else(|| panic!("{name} lost the emboss branch"));
+        assert!(
+            body[..branch].contains("dpdx(bump_uv)") && body[..branch].contains("dpdx(detail_uv)"),
+            "{name} takes the sample gradients inside a branch"
+        );
     }
 }

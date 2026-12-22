@@ -84,18 +84,6 @@ fn point_illumination(position:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
     let sums=point_sums(position,normal);
     return sums.others+sums.overflow;
 }
-// The point lights on a map surface in Dynamic, which reads no lightmap. The
-// overflow lights are drawn unshadowed, so in a hall of many lamps their sum
-// shines through every wall and whites the surfaces out. Where the map's baked
-// room light (`volume`, which has the map's own shadows) covers the surface,
-// they add only what that light holds beyond the light already summed
-// (`lit`); without it they add as they are.
-fn map_surface_point_light(position:vec3<f32>,normal:vec3<f32>,lit:vec3<f32>)->vec3<f32> {
-    let sums=point_sums(position,normal);
-    let room=room_light(position,normal);
-    if room.w<0.5 {return sums.others+sums.overflow;}
-    return sums.others+min(sums.overflow,max(room.rgb-(lit+sums.others),vec3<f32>(0.0)));
-}
 // v20's fixed-function GL quadratic falloff (brick batcher 0x531860, see
 // docs/audits/bricks.md), for the brick glint and the metal highlights below.
 const GL_QUADRATIC_ATTENUATION:f32=0.1;
@@ -480,18 +468,6 @@ fn shadowed_lightmap(lightmap:vec3<f32>,position:vec3<f32>,normal:vec3<f32>)->ve
     if c.near.cascade<0 {return lightmap;}
     return lightmap*mix(lightmap_shade(),1.0,shadow_lit(c));
 }
-// Lighting model (camera.ambient.w): 0 Classic, the v20 look (baked maps,
-// sun-lit bricks, live shadows darken lightmaps by a fixed share); 2 Unified
-// (map_lighting.rs, with specular highlights on objects); 3 Dynamic uses
-// independent live illumination and current geometry shadows on all surfaces.
-// 1 was Unified without highlights and draws as 2.
-// This file's LIGHTING_MODE override is set per pipeline family, so the
-// branches below on lighting_mode() fold to constants and each family
-// drops the other modes' code (see the override's declaration).
-fn lighting_mode()->i32 {
-    if LIGHTING_MODE >= 0 { return LIGHTING_MODE; }
-    return i32(camera.ambient.w+0.5);
-}
 // The live environment differs from the map's baked sun or ambient.
 fn relit()->bool {return camera.baked_sun_direction.w>0.5;}
 // The map's own sun and ambient, as its lightmaps were baked: the live
@@ -521,174 +497,6 @@ fn sky_follow()->vec3<f32> {
 fn ambient_at(reach:f32)->vec3<f32> {
     if camera.shadow_color.w<0.5 {return camera.ambient.rgb;}
     return mix(camera.shadow_color.rgb,camera.ambient.rgb,clamp(reach,0.0,1.0));
-}
-// The lighting mode this pipeline family is compiled for: 0 classic,
-// 2 unified, 3 dynamic. Branches on lighting_mode() become compile-time
-// constants, so each family drops the other modes' dead code and its
-// registers. scene.rs compiles this file only for NVIDIA adapters:
-// Intel's compiler regressed catastrophically on it when measured
-// (155-586 ms world passes on two iGPUs) and AMD is unmeasured, so
-// every other vendor draws the pristine scene.wgsl and reads the mode
-// from the runtime uniform. The -1 default keeps the runtime read for
-// any pipeline compiled without a chosen mode.
-override LIGHTING_MODE:i32=-1;
-// @sky_ambient
-// An interior lightmap with its decomposition (map_lighting::decompose_sheet
-// in material slot 9): RGB the static light, A the share of the sun the bake
-// let through. In Unified mode a live shadow takes away only the sun the
-// texel actually had, so baked shade is never darkened twice; unshadowed, the
-// mission lightmap shows exactly as baked.
-fn decomposed_lightmap(mission:vec3<f32>,parts:vec4<f32>,uv:vec2<f32>,position:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
-    if lighting_mode()==0 && !relit() {return shadowed_lightmap(mission,position,normal);}
-    let n=normal/max(length(normal),0.0001);
-    let direction=camera.sun_direction.xyz/max(length(camera.sun_direction.xyz),0.0001);
-    let facing=max(dot(n,-direction),0.0);
-    var sun=parts.a;
-    if facing>0.0 {
-        // A relit texel takes relit_sun outright; only the others need the
-        // plain live-caster visibility, so a relit texel never pays both.
-        if relit() {sun=relit_sun(parts.a,position,n);}
-        else if sun>0.0 {sun=min(sun,sun_visibility(position,n));}
-    }
-    // The bake's own sun, which the live sun replaces.
-    let baked_direction=baked_sun_direction();
-    let baked_facing=max(dot(n,-baked_direction),0.0);
-    // A lamp's live shadow takes away that lamp's share of the texel's
-    // static light (as the map compiler lit it: no cosine), and a light
-    // dimmed, recoloured or switched off at run time (`light_tint`) takes
-    // away the part of its share it no longer gives. Beside the lights it
-    // placed the fit is least exact and can claim more light than the
-    // texel holds; there a light takes only its proportion of the fitted
-    // light (with the mission ambient, which always stays), so a shadow or
-    // a switched-off light is never darker than the light it really gave.
-    var shaded=vec3<f32>(0.0);
-    let tinted=map_lights.count.y!=0u;
-    let channels=min(u32(material[1].y),24u);
-    if channels>0u && (shadows.lamp_params.x>0.0 || tinted) {
-        // The bake's per-texel shares (map_lighting::DynamicSheet), when the
-        // material carries them: exactly the light each gave this texel, as
-        // the Dynamic mode switches it.
-        let seen=channel_shares(uv,channels);
-        for(var c=0u;c<channels;c+=1u) {
-            let i=channel_light(c);
-            if i<min(map_lights.count.z,24u) {
-                let light=map_lights.values[i];
-                let given=light_given(light,position)*seen[c/4u][c%4u];
-                var lit=1.0;
-                let slot=lamp_slot(i);
-                if slot>=0 {lit=lamp_lit(u32(slot),position,n);}
-                shaded+=given*max(vec3<f32>(1.0)-light_tint(light)*lit,vec3<f32>(0.0));
-            }
-        }
-        shaded=min(shaded,parts.rgb);
-    } else if shadows.lamp_params.x>0.0 || tinted {
-        let vis=map_visibility(position,n);
-        var v=vis;
-        for(var i=0u;i<min(map_lights.count.x,24u);i+=1u) {
-            let slot=lamp_slot(i);
-            if slot<0 && !tinted {continue;}
-            let light=map_lights.values[i];
-            let delta=light.position_inner.xyz-position;
-            let distance=length(delta);
-            let outer=light.color_outer.w;
-            if vis.state==0u || distance>=outer || dot(n,delta)<=0.0 {continue;}
-            let seen=light_seen(i,slot,position,n,&v);
-            var lit=1.0;
-            if slot>=0 {lit=lamp_lit(u32(slot),position,n);}
-            if seen<=0.0 {continue;}
-            let inner=light.position_inner.w;
-            let share=light.color_outer.rgb*clamp((outer-distance)/max(outer-inner,0.001),0.0,1.0)*seen;
-            shaded+=share*max(vec3<f32>(1.0)-light_tint(light)*lit,vec3<f32>(0.0));
-        }
-        if any(shaded>vec3<f32>(0.0)) {
-            let total=map_light_total(position,n,vis)+baked_ambient();
-            shaded=min(shaded*parts.rgb/max(total,max(parts.rgb,vec3<f32>(0.001))),parts.rgb);
-        }
-    }
-    let baked=min(parts.rgb+baked_sun_color()*baked_facing*parts.a,vec3<f32>(1.0));
-    let ambient=(camera.ambient.rgb-baked_ambient())*(1.0-sky_share());
-    let live=clamp((parts.rgb-shaded)*sky_follow()+ambient+camera.sun_color.rgb*facing*sun,vec3<f32>(0.0),vec3<f32>(1.0));
-    return max(mission-(baked-live),vec3<f32>(0.0));
-}
-// Every recovered light reaching a map surface as the map compiler lit it
-// (no cosine), through the visibility volume (or a shadowed lamp's map
-// faces).
-fn map_light_total(position:vec3<f32>,n:vec3<f32>,visibility:MapVisibility)->vec3<f32> {
-    var total=vec3<f32>(0.0);
-    if visibility.state==0u {return total;}
-    var vis=visibility;
-    for(var i=0u;i<min(map_lights.count.x,24u);i+=1u) {
-        let light=map_lights.values[i];
-        let delta=light.position_inner.xyz-position;
-        let distance=length(delta);
-        let outer=light.color_outer.w;
-        if distance>=outer || dot(n,delta)<=0.0 {continue;}
-        let seen=light_seen(i,lamp_slot(i),position,n,&vis);
-        if seen<=0.0 {continue;}
-        let inner=light.position_inner.w;
-        total+=light.color_outer.rgb*clamp((outer-distance)/max(outer-inner,0.001),0.0,1.0)*seen;
-    }
-    return total;
-}
-// The Dynamic lighting path's sun: the same unified PCSS pass over live
-// casters and the map layer as object_sun takes, with no visibility volume -
-// past the bounded cascade range it fades to unshadowed, never old masks.
-fn dynamic_sun(position:vec3<f32>,normal:vec3<f32>)->f32 {
-    // A face turned from the sun gets no direct light, and its sun share only
-    // tints its ambient: it takes the plain filters (scene_sun_unlit_face).
-    let n=normal/max(length(normal),0.0001);
-    let toward=-camera.sun_direction.xyz/max(length(camera.sun_direction.xyz),0.0001);
-    if dot(n,toward)<=0.0 {return scene_sun_unlit_face(position,normal,1.0);}
-    return scene_sun(position,normal,1.0);
-}
-// Descriptors plus current geometry cubes: no legacy visibility input exists
-// in this function. Uniform ambient approximates unreconstructed indirect light.
-fn dynamic_light_sum(position:vec3<f32>,normal:vec3<f32>,power:f32)->LocalLight {
-    var out=LocalLight(vec3<f32>(0.0),vec3<f32>(0.0));
-    let n=normal/max(length(normal),0.0001);
-    let eye=normalize(camera.eye.xyz-position);
-    for(var i=0u;i<min(map_lights.count.x,24u);i+=1u) {
-        let light=map_lights.values[i];
-        let delta=light.position_inner.xyz-position;
-        let distance=length(delta);
-        let facing=max(dot(n,delta)/max(distance,0.0001),0.0);
-        if distance>=light.color_outer.w || facing<=0.0 {continue;}
-        var seen=1.0;
-        if shadows.params.x>0.0 {
-            let cube=cube_seen(i,position,n);
-            // A first-use cube has no geometry result yet. Keep the current
-            // lamp explicitly unshadowed instead of converting -1 to darkness.
-            // Geometry refreshes reuse only previously rendered runtime cubes.
-            if cube>=0.0 {seen=cube;}
-        }
-        let slot=lamp_slot(i);
-        if slot>=0 {seen*=lamp_lit(u32(slot),position,n);}
-        let rgb=light_given(light,position)*light_tint(light)*seen;
-        out.diffuse+=rgb*facing;
-        out.specular+=rgb*glint(n,delta/max(distance,0.0001),eye,power);
-    }
-    return out;
-}
-fn dynamic_illumination(position:vec3<f32>,normal:vec3<f32>)->LocalLight {
-    let n=normal/max(length(normal),0.0001);
-    return dynamic_illumination_lit(position,normal,dynamic_sun(position,n));
-}
-// dynamic_illumination for a sun share the caller already evaluated at the
-// same position and normal.
-fn dynamic_illumination_lit(position:vec3<f32>,normal:vec3<f32>,sun:f32)->LocalLight {
-    let n=normal/max(length(normal),0.0001);
-    let toward=-camera.sun_direction.xyz/max(length(camera.sun_direction.xyz),0.0001);
-    let facing=max(dot(n,toward),0.0);
-    let local=dynamic_light_sum(position,n,SPECULAR_POWER);
-    let eye=normalize(camera.eye.xyz-position);
-    // Preserve main's expression when off. Multiplying ambient by a uniform
-    // one lets the compiler fuse a different multiply-add at half-byte edges.
-    if !MODERN_SKY_SHADING || camera.shading.x<=0.0 || lighting_mode()==0 {
-        return LocalLight(ambient_at(sun)+camera.sun_color.rgb*facing*sun+local.diffuse,
-            (camera.sun_color.rgb*sun*select(0.0,highlight(n,toward,eye),facing>0.0)+local.specular)*SPECULAR_STRENGTH);
-    }
-    return LocalLight(sky_ambient(position,n,ambient_at(sun),true)+camera.sun_color.rgb*facing*sun+local.diffuse,
-        (camera.sun_color.rgb*sun*select(0.0,highlight(n,toward,eye),facing>0.0)+local.specular)*SPECULAR_STRENGTH);
 }
 // A stored share of 1 (map_lighting::SHARE_ONE levels of 255), so a
 // lamp's bright spot can hold more than its fitted light.
@@ -724,42 +532,6 @@ fn channel_light(c:u32)->u32 {
     // Its place in the uniform (24, past every light, when not there).
     let slot=map_lights.slots[index/4u][index%4u];
     return select(24u,u32(slot+0.5),slot>=0.0 && index<24u);
-}
-// The mission terrain lightmap is ambient plus sun times its baked
-// visibility; the visibility is recovered from the lightmap itself, and a
-// live shadow removes only the sun share that is there.
-fn terrain_light(lightmap:vec3<f32>,position:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
-    if relit() {return relit_terrain(lightmap,position,normal);}
-    if lighting_mode()==0 {return shadowed_lightmap(lightmap,position,normal);}
-    let n=normal/max(length(normal),0.0001);
-    let direction=camera.sun_direction.xyz/max(length(camera.sun_direction.xyz),0.0001);
-    let facing=max(dot(n,-direction),0.0);
-    let direct=max(lightmap-camera.ambient.rgb,vec3<f32>(0.0));
-    if facing<=0.0 || all(direct<=vec3<f32>(0.004)) {return lightmap;}
-    let weights=vec3<f32>(0.2126,0.7152,0.0722);
-    let baked=clamp(dot(direct,weights)/max(dot(camera.sun_color.rgb,weights)*facing,0.02),0.0,1.0);
-    let live=sun_visibility(position,n);
-    return lightmap-direct*(1.0-min(1.0,live/max(baked,0.001)));
-}
-// A terrain lightmap under the live environment: its baked sun visibility
-// recovered against the map's own sun, then lit again by the live ambient
-// and sun (the terrain lightmap holds nothing else).
-fn relit_terrain(lightmap:vec3<f32>,position:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
-    let n=normal/max(length(normal),0.0001);
-    let weights=vec3<f32>(0.2126,0.7152,0.0722);
-    let baked_direction=baked_sun_direction();
-    let baked_facing=max(dot(n,-baked_direction),0.0);
-    let direct=max(lightmap-baked_ambient(),vec3<f32>(0.0));
-    // Faces the bake's sun never reached say nothing: open sky.
-    var baked=1.0;
-    if baked_facing>0.02 {
-        baked=clamp(dot(direct,weights)/max(dot(baked_sun_color(),weights)*baked_facing,0.02),0.0,1.0);
-    }
-    let direction=camera.sun_direction.xyz/max(length(camera.sun_direction.xyz),0.0001);
-    let facing=max(dot(n,-direction),0.0);
-    var sun=0.0;
-    if facing>0.0 {sun=relit_sun(baked,position,n);}
-    return min(ambient_at(sun)+camera.sun_color.rgb*facing*sun,vec3<f32>(1.0));
 }
 // A map's recovered lights (map_lighting.rs) with a visibility volume from
 // its geometry: two RGBA blocks stacked along z, (sun, channels 0-2) then
@@ -844,16 +616,14 @@ fn brick_point_glint(p:vec3<f32>,n:vec3<f32>,eye:vec3<f32>,power:f32)->vec3<f32>
         if d2>=radius*radius || d2<0.00000001 {continue;}
         let toward=delta*inverseSqrt(d2);
         if dot(n,toward)<=0.0 {continue;}
-        var attenuation=1.0/(1.0+GL_QUADRATIC_ATTENUATION*d2);
-        if lighting_mode()==3 {
-            let fade=max(1.0-sqrt(d2)/max(radius,0.0001),0.0);
-            attenuation=fade*fade;
-        }
-        result+=light.color.rgb*attenuation*point_cone(light,-toward)*glint(n,toward,eye,power);
+        result+=light.color.rgb*glint_falloff(d2,radius)*point_cone(light,-toward)*glint(n,toward,eye,power);
     }
     return result;
 }
 struct LocalLight { diffuse:vec3<f32>, specular:vec3<f32> };
+// A painted object's light: what multiplies its colour, the highlight added
+// over it, and the share of the sun that reached it.
+struct Painted { illumination:vec3<f32>, specular:vec3<f32>, sun:f32 };
 // The map compiler's light: full colour to the inner radius, then linear to
 // nothing at the outer, on every surface facing it. The map's own surfaces
 // were lit without a cosine (that is how the lights were fitted); objects
@@ -863,33 +633,6 @@ struct LocalLight { diffuse:vec3<f32>, specular:vec3<f32> };
 // cosine), so a brick beside a wall matches its brightness while its faces
 // still read apart.
 const LAMBERT_FLOOR:f32=0.5;
-// `power` sharpens the highlights (SPECULAR_POWER for painted surfaces).
-fn map_light_sum(position:vec3<f32>,normal:vec3<f32>,visibility:MapVisibility,lambert:bool,power:f32)->LocalLight {
-    var out=LocalLight(vec3<f32>(0.0),vec3<f32>(0.0));
-    if lighting_mode()==3 {return dynamic_light_sum(position,normal,power);}
-    if visibility.state==0u {return out;}
-    var vis=visibility;
-    let n=normal/max(length(normal),0.0001);
-    let toward_eye=normalize(camera.eye.xyz-position);
-    for(var i=0u;i<min(map_lights.count.x,24u);i+=1u) {
-        let light=map_lights.values[i];
-        let delta=light.position_inner.xyz-position;
-        let distance=length(delta);
-        let outer=light.color_outer.w;
-        if distance>=outer || dot(n,delta)<=0.0 {continue;}
-        // A shadowed lamp's reach comes from its own faces: the map's walls,
-        // then the casters.
-        let slot=lamp_slot(i);
-        var seen=light_seen(i,slot,position,n,&vis);
-        if slot>=0 {seen*=lamp_lit(u32(slot),position,n);}
-        if seen<=0.0 {continue;}
-        let inner=light.position_inner.w;
-        let light_rgb=light.color_outer.rgb*light_tint(light)*clamp((outer-distance)/max(outer-inner,0.001),0.0,1.0)*seen;
-        out.diffuse+=light_rgb*select(1.0,LAMBERT_FLOOR+(1.0-LAMBERT_FLOOR)*dot(n,delta)/max(distance,0.0001),lambert);
-        out.specular+=light_rgb*glint(n,delta/max(distance,0.0001),toward_eye,power);
-    }
-    return out;
-}
 @group(1) @binding(15) var<uniform> material:array<vec4<f32>,20>;
 fn uv_hash(i:f32)->f32 {
     var h=u32(abs(i)) *747796405u+2891336453u;
@@ -1265,16 +1008,7 @@ fn shade_surface(v:VertexOut)->vec4<f32> {
         if alpha<=0.00001 {discard;}
         // Authored surface/reflection textures are daylight colours. Apply
         // the live environment before fog, including distant water and shore.
-        var water_light:vec3<f32>;
-        if lighting_mode()==3 {
-            water_light=dynamic_illumination(v.world_position,v.normal).diffuse
-                +point_illumination(v.world_position,v.normal);
-        } else {
-        let live_up=max(-normalize(camera.sun_direction.xyz).y,0.0);
-        let baked_up=max(-baked_sun_direction().y,0.0);
-        let daylight=baked_ambient()+baked_sun_color()*baked_up;
-        water_light=select(vec3<f32>(1.0),clamp((camera.ambient.rgb+camera.sun_color.rgb*live_up)/max(daylight,vec3<f32>(0.001)),vec3<f32>(0.0),vec3<f32>(4.0)),relit());
-        }
+        let water_light=water_light_on(v.world_position,v.normal);
         rgb*=water_light;
         if depth_mapped {
             // fluid::CalcVertSpecular, added (SRC_ALPHA, ONE) under the depth
@@ -1327,12 +1061,8 @@ fn shade_surface(v:VertexOut)->vec4<f32> {
             +display_color(textureSample(layer6,tiled,v.uv).rgb)*b.b
             +display_color(textureSample(layer7,tiled,v.uv).rgb)*b.a;
         let light_uv=v.lightmap_uv+vec2<f32>(0.5)/vec2<f32>(textureDimensions(lightmap));
-        var terrain_lit:vec3<f32>;
-        if lighting_mode()==3 {terrain_lit=dynamic_illumination(v.world_position,v.normal).diffuse;}
-        else {terrain_lit=terrain_light(textureSampleLevel(lightmap,tiled_exact,light_uv,0.0).rgb,v.world_position,v.normal);}
-        var point_lit=baked_point_light(v.world_position,v.normal);
-        if lighting_mode()==3 {point_lit=map_surface_point_light(v.world_position,v.normal,terrain_lit);}
-        return vec4<f32>(terrain_passes(diffuse*v.color.rgb*(terrain_lit+point_lit),v.world_position,v.position.xy),v.color.a);
+        let lit=terrain_surface_light(light_uv,v.world_position,v.normal);
+        return vec4<f32>(terrain_passes(diffuse*v.color.rgb*lit,v.world_position,v.position.xy),v.color.a);
     }
     let fx=v.fx;let time=camera.atmosphere.z;
     // Brick surfaces in one material behave as the surface material their
@@ -1421,8 +1151,7 @@ fn shade_surface(v:VertexOut)->vec4<f32> {
         let lit=dynamic_bsp_light(min(pigment*baked,vec3<f32>(1.0)),pigment,alpha,(u32(material[0].w)&512u)!=0u,v.world_position,v.normal);
         return vec4<f32>(fogged(lit,v.world_position,v.position.xy),alpha);
     }
-    var baked_light=vec4<f32>(1.0);
-    if lighting_mode()!=3 {baked_light=textureSampleLevel(lightmap,clamped_exact,v.lightmap_uv,0.0);}
+    let baked_light=baked_texel(v.lightmap_uv);
     var illumination=baked_light.rgb;
     var specular=vec3<f32>(0.0);
     let sun_toward=-camera.sun_direction.xyz/max(length(camera.sun_direction.xyz),0.0001);
@@ -1440,50 +1169,19 @@ fn shade_surface(v:VertexOut)->vec4<f32> {
         if fx.y==2u {strength=length(v.normal);}
         if fx.x==2u {strength*=2.0;}
         let facing=max(dot(normal,-direction),0.0)*strength;
-        var sun=0.0;
+        let lit=painted_light(v,normal,live_normal,facing,strength);
+        illumination=lit.illumination;
+        specular=lit.specular;
         // The sun share this fragment already evaluated, for the glint below.
-        var sun_cached=0.0;
-        if lighting_mode()==0 {
-            var reach=0.0;
-            if facing>0.0 {reach=sun_visibility(v.world_position,normal);sun=facing*reach;sun_cached=reach;}
-            // Classic: interior lights exist only in lightmaps; the brighter of
-            // the sun and that baked light, so dark maps' lamps light players
-            // and bricks.
-            illumination=max(ambient_at(reach)+camera.sun_color.rgb*sun,baked_surroundings(v.world_position,v.normal))
-                +object_point_light(v)*strength;
-        } else if lighting_mode()==3 {
-            sun_cached=dynamic_sun(v.world_position,live_normal/max(length(live_normal),0.0001));
-            let live=dynamic_illumination_lit(v.world_position,live_normal,sun_cached);
-            illumination=live.diffuse+map_surface_point_light(v.world_position,live_normal,live.diffuse)*strength;
-            specular=live.specular;
-        } else {
-            // Unified: the map's own model. Sun where the map's geometry and
-            // live casters let it through, the recovered lights through their
-            // visibility, and the light the fit leaves over (the residual
-            // volume bound in these modes).
-            let vis=map_visibility(v.world_position,normal);
-            var sun_share=0.0;
-            if facing>0.0 {sun_share=object_sun(v.world_position,normal,vis);}
-            sun_cached=sun_share;
-            sun=facing*sun_share;
-            let local=map_light_sum(v.world_position,normal,vis,true,SPECULAR_POWER);
-            illumination=sky_ambient(v.world_position,normal,ambient_at(sun_share),false)+camera.sun_color.rgb*sun+local.diffuse*strength
-                +baked_surroundings(v.world_position,v.normal)
-                +object_point_light(v)*strength;
-            let toward_eye=normalize(camera.eye.xyz-v.world_position);
-            specular=(camera.sun_color.rgb*sun_share*select(0.0,highlight(normal,sun_toward,toward_eye),facing>0.0)
-                +local.specular)*SPECULAR_STRENGTH;
-        }
+        let sun_cached=lit.sun;
         if (decal || surfaces) && material[4].w>0.5 && fx.x!=3u {
             let power=material[4].z;
             let eye=normalize(camera.eye.xyz-v.world_position);
             var sun_share=0.0;
-            var local=vec3<f32>(0.0);
             // The same sun the diffuse light above took, at the same position
             // and normal: reuse it rather than shading the receiver twice.
             if facing>0.0 {sun_share=sun_cached;}
-            if lighting_mode()==3 {local=dynamic_light_sum(v.world_position,normal,power).specular;}
-            else if lighting_mode()!=0 {local=map_light_sum(v.world_position,normal,map_visibility(v.world_position,normal),true,power).specular;}
+            let local=map_glint(v.world_position,normal,power);
             specular=(camera.sun_color.rgb*sun_share*select(0.0,glint(normal,sun_toward,eye,power),facing>0.0)
                 +local+brick_point_glint(v.world_position,normal,eye,power))*material[4].y;
         }
@@ -1493,32 +1191,10 @@ fn shade_surface(v:VertexOut)->vec4<f32> {
             for(var c=0;c<3;c+=1) {if camera.sun_color[c]>0.0 {shortest=min(shortest,camera.sun_color[c]);}}
             illumination=camera.ambient.rgb+camera.sun_color.rgb/shortest;
         }
-    } else if lighting_mode()==3 {
-        let live=dynamic_illumination(v.world_position,v.normal);
-        illumination=live.diffuse+map_surface_point_light(v.world_position,v.normal,live.diffuse);
-        specular=live.specular;
-    } else if material[1].x==1.0 {
-        illumination=decomposed_lightmap(baked_light.rgb,textureSample(weights0,clamped_exact,v.lightmap_uv),v.lightmap_uv,v.world_position,v.normal)
-            +baked_point_light(v.world_position,v.normal);
     } else {
-        if lighting_mode()==0 {
-            // Classic keeps the v20 look: live casters darken the bake by a
-            // fixed share.
-            illumination=shadowed_lightmap(illumination,v.world_position,v.normal)
-                +baked_point_light(v.world_position,v.normal);
-        } else {
-            // Unified shades these lightmaps through both layers, as it does
-            // for bricks and models: the casters and the map's own geometry
-            // (the map layer), so a distant surface keeps its sun shadow at
-            // the last cascade's coarse texel size instead of dropping out.
-            let vis=map_visibility(v.world_position,v.normal);
-            let reach=object_sun(v.world_position,v.normal,vis);
-            illumination=illumination*mix(lightmap_shade(),1.0,reach)
-                +baked_point_light(v.world_position,v.normal);
-        }
-        // A lightmap without its decomposition: only the ambient light
-        // changes with the live environment.
-        if relit() {illumination=max(illumination*sky_follow()+(camera.ambient.rgb-baked_ambient())*(1.0-sky_share()),vec3<f32>(0.0));}
+        let lit=baked_surface(v,baked_light);
+        illumination=lit.diffuse;
+        specular=lit.specular;
     }
     var display=pigment*illumination;
     display+=specular;
@@ -1629,15 +1305,6 @@ fn probe_uv(d:vec3<f32>)->vec2<f32> {
     }
     return p*0.5+vec2<f32>(0.5);
 }
-// What a mirror sees along `r` with no probe to ask: the sky where it is
-// open overhead, the room's own ambient where something covers it.
-fn covered_sky_along(position:vec3<f32>,r:vec3<f32>)->vec3<f32> {
-    let sky=sky_along(r);
-    if !MODERN_SKY_SHADING {return sky;}
-    let e=sky_exposure_at(position,r,false);
-    let room=linear_color(clamp(select(camera.ambient.rgb,camera.enclosed.rgb,camera.enclosed.w>=0.5),vec3<f32>(0.0),vec3<f32>(1.0)));
-    return mix(sky,room,e.y*(1.0-e.x));
-}
 // What a mirror at `position` sees along `r`, blurred for `roughness`.
 fn environment_along(position:vec3<f32>,r:vec3<f32>,roughness:f32)->vec3<f32> {
     let sky=covered_sky_along(position,r);
@@ -1727,19 +1394,7 @@ fn metal_surface(v:VertexOut)->vec4<f32> {
     let travels=camera.sun_direction.xyz/max(length(camera.sun_direction.xyz),0.0001);
     let toward_sun=-travels;
     let sun_rgb=linear_color(clamp(camera.sun_color.rgb,vec3<f32>(0.0),vec3<f32>(1.0)));
-    if lighting_mode()==0 {
-        radiance+=sun_rgb*ggx_light(n,toward_sun,e,alpha,f0)*sun_visibility(v.world_position,n);
-    } else {
-        var vis=MapVisibility(vec4<f32>(1.0,0.0,0.0,0.0),vec4<f32>(0.0),vec3<f32>(0.0),0u);
-        if lighting_mode()!=3 {vis=map_visibility(v.world_position,n);}
-        var sun_share=0.0;
-        if dot(n,toward_sun)>0.0 {sun_share=object_sun(v.world_position,n,vis);}
-        radiance+=sun_rgb*ggx_light(n,toward_sun,e,alpha,f0)*sun_share;
-        // The map's lights as Blinn-Phong lobes of matching width, normalised.
-        let power=clamp(2.0/(alpha*alpha)-2.0,4.0,4096.0);
-        let local=map_light_sum(v.world_position,n,vis,false,power);
-        radiance+=linear_color(min(local.specular,vec3<f32>(1.0)))*f0*(power+8.0)/(8.0*PI);
-    }
+    radiance=direct_highlights(radiance,v.world_position,n,e,alpha,f0,sun_rgb);
     // Brick and player lights, with v20's GL falloff, as highlights.
     let list=light_cell(v.world_position);
     for(var i=0u;i<list.y;i+=1u) {
@@ -1756,33 +1411,6 @@ fn metal_surface(v:VertexOut)->vec4<f32> {
     return vec4<f32>(fogged(display_color(radiance),v.world_position,v.position.xy),1.0);
 }
 
-// ---- Physically based surface (MaterialKind::Physical) ----
-// A modern model's full look: base colour, a tangent-space normal map,
-// metal and roughness per texel, ambient occlusion and glow. The diffuse
-// share is lit as other models are in each lighting mode; highlights and
-// reflections come as for metal. material[1]: metallic, roughness, normal
-// strength, occlusion strength; material[2].rgb: glow (linear);
-// material[3]: detail repeats, detail strength.
-fn physical_diffuse(v:VertexOut,n:vec3<f32>)->vec3<f32> {
-    let p=v.world_position;
-    let toward_sun=-camera.sun_direction.xyz/max(length(camera.sun_direction.xyz),0.0001);
-    let facing=max(dot(n,toward_sun),0.0);
-    if lighting_mode()==0 {
-        var reach=0.0;
-        if facing>0.0 {reach=sun_visibility(p,n);}
-        return max(ambient_at(reach)+camera.sun_color.rgb*facing*reach,baked_surroundings(p,v.normal))+object_point_light(v);
-    }
-    if lighting_mode()==3 {
-        let live=dynamic_illumination(p,n).diffuse;
-        return live+map_surface_point_light(p,n,live);
-    }
-    let vis=map_visibility(p,n);
-    var share=0.0;
-    if facing>0.0 {share=object_sun(p,n,vis);}
-    let local=map_light_sum(p,n,vis,true,SPECULAR_POWER);
-    return ambient_at(share)+camera.sun_color.rgb*facing*share+local.diffuse
-        +baked_surroundings(p,v.normal)+object_point_light(v);
-}
 // The light on a physical surface. With a baked lightmap (material flag 16,
 // read with lightmap_uv and multiplied by material[7].w) the map's own sun,
 // ambient and shadows are baked in, so only moving shadows darken it and the
@@ -1844,18 +1472,7 @@ fn physical_surface(v:VertexOut)->vec4<f32> {
     let a=max(roughness*roughness,0.002);
     let toward_sun=-camera.sun_direction.xyz/max(length(camera.sun_direction.xyz),0.0001);
     let sun_rgb=linear_color(clamp(camera.sun_color.rgb,vec3<f32>(0.0),vec3<f32>(1.0)));
-    if lighting_mode()==0 {
-        radiance+=sun_rgb*ggx_light(n,toward_sun,e,a,f0)*sun_visibility(v.world_position,n);
-    } else {
-        var vis=MapVisibility(vec4<f32>(1.0,0.0,0.0,0.0),vec4<f32>(0.0),vec3<f32>(0.0),0u);
-        if lighting_mode()!=3 {vis=map_visibility(v.world_position,n);}
-        var share=0.0;
-        if dot(n,toward_sun)>0.0 {share=object_sun(v.world_position,n,vis);}
-        radiance+=sun_rgb*ggx_light(n,toward_sun,e,a,f0)*share;
-        let power=clamp(2.0/(a*a)-2.0,4.0,4096.0);
-        let local=map_light_sum(v.world_position,n,vis,false,power);
-        radiance+=linear_color(min(local.specular,vec3<f32>(1.0)))*f0*(power+8.0)/(8.0*PI);
-    }
+    radiance=direct_highlights(radiance,v.world_position,n,e,a,f0,sun_rgb);
     let list=light_cell(v.world_position);
     for(var i=0u;i<list.y;i+=1u) {
         let light=listed_light(list,i);
