@@ -4952,13 +4952,11 @@ impl SceneRenderer {
         }
         set.request(index);
         // While it compiles, so the world never vanishes: the same lighting
-        // without the sky, else Classic.
-        let slot = slot?;
-        let without_sky = self.lit_pipelines[slot & !1]
+        // with the other sky setting, else Classic.
+        let other_sky = self.lit_pipelines[slot? ^ 1]
             .as_ref()
-            .filter(|_| slot & 1 == 1)
             .and_then(|set| set.ready(index));
-        without_sky.or_else(|| self.pipelines.ready(index))
+        other_sky.or_else(|| self.pipelines.ready(index))
     }
     pub fn samples(&self) -> u32 {
         self.samples

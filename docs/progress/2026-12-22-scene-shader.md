@@ -17,6 +17,13 @@ it could never run.
 program in use is compiled. While it compiles, the sky-off sibling (or Classic)
 draws in its place. The looks are meant to be unchanged.
 
-Not measured: compile time on DirectX (DXC) and frame time on Intel graphics. The
-removed pipeline constants were there for Intel frame time, so Intel is the machine
-where a split could regress.
+The removed pipeline constants made the world pass faster on NVIDIA (11.1 to
+7.9 ms, `2026-12-08-nvidia-lighting-specialization.md`) and made Intel graphics
+far slower, so other vendors drew one program with every mode in it. A program per
+mode drops the other modes' code in the source instead.
+
+Compile time on an RTX 4070 SUPER with DXC, warm, old to new: Classic about 6.1 to
+2.1 s, the newer lighting about 13.7 to 7.3 s. Intel graphics is not measured.
+
+One change in the picture: Classic physical materials now apply the lightmap
+scale, as the other modes already did.
