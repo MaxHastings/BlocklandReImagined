@@ -21,9 +21,9 @@ rather than repeating it. Two columns say where a seam stands:
   finished. It keeps the original branch and owner so earlier progress notes
   stay traceable, and it is often out of date: most `branch` rows below were
   merged long ago and their branches deleted.
-- *On main (checked 2026-12-18; yes = code integrated on main, not human-tested)*
-  rechecks source locations against main `90070024f`. The source audit covers
-  217 rows and 661 named items; generic native presentation and production GPU
+- *On main (checked 2026-12-22; yes = code integrated on main, not human-tested)*
+  rechecks source locations against main `5c097dc82`. The source audit covers
+  217 rows and 645 named items; generic native presentation and production GPU
   opening are available on main. Availability
   is distinct from consumer completeness and human acceptance. Where a row names
   code items in backticks (types, functions, fields), each was searched for in
@@ -157,7 +157,7 @@ labels are retained so earlier progress notes remain traceable.
 | Bot ladders and bot-openable map doors | The route planner climbs ladders (`nav::Mode::Climb`: up from a climb volume's foot, down from the floor at its top, executed by pushing into or backing onto the rungs); a map mover whose params say `bots_open: "1"` is not solid to the search, and the rules that own the mover open it for a bot stopped against it (`Simulation::set_bot_passable`, `nav::Ground::solid`) | America's Army solo match (claude/project-thread-t3kkxz) | on branch; the planner's reach is still a bounded local search | yes: all 4 named APIs are in the source |
 | Match recording and replay | Every outside read the session makes (wall clock, the load budget, copy-store polls, Add-On host data, bot tuning files) goes through `Session::outside` and the recording's tape; `bri_sim::replay::Recorder` wraps every session call a host makes and writes a digest per tick; `bri_net::replay` keeps the file and rebuilds the host; `bri-replay` replays a file headlessly. Same build and machine only | Match replay from recorded inputs (claude/v0.2.6-replay-2unfgc) | on main; off unless `--record` or `$Pref::Server::RecordMatches` | yes: all 3 named APIs are in the source |
 
-| AO emissive exclusion | Equal-depth mask of visible Glow and authored-unlit opaque surfaces, preserving clip/cut-out/MSAA coverage before screen-space AO; secondary-view compositing and blended surfaces remain after AO | Sky/shading preview integrator (codex/sky-shading-preview) | branch; Glow/MSAA/fog and mirror/portal compositor regressions verified offscreen; human acceptance pending | yes: `crates/render/src/scene.wgsl` has the emissive exclusion mask under equal-depth coverage |
+| AO emissive exclusion | Equal-depth mask of visible Glow and authored-unlit opaque surfaces, preserving clip/cut-out/MSAA coverage before screen-space AO; secondary-view compositing and blended surfaces remain after AO | Sky/shading preview integrator (codex/sky-shading-preview) | branch; Glow/MSAA/fog and mirror/portal compositor regressions verified offscreen; human acceptance pending | yes: `crates/render/src/world/common.wgsl` has the emissive exclusion mask under equal-depth coverage; #523 split the world shaders per lighting mode, the mask rode into the shared chunk |
 | Sky visibility | World-space voxel field (three cascades around the player's view) integrating 128 sky directions over the opaque map and build; receivers interpolate it, ignoring voxels behind the face. Moving things do not occlude. No indoor map names or sun | `crates/render/src/sky_visibility.rs` + `sky_ambient.wgsl` | in use by Soft Shading | yes: `render_sky_visibility` (crates/client/src/app/render.rs) |
 | Map light overflow | A map's lights past the 24 shaded slots load as `MapScene::overflow_lights` and draw unshadowed through the 256-light point pool (colour w 1: the shaded lights' linear falloff), nearest to the eye first, a spot keeping its cone; animated lights past the budget are left out with an omission line; the load prints one summary line (authored, shaded, overflow, left out) | AA lighting lane (codex/aa-lighting) | built, offscreen verified on Pipeline; shaded slots do not follow the player yet | yes: all 1 named APIs are in the source |
 | Enclosed ambient | Sun-node `enclosed` colour: the ambient light inside spaces the sky cannot see, blended in Dynamic by the skylight exposure field (needs Soft Shading); an interior lit only by its lamps, outdoors unchanged | AA lighting lane (codex/aa-lighting) | built, offscreen verified on Pipeline | yes: all 1 named APIs are in the source |
@@ -223,7 +223,7 @@ labels are retained so earlier progress notes remain traceable.
 | Mesh casings | An image's `shell_mesh` throws a static mesh from `ejectPoint`: client-only, cosmetic; pack-authored acceleration, per-axis damping and spin, bounce, rest speed, lifetime and landing sound | AA2 `BaseShellEmitter` read | implemented | yes: `shell_mesh` (crates/weapons/src/lib.rs) |
 | Body-owned crouch composition | Body policy selects legacy crouch overlay or authored crouch locomotion without replacing the chosen idle/run/back channels; stock thread behavior remains the default | Root shared animation owner; AA private reproduction owner | synthetic idle/run/back phase regression passes; private consumer opt-in and revalidation remain required | yes: `CrouchComposition` (crates/client/src/avatar.rs) |
 | Ground gait continuity and marked footfalls | Host and client transfer looping gait progress across direction changes within one posture; packages own clip contact markers and sound pools; client owns per-body shuffled selection | Root shared animation owner; Blockhead F playtest | local turning regression reproduced 600 restarts in ten seconds before correction; integrated checks and Maxwell playtest pending | yes: `gait::ground_phase` / `Gaits` in sim, `AvatarMesh` and `Footsteps` in client |
-| Native sampled normal frames | Sampled tangent-space normal maps use a finite handed frame independent of positive UV rescaling; procedural metal detail retains its existing separate behavior | Shared engine seam chat; root integration; Source synthetic reproduction | correction in progress on `codex/normal-map-frame`; public failing regression, both render routes and private consumer revalidation required | yes: `crates/render/src/scene.wgsl` has the cotangent-frame normal map code |
+| Native sampled normal frames | Sampled tangent-space normal maps use a finite handed frame independent of positive UV rescaling; procedural metal detail retains its existing separate behavior | Shared engine seam chat; root integration; Source synthetic reproduction | correction in progress on `codex/normal-map-frame`; public failing regression, both render routes and private consumer revalidation required | yes: `crates/render/src/world/common.wgsl` has the cotangent-frame normal map code; #523 moved it out of the retired `scene.wgsl` |
 | Explicit first-person image origin | Optional typed eye/mount origin independent of numeric offset values; identity eye placement and arm following remain separate, absent policy preserves existing inference | Coordinate shared engine seams; root integration; Source consumer fixture | assigned from `84da72c8` on `codex/image-origin`; synthetic legacy/explicit origin and private consumer checks pending | yes: `FirstPersonOrigin` (crates/client/src/items.rs) |
 | Authored seat held-image composition | Bounded exact mounted-image contracts select eligible ready roles; the active body resolves fallback and owns its seat clip before ordinary ready omission | Shared engine seam lane; root integration; Halo source binding | implementation and source-free checks in progress; original aim crosswalk and consumer comparison required | yes: `ready_role` (crates/client/src/avatar.rs) |
 | Explicit fallback seat hip | Optional seat-local hip point through the actual pre-passenger-turn seat frame, retargeted only when the body lacks its selected authored seat clip | Coordinate shared engine seams; root integration; Halo source evidence | assigned from `802bd76c` on `codex/seat-fallback-hip`; synthetic frame/scale/lifecycle checks and exact-SHA original consumer required | yes: `rider_fallback_hip` (crates/vehicles/src/schema.rs) |
@@ -342,3 +342,38 @@ casings row read, not main code, and `animated_uv` is the render test file
 `gib_impact_speed` and `bodies_stay` settings, and the wrench's bot rows —
 are noted in [../releases/v0.5.1.md](../releases/v0.5.1.md). These source
 checks do not establish interactive acceptance.
+
+Release recheck (2026-12-22): all **217 rows** were re-checked against main
+`5c097dc82` for the v0.5.1 release candidate. #528 (the bot tick split, a
+move with no change to how bots act) landed on top of that commit before
+tagging; the re-sweep over the tree carrying it found no new miss — every
+bots file this page names and the bots.md Routes heading still resolve. This
+sweep covered the seam, coverage and on-main cells — the cells that name
+code — of 215 rows: the 645
+named items, 420 verbatim code spans, 157 qualified names or serde aliases,
+34 source paths, 23 command phrases and 11 document links, were searched for
+under `crates/`, `packages/` and `tools/` (2,552 tracked source files); the
+counts differ from the 2026-12-18 audit's because that one also swept the
+history cells. Two rows had gone stale and are corrected in this commit: #523
+retired `crates/render/src/scene.wgsl` and gave each lighting mode its own
+world shader program under `crates/render/src/world/`, so the AO emissive
+exclusion row and the native sampled normal frames row now name the shared
+`world/common.wgsl`, where both were verified to live. No seam was lost to
+the 43 commits merged since the last recheck. Every other flag the sweep
+raised resolved by hand: `--core`, `--terrain`, `--scatter` and
+`--projector-pictures` are importer flags in `crates/addon-import/src/main.rs`
+(git grep reads their dashes as its own options), `logs/fallbacks.json` is the
+runtime report `crates/client/src/fallbacks.rs` writes,
+`mounted-action-look.md` is a protocol marker under
+`crates/net/protocol-changes/`, `height_black` is the serde spelling of
+`OverlayFit::HeightBlack`, and `#{...}` spans like `on_copy_ghost(p, #{box})`
+are the template notation the engine's own doc comments use for info tables
+(`info.box` is `#{ min, max }` or `()`); the hook, `ghost_box` and
+`Command::CopyPose` are all present. The seams new since the 2026-12-18
+recheck — vehicle damage that sheds parts (`damage_parts` ladders, positional
+`damage_sections` windows and `impact_damage_scale`), the script reads of a
+vehicle's `drifting` and `roll_rate` and a player's `crouch_held`, the
+`sound_on`/`stop_sound_on` pair for sounds attached to moving objects, and
+the HUD `style` key — are noted in
+[../releases/v0.5.1.md](../releases/v0.5.1.md). These source checks do not
+establish interactive acceptance.
