@@ -353,6 +353,9 @@ impl Query for WeaponQuery<'_> {
             .first(start, end)
             .map(|(passage, t)| (t, passage.carry))
     }
+    fn mouth(&self, centre: Vec3, extent: f32, velocity: Vec3) -> Option<glam::Affine3A> {
+        self.simulation.passages().mouth(centre, extent, velocity)
+    }
     fn liquid(&mut self, bottom: Vec3, height: f32) -> Option<Liquid> {
         let (water, coverage) = self.simulation.liquid_at(bottom.to_array(), height)?;
         Some(Liquid {

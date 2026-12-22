@@ -310,6 +310,7 @@ pub(crate) mod doorways {
             u: at.transform_vector3(Vec3::X),
             v: Vec3::Y,
             half: glam::Vec2::new(1.0, 1.5),
+            depth: 0.2,
             carry,
         };
         let one = Affine3A::IDENTITY;
@@ -380,6 +381,7 @@ mod tests {
                 u: pose.transform_vector3(Vec3::X),
                 v: Vec3::Y,
                 half: glam::Vec2::splat(2.0),
+                depth: 0.2,
                 carry,
             };
             let passages = Passages {
@@ -495,6 +497,7 @@ mod tests {
             u: Vec3::X,
             v: Vec3::Y,
             half: glam::Vec2::new(2., 2.),
+            depth: 0.2,
             carry,
         };
         let passages = Passages {
@@ -580,6 +583,7 @@ mod tests {
                 u: Vec3::X,
                 v: Vec3::Y,
                 half: glam::Vec2::new(1.0, 1.0),
+                depth: 0.2,
                 carry,
             }],
             closed: vec![],
@@ -659,6 +663,7 @@ mod tests {
                 u: Vec3::X,
                 v: Vec3::Y,
                 half: glam::Vec2::new(1.0, 1.0),
+                depth: 0.2,
                 carry,
             }],
             closed: vec![],

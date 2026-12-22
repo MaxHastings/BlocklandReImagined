@@ -6,7 +6,7 @@
 use crate::building::Building;
 use anyhow::Result;
 use bri_world::BrickId;
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 use rapier3d::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -608,14 +608,15 @@ impl Pushers {
     }
 }
 
-/// Where `bodies` are now (their origins, which openings carry them by): what [`carry_through_openings`] compares
+/// Where `bodies` are now (their origins, which openings carry them by, and
+/// each one's own half extents): what [`carry_through_openings`] compares
 /// after the next step.
 pub fn middles(
     world: &PhysicsWorld,
-    bodies: impl Iterator<Item = RigidBodyHandle>,
-) -> Vec<(RigidBodyHandle, Vec3)> {
+    bodies: impl Iterator<Item = (RigidBodyHandle, Vec3)>,
+) -> Vec<(RigidBodyHandle, Vec3, Vec3)> {
     bodies
-        .filter_map(|h| Some((h, world.bodies.get(h)?.translation())))
+        .filter_map(|(h, half)| Some((h, world.bodies.get(h)?.translation(), half)))
         .collect()
 }
 
@@ -623,25 +624,41 @@ pub fn middles(
 /// brick since `before` (each one's middle then) out of its partner, turned
 /// with its velocity and spin, as the host carries players and vehicles:
 /// debris knocked into a portal flies out of the other one instead of out
-/// of the doorway's back. Returns how many were carried.
+/// of the doorway's back. A body that never crossed — one resting in a
+/// floor or ceiling opening's mouth column, as on ground set flush with the
+/// slab, which stands above the opening's plane — is committed out of the
+/// partner's front instead, reached by its own rotated vertical reach.
+/// Returns how many were carried.
 pub fn carry_through_openings(
     world: &mut PhysicsWorld,
     passages: &bri_content::passage::Passages,
-    before: &[(RigidBodyHandle, Vec3)],
+    before: &[(RigidBodyHandle, Vec3, Vec3)],
 ) -> usize {
     if passages.list.is_empty() {
         return 0;
     }
     let mut carried = 0;
-    for &(handle, from) in before {
+    for &(handle, from, half) in before {
         let Some(body) = world.bodies.get_mut(handle) else {
             continue;
         };
-        let (_, Some(carry)) = passages.travel(from, body.translation()) else {
+        let position = *body.position();
+        let carry = match passages.travel(from, position.translation).1 {
+            Some(carry) => Some(carry),
+            None => {
+                // Ground set flush with the slab stands above the opening
+                // plane, where a body at rest never crosses; the mouth
+                // commits it out of the partner's front, reached by the
+                // body's rotated vertical reach.
+                let reach =
+                    (Mat3::from_quat(position.rotation).row(1).abs() * half).element_sum();
+                passages.mouth(position.translation, reach, body.linvel())
+            }
+        };
+        let Some(carry) = carry else {
             continue;
         };
         let (_, turn, _) = carry.to_scale_rotation_translation();
-        let position = *body.position();
         let moved = Pose::from_parts(
             carry.transform_point3(position.translation),
             (turn * position.rotation).normalize(),
@@ -761,5 +778,89 @@ impl Shots {
             }
         }
         out
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bri_content::passage::{Passage, Passages};
+    use glam::{Affine3A, Vec2};
+
+    /// A floor opening in the plane y = 1 facing up, its face a tenth
+    /// above the plane (a plate's slab with the opening at its middle, as
+    /// the flush portal bricks are), paired with a ceiling at y = 6 facing
+    /// down: a doorway, so the carry is a straight move up.
+    fn passages() -> Passages {
+        Passages {
+            list: vec![Passage {
+                brick: 1,
+                centre: Vec3::new(0.0, 1.0, 0.0),
+                normal: Vec3::Y,
+                u: Vec3::X,
+                v: Vec3::Z,
+                half: Vec2::new(1.0, 1.0),
+                depth: 0.1,
+                carry: Affine3A::from_translation(Vec3::new(0.0, 5.0, 0.0)),
+            }],
+            closed: Vec::new(),
+        }
+    }
+    fn body(world: &mut PhysicsWorld, at: Vec3) -> RigidBodyHandle {
+        world
+            .insert(
+                RigidBodyBuilder::dynamic().translation(Vector::from_array(at.to_array())),
+                ColliderBuilder::cuboid(0.1, 0.1, 0.1),
+            )
+            .0
+    }
+
+    #[test]
+    fn a_body_resting_in_a_flush_openings_mouth_is_carried_out_of_the_partners_front() {
+        let mut world = PhysicsWorld::new();
+        let handle = body(&mut world, Vec3::new(0.2, 1.2, 0.0));
+        // Resting on the slab's top face, flush with the ground above it:
+        // its lowest point at the face, the depth above the plane, at
+        // rest, within the rectangle. It never crosses; the mouth commits
+        // it out of the partner's front, stood off clear of the partner's
+        // slab.
+        let before = middles(&world, std::iter::once((handle, Vec3::new(0.1, 0.1, 0.1))));
+        assert_eq!(carry_through_openings(&mut world, &passages(), &before), 1);
+        // Out of the partner (y = 6 facing down), stood off depth +
+        // 2*MOUTH + extent (0.4) along its normal, laid where it went in
+        // across (0.2 in x).
+        let landed = world.bodies[handle].translation();
+        assert!(
+            (landed - Vec3::new(0.2, 5.6, 0.0)).length() < 1e-4,
+            "{landed:?}"
+        );
+    }
+
+    #[test]
+    fn a_body_crossing_an_opening_is_still_carried_out_of_its_partner() {
+        let mut world = PhysicsWorld::new();
+        let handle = body(&mut world, Vec3::new(0.0, 0.8, 0.0));
+        // Its middle went in through the opening since `before` (it was a
+        // hair in front of the plane, now a hair behind): carried by the
+        // passage's own carry, as before the mouth existed.
+        let before = vec![(handle, Vec3::new(0.0, 1.2, 0.0), Vec3::new(0.1, 0.1, 0.1))];
+        assert_eq!(carry_through_openings(&mut world, &passages(), &before), 1);
+        let landed = world.bodies[handle].translation();
+        assert!(
+            (landed - Vec3::new(0.0, 5.8, 0.0)).length() < 1e-4,
+            "{landed:?}"
+        );
+    }
+
+    #[test]
+    fn a_body_flying_over_a_flush_opening_is_left_alone() {
+        let mut world = PhysicsWorld::new();
+        let handle = body(&mut world, Vec3::new(0.0, 3.0, 0.0));
+        let before = middles(&world, std::iter::once((handle, Vec3::new(0.1, 0.1, 0.1))));
+        assert_eq!(carry_through_openings(&mut world, &passages(), &before), 0);
+        let stayed = world.bodies[handle].translation();
+        assert!(
+            (stayed - Vec3::new(0.0, 3.0, 0.0)).length() < 1e-4,
+            "{stayed:?}"
+        );
     }
 }

@@ -14,10 +14,14 @@ const PORTAL: &str = "portal";
 const BIG: &str = "big_portal";
 const HUGE: &str = "huge_portal";
 const WALL: &str = "wall";
+const FLOOR: &str = "floor_portal";
+const CEILING: &str = "ceiling_portal";
 
 /// The synthetic portal doorway ([`bri_sim::testing::portal`]), the same
 /// stretched to 1x14x10 (7 wide, 6 tall) and 1x20x12 (10 wide, 7.2 tall) as
-/// the Portal Add-On's bigger ones are, and a 1x4x5 solid wall.
+/// the Portal Add-On's bigger ones are, a 1x4x5 solid wall, and the same
+/// doorway opened on its top (a floor portal) and bottom (a ceiling
+/// portal) for the fall-through carries.
 fn definitions() -> Definitions {
     use bri_sim::testing::portal;
     let mut wall = portal(WALL, None);
@@ -40,9 +44,32 @@ fn definitions() -> Definitions {
             (HUGE.to_string(), portal(HUGE, Some([20, 1, 36]))),
             (PORTAL.to_string(), portal(PORTAL, None)),
             (WALL.to_string(), wall),
+            (FLOOR.to_string(), floor(FLOOR)),
+            (CEILING.to_string(), ceiling(CEILING)),
         ]
         .into(),
     }
+}
+
+/// The synthetic doorway opened on its top: a floor portal, its opening
+/// across the brick's middle at the height it is planted at.
+fn floor(id: &str) -> bri_sim::definitions::Definition {
+    use bri_content::brick::Face;
+    let mut definition = bri_sim::testing::portal(id, None);
+    let link = definition.link.as_mut().expect("a portal links");
+    link.faces = vec![Face::Top];
+    link.name = "FloorPortal".into();
+    definition
+}
+
+/// The synthetic doorway opened on its bottom: a ceiling portal.
+fn ceiling(id: &str) -> bri_sim::definitions::Definition {
+    use bri_content::brick::Face;
+    let mut definition = bri_sim::testing::portal(id, None);
+    let link = definition.link.as_mut().expect("a portal links");
+    link.faces = vec![Face::Bottom];
+    link.name = "FloorPortal".into();
+    definition
 }
 
 fn brick(definition: &str, position: [f32; 3], turns: u8, name: Option<&str>) -> Brick {
@@ -139,6 +166,81 @@ fn bricks_of_one_name_link_and_others_stay_shut() {
         (links.partner(1), links.partner(2), links.partner(4)),
         (Some(2), Some(4), Some(1))
     );
+}
+
+/// A body falling through a floor portal is carried out below its
+/// ceiling partner's opening with nothing turned: it goes on falling at
+/// the speed it came in with, and falls through the floor again for as
+/// long as the pair lasts.
+#[test]
+fn a_floor_and_ceiling_portal_carry_a_falling_body_on_forever() {
+    let mut sim = simulation(vec![
+        brick(FLOOR, [0.0, 1.5, 0.25], 0, Some("FloorPortal")),
+        brick(CEILING, [0.0, 7.5, 0.25], 0, Some("FloorPortal")),
+    ]);
+    let passages = sim.passages().clone();
+    assert_eq!(passages.list.len(), 2, "each of the pair opens once");
+    let mut point = Vec3::new(0.0, 2.0, 0.25);
+    let mut velocity = Vec3::new(0.0, -5.0, 0.0);
+    let mut carries = 0;
+    for _ in 0..300 {
+        let before = point;
+        let after = point + velocity * (1.0 / 60.0);
+        if let (_, Some(carry)) = passages.travel(before, after) {
+            let (_, turn, _) = carry.to_scale_rotation_translation();
+            point = carry.transform_point3(after);
+            velocity = turn * velocity;
+            carries += 1;
+            // Out below the ceiling's opening, still on the way down.
+            assert!(point.y > 7.4 && point.y <= 7.5 + 1e-3, "at {point}");
+            assert_eq!(velocity, Vec3::new(0.0, -5.0, 0.0), "turned");
+        } else {
+            point = after;
+        }
+        assert!(point.y > 1.4 && point.y <= 7.5 + 1e-3, "at {point}");
+    }
+    assert!(carries >= 3, "only {carries} carries in five seconds");
+}
+
+/// Two floor portals: a body falling through one is carried out of the
+/// other half turned about the opening's upright, so the fall becomes a
+/// rise — it pops up, falls back through, and pops up again.
+#[test]
+fn two_floor_portals_pop_a_falling_body_back_up() {
+    let mut sim = simulation(vec![
+        brick(FLOOR, [0.0, 1.5, 0.25], 0, Some("FloorPortal")),
+        brick(FLOOR, [6.0, 1.5, 0.25], 0, Some("FloorPortal")),
+    ]);
+    let passages = sim.passages().clone();
+    assert_eq!(passages.list.len(), 2, "each of the pair opens once");
+    let mut point = Vec3::new(0.0, 1.8, 0.25);
+    let mut velocity = Vec3::new(0.0, -5.0, 0.0);
+    let mut carries = 0;
+    for _ in 0..180 {
+        let before = point;
+        velocity -= Vec3::Y * (20.0 / 60.0);
+        let after = point + velocity * (1.0 / 60.0);
+        if let (_, Some(carry)) = passages.travel(before, after) {
+            let speed = velocity.length();
+            let (_, turn, _) = carry.to_scale_rotation_translation();
+            point = carry.transform_point3(after);
+            velocity = turn * velocity;
+            carries += 1;
+            // The half turn keeps the speed and flips the fall to a rise.
+            assert!((velocity.length() - speed).abs() < 1e-3, "sped up");
+            assert!(velocity.y > 0.0, "still falling out of {point:?}");
+            // Out above the other one's opening.
+            let other = if before.x < 3.0 { 6.0 } else { 0.0 };
+            assert!(
+                (point.x - other).abs() < 1e-3 && point.y > 1.5,
+                "at {point}"
+            );
+        } else {
+            point = after;
+        }
+        assert!(point.y > 1.4 && point.y < 3.0, "at {point}");
+    }
+    assert!(carries >= 3, "only {carries} carries in three seconds");
 }
 
 #[test]
@@ -583,17 +685,21 @@ mod vehicles {
         .unwrap()
     }
 
-    /// Two big portals and two small ones, all of one name: each size
-    /// pairs only with its own. Two of the biggest stand in the air at
-    /// x = 60 and 100, the second turned.
+    /// Two big portals, two small ones and two of the biggest, each size
+    /// under a name of its own. Pairing goes by name alone, whatever the
+    /// definition, so a size forms a ring of its own two; under one name
+    /// mixed sizes would pair across sizes, and a body exiting the larger
+    /// one would meet the smaller partner's frame and be stopped by it.
+    /// Two of the biggest stand in the air at x = 60 and 100, the second
+    /// turned.
     fn portals() -> Simulation {
         simulation(vec![
-            brick(BIG, [0.0, 3.0, -4.25], 0, Some("Portal_a")),
-            brick(BIG, [20.25, 3.0, -4.0], 1, Some("Portal_a")),
-            brick(PORTAL, [-20.0, 1.5, -4.25], 0, Some("Portal_a")),
-            brick(PORTAL, [-40.25, 1.5, -4.0], 1, Some("Portal_a")),
-            brick(HUGE, [60.0, 13.6, -4.25], 0, Some("Portal_a")),
-            brick(HUGE, [100.25, 13.6, -4.0], 1, Some("Portal_a")),
+            brick(BIG, [0.0, 3.0, -4.25], 0, Some("Portal_big")),
+            brick(BIG, [20.25, 3.0, -4.0], 1, Some("Portal_big")),
+            brick(PORTAL, [-20.0, 1.5, -4.25], 0, Some("Portal_small")),
+            brick(PORTAL, [-40.25, 1.5, -4.0], 1, Some("Portal_small")),
+            brick(HUGE, [60.0, 13.6, -4.25], 0, Some("Portal_huge")),
+            brick(HUGE, [100.25, 13.6, -4.0], 1, Some("Portal_huge")),
         ])
     }
 
@@ -780,8 +886,8 @@ mod vehicles {
     fn big_pair_with(more: Vec<ColliderBuilder>) -> Simulation {
         simulation_with(
             vec![
-                brick(BIG, [0.0, 3.0, -4.25], 0, Some("Portal_a")),
-                brick(BIG, [20.25, 3.0, -4.0], 1, Some("Portal_a")),
+                brick(BIG, [0.0, 3.0, -4.25], 0, Some("Portal_big")),
+                brick(BIG, [20.25, 3.0, -4.0], 1, Some("Portal_big")),
             ],
             more,
         )

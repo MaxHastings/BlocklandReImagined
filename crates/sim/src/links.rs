@@ -106,6 +106,9 @@ pub fn sides(
                     u: vector(pass.u),
                     v: vector(pass.v),
                     half: pass.half,
+                    // The face's distance from the plane in world units —
+                    // how deep the mouth reaches into the slab.
+                    depth: mesh.half_extent(pass.normal) * 2.0 * link.depth,
                     carry: there
                         * link.carry(mesh, pass.face, partner_mesh, partner_faces)
                         * here.inverse(),

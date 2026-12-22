@@ -1084,6 +1084,7 @@ fn a_trail_carried_through_a_portal_does_not_streak_between_the_two() -> Result<
             u: Vec3::Z,
             v: Vec3::Y,
             half: glam::Vec2::new(1.0, 1.5),
+            depth: 0.2,
             carry: glam::Affine3A::from_translation(Vec3::X * 20.0),
         }],
         closed: vec![],

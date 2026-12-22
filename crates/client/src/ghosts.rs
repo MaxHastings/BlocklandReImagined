@@ -766,6 +766,7 @@ mod tests {
             u: Vec3::Y.cross(normal),
             v: Vec3::Y,
             half: Vec2::new(1.0, 1.5),
+            depth: 0.2,
             carry,
         };
         Passages {

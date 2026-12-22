@@ -781,6 +781,13 @@ impl BrickDebris {
             .values()
             .flat_map(|s| s.chunks.iter().filter_map(|c| c.handle))
     }
+    /// Live chunks with their own half extents, in their birth frame: what
+    /// a floor or ceiling opening's mouth reaches by.
+    pub(super) fn chunk_extents(&self) -> impl Iterator<Item = (RigidBodyHandle, Vec3)> + '_ {
+        self.sections
+            .values()
+            .flat_map(|s| s.chunks.iter().filter_map(|c| Some((c.handle?, c.half))))
+    }
     pub(super) fn freeze_chunks(&mut self, keep: usize) -> u64 {
         let mut left = keep;
         let mut removed = 0;
