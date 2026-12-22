@@ -126,6 +126,8 @@ struct State {
     /// The cascade built last; the next dirty one after it goes first, so a
     /// build that never stops changing still reaches the coarse cascades.
     last: usize,
+    /// The last [`SkyVisibility::plan`] found every cascade current.
+    settled: bool,
 }
 
 /// One direction to draw: its projector's offset in the caster buffer and
@@ -666,6 +668,7 @@ impl SkyVisibility {
         key.sort_unstable();
         let mut state = self.state.borrow_mut();
         let state = &mut *state;
+        state.settled = false;
         let wanted: [Vec3; CASCADES] = std::array::from_fn(|c| lattice_origin(eye, SPACING[c]));
         // A rebuild runs to the end even as the geometry keeps changing, so
         // constant building still updates. Only a jump out of its reach
@@ -691,6 +694,7 @@ impl SkyVisibility {
                         .find(dirty)
                 });
             let Some(cascade) = next else {
+                state.settled = true;
                 return Vec::new();
             };
             let target = Target {
@@ -845,6 +849,13 @@ impl SkyVisibility {
             state.built[done.cascade] = Some(done.target);
             state.last = done.cascade;
         }
+    }
+
+    /// Whether the field a receiver reads is complete for the eye and
+    /// geometry last planned for: nothing left to draw, so the same frame
+    /// drawn again is shaded the same.
+    pub fn settled(&self) -> bool {
+        !self.enabled || self.state.borrow().settled
     }
 
     /// Volumes whose contents can reach the field, so geometry inside them

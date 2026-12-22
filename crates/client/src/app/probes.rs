@@ -293,28 +293,39 @@ impl App {
                 .is_some_and(|source| Arc::ptr_eq(source, &view.world))
         })
     }
-    /// The map's lighting has finished loading and is on the GPU. A
-    /// lighting source or bake landing later uploads the whole map scene
-    /// again with all its textures, whenever its worker finishes: waits
-    /// that measure steady play wait for this, not for the clock.
+    /// The map's lighting has finished loading and is on the GPU, and the
+    /// last frame drawn had a complete sky visibility field. A lighting
+    /// source or bake landing later uploads the whole map scene again with
+    /// all its textures, whenever its worker finishes, and the sky field
+    /// rebuilds over several frames: waits that measure steady play or
+    /// compare frames wait for this, not for the clock or a frame count.
     pub fn map_lighting_settled(&self) -> bool {
         self.world_render_ready()
             && self.lighting.light_volume.settled()
             && !self.switchable_sheets_due()
             && self.gpu.gpu_scene.is_some()
+            && self.sky_visibility_settled()
+    }
+    fn sky_visibility_settled(&self) -> bool {
+        self.gpu
+            .renderer
+            .as_ref()
+            .and_then(|renderer| renderer.finished())
+            .is_some_and(|renderer| renderer.sky_visibility_settled())
     }
     /// Which parts of [`Self::map_lighting_settled`] hold, for a wait's
     /// failure message.
     pub fn map_lighting_parts(&self) -> String {
         let light = &self.lighting.light_volume;
         format!(
-            "world drawn {}, source loading {}, modern {}, baking {}, sheets due {}, scene on GPU {}",
+            "world drawn {}, source loading {}, modern {}, baking {}, sheets due {}, scene on GPU {}, sky settled {}",
             self.world_render_ready(),
             light.source_loading.is_some(),
             light.source_modern,
             light.baking.is_some(),
             self.switchable_sheets_due(),
-            self.gpu.gpu_scene.is_some()
+            self.gpu.gpu_scene.is_some(),
+            self.sky_visibility_settled()
         )
     }
     /// Presented (predicted and interpolated) local state and camera eye.

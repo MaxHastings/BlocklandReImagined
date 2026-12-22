@@ -48,6 +48,15 @@ Each cascade also sits a quarter step lower, so the eye is in its upper half.
 `stud_walls_keep_the_sky_out_right_up_to_them` covers all four walls and
 corners on two grid offsets, from 8 and 90 units up.
 
+## Settling (after review)
+
+The region-lighting test failed under load because `map_lighting_settled` did
+not know about the field, which publishes over several frames. The renderer now
+reports `sky_visibility_settled`, `map_lighting_settled` includes it, and the
+client tests wait on that instead of counting frames. With it, the test passed
+12 times in parallel beside the full `bri-client` library suite (894 pass), and
+`app_flow`, `graphics_rebuild`, `app_item_render` and `app_soak` pass.
+
 ## Evidence
 
 GPU times are from `lighting_probe` on Maxwell's PC.

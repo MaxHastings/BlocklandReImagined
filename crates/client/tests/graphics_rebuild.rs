@@ -28,9 +28,6 @@ use support::{content_root::ContentRoot, wait};
 synthetic_and_release_content!(ContentRoot: a_shadow_quality_change_keeps_the_world_uploaded);
 
 const SIZE: (u32, u32) = (320, 240);
-/// Frames for a first sky visibility field to reach every cascade
-/// (`bri-render`'s `sky_visibility`, 8 directions a frame), with margin.
-const SETTLE_FRAMES: usize = 64;
 
 fn pump(app: &mut App) -> Result<()> {
     ensure!(
@@ -131,13 +128,16 @@ fn capture(app: &mut App, gpu: &Headless, renderer: &mut UiRenderer) -> Result<V
     buffer.unmap();
     Ok(pixels)
 }
-/// Frames enough for the staged shadows and skylight to settle, with no
-/// tick between them, so the camera and world hold still; the last one's
-/// pixels.
+/// Draw until the map's lighting and sky visibility have settled, with no
+/// tick between frames, so the camera and world hold still; then one more
+/// frame's pixels.
 fn settled(app: &mut App, gpu: &Headless, renderer: &mut UiRenderer) -> Result<Vec<u8>> {
-    for _ in 0..SETTLE_FRAMES {
-        capture(app, gpu, renderer)?;
-    }
+    wait::until_done(
+        app,
+        "the map's lighting to settle",
+        |app, _| capture(app, gpu, renderer).map(drop),
+        |a| a.map_lighting_settled(),
+    )?;
     capture(app, gpu, renderer)
 }
 fn red(pixel: &[u8]) -> bool {

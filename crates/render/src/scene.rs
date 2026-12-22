@@ -5309,6 +5309,13 @@ impl SceneRenderer {
     pub fn sky_visibility_budget(&self, directions_per_frame: usize) {
         self.sky_budget.set(directions_per_frame.max(1));
     }
+    /// Whether view 0's sky visibility has caught up with the eye and the
+    /// geometry, as of the last [`Self::render_sky_visibility`]. Until then
+    /// a rebuild publishes over later frames, so captures that compare
+    /// frames wait for this. True when view 0 does not use the field.
+    pub fn sky_visibility_settled(&self) -> bool {
+        self.views.first().is_none_or(|v| !v.sky_on) || self.sky.settled()
+    }
     /// Keep static bricks' sun shadow depth between frames (the default) or
     /// draw them into every cascade each frame.
     pub fn keep_brick_shadows(&self, on: bool) {

@@ -76,10 +76,6 @@ fn action(app: &mut App, action: UiAction) -> Result<()> {
     Ok(())
 }
 
-/// The frames a rebuilt sky visibility field takes to draw (`bri-render`'s
-/// `sky_visibility`: 128 directions, one a frame, three cascades).
-const SKY_FRAMES: usize = 384;
-
 fn capture(
     app: &mut App,
     gpu: &Headless,
@@ -237,13 +233,15 @@ fn native_weather_map_settings_render_and_disconnect(f: &ContentRoot) -> Result<
         if drops > 0 {
             assert!(diagnostics.collision_queries >= drops as u64);
         }
-        // Sky visibility is redrawn a few directions a frame after the scene
-        // or the eye's cell changes, and swapped in when the last is drawn.
-        // Render until it has settled, so the two captures below differ by
+        // Lighting and sky visibility finish over later frames. Draw, with
+        // no tick, until they have, so the two captures below differ by
         // precipitation alone.
-        for _ in 0..SKY_FRAMES + 1 {
-            capture(&mut app, &gpu, &mut ui_renderer, false)?;
-        }
+        wait::until_done(
+            &mut app,
+            "the map's lighting to settle",
+            |app, _| capture(app, &gpu, &mut ui_renderer, false).map(drop),
+            |a| a.map_lighting_settled(),
+        )?;
         let wet = capture(&mut app, &gpu, &mut ui_renderer, false)?;
         image::save_buffer(
             artifact.join(format!("{name}.png")),
