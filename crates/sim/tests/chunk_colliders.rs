@@ -118,3 +118,92 @@ fn solid_bricks_share_a_chunk_and_hits_name_their_brick() {
     assert_eq!(simulation.chunks().len(), 1);
     assert_eq!(brick_below(&simulation, CHUNK_SIZE + 0.5), None);
 }
+
+/// Counts the parts `gather` got ready-made faces for.
+struct Counted<'a> {
+    chunks: &'a dyn bri_motor::torque::PartTags,
+    ready: std::cell::Cell<usize>,
+}
+impl bri_motor::torque::PartTags for Counted<'_> {
+    fn part_tag(&self, collider: u128, part: usize) -> Option<u128> {
+        self.chunks.part_tag(collider, part)
+    }
+    fn faces(&self, collider: u128, part: usize) -> Option<&bri_motor::torque::Faces> {
+        let faces = self.chunks.faces(collider, part);
+        self.ready
+            .set(self.ready.get() + usize::from(faces.is_some()));
+        faces
+    }
+}
+
+/// The chunks' ready-made faces are only a shortcut: a soup gathered with
+/// them is the soup the shapes themselves give, to the last bit.
+#[test]
+fn ready_made_faces_give_the_same_soup_as_the_shapes() {
+    use bri_motor::torque::{Box3, PartTags, Soup};
+    use bri_sim::testing;
+    use glam::Vec3;
+
+    /// The same bricks, without their ready-made faces.
+    struct FromShapes<'a>(&'a dyn PartTags);
+    impl PartTags for FromShapes<'_> {
+        fn part_tag(&self, collider: u128, part: usize) -> Option<u128> {
+            self.0.part_tag(collider, part)
+        }
+    }
+
+    // Boxes and hulls, every quarter turn, near the origin and far from it.
+    // Each with where its middle sits off the stud and plate grid.
+    let kinds = [
+        (testing::BRICK, Vec3::new(0.0, 0.3, 0.0)),
+        (testing::PLATE, Vec3::new(0.25, 0.1, 0.25)),
+        (testing::STEEP_RAMP, Vec3::new(0.0, 1.0, 0.0)),
+    ];
+    let mut world = World::new("faces".into(), "native".into(), vec![[1.0; 4]]);
+    let centres = [Vec3::new(0.5, 0.0, 0.5), Vec3::new(4000.5, 90.0, -3000.5)];
+    let mut id = 1;
+    for centre in centres {
+        for (row, (kind, middle)) in kinds.into_iter().enumerate() {
+            for turns in 0..4u8 {
+                let at = centre + middle + Vec3::new(f32::from(turns) * 3.0, 0.0, row as f32 * 3.0);
+                let mut brick = Brick::new(ContentRef::Resolved(kind.into()), at.to_array(), 1);
+                brick.quarter_turns = turns;
+                world.bricks.insert(id, brick);
+                id += 1;
+            }
+        }
+    }
+    world.next_brick_id = id;
+    let simulation = Simulation::new(world, testing::definitions(), vec![]).unwrap();
+    let query = simulation
+        .physics
+        .query_pipeline_with_filter(QueryFilter::default().exclude_sensors());
+
+    let mut compared = 0;
+    for centre in centres {
+        for step in 0..40 {
+            let at = centre + Vec3::new(step as f32 * 0.27, -0.1, step as f32 * 0.19);
+            let region = Box3 {
+                min: at - Vec3::splat(2.0),
+                max: at + Vec3::splat(2.0),
+            };
+            let gather = |parts: &dyn PartTags| {
+                let soup = Soup::gather(&query, &simulation.physics.bodies, region, at, parts);
+                soup.polys
+                    .iter()
+                    .map(|poly| format!("{poly:?} {:?}", soup.verts(poly)))
+                    .collect::<Vec<_>>()
+            };
+            let counted = Counted {
+                chunks: simulation.chunks(),
+                ready: Default::default(),
+            };
+            let ready = gather(&counted);
+            // Or the two soups agree because nothing was ready.
+            assert_eq!(counted.ready.get() > 0, !ready.is_empty(), "at {at}");
+            assert_eq!(ready, gather(&FromShapes(simulation.chunks())), "at {at}");
+            compared += ready.len();
+        }
+    }
+    assert!(compared > 1000, "only {compared} polygons compared");
+}
