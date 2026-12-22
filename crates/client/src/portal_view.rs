@@ -5,7 +5,7 @@
 //! (an opening in a floor or ceiling turns the view over) eases back
 //! upright afterwards.
 use anyhow::Result;
-use bri_content::passage::{Passages, carry_turn};
+use bri_content::passage::Passages;
 use glam::{Affine3A, Quat, Vec3};
 
 /// A chase camera's boom from `pivot` back along `forward` for `distance`,
@@ -26,7 +26,7 @@ pub fn boom(
         true => (pivot, None),
         false => passages.travel(from, pivot),
     };
-    let mut forward = total.map_or(forward, |c| carry_turn(&c) * forward);
+    let mut forward = total.map_or(forward, |c| c.transform_vector3(forward));
     let mut distance = distance;
     for _ in 0..bri_content::passage::MAX_CARRIES {
         let stopped = stop(eye, forward, distance)?;
@@ -45,9 +45,7 @@ pub fn boom(
         let carry = passage.carry;
         distance -= through.distance(eye);
         eye = carry.transform_point3(through);
-        // The boom's direction is the carry's turn of it: the scale maps
-        // positions, and would shear the ray off an opening of another size.
-        forward = carry_turn(&carry) * forward;
+        forward = carry.transform_vector3(forward);
         total = Some(carry * total.unwrap_or(Affine3A::IDENTITY));
         // Doorway faces are back-to-back on one plane. Rounding the carried
         // intersection can leave it a hair inside the other face, making
@@ -88,11 +86,7 @@ pub fn ray(
         let Some((opening, t)) = opening else {
             let back = through.last().map(|(_, c): &(f32, Affine3A)| c.inverse());
             return Ok((
-                hit.map(|(d, n)| {
-                    // A normal is a direction: the inverse carry's turn of
-                    // it, its scale shearing normals off another size.
-                    (travelled + d, back.map_or(n, |c| carry_turn(&c) * n))
-                }),
+                hit.map(|(d, n)| (travelled + d, back.map_or(n, |c| c.transform_vector3(n)))),
                 through,
             ));
         };
@@ -167,10 +161,7 @@ pub fn leaned((yaw, pitch, roll): (f32, f32, f32), lean: f32) -> (f32, f32, f32)
 /// carry between upright openings only turns the yaw; one through a floor
 /// or ceiling also pitches and rolls the view.
 pub fn carried_look(look: (f32, f32, f32), carry: &Affine3A) -> (f32, f32, f32) {
-    // The carry's rotation, taken the way that survives its scale: a
-    // scaled matrix is not orthonormal, and a quaternion read off it
-    // directly would not be the turn.
-    let turn = carry_turn(carry);
+    let turn = Quat::from_mat3a(&carry.matrix3).normalize();
     let view = turn * view_rotation(look);
     let (yaw, pitch) = crate::controls::angles(view * Vec3::NEG_Z, view * Vec3::Y);
     let carried = (yaw, pitch, crate::controls::roll(view));
@@ -282,8 +273,7 @@ pub fn hearing(passages: &Passages, listener: &bri_audio::Listener) -> Vec<bri_a
         .take(bri_audio::spatial::MAX_WINDOWS)
         .map(|(_, p)| {
             let point = |v: [f32; 3]| p.carry.transform_point3(Vec3::from(v)).to_array();
-            // The window's directions are the carry's turn of them.
-            let vector = |v: Vec3| (carry_turn(&p.carry) * v).to_array();
+            let vector = |v: Vec3| p.carry.transform_vector3(v).to_array();
             bri_audio::Window {
                 ear: bri_audio::Listener {
                     position: point(listener.position),

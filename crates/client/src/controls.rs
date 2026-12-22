@@ -1100,7 +1100,7 @@ impl Controls {
             self.portal_roll(),
         );
         let (yaw, pitch, roll) = crate::portal_view::carried_look(look, carry);
-        let turn = bri_content::passage::carry_turn(carry);
+        let turn = glam::Quat::from_mat3a(&carry.matrix3).normalize();
         let before = self.yaw;
         self.yaw = wrap(yaw - self.free_yaw);
         self.pitch = pitch.clamped(-FRAC_PI_2, FRAC_PI_2);

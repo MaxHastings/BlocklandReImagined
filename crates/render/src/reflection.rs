@@ -22,9 +22,7 @@ pub enum Looks {
     /// The room in front of it, reflected.
     Reflect,
     /// Another place: the matrix takes what lies beyond that place's
-    /// window to where it shows behind this surface (the opening's
-    /// carry: its turns, and between openings of different sizes the
-    /// scale that maps the points across).
+    /// window to where it shows behind this surface (a rigid move).
     Through(Mat4),
     /// Only its `fallback` colour (a window with nowhere to look).
     Plain,

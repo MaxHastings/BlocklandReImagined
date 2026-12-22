@@ -2182,9 +2182,7 @@ impl Session {
                 if kick != Vec3::ZERO
                     && let Some(peer) = self.peers.get_mut(&owner)
                 {
-                    // The kick is a velocity change: the way back's turn
-                    // of it, not its scaled transform.
-                    peer.player.push(bri_content::passage::carry_turn(&back) * kick);
+                    peer.player.push(back.transform_vector3(kick));
                 }
             }
             self.simulation.physics.remove_body(body);

@@ -380,9 +380,7 @@ impl Soup {
                     self.current_frame = Some(frame);
                     self.push_relative(
                         &at,
-                        // The points are the carry's back; the normal is a
-                        // direction, its turn's.
-                        bri_content::passage::carry_turn(&back) * poly.normal,
+                        back.transform_vector3(poly.normal),
                         poly.kind,
                         poly.tag,
                     );
@@ -1367,14 +1365,11 @@ fn update_local(soup: &Soup, m: &Mover, feet: Vec3, velocity: &mut Vec3, time: f
             let carry = hit
                 .frame
                 .map_or(glam::Affine3A::IDENTITY, |i| soup.frames[i]);
-            // The point is the carry's; the normal and the velocity are
-            // directions, its turn's.
-            let turn = bri_content::passage::carry_turn(&carry);
             contacts.push(SweepContact {
                 collider: hit.collider,
                 point: carry.transform_point3(hit.point + soup.origin),
-                normal: turn * hit.normal,
-                velocity: turn * *velocity,
+                normal: carry.transform_vector3(hit.normal),
+                velocity: carry.transform_vector3(*velocity),
                 removed_speed: into,
             });
         }

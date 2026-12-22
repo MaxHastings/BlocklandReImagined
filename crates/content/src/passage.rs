@@ -3,7 +3,7 @@
 //! vehicles, items and projectiles all move through them with these same
 //! rules, on the host and in each player's prediction alike.
 use bri_console::Clamp;
-use glam::{Affine3A, Quat, Vec2, Vec3};
+use glam::{Affine3A, Vec2, Vec3};
 
 /// One opening in world space. Something crossing it from the front
 /// (`normal` side) to the back inside its rectangle is carried by `carry`.
@@ -23,11 +23,7 @@ pub struct Passage {
     /// with the slab resting at that distance above the plane.
     pub depth: f32,
     /// Takes a point behind this opening to where it is behind the
-    /// partner's: quarter turns, as bricks turn, and the offset from one
-    /// opening's centre scaled along each world axis onto the other's,
-    /// so a big opening's edge meets a small partner's inside it. The
-    /// scale maps points; a direction is the carry's turn of it, which
-    /// `to_scale_rotation_translation` gives as its rotation.
+    /// partner's: a rigid move (quarter turns only, as bricks turn).
     pub carry: Affine3A,
 }
 impl Passage {
@@ -220,9 +216,7 @@ impl Passages {
             };
             // On from the partner's side, past its plane by a hair.
             let end = passage.carry.transform_point3(from + direction * span);
-            // A direction is the carry's turn of it: the scale maps
-            // positions, and would shear the heading off another size.
-            direction = (carry_turn(&passage.carry) * direction).normalize();
+            direction = passage.carry.transform_vector3(direction).normalize();
             from = end + direction * PAST;
             start += span + PAST;
             carry = passage.carry * carry;
@@ -351,28 +345,14 @@ impl Way {
     }
     /// A direction at the far end as seen along this way.
     pub fn seen_vector(&self, v: Vec3) -> Vec3 {
-        self.carry.map_or(v, |c| {
-            // A direction is the carry's turn undone, not its scaled
-            // inverse, which would shear it off an opening of another size.
-            carry_turn(&c).inverse() * v
-        })
+        self.carry.map_or(v, |c| c.inverse().transform_vector3(v))
     }
-}
-
-/// The turn of a carry: its rotation alone. A carry's scale maps points
-/// between openings of different sizes; a direction — a velocity, a
-/// facing, a normal — takes the turn, which the scale would shear.
-pub fn carry_turn(carry: &Affine3A) -> Quat {
-    carry.to_scale_rotation_translation().1
 }
 
 /// A direction's heading after `carry` turns it: the yaw (native, 0 facing
 /// -Z, turning toward +X) that `yaw` becomes.
 pub fn carried_yaw(carry: &Affine3A, yaw: f32) -> f32 {
-    // A heading is a direction: the carry's turn of it, not its scaled
-    // transform, which would shear the yaw off an opening of another size.
-    let turn = carry_turn(carry);
-    let forward = turn * Vec3::new(yaw.sin(), 0.0, -yaw.cos());
+    let forward = carry.transform_vector3(Vec3::new(yaw.sin(), 0.0, -yaw.cos()));
     if forward.x.abs() + forward.z.abs() < 1e-6 {
         return yaw;
     }

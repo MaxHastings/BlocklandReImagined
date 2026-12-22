@@ -192,7 +192,7 @@ impl Through {
         // A mount already past an opening's plane is beyond the partner.
         let (start, before) = self.openings.travel(from, start);
         let before = before.unwrap_or(glam::Affine3A::IDENTITY);
-        let direction = bri_content::passage::carry_turn(&before) * direction;
+        let direction = before.transform_vector3(direction);
         self.openings
             .cast(start, direction, length, |leg| {
                 Ok::<_, ()>(
@@ -210,9 +210,7 @@ impl Through {
             .map(|(hit, leg)| {
                 let back = (leg.carry * before).inverse();
                 Hit {
-                    // The hit's normal is a direction: the way back's turn
-                    // of it, not its scaled transform.
-                    normal: bri_content::passage::carry_turn(&back) * hit.normal,
+                    normal: back.transform_vector3(hit.normal),
                     ..hit
                 }
             })
