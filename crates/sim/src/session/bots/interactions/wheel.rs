@@ -310,13 +310,27 @@ impl Session {
         } else {
             d.bounds_max[2]
         } * v.scale;
-        let ally = self.bot_ally_corridor(bot, v, at, travel, nose + stopping + ALLY_ROOM, radius);
-        let wall = road.is_none()
-            && !recovering
-            && strike.is_none()
-            && speed > STOPPED_SPEED
-            && !self.bot_vehicle_clear(bot, v, travel, stopping);
-        let obstacle = ally || wall;
+        // Allies on foot are braked for anywhere; scenery only on a path
+        // nobody has rehearsed, along the arc it is turning on.
+        let curvature = (v.angular_velocity[1] / speed.max(f32::EPSILON))
+            .clamp(-1. / rig.handling.tightest, 1. / rig.handling.tightest);
+        let reach = if recovering {
+            stopping.max(ALLY_ROOM)
+        } else {
+            stopping
+        };
+        let obstacle = if judged.is_none() && road.is_none() {
+            self.bot_vehicle_path_blocked(
+                bot,
+                v,
+                travel,
+                curvature,
+                reach,
+                (nose + stopping + ALLY_ROOM, radius, false),
+            )
+        } else {
+            self.bot_ally_corridor(bot, v, at, travel, nose + stopping + ALLY_ROOM, radius)
+        };
         // With no move in hand nothing has proven the ground: never drive
         // off it.
         let unproven = judged.is_none();
