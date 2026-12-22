@@ -184,22 +184,30 @@ impl Body {
 
 /// A killed brick as v20 draws it: no physics, just a hop, a spin and a
 /// fall straight through everything while it fades. It moves in closed
-/// form, so every frame rate draws the same path — unless a portal's carry
-/// moves it out of a partner, which composes on top of the path.
+/// form, so every frame rate draws the same path — a portal's carry
+/// restarts the path at the opening the brick crosses, in world space.
 struct Falling {
     brick: BrickId,
     cue: u64,
     look: Look,
+    /// The birth place, which the attachment delta measures from.
     start: Vec3,
     rotation: Quat,
+    /// The arc's own state in world space: where this leg of the path
+    /// began and what it set off with, until the next crossing.
+    origin: Vec3,
     velocity: Vec3,
     axis: Vec3,
     /// Radians per second about `axis`.
     spin: f32,
+    /// The whole life, for the spin and the fade.
     age: f32,
+    /// Seconds since the arc's origin — the fall's own clock, which each
+    /// crossing resets.
+    arc: f32,
     /// The carries through portals since the throw, composed (the latest
-    /// last): where the closed-form path stands in the world. Identity
-    /// without one, so the path stays frame-rate exact.
+    /// last): the turn the brick's orientation follows out of its
+    /// partner.
     through: Affine3A,
 }
 
@@ -239,14 +247,13 @@ pub(crate) fn attachment_delta(
 }
 impl Falling {
     fn position(&self) -> Vec3 {
-        // The carry moves the thrown arc into the partner's frame, but
-        // gravity is the world's, not the portal's: it is left outside the
-        // carry so a turning carry (a floor-to-floor half-turn, say) moves
-        // where the brick is without rotating the fall it is still under.
-        // Carried inside, the same half-turn would tip -Y over to +Y and
-        // the brick would fly up out of its partner.
-        self.through.transform_point3(self.start + self.velocity * self.age)
-            - Vec3::Y * (0.5 * KILL_GRAVITY * self.age * self.age)
+        // The arc is in world space and each crossing restarts it: the
+        // carry moves the brick out of its partner's opening and turns
+        // the velocity it had there, then the world's gravity takes over.
+        // A floor-to-floor pair's half-turn tips the fall upward, so the
+        // brick rises out of its opening first.
+        self.origin + self.velocity * self.arc
+            - Vec3::Y * (0.5 * KILL_GRAVITY * self.arc * self.arc)
     }
     fn rotation(&self) -> Quat {
         let (_, turn, _) = self.through.to_scale_rotation_translation();
@@ -822,10 +829,12 @@ impl BrickDebris {
             rotation: Quat::from_rotation_y(
                 -f32::from(quarter_turns) * std::f32::consts::FRAC_PI_2,
             ),
+            origin: center,
             velocity,
             axis,
             spin,
             age: 0.0,
+            arc: 0.0,
             through: Affine3A::IDENTITY,
         });
     }
@@ -949,13 +958,22 @@ impl BrickDebris {
         self.foley.begin(dt);
         let passages = &self.passages;
         for falling in &mut self.falling {
-            // Through a portal: where the closed-form path went in through
-            // an opening, its carry moves it out of the partner from here.
             let before = falling.position();
             falling.age += dt;
+            falling.arc += dt;
             if !passages.list.is_empty() {
                 let after = falling.position();
                 if let (_, Some(carry)) = passages.travel(before, after) {
+                    // Through a portal: the arc restarts at the crossing.
+                    // The carried point becomes the new origin, the
+                    // carry's turn takes the velocity the brick has there
+                    // (the fall it gained under gravity included), and
+                    // the world's gravity resumes from there.
+                    let (_, turn, _) = carry.to_scale_rotation_translation();
+                    let gained = Vec3::Y * (KILL_GRAVITY * falling.arc);
+                    falling.origin = carry.transform_point3(after);
+                    falling.velocity = turn * (falling.velocity - gained);
+                    falling.arc = 0.0;
                     falling.through = carry * falling.through;
                 }
             }
@@ -2427,11 +2445,12 @@ pub(crate) mod tests {
     }
 
     /// A floor-to-floor pair's carry turns half about a horizontal axis.
-    /// The turn must move the brick out of its partner without tipping the
-    /// fall it is still under: gravity stays world-down, so the brick keeps
-    /// falling instead of being flipped upward out of the partner.
+    /// The turn carries the velocity with it: a fall in at -Y comes out
+    /// at +Y, so the arc restarts at the crossing and the brick rises
+    /// out of its partner's opening before the world's gravity brings it
+    /// back down.
     #[test]
-    fn a_turning_portal_carry_does_not_tip_the_fall_upward() {
+    fn a_turning_portal_carry_launches_the_brick_up_out_of_its_partner() {
         let (building, _) = building(&[]);
         let mut debris = BrickDebris::new();
         // A floor opening at y = 2 whose carry turns half about x and sets
@@ -2460,9 +2479,13 @@ pub(crate) mod tests {
         run(&mut debris, &building, 0.5);
         let at = debris.falling[0].position();
         assert!(at.x > 5.0, "not carried out: {at}");
-        // The half-turn about x would tip world-down gravity to world-up if
-        // the carry rotated it; the brick must still be below the opening.
-        assert!(at.y < 2.0, "the carry's turn tipped the fall upward: {at}");
+        // The half-turn about x tips the fall's velocity upward with it:
+        // out of the floor opening the brick rises first, above the
+        // opening it came out of, before gravity pulls it back down.
+        assert!(
+            at.y > 2.0,
+            "the brick did not rise out of the opening: {at}"
+        );
     }
 
     #[test]
