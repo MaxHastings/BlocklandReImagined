@@ -75,7 +75,6 @@ fn modern_dynamic_real_maps_without_legacy_preparation() -> Result<()> {
             wgpu::TextureFormat::Rgba8Unorm,
             1,
             Some(settings),
-            false,
         );
         renderer.set_dynamic_lights(&device, &queue, &lights)?;
         let scene = renderer.upload(&device, &queue, &map.scene)?;
@@ -266,20 +265,20 @@ fn modern_loader_requires_neither_baked_images_nor_legacy_preparation() -> Resul
 #[test]
 fn modern_shadows_off_stays_live_and_mode_switches_do_not_leak_residuals() -> Result<()> {
     let (device, queue) = gpu()?;
-    for specialize in [false, true] {
-        check_mode_switches(&device, &queue, specialize)?;
+    for prepared in [false, true] {
+        check_mode_switches(&device, &queue, prepared)?;
     }
     Ok(())
 }
 
-fn check_mode_switches(device: &wgpu::Device, queue: &wgpu::Queue, specialize: bool) -> Result<()> {
+fn check_mode_switches(device: &wgpu::Device, queue: &wgpu::Queue, prepared: bool) -> Result<()> {
     let target = color_target(device, wgpu::TextureFormat::Rgba8Unorm, 128, 128);
     let mut renderer =
-        SceneRenderer::with_settings(device, wgpu::TextureFormat::Rgba8Unorm, 1, None, specialize);
+        SceneRenderer::with_settings(device, wgpu::TextureFormat::Rgba8Unorm, 1, None);
     let sun = Vec3::NEG_Y;
     let data = floor(sun, 0.);
     let scene = renderer.upload(device, queue, &data)?;
-    if specialize {
+    if prepared {
         // Match startup with Soft Shading off. Both live modes need to be
         // ready for the first draw, before any background worker can help.
         renderer.prepare_lighting_pipelines(false, false);
@@ -293,7 +292,8 @@ fn check_mode_switches(device: &wgpu::Device, queue: &wgpu::Queue, specialize: b
     camera.sun_color = [0.; 4];
     camera.ambient = [0.1, 0.1, 0.1, 2.];
     // With a neutral sky the floor must keep the same lamp and ambient
-    // through a Soft Shading toggle, including on specialized pipelines.
+    // through a Soft Shading toggle, including while a
+    // program is still compiling.
     camera.sky_bands = [[[1.0; 4]; 8]; 16];
     for soft in [false, true, false] {
         let mut frame = |renderer: &mut SceneRenderer, mode: f32| -> Result<i32> {
@@ -323,7 +323,7 @@ fn check_mode_switches(device: &wgpu::Device, queue: &wgpu::Queue, specialize: b
         let live = frame(&mut renderer, 3.)?;
         assert!(
             live > 80 && live < 130,
-            "live unshadowed lamp {live}, specialize={specialize}, soft={soft}"
+            "live unshadowed lamp {live}, prepared={prepared}, soft={soft}"
         );
         renderer.set_map_light_tints(queue, &[Vec3::ZERO]);
         assert!(

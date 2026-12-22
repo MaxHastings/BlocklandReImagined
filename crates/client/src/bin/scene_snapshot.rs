@@ -157,13 +157,7 @@ fn main() -> Result<()> {
     });
     let mut renderer = match shadows {
         None => SceneRenderer::new(&device, format),
-        Some(_) => SceneRenderer::with_settings(
-            &device,
-            format,
-            1,
-            shadows,
-            SceneRenderer::prefer_lighting_specialization(&device),
-        ),
+        Some(_) => SceneRenderer::with_settings(&device, format, 1, shadows),
     };
     let gpu = renderer.upload(&device, &queue, &scene)?;
     let mut terrain = map

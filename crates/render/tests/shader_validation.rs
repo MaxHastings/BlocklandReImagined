@@ -4,11 +4,11 @@ use wgpu::naga;
 
 #[test]
 fn scene_shader_validates() {
-    for source in [
-        include_str!("../src/scene_original.wgsl"),
-        include_str!("../src/scene.wgsl"),
-    ] {
-        validate_source(&bri_render::scene::scene_shader_source(source));
+    use bri_render::scene::{SceneLighting, scene_shader_source};
+    for lighting in SceneLighting::ALL {
+        for sky in [false, true] {
+            validate_source(&scene_shader_source(lighting, sky));
+        }
     }
 }
 

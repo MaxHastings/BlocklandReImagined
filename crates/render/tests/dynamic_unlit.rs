@@ -14,7 +14,7 @@ fn masked_emission_preserves_paint_and_does_not_reinterpret_opaque_unlit_materia
     let (device, queue) = gpu()?;
     let target = color_target(&device, wgpu::TextureFormat::Rgba8Unorm, 128, 128);
     let mut renderer =
-        SceneRenderer::with_settings(&device, wgpu::TextureFormat::Rgba8Unorm, 1, None, false);
+        SceneRenderer::with_settings(&device, wgpu::TextureFormat::Rgba8Unorm, 1, None);
     let mut camera = Camera::perspective([0., 4., 0.01], [0.; 3], 1., 1., 0.05, 100.);
     camera.sun_color = [0.; 4];
     for mode in [0., 3.] {
@@ -203,7 +203,7 @@ fn modern_static_unlit_keeps_its_texture_without_lighting_the_housing() -> Resul
     let (device, queue) = gpu()?;
     let target = color_target(&device, wgpu::TextureFormat::Rgba8Unorm, 128, 128);
     let mut renderer =
-        SceneRenderer::with_settings(&device, wgpu::TextureFormat::Rgba8Unorm, 1, None, false);
+        SceneRenderer::with_settings(&device, wgpu::TextureFormat::Rgba8Unorm, 1, None);
     let scene = renderer.upload(&device, &queue, &data)?;
     renderer.update_camera(&queue, &camera);
     let dark = render(&device, &queue, &mut renderer, &target, &[&scene], &[], &[])?;
@@ -296,8 +296,7 @@ fn dynamic_unlit_map_blockers_preserve_surface_shadow_coverage() -> Result<()> {
             (MaterialKind::Sky, AlphaMode::Opaque, 255, false),
             (MaterialKind::Water, AlphaMode::Opaque, 255, false),
         ] {
-            let mut renderer =
-                SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
+            let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
             renderer.set_dynamic_lights(&device, &queue, &lights)?;
             let floor = renderer.upload(
                 &device,

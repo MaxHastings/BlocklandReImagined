@@ -658,7 +658,6 @@ fn baked_sun_direction_kept()->bool {
     return distance(live/max(length(live),0.0001),baked_sun_direction())<0.0001;
 }
 fn object_sun(position:vec3<f32>,normal:vec3<f32>,vis:MapVisibility)->f32 {
-    if lighting_mode()==3 {return dynamic_sun(position,normal);}
     let fallback=select(1.0,vis.low.x,baked_sun_direction_kept());
     return scene_sun(position,normal,fallback);
 }

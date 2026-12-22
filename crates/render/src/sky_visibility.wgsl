@@ -1,6 +1,6 @@
 // Builds the sky visibility field (`sky_visibility.rs`). Each direction's
 // depth map is gathered into per-voxel sums; `resolve` turns the sums into
-// the five openness values the scene shaders read (`sky_ambient.wgsl`), and
+// the five openness values the scene shaders read (`world/sky.wgsl`), and
 // packs beside them where surfaces cross the voxel's edges (`sky_links.wgsl`).
 // A field voxel is three words: up, +x, -x, +z | -z, x near, x far, y near |
 // y far, z near, z far.
@@ -27,7 +27,7 @@ struct Resolve {
 @group(0) @binding(4) var<storage, read_write> field: array<u32>;
 @group(0) @binding(5) var<storage, read_write> crossings: array<array<u32, 6>>;
 
-// Must match `sky_visibility::DIMS` and `sky_ambient.wgsl`.
+// Must match `sky_visibility::DIMS` and `world/sky.wgsl`.
 const DIMS = vec3<u32>(128u, 64u, 128u);
 
 fn voxel(id: vec3<u32>) -> u32 {

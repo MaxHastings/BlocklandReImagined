@@ -98,7 +98,7 @@ fn sides_lit(
         light_cubes: true,
         ..bri_render::shadow::ShadowSettings::BEST
     };
-    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
     // Dynamic lighting (with no map lights) draws through the modern shader.
     renderer.set_dynamic_lights(&device, &queue, &[])?;
     let scene = renderer.upload(&device, &queue, data)?;

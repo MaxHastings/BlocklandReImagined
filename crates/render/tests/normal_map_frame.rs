@@ -130,7 +130,7 @@ impl Fixture {
             .to_array();
         camera.sun_color = [0.8, 0.8, 0.8, 1.];
         camera.ambient = [0., 0., 0., mode];
-        // Mode 0 uses scene_original; mode 3 with shading uses scene.wgsl.
+        // Modes 0 and 3 draw with different programs, mode 3 with the sky.
         camera.shading = [if mode == 0. { 0. } else { 1. }, 0., 0., 0.];
         self.renderer.update_camera(&self.queue, &camera);
         let gpu = self.renderer.upload(&self.device, &self.queue, scene)?;

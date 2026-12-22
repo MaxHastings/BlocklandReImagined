@@ -30,7 +30,7 @@ fn night_far_map_fallback_is_lit(
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let (width, height) = (512u32, 512u32);
     let settings = ShadowSettings::BEST;
-    let mut renderer = SceneRenderer::with_settings(device, format, 1, Some(settings), false);
+    let mut renderer = SceneRenderer::with_settings(device, format, 1, Some(settings));
 
     // Ground plane covering a wide area past cascade range (~320 units).
     let ground = renderer.upload(
@@ -89,7 +89,7 @@ fn night_far_map_fallback_is_lit(
     // Baked sun: from the side (daytime), different from live -> relit() true.
     camera.baked_sun_direction = [1., 0., 0., 1.];
     camera.ambient = [0.1, 0.1, 0.1, mode];
-    // Mode 0 = scene_original.wgsl, mode 2 = scene.wgsl.
+    // Mode 0 = the Classic program, mode 2 = Unified.
     // shading is sky strength and tint. Use a neutral sky at unit
     // strength so black extrapolation cannot cancel the direct light.
     if mode != 0. {

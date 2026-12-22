@@ -99,14 +99,8 @@ fn main() -> Result<()> {
     let info = adapter.get_info();
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let specialized = info.vendor == 0x10de;
-    let mut renderer = SceneRenderer::with_settings(
-        &device,
-        format,
-        1,
-        Some(ShadowSettings::MEDIUM),
-        specialized,
-    );
+    let mut renderer =
+        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::MEDIUM));
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("crowd"),
         size: wgpu::Extent3d {
@@ -160,7 +154,7 @@ fn main() -> Result<()> {
     let mut instances = GpuInstances::new(&device, actors.len())?;
     let mut lights = [PointLight::default(); 200];
     println!(
-        "{info:?}\n{WIDTH}x{HEIGHT} Unified, specialized={specialized}, sky + Medium sun, 500 actors, 200 point lights, {WARMUP} warmup + {FRAMES} samples, p50/p95/p99 ms"
+        "{info:?}\n{WIDTH}x{HEIGHT} Unified, sky + Medium sun, 500 actors, 200 point lights, {WARMUP} warmup + {FRAMES} samples, p50/p95/p99 ms"
     );
     for (case, animate, motion, fade) in [
         ("stable", false, false, false),

@@ -1976,7 +1976,6 @@ impl PlatformApp for App {
         let modern = effective.lighting != 0 || self.graphics.lighting != 0;
         let occlusion = self.graphics.ambient_occlusion;
         let soft_shading = effective.soft_shading;
-        let use_specialization = SceneRenderer::prefer_lighting_specialization(device);
         self.gpu.pipelines_requested = None;
         self.gpu.renderer = Some(crate::gpu_build::Building::spawn(
             "scene pipelines",
@@ -1987,7 +1986,6 @@ impl PlatformApp for App {
                     format,
                     samples,
                     shadows,
-                    use_specialization,
                     pipeline_cache,
                 );
                 if modern {

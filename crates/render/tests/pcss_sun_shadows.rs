@@ -205,7 +205,7 @@ fn edge_width(
         pcss,
         ..ShadowSettings::LOW
     };
-    let mut renderer = SceneRenderer::with_settings(device, format, 1, Some(settings), false);
+    let mut renderer = SceneRenderer::with_settings(device, format, 1, Some(settings));
     let floor = renderer.upload(
         device,
         queue,
@@ -232,7 +232,7 @@ fn edge_width(
     camera.sun_direction = [0., -1., 0., 0.];
     camera.sun_color = [0.7, 0.7, 0.7, 0.];
     camera.ambient = [0.3, 0.3, 0.3, mode];
-    // Mode 0 draws with scene_original.wgsl, the others with scene.wgsl.
+    // Each lighting mode draws with its own program.
     camera.shading = [if mode == 0. { 0. } else { 1. }, 0., 0., 0.];
     renderer.update_camera(queue, &camera);
     let target = color_target(device, format, width, height);
@@ -375,7 +375,7 @@ fn ramp_edge(
         pcss,
         ..ShadowSettings::LOW
     };
-    let mut renderer = SceneRenderer::with_settings(device, format, 1, Some(settings), false);
+    let mut renderer = SceneRenderer::with_settings(device, format, 1, Some(settings));
     let floor = renderer.upload(
         device,
         queue,

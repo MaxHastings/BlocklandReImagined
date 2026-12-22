@@ -476,13 +476,7 @@ impl Pass {
         chunks: &[SceneData],
         palette: &SceneData,
     ) -> Result<Pass> {
-        let mut renderer = SceneRenderer::with_settings(
-            device,
-            format,
-            samples,
-            settings,
-            SceneRenderer::prefer_lighting_specialization(device),
-        );
+        let mut renderer = SceneRenderer::with_settings(device, format, samples, settings);
         // The finished sky field from the first frame of every view.
         if std::env::var("BRI_STAGED").is_err() {
             renderer.sky_visibility_budget(128);

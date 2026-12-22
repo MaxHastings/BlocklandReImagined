@@ -14,8 +14,7 @@ fn live_shadows_remove_only_baked_sun() -> Result<()> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let (width, height) = (256u32, 256u32);
-    let mut renderer =
-        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW), false);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW));
     let sun = Vec3::new(0.0, -1.0, 1.0);
     let map = renderer.upload(&device, &queue, &floor(sun, 0.6))?;
     // A slab over a band across both halves.
@@ -90,8 +89,7 @@ fn map_walls_shade_objects_from_the_sun_with_a_filtered_edge() -> Result<()> {
     let (device, queue) = gpu()?;
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let (width, height) = (256u32, 256u32);
-    let mut renderer =
-        SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW), false);
+    let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(ShadowSettings::LOW));
     let dims = [8u32, 4, 8];
     let mut texel = [0u8; 8];
     texel[0] = 255;
@@ -212,8 +210,7 @@ fn dynamic_window_shadow_softens_when_pcss_is_enabled() -> Result<()> {
                 pcss,
                 ..ShadowSettings::LOW
             };
-            let mut renderer =
-                SceneRenderer::with_settings(&device, format, 1, Some(settings), false);
+            let mut renderer = SceneRenderer::with_settings(&device, format, 1, Some(settings));
             renderer.set_dynamic_lights(&device, &queue, &[])?;
             let floor = renderer.upload(&device, &queue, &floor_data)?;
             let roof_data = [

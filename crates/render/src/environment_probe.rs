@@ -55,7 +55,7 @@ const FACES: [(Vec3, Vec3); 6] = [
     (Vec3::Z, Vec3::Y),
 ];
 
-/// `Probe` in scene.wgsl: the centre and reach, then whether it is live,
+/// `Probe` in world/common.wgsl: the centre and reach, then whether it is live,
 /// its top mip and the distances over which surfaces fade from it to the
 /// sky.
 #[repr(C)]
@@ -175,7 +175,7 @@ const DOWNSAMPLE: &str = r#"
 "#;
 
 /// The cube's faces folded into the octahedral map: each texel's direction
-/// (`probe_direction` in scene.wgsl, which inverts it), read from the cube.
+/// (`probe_direction` in world/common.wgsl, which inverts it), read from the cube.
 const FOLD: &str = r#"
 @group(0) @binding(0) var faces:texture_cube<f32>;
 @group(0) @binding(1) var bilinear:sampler;
