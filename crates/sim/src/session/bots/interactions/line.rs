@@ -85,6 +85,23 @@ impl Line {
             .unwrap_or(from)
     }
 
+    /// Where a chassis at `at` is along the line: on from `here`, or
+    /// anywhere along it when it has been moved off it.
+    pub fn locate(&self, here: usize, at: Vec3) -> usize {
+        let here = self.abreast(here.min(self.stations.len() - 1), at);
+        if flat(self.stations[here].at - at).length() <= ASTRAY * 2. {
+            return here;
+        }
+        (0..self.stations.len())
+            .min_by(|&a, &b| {
+                self.stations[a]
+                    .at
+                    .distance_squared(at)
+                    .total_cmp(&self.stations[b].at.distance_squared(at))
+            })
+            .unwrap_or(here)
+    }
+
     /// The pedals and steering for one tick, abreast of station `here`.
     pub fn follow(&self, v: &VehicleSnapshot, here: usize, chassis: &Chassis) -> Controls {
         let pose = pilot::Pose6::of(v);

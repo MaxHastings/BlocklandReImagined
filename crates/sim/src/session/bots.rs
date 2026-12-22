@@ -1600,7 +1600,7 @@ impl Session {
         self.simulation.track_collision_changes(true);
         let changes = self.simulation.take_collision_changes();
         if !changes.is_empty() {
-            self.bots.planning.scenery_changed();
+            self.bots.planning.scenery_changed(&changes);
         }
         let tick = self.simulation.state().tick;
         let crowd = self.bots.brains.len();

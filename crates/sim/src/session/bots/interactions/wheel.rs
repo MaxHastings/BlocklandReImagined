@@ -30,6 +30,8 @@ pub(in crate::session::bots) struct Wheel {
     /// whether that start was itself a course point.
     leg: Option<(Vec3, Vec3, bool)>,
     plan: Option<Plan>,
+    /// Where it is along the track's line.
+    station: usize,
     /// Braking to rest for a drop ahead: once begun it is finished.
     braking_for_drop: bool,
     /// Backing away from a drop until this tick.
@@ -88,6 +90,8 @@ enum Kind {
 
 /// The one thing a driver does in a tick.
 enum Act {
+    /// Follow the track's proven line.
+    Line(bri_vehicles::Controls),
     /// Follow the rehearsed move.
     Move(wheeled::Attempt),
     /// Steer the line by eye.
@@ -170,7 +174,16 @@ impl Session {
             max_steering: s.d.max_steering,
             scale: s.v.scale,
         };
-        let following = if recovering {
+        // A track that carries its road is driven by its line, and by
+        // nothing else: while it is being proven, the driver waits.
+        let carried = s.course().and_then(|view| view.road);
+        let line = carried.and_then(|id| self.bot_line(id, s.v, chassis, &s.handling));
+        let on_line = line.filter(|_| !recovering).map(|line| {
+            let wheel = &mut self.bots.brains.get_mut(&s.bot).unwrap().wheel;
+            wheel.station = line.locate(wheel.station, at);
+            line.follow(s.v, wheel.station, &chassis)
+        });
+        let following = if recovering || carried.is_some() {
             None
         } else {
             self.bot_move_for(&s, &road, &pose, chassis)
@@ -182,7 +195,7 @@ impl Session {
             handling: s.handling.clone(),
         };
         let pedals = to
-            .filter(|_| following.is_none())
+            .filter(|_| following.is_none() && on_line.is_none())
             .map(|to| self.bot_steer(&s, &rig, &road, &pose, to, strike));
 
         // Which way it is about to roll.
@@ -204,7 +217,7 @@ impl Session {
 
         // Allies on foot are braked for anywhere; scenery only on a path
         // nobody rehearses, along the arc it is turning on.
-        let obstacle = if following.is_none() && matches!(road.kind, Kind::Path { .. }) {
+        let obstacle = if following.is_none() && on_line.is_none() && matches!(road.kind, Kind::Path { .. }) {
             let curvature = (s.v.angular_velocity[1] / speed.max(f32::EPSILON))
                 .clamp(-1. / rig.handling.tightest, 1. / rig.handling.tightest);
             let reach = if recovering {
@@ -225,8 +238,9 @@ impl Session {
         };
         // With no move in hand nothing has proven the ground.
         let drop = following.is_none()
+            && on_line.is_none()
             && self.bot_vehicle_edge(s.v, at + travel * (stopping + radius), travel);
-        let shut_behind = following.is_none() && {
+        let shut_behind = following.is_none() && on_line.is_none() && {
             let back = -pose.forward();
             self.bot_vehicle_edge(s.v, at + back * (stopping + radius * 2.), back)
         };
@@ -257,6 +271,8 @@ impl Session {
 
         let act = if waiting {
             Act::Hold(pedals)
+        } else if let Some(controls) = on_line {
+            Act::Line(controls)
         } else if let Some(attempt) = following {
             Act::Move(attempt)
         } else if retreating {
@@ -282,7 +298,7 @@ impl Session {
             waypoint: to,
             obstacle,
             edge,
-            planned: following.is_some(),
+            planned: following.is_some() || on_line.is_some(),
             waiting,
             recovering,
             stuck,
@@ -525,6 +541,14 @@ impl Session {
         };
         let toward = |lock: f32| (lock - pose.steering).clamp(-0.05, 0.05);
         match act {
+            Act::Line(controls) => {
+                input.yaw = wrap(previous + controls.look_delta[0]);
+                input.pitch = (held_pitch + controls.look_delta[1]).clamp(-1.4, 1.4);
+                input.jump = controls.brake || obstacle;
+                if !input.jump {
+                    input.forward = controls.throttle;
+                }
+            }
             Act::Move(mut attempt) => {
                 let controls = attempt.press(s.v, &road.points, &chassis);
                 // Where the move has got to is what is remembered.

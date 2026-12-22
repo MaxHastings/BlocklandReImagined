@@ -355,6 +355,8 @@ pub(super) struct View {
     pub board: Option<(u64, u8)>,
     pub held: Option<ObjectRef>,
     pub drive: Option<(u64, u8)>,
+    /// The road the track carries, by number.
+    pub road: Option<u64>,
     pub launch: Option<Vec3>,
     pub exit: Option<Vec3>,
     pub next_launch: Option<Vec3>,
@@ -397,6 +399,7 @@ impl View {
             board: None,
             held: None,
             drive: None,
+            road: None,
             launch: None,
             exit: None,
             next_launch: None,

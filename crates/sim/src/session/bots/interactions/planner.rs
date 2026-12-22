@@ -299,6 +299,7 @@ pub(in crate::session) struct Planning {
     /// The scenery has changed since it was last copied.
     stale: bool,
     planner: Planner,
+    pub lines: super::lines::Lines,
     working: Option<Working>,
     ready: BTreeMap<OwnerId, (Vec3, Answer)>,
 }
@@ -306,8 +307,9 @@ pub(in crate::session) struct Planning {
 impl Planning {
     /// Bricks or map geometry changed: rehearse on a fresh copy from now on,
     /// and drop answers worked out on the old one.
-    pub fn scenery_changed(&mut self) {
+    pub fn scenery_changed(&mut self, boxes: &[(Vec3, Vec3)]) {
         self.stale = true;
+        self.lines.touched(boxes);
         self.ready.clear();
     }
 }

@@ -42,6 +42,7 @@ pub(super) enum Task {
         launch: Option<[u32; 3]>,
         exit: Option<[u32; 3]>,
         lookahead: Box<[[u32; 3]]>,
+        road: std::sync::Arc<[[u32; 3]]>,
         next_launch: Option<[u32; 3]>,
         completion: CounterBinding,
         baseline: i64,
@@ -277,12 +278,14 @@ impl Action {
             launch,
             exit,
             ref lookahead,
+            ref road,
             next_launch,
             ..
         } = self.stamp.task
         {
             if session.mounted(bot) == Some((vehicle, seat)) {
                 view.drive = Some((vehicle, seat));
+                view.road = (road.len() > 1).then(|| road_id(road));
                 view.exit = exit.map(|at| Vec3::from(at.map(f32::from_bits)));
                 view.launch = launch.map(|at| Vec3::from(at.map(f32::from_bits)));
                 view.next_launch = next_launch.map(|at| Vec3::from(at.map(f32::from_bits)));
@@ -542,6 +545,11 @@ impl Session {
             let Some(seat) = self.driving_seat(bot, goal.vehicle) else {
                 continue;
             };
+            let road: std::sync::Arc<[[u32; 3]]> =
+                goal.road.iter().map(|at| at.map(f32::to_bits)).collect();
+            if road.len() > 1 {
+                self.bots.planning.lines.learn(road_id(&road), &road);
+            }
             let place = stamp(
                 offer.package,
                 goal.id,
@@ -560,6 +568,7 @@ impl Session {
                         .into_iter()
                         .map(|at| at.map(f32::to_bits))
                         .collect(),
+                    road,
                     completion: goal.completion,
                     baseline: offer.baseline,
                 },
@@ -674,4 +683,12 @@ impl Session {
             }),
         }])
     }
+}
+
+/// The same road is the same number, whoever offers it.
+fn road_id(road: &[[u32; 3]]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = rustc_hash::FxHasher::default();
+    road.hash(&mut hash);
+    hash.finish()
 }

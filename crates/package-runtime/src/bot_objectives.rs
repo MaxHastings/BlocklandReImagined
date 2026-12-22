@@ -10,6 +10,8 @@ pub const MAX_OBJECTIVES: usize = 8;
 pub const MAX_DESTINATIONS: usize = 8;
 /// Extra turns after a drive offer's exit. Limits per-driver work on every tick.
 pub const MAX_ROAD_PREVIEW: usize = 3;
+/// Points a track's road may hold.
+pub const MAX_ROAD: usize = 1024;
 const MAX_TEXT_BYTES: usize = 8192;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,6 +70,10 @@ pub struct Drive {
     pub id: String,
     pub vehicle: u64,
     pub at: [f32; 3],
+    /// The road the track carries, whole and in driving order. A driver
+    /// that has it follows it; `at` still names the next place to reach.
+    #[serde(default)]
+    pub road: Vec<[f32; 3]>,
     /// On a straight jump, the edge of a ramp or a level road above
     /// a lower deck. Allow room at the destination to land and stop.
     #[serde(default)]
@@ -295,6 +301,8 @@ impl DesiredState {
                         !position(&lip) || (lip[0] == drive.at[0] && lip[2] == drive.at[2])
                     })
                     || !share(1, drive.weight)
+                    || drive.road.len() > MAX_ROAD
+                    || drive.road.iter().any(|point| !position(point))
                 {
                     return Err("invalid driving destination".into());
                 }

@@ -298,6 +298,21 @@ impl State {
         }
     }
 
+    /// The chassis of `v` standing still at `at`, its nose towards `toward`.
+    pub fn standing(v: &VehicleSnapshot, at: Vec3, toward: Vec3) -> Self {
+        let mut motion = Self::of(v).motion;
+        let way = toward - at;
+        motion.transform = Transform {
+            position: at.to_array(),
+            rotation: glam::Quat::from_rotation_y((-way.x).atan2(-way.z)).to_array(),
+        };
+        motion.velocity = [0.; 3];
+        motion.angular_velocity = [0.; 3];
+        motion.mouse_steering = Default::default();
+        motion.steering = Default::default();
+        Self { motion }
+    }
+
     pub fn speed(&self) -> f32 {
         Vec3::from(self.motion.velocity).length()
     }
