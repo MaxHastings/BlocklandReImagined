@@ -3,7 +3,7 @@
 //! moves with that chassis on a private copy of the scenery. A move that
 //! leads nowhere is taken back. Moves that worked are remembered by place
 //! and tried first next time. Nothing here touches the live world.
-use super::wheeled::{Chassis, Dice, Move, Rig, State};
+use super::wheeled::{Chassis, Dice, Move, Other, Outcome, Rig, State};
 use super::*;
 use std::collections::BTreeMap;
 
@@ -15,6 +15,12 @@ const TRIES: usize = 1200;
 const BRANCHES: usize = 3;
 /// Batches of guesses before a stretch is given up on.
 const ROUNDS: usize = 8;
+/// Room a careful driver likes to leave.
+const ROOM: f32 = 3.;
+/// Past this temper a driver goes looking for contact.
+const BULLY: f32 = 0.5;
+/// Ticks a run-up is counted as worse than it is.
+const BACKING: f32 = 600.;
 
 type Key = [[i32; 3]; 2];
 
@@ -41,6 +47,10 @@ struct Search<'a> {
     known: &'a BTreeMap<(String, Key), Move>,
     rigs: &'a mut Vec<Option<Rig>>,
     road: &'a [Vec3],
+    /// The chassis nearby, and how this driver feels about them: from
+    /// giving them room (-1) to leaning on them (1).
+    others: &'a [Other],
+    temper: f32,
     dice: Dice,
     tried: usize,
     /// The longest chain found: its moves.
@@ -51,7 +61,7 @@ struct Search<'a> {
 
 impl Search<'_> {
     /// Try each move from `state` over stretch `leg`, one thread per rig.
-    fn trial(&mut self, leg: usize, state: &State, moves: &[Move]) -> Vec<Option<(State, u32)>> {
+    fn trial(&mut self, leg: usize, state: &State, moves: &[Move]) -> Vec<Option<Outcome>> {
         let Self {
             definition,
             chassis,
@@ -59,8 +69,11 @@ impl Search<'_> {
             waters,
             rigs,
             road,
+            others,
             ..
         } = self;
+        // Only the stretch in hand can know where they will be.
+        let others = if leg == 0 { *others } else { &[] };
         let stretch = &road[leg..];
         // Nothing seen past the way out: the stretch in hand ends the road.
         let ending = leg == 0 && road.len() <= 3;
@@ -80,7 +93,7 @@ impl Search<'_> {
                                     *slot = Rig::new(colliders, definition, chassis.scale);
                                 }
                                 slot.as_mut()?
-                                    .run(state, step, stretch, &chassis, waters, ending)
+                                    .among(others, state, step, stretch, &chassis, waters, ending)
                             })
                             .collect::<Vec<_>>()
                     })
@@ -126,19 +139,35 @@ impl Search<'_> {
                     }
                 })
                 .collect();
-            // What worked before is tried alone first: usually enough.
-            let moves = if round == 0 && known.is_some() {
+            // What worked before is tried alone first: usually enough, on an
+            // empty road.
+            let moves = if round == 0 && known.is_some() && (leg > 0 || self.others.is_empty()) {
                 moves[..1].to_vec()
             } else {
                 moves
             };
             self.tried += moves.len();
+            let temper = self.temper;
+            // Time, and what the driver thinks of how close it came.
+            let cost = |o: &Outcome| {
+                let near = (ROOM - o.nearest).clamp(0., ROOM);
+                let touched = o.nearest < 0.;
+                if temper > BULLY {
+                    o.ticks as f32 - if touched { 60. } else { 0. }
+                } else {
+                    o.ticks as f32 + near * 30. * (1. - temper)
+                }
+            };
             let mut through: Vec<_> = moves
                 .iter()
                 .zip(self.trial(leg, state, &moves))
-                .filter_map(|(&m, r)| r.map(|(end, ticks)| (m, end, ticks)))
+                .filter_map(|(&m, r)| {
+                    // Backing up in traffic is a last resort.
+                    let retreat = if m.backs_up() { BACKING } else { 0. };
+                    r.map(|o| (m, o.end.clone(), o.ticks, cost(&o) + retreat))
+                })
                 .collect();
-            through.sort_by_key(|t| t.2);
+            through.sort_by(|a, b| a.3.total_cmp(&b.3));
             // The quickest, and a gentler arrival in case the quickest
             // leaves no way on.
             if through.len() > 2 {
@@ -147,7 +176,7 @@ impl Search<'_> {
                     .unwrap_or(1);
                 through.swap(1, slowest);
             }
-            for (step, end, ticks) in through {
+            for (step, end, ticks, _) in through {
                 if chain.is_empty() {
                     self.first = ticks;
                 }
@@ -176,6 +205,8 @@ impl Session {
         chassis: Chassis,
         state: State,
         points: &[Vec3],
+        others: &[Other],
+        temper: f32,
     ) -> Option<(Move, u32)> {
         let mut planner = std::mem::take(&mut self.bots.planner);
         let bricks = self.simulation.state().bricks.len();
@@ -218,12 +249,20 @@ impl Session {
                     known: &planner.known,
                     rigs,
                     road: points,
+                    others,
+                    temper,
                     dice: Dice(planner.dice),
                     tried: 0,
                     best: Vec::new(),
                     first: 0,
                 };
                 search.extend(0, &state, 0., &mut Vec::new());
+                if search.best.is_empty() && !others.is_empty() {
+                    // No way through without touching someone: go anyway.
+                    search.others = &[];
+                    search.tried = 0;
+                    search.extend(0, &state, 0., &mut Vec::new());
+                }
                 let (dice, best, ticks) = (search.dice, search.best, search.first);
                 planner.dice = dice.0;
                 for (leg, &step) in best.iter().enumerate() {

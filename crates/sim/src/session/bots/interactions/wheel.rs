@@ -6,14 +6,14 @@ use crate::reach::Handling;
 
 /// How far along a navigation path a driver looks.
 const PATH_AHEAD: usize = 24;
+/// How near another chassis has to be for a driver to plan around it.
+const NOTICE: f32 = 18.;
 
 /// What the driver remembers between ticks.
 #[derive(Default)]
 pub(in crate::session::bots) struct Wheel {
     /// The course point it drives to, and where that leg set out from.
     leg: Option<(Vec3, Vec3, bool)>,
-    /// The side it has committed to for a pass, and until when.
-    pass: Option<(f32, u64)>,
     /// The move it is making for a point, or when it last found none.
     attempt: Option<(Vec3, Option<wheeled::Attempt>, u64)>,
 }
@@ -152,22 +152,32 @@ impl Session {
             scale: v.scale,
         };
         // On a course, the move worked out for this stretch.
+        // Its own nerve: how much it dares at a corner.
+        let style =
+            super::super::cadence::spread(bot, super::super::cadence::salt::DRIVING, 0, -1., 1.)
+                * self.bots.brains[&bot].kind.surprise.strength;
+
         let jammed = backing_up(self.bots.brains[&bot].vehicle_headway.idle(tick));
         let judged = road
             .filter(|_| has_road && known_road && !jammed)
             .and_then(|_| {
                 let to = points[1];
+                let others = self.bot_others(v, d);
                 match self.bots.brains[&bot].wheel.attempt {
                     Some((at, attempt, since))
                         if at.distance(to) < 0.5
-                            && attempt.map_or(tick < since + 60, |a| !a.overdue()) =>
+                            && attempt.map_or(tick < since + 60, |a| !a.overdue())
+                            // Someone close by changes things: think again.
+                            && (others.is_empty()
+                                || attempt.is_some_and(|a| a.backing())
+                                || tick < since + 90) =>
                     {
                         attempt
                     }
                     _ => {
                         let state = wheeled::State::of(v);
                         let attempt = self
-                            .bot_plan_move(&v.definition, chassis, state, &points)
+                            .bot_plan_move(&v.definition, chassis, state, &points, &others, style)
                             .map(|(step, ticks)| {
                                 wheeled::Attempt::new(step, pose.at, to).expecting(ticks)
                             });
@@ -177,10 +187,6 @@ impl Session {
                     }
                 }
             });
-        // Its own nerve: how much it dares at a corner.
-        let style =
-            super::super::cadence::spread(bot, super::super::cadence::salt::DRIVING, 0, -1., 1.)
-                * self.bots.brains[&bot].kind.surprise.strength;
 
         let waiting = course.is_some_and(|view| view.waiting)
             && self.vehicles.powered_down.contains(&v.id)
@@ -195,11 +201,6 @@ impl Session {
         let recovering = backing_up(stuck);
 
         // Lining up a jump is no time to change lanes.
-        let (offset, follow) = if road.is_some() && has_road {
-            self.bot_pass(bot, v, d, &points, tick, style)
-        } else {
-            (0., f32::INFINITY)
-        };
         let rig = pilot::Rig {
             length,
             max_steering: d.max_steering,
@@ -219,9 +220,9 @@ impl Session {
                 points: &points,
                 stops,
                 pace: [None, None],
-                offset,
+                offset: 0.,
             };
-            let limit = pilot::speed_limit(&rig, &line, at, 1. + 0.12 * style).min(follow);
+            let limit = pilot::speed_limit(&rig, &line, at, 1. + 0.12 * style);
             Some(pilot::pedals(&rig, &pose, &line, &mut gear, &drive, limit))
         } else {
             None
@@ -295,8 +296,6 @@ impl Session {
             }
         });
         if let Some(mut attempt) = judged {
-            attempt.shift = offset;
-            attempt.cap = follow;
             let controls = attempt.press(v, &points, &chassis);
             self.bots.brains.get_mut(&bot).unwrap().wheel.attempt =
                 Some((points[1], Some(attempt), tick));
@@ -346,92 +345,33 @@ impl Session {
         }
     }
 
-    /// Getting past a slower chassis ahead: the side to take and how far to
-    /// shift the aim, or the speed to sit behind it at. A side must have
-    /// floor under it and nobody already there.
-    fn bot_pass(
-        &mut self,
-        bot: OwnerId,
-        v: &VehicleSnapshot,
-        d: &bri_vehicles::Definition,
-        points: &[Vec3],
-        tick: u64,
-        style: f32,
-    ) -> (f32, f32) {
-        let at = Vec3::from(v.transform.position);
-        let Some(axis) = flat(points[1] - at).try_normalize() else {
-            return (0., f32::INFINITY);
+    /// The chassis near enough to matter to the next moment's driving.
+    fn bot_others(&self, v: &VehicleSnapshot, d: &bri_vehicles::Definition) -> Vec<wheeled::Other> {
+        let Some(world) = self.vehicles.world.as_ref() else {
+            return Vec::new();
         };
-        let side = axis.cross(Vec3::Y);
-        let size = (Vec3::from(d.bounds_max) - Vec3::from(d.bounds_min)) * v.scale;
-        let speed = Vec3::from(v.velocity).dot(axis);
-        // (ahead, to the side, speed along the road)
-        let cars: Vec<(f32, f32, f32)> = self
-            .bots
+        let at = Vec3::from(v.transform.position);
+        let ahead = flat(Vec3::from(v.velocity)).normalize_or_zero();
+        let height = d.bounds_max[1] - d.bounds_min[1];
+        self.bots
             .objects
             .iter()
             .filter(|o| o.id != v.id && !o.seats.is_empty())
             .filter_map(|o| {
                 let delta = Vec3::from(o.transform.position) - at;
-                (delta.y.abs() < size.y).then(|| {
-                    (
-                        delta.dot(axis),
-                        delta.dot(side),
-                        Vec3::from(o.velocity).dot(axis),
-                    )
+                // Those behind are the ones who have to look out.
+                let near = delta.length() < NOTICE
+                    && delta.y.abs() < height * v.scale * 2.
+                    && flat(delta).dot(ahead) > -d.bounds_max[2] * v.scale;
+                let other = world.definition_of(o.id).filter(|_| near)?;
+                Some(wheeled::Other {
+                    position: Vec3::from(o.transform.position),
+                    rotation: glam::Quat::from_array(o.transform.rotation),
+                    velocity: flat(Vec3::from(o.velocity)),
+                    half: (Vec3::from(other.bounds_max) - Vec3::from(other.bounds_min))
+                        * (o.scale * 0.5),
                 })
             })
-            .filter(|c| c.0 > -size.z && c.0 < size.z * 6. && c.1.abs() < size.x * 3.)
-            .collect();
-        let slower = cars
-            .iter()
-            .filter(|c| c.0 > 0. && c.1.abs() < size.x * 1.2 && c.2 < speed + 1.)
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        let brain = self.bots.brains.get_mut(&bot).unwrap();
-        let held = brain.wheel.pass.filter(|p| p.1 > tick).map(|p| p.0);
-        if slower.is_none() && held.is_none() {
-            return (0., f32::INFINITY);
-        }
-        let shift = size.x * 1.5;
-        let open = |sign: f32| {
-            let lane = sign * shift;
-            !cars
-                .iter()
-                .any(|c| c.0 > -size.z && c.0 < size.z * 3. && (c.1 - lane).abs() < size.x)
-                && [size.z, size.z * 3.].into_iter().all(|ahead| {
-                    let over = at + axis * ahead + side * (lane + sign * size.x * 0.5);
-                    self.world_ray(over + Vec3::Y * size.y, Vec3::NEG_Y, size.y * 2. + 1.)
-                        .is_some()
-                })
-        };
-        // A dare-devil takes the inside of the next turn; a careful driver
-        // the outside, waiting for the leader to run wide.
-        let turn = points.get(2).map_or(0., |p| flat(*p - points[1]).dot(side));
-        let preferred = if let Some(held) = held {
-            held
-        } else if turn.abs() > size.x {
-            turn.signum() * if style >= 0. { 1. } else { -1. }
-        } else if let Some(c) = slower.filter(|c| c.1.abs() > 0.3) {
-            -c.1.signum()
-        } else if style >= 0. {
-            1.
-        } else {
-            -1.
-        };
-        let chosen = [preferred, -preferred].into_iter().find(|&s| open(s));
-        let brain = self.bots.brains.get_mut(&bot).unwrap();
-        match (chosen, slower) {
-            (Some(sign), _) => {
-                if slower.is_some() {
-                    brain.wheel.pass = Some((sign, tick + 90));
-                }
-                (sign * shift, f32::INFINITY)
-            }
-            (None, Some(c)) => {
-                brain.wheel.pass = None;
-                (0., (c.2.max(0.) + c.0 - size.z * 1.5).max(0.))
-            }
-            (None, None) => (0., f32::INFINITY),
-        }
+            .collect()
     }
 }

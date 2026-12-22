@@ -58,6 +58,10 @@ fn along(k: [f32; 3], share: f32) -> f32 {
 }
 
 impl Move {
+    pub fn backs_up(self) -> bool {
+        self.runup > 0.
+    }
+
     /// Flat out down the middle.
     pub const PLAIN: Self = Self {
         runup: 0.,
@@ -118,10 +122,6 @@ pub(in crate::session::bots) struct Attempt {
     /// How long it should take, as rehearsed.
     expected: u32,
     still: u32,
-    /// What others on the road ask of it: a sideways shift of the aim and a
-    /// speed not to exceed. Nothing in a rehearsal.
-    pub shift: f32,
-    pub cap: f32,
 }
 
 impl Attempt {
@@ -133,9 +133,12 @@ impl Attempt {
             ticks: 0,
             expected: u32::MAX,
             still: 0,
-            shift: 0.,
-            cap: f32::INFINITY,
         }
+    }
+
+    /// Backing up for a run, which is not to be second-guessed.
+    pub fn backing(&self) -> bool {
+        self.backing
     }
 
     pub fn expecting(mut self, ticks: u32) -> Self {
@@ -179,8 +182,7 @@ impl Attempt {
             k += 1;
         }
         let way = (target - flat(at)).normalize_or_zero();
-        target +=
-            way.cross(Vec3::Y) * (along(self.step.offset, share) * chassis.width + self.shift);
+        target += way.cross(Vec3::Y) * along(self.step.offset, share) * chassis.width;
         // Driven past the point without making it: turn back for it.
         let past = flat(at - to).dot(span) > 0. && flat(at - to).length() > 6.;
         if past {
@@ -194,9 +196,7 @@ impl Attempt {
             let arriving = ((self.step.exit * chassis.top).powi(2)
                 + 2. * BRAKING * flat(to - at).length())
             .sqrt();
-            (along(self.step.pace, share) * chassis.top)
-                .min(arriving)
-                .min(self.cap)
+            (along(self.step.pace, share) * chassis.top).min(arriving)
         };
         let error = wrap(yaw_to(target - flat(at)) - pose.heading);
         let response = if signed < -0.5 || signed <= 0.5 && wanted < 0. {
@@ -230,6 +230,25 @@ pub(in crate::session::bots) struct Chassis {
     pub top: f32,
     pub max_steering: f32,
     pub scale: f32,
+}
+
+/// Another chassis on the road, as a rehearsal sees it: carrying on as it
+/// is going.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::session::bots) struct Other {
+    pub position: Vec3,
+    pub rotation: glam::Quat,
+    pub velocity: Vec3,
+    pub half: Vec3,
+}
+
+/// How a move came out.
+#[derive(Clone)]
+pub(super) struct Outcome {
+    pub end: State,
+    pub ticks: u32,
+    /// The nearest it came to another chassis, hull to hull, roughly.
+    pub nearest: f32,
 }
 
 /// A chassis as it stands somewhere.
@@ -376,17 +395,48 @@ impl Rig {
         Some(state)
     }
 
-    /// Make `step` from `state`: the state on reaching `road[1]` and the
-    /// ticks it took, or `None` if it fell, stuck or wrecked.
-    pub fn run(
+    /// Make `step` from `state`: how it went on reaching `road[1]`, or
+    /// `None` if it fell, stuck or wrecked. `others` are in the way.
+    pub fn among(
         &mut self,
+        others: &[Other],
         state: &State,
         step: Move,
         road: &[Vec3],
         chassis: &Chassis,
         waters: &[bri_content::water::Water],
         ending: bool,
-    ) -> Option<(State, u32)> {
+    ) -> Option<Outcome> {
+        let bodies: Vec<_> = others
+            .iter()
+            .map(|o| {
+                let body = self.world.insert(
+                    RigidBodyBuilder::kinematic_position_based()
+                        .pose(Pose::from_parts(o.position, o.rotation)),
+                    ColliderBuilder::cuboid(o.half.x, o.half.y, o.half.z),
+                );
+                (body.0, *o)
+            })
+            .collect();
+        let outcome = self.run(&bodies, state, step, road, chassis, waters, ending);
+        for (body, _) in bodies {
+            self.world.remove_body(body);
+        }
+        outcome
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &mut self,
+        others: &[(RigidBodyHandle, Other)],
+        state: &State,
+        step: Move,
+        road: &[Vec3],
+        chassis: &Chassis,
+        waters: &[bri_content::water::Water],
+        ending: bool,
+    ) -> Option<Outcome> {
+        let mut nearest = f32::INFINITY;
         self.vehicles
             .restore_motion(&mut self.world, KART, &state.motion)
             .ok()?;
@@ -404,7 +454,11 @@ impl Rig {
                 .seat_position(&self.world, KART, 0)
                 .map_or(at, Vec3::from);
             if seat.distance(to) < if ending { ARRIVED } else { REACHED } {
-                return Some((State::of(&v), tick));
+                return Some(Outcome {
+                    end: State::of(&v),
+                    ticks: tick,
+                    nearest,
+                });
             }
             let speed = flat(Vec3::from(v.velocity)).length();
             slow = if speed < 1. && !attempt.backing && tick > 150 {
@@ -420,6 +474,13 @@ impl Rig {
             {
                 // A wreck stays wrecked: the rig is spent.
                 return None;
+            }
+            for &(body, other) in others {
+                let at_next = other.position + other.velocity * ((tick + 1) as f32 / 120.);
+                nearest = nearest.min(at.distance(at_next) - other.half.z - chassis.width * 0.5);
+                if let Some(body) = self.world.bodies.get_mut(body) {
+                    body.set_next_kinematic_position(Pose::from_parts(at_next, other.rotation));
+                }
             }
             let controls = attempt.press(&v, road, chassis);
             self.vehicles.set_controls(RIDER, SEAT, controls).ok()?;
