@@ -201,7 +201,7 @@ fn the_largest_stock_build_stays_within_its_draw_budget() -> Result<()> {
 }
 
 fn gpu() -> Result<(wgpu::Device, wgpu::Queue)> {
-    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    let mut descriptor = bri_render::offscreen::instance_descriptor();
     // The game's order: every primary backend except Vulkan first (DX12 on
     // Windows, Metal on a Mac), then Vulkan — which is the primary on
     // Linux, where the exclusion alone would leave nothing compiled in.

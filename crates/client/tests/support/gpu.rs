@@ -29,9 +29,7 @@ pub fn turn() -> Result<Turn> {
     let mut gpu = GPU.lock().unwrap_or_else(PoisonError::into_inner);
     if gpu.is_none() {
         *gpu = Some(if std::env::var_os("BRI_TEST_SOFTWARE_GPU").is_some() {
-            let instance = wgpu::Instance::new(
-                wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
-            );
+            let instance = bri_render::offscreen::instance();
             let adapter =
                 pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                     force_fallback_adapter: true,
