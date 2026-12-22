@@ -245,6 +245,26 @@ impl Session {
         });
     }
 
+    /// Every rehearsal needs the road under it: copy the fixed scenery
+    /// before the first one.
+    fn bot_copies_scenery(&self, planner: &mut Planner) {
+        if !planner.colliders.is_empty() {
+            return;
+        }
+        planner.colliders = self
+            .simulation
+            .physics
+            .colliders
+            .iter()
+            .filter(|(_, c)| {
+                !c.is_sensor()
+                    && c.parent()
+                        .is_none_or(|b| self.simulation.physics.bodies[b].is_fixed())
+            })
+            .map(|(_, c)| c.clone())
+            .collect();
+    }
+
     /// Solve everything that can be: every stretch whose way on is known.
     pub(super) fn bot_plan(&mut self) {
         let bricks = self.simulation.state().bricks.len();
@@ -266,20 +286,7 @@ impl Session {
             return;
         }
         let mut planner = std::mem::take(&mut self.bots.planner);
-        if planner.colliders.is_empty() {
-            planner.colliders = self
-                .simulation
-                .physics
-                .colliders
-                .iter()
-                .filter(|(_, c)| {
-                    !c.is_sensor()
-                        && c.parent()
-                            .is_none_or(|b| self.simulation.physics.bodies[b].is_fixed())
-                })
-                .map(|(_, c)| c.clone())
-                .collect();
-        }
+        self.bot_copies_scenery(&mut planner);
         let waters: Vec<_> = self.simulation.waters.clone();
         if let Some(world) = self.vehicles.world.as_ref() {
             let mut dice = Dice(planner.dice);
@@ -314,8 +321,12 @@ impl Session {
         stretch: &[Vec3],
     ) -> Move {
         let known = self.bot_known_move(definition, stretch[0], stretch[1]);
+        let after = stretch
+            .get(2)
+            .and_then(|&next| self.bot_known_move(definition, stretch[1], next));
         let first = known.unwrap_or(Move::PLAIN);
         let mut planner = std::mem::take(&mut self.bots.planner);
+        self.bot_copies_scenery(&mut planner);
         let mut chosen = first;
         let mut dice = Dice(planner.dice);
         if let Some(d) = self
@@ -341,14 +352,34 @@ impl Session {
                     stretch,
                     &moves,
                 );
-                let through = moves
+                let mut through: Vec<_> = moves
                     .iter()
                     .zip(results)
                     .filter(|(_, r)| r.0 > 0)
-                    .min_by_key(|(_, r)| r.1);
-                if let Some((&step, _)) = through {
+                    .collect();
+                through.sort_by_key(|(_, r)| r.1);
+                // Reaching the point is no good if the road beyond cannot
+                // be driven from how it arrives there.
+                let onward = through.iter().take(8).find(|(_, r)| {
+                    let Some(after) = after else { return true };
+                    trial(
+                        road,
+                        d,
+                        &planner.colliders,
+                        waters,
+                        &r.2,
+                        &stretch[1..],
+                        &[after],
+                    )
+                    .first()
+                    .is_some_and(|r| r.0 > 0)
+                });
+                if let Some(&(&step, _)) = onward {
                     chosen = step;
                     break;
+                }
+                if let Some(&(&step, _)) = through.first() {
+                    chosen = step;
                 }
                 moves = (0..road.rigs.len() * 2)
                     .map(|i| Move::guess(&mut dice, (i % 2 == 0 && round < 3).then_some(first)))

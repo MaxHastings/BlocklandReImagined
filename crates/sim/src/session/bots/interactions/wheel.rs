@@ -153,7 +153,8 @@ impl Session {
             scale: v.scale,
         };
         // On a course, the move worked out for this stretch.
-        let judged = road.filter(|_| has_road).map(|_| {
+        let jammed = backing_up(self.bots.brains[&bot].vehicle_headway.idle(tick));
+        let judged = road.filter(|_| has_road && !jammed).map(|_| {
             // From the garage the first point is where the road begins.
             self.bot_sees_road(&v.definition, chassis, &points[usize::from(!known_road)..]);
             let to = points[1];
@@ -284,7 +285,7 @@ impl Session {
                 burst: None,
             }
         });
-        if let Some(mut attempt) = judged.filter(|_| !recovering) {
+        if let Some(mut attempt) = judged {
             attempt.shift = offset;
             attempt.cap = follow;
             let controls = attempt.press(v, &points, &chassis);
