@@ -2,7 +2,8 @@
 //! still chooses, paths and aims; this module discovers object capabilities
 //! and translates the chosen action into ordinary player controls.
 mod pilot;
-pub(super) mod practice;
+pub(super) mod planner;
+mod wheeled;
 mod recovery;
 pub(super) mod wheel;
 use super::*;
@@ -2197,7 +2198,7 @@ impl Session {
                     obstacle: driven.obstacle,
                     edge: driven.edge,
                     edge_stop: driven.edge,
-                    crossing: driven.judged.map(|_| "judged"),
+                    crossing: driven.planned.then_some("planned"),
                     waiting: driven.waiting,
                     recovering: driven.recovering,
                     idle_ticks: stuck,

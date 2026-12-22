@@ -432,7 +432,7 @@ const SWIM_COVERAGE: f32 = 0.5;
 #[derive(Default)]
 pub(super) struct Bots {
     /// What drivers have learned of the roads they race (`practice`).
-    practice: interactions::practice::Practice,
+    planner: interactions::planner::Planner,
     /// Kinds the enabled Add-Ons provide.
     kinds: Vec<BotKind>,
     by_brick: BTreeMap<BrickId, OwnerId>,

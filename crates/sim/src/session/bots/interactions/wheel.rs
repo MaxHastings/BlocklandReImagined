@@ -14,6 +14,8 @@ pub(in crate::session::bots) struct Wheel {
     leg: Option<(Vec3, Vec3, bool)>,
     /// The side it has committed to for a pass, and until when.
     pass: Option<(f32, u64)>,
+    /// The move it is making, and the point it makes it for.
+    attempt: Option<(Vec3, wheeled::Attempt)>,
 }
 
 impl Wheel {
@@ -37,7 +39,7 @@ pub(super) struct Driven {
     pub waypoint: Option<Vec3>,
     pub obstacle: bool,
     pub edge: bool,
-    pub judged: Option<practice::Plan>,
+    pub planned: bool,
     pub waiting: bool,
     pub recovering: bool,
     pub stuck: u64,
@@ -68,7 +70,7 @@ impl Session {
             objective,
             seat,
         } = s;
-        self.bot_practise();
+        self.bot_plan();
         let pose = pilot::Pose6::of(v);
         let at = pose.at;
         let speed = flat(pose.velocity).length();
@@ -144,10 +146,26 @@ impl Session {
             }
         }
         let has_road = points.len() > 1;
-        // From the garage the first point is where the road begins.
-        let judged = road.and_then(|_| {
-            let gear = self.bots.brains[&bot].drive_gear;
-            self.bot_foresee(bot, v, gear, &points[usize::from(!known_road)..])
+        let chassis = wheeled::Chassis {
+            width,
+            top: handling.top,
+            max_steering: d.max_steering,
+            scale: v.scale,
+        };
+        // On a course, the move worked out for this stretch.
+        let judged = road.filter(|_| has_road).map(|_| {
+            // From the garage the first point is where the road begins.
+            self.bot_sees_road(&v.definition, chassis, &points[usize::from(!known_road)..]);
+            let to = points[1];
+            match self.bots.brains[&bot].wheel.attempt {
+                Some((at, attempt)) if at.distance(to) < 0.5 => attempt,
+                _ => {
+                    let state = wheeled::State::of(v);
+                    let step =
+                        self.bot_checked_move(&v.definition, chassis, state, &points);
+                    wheeled::Attempt::new(step, pose.at, to)
+                }
+            }
         });
         // Its own nerve: how much it dares at a corner.
         let style =
@@ -167,8 +185,7 @@ impl Session {
         let recovering = backing_up(stuck);
 
         // Lining up a jump is no time to change lanes.
-        let jumping = road.is_some_and(|view| view.launch.is_some() || view.next_launch.is_some());
-        let (offset, follow) = if road.is_some() && has_road && !jumping {
+                let (offset, follow) = if road.is_some() && has_road {
             self.bot_pass(bot, v, d, &points, tick, style)
         } else {
             (0., f32::INFINITY)
@@ -178,7 +195,7 @@ impl Session {
             max_steering: d.max_steering,
             handling,
         };
-        let mut drive = practice::drive_rule(d, v.scale, &rig.handling);
+        let mut drive = pilot::drive_rule(d, v.scale, &rig.handling);
         if matches!(
             behaviour,
             Behaviour::Fight | Behaviour::Chase | Behaviour::Search
@@ -191,12 +208,8 @@ impl Session {
             line = pilot::Line {
                 points: &points,
                 stops,
-                pace: [judged.map(|p| p.pace); 2],
-                offset: if offset == 0. {
-                    judged.map_or(0., |p| p.offset)
-                } else {
-                    offset
-                },
+                pace: [None, None],
+                offset,
             };
             let limit = pilot::speed_limit(&rig, &line, at, 1. + 0.12 * style).min(follow);
             Some(pilot::pedals(&rig, &pose, &line, &mut gear, &drive, limit))
@@ -271,6 +284,29 @@ impl Session {
                 burst: None,
             }
         });
+        if let Some(mut attempt) = judged.filter(|_| !recovering) {
+            attempt.shift = offset;
+            attempt.cap = follow;
+            let controls = attempt.press(v, &points, &chassis);
+            self.bots.brains.get_mut(&bot).unwrap().wheel.attempt = Some((points[1], attempt));
+            input.jump = controls.brake || obstacle || waiting;
+            input.forward = if input.jump { 0. } else { controls.throttle };
+            input.yaw = wrap(previous + controls.look_delta[0]);
+            return Driven {
+                input,
+                waypoint: Some(points[1]),
+                obstacle,
+                edge: false,
+                planned: true,
+                waiting,
+                recovering,
+                stuck,
+            };
+        }
+        if recovering {
+            // Stuck: whatever it was doing, start the move over afterwards.
+            self.bots.brains.get_mut(&bot).unwrap().wheel.attempt = None;
+        }
         let brake = obstacle
             || waiting
             || edge
@@ -292,7 +328,7 @@ impl Session {
             waypoint: has_road.then(|| points[1]),
             obstacle,
             edge,
-            judged,
+            planned: judged.is_some(),
             waiting,
             recovering,
             stuck,

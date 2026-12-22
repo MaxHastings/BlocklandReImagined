@@ -230,3 +230,20 @@ pub(super) fn pedals(
         heading_error,
     }
 }
+
+/// The reversing rule's terms for a chassis (`route::gear`).
+pub(super) fn drive_rule(
+    d: &bri_vehicles::Definition,
+    scale: f32,
+    handling: &Handling,
+) -> crate::route::Driving {
+    let arrive = (d.bounds_max[0] - d.bounds_min[0]) * scale * 0.5;
+    crate::route::Driving {
+        radius: handling.tightest,
+        manoeuvre: handling.manoeuvre_speed(arrive),
+        reach: arrive,
+        cruise: (handling.top, d.reverse_speed * crate::route::CRUISE),
+        behind: REVERSE_DEGREES.to_radians(),
+        reverse_limit: f32::INFINITY,
+    }
+}
