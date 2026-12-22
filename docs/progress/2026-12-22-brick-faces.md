@@ -24,8 +24,8 @@ change of at most a few ulps.
 
 | Scene | gather before | after | `step_body` before | after |
 | --- | ---: | ---: | ---: | ---: |
-| flat floor, 2,048 bricks | 6.72 us | 1.39 us | 7.10 us | 3.15 us |
-| floor and walls, 6,976 bricks | 26.06 us | 4.69 us | 23.03 us | 7.52 us |
+| flat floor, 2,048 bricks | 6.7 us | 1.3 us | 7.1 us | 3.2 us |
+| floor and walls, 6,976 bricks | 26 us | 4.4 us | 23 us | 7.7 us |
 
 Not measured: a real save, or a whole server tick with bots.
 
