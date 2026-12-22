@@ -24,7 +24,7 @@ try {
         # The restructured content nests the effects pack inside the
         # effects-runtime pack; the fixture mirrors that so the copy must
         # handle a pack directory inside another pack directory.
-        $dir = if ($field -eq 'effects') { 'fixture-effects-runtime/source' } else { "fixture-$field" }
+        $dir = if ($field -eq 'effects') { 'fixture-effects_runtime/source' } else { "fixture-$field" }
         $packages += [ordered]@{ id = "fixture-$($field.Replace('_','-'))"; version = '1.0.0'; side = 'shared'; dir = $dir; role = $field }
         $packageDir = Join-Path $fixture "content/$dir"
         [IO.Directory]::CreateDirectory($packageDir) | Out-Null
@@ -40,57 +40,22 @@ try {
     $pictures = @{ images = @{ 'screenshots/reference' = @{ file = 'picture.jpg'; sha256 = $pictureHash } } }
     [IO.File]::WriteAllText((Join-Path $fixture 'content/fixture-ui_pack/ui-pack.json'), (ConvertTo-Json $pictures -Depth 5))
     [IO.File]::WriteAllText((Join-Path $fixture 'content/packages.json'), (ConvertTo-Json $override -Depth 4))
-    # The default Add-Ons every release ships (packages/default-addons.json):
-    # our own as committed, and a stand-in for each bundled original that
-    # ships, as tools/addon_bundle.py build leaves it in the bundle.
-    $defaults = @((Get-Content (Join-Path $repo 'packages/default-addons.json') -Raw | ConvertFrom-Json).addons)
-    foreach ($id in @('tool_duplicator','vehicle_stunt_plane','brick_mirror')) {
-        if (@($defaults | Where-Object { $_.id -eq $id }).Count -ne 1) { throw "Expected $id in packages/default-addons.json." }
-    }
+    # Invented Add-Ons in the content, as an installed checkout holds them: one
+    # bundled original that the credits must name, one of our own left off.
+    # The list is the fixture's, so a change to the real defaults cannot
+    # break this test of the packager.
+    $original = [ordered]@{ addon = 'Vehicle_Fixture'; title = 'Fixture Glider'; authors = @('Invented Author'); version = '1.0.0'; sha256 = @('0' * 64) }
+    $defaults = [ordered]@{ schema_version = 3; addons = @([ordered]@{ id = 'vehicle_fixture'; original = $original }) }
     [IO.Directory]::CreateDirectory((Join-Path $fixture 'packages')) | Out-Null
-    Copy-Item (Join-Path $repo 'packages/default-addons.json') (Join-Path $fixture 'packages/default-addons.json')
-    foreach ($entry in Get-ChildItem (Join-Path $repo 'crates/addon-import/ports/*/entry.json')) {
-        $to = Join-Path $fixture ('crates/addon-import/ports/' + $entry.Directory.Name)
-        [IO.Directory]::CreateDirectory($to) | Out-Null
-        Copy-Item $entry.FullName (Join-Path $to 'entry.json')
-    }
-    $bundle = Join-Path $fixture 'dist/addon-bundle'
-    $credits = @('# Bundled Add-On credits', '')
-    $shipping = @()
-    foreach ($addOn in $defaults) {
-        $original = $addOn.PSObject.Properties['original']
-        if ($null -eq $original) {
-            $destination = Join-Path $fixture "packages/$($addOn.path)"
-            [IO.Directory]::CreateDirectory((Split-Path -Parent $destination)) | Out-Null
-            Copy-Item -LiteralPath (Join-Path $repo "packages/$($addOn.path)") -Destination $destination -Recurse
-            $shipping += $addOn
-            continue
-        }
-        $original = $original.Value
-        if (@($original.sha256).Count -eq 0 -or $null -ne $original.PSObject.Properties['withdrawn']) { continue }
-        $dir = Join-Path $bundle "addons/$($addOn.id)"
+    [IO.File]::WriteAllText((Join-Path $fixture 'packages/default-addons.json'), (ConvertTo-Json $defaults -Depth 5))
+    foreach ($id in @('vehicle_fixture','brick_fixture')) {
+        $dir = Join-Path $fixture "content/addons/$id"
         [IO.Directory]::CreateDirectory((Join-Path $dir 'assets')) | Out-Null
-        [IO.File]::WriteAllText((Join-Path $dir 'assets/vehicles.json'), '{ "schema_version": 1, "definitions": [] }')
-        $manifest = [ordered]@{ schema_version = 1; id = $addOn.id; version = $original.version; api = 1; name = $original.title
-            authors = @($original.authors); provenance = [ordered]@{ source = "Blockland Add-On $($original.addon) (zip), sha256 $(@($original.sha256)[0])"; bundled = 'stand-in' }
-            provides = @([ordered]@{ kind = 'vehicles'; id = "$($addOn.id):vehicles/main"; file = 'assets/vehicles.json' }) }
-        # The Duplicator's port writes host rules: Import leaves them beside
-        # it at addons/<id>-rules, named in its companions.
-        if ($addOn.id -eq 'tool_duplicator') {
-            $manifest['companions'] = @("$($addOn.id)-rules")
-            $rules = Join-Path $bundle "addons/$($addOn.id)-rules"
-            [IO.Directory]::CreateDirectory($rules) | Out-Null
-            [IO.File]::WriteAllText((Join-Path $rules 'behaviour.json'), '{}')
-            $rulesManifest = [ordered]@{ schema_version = 1; id = "$($addOn.id)-rules"; version = $original.version; api = 1
-                dependencies = [ordered]@{ $addOn.id = "=$($original.version)" }; capabilities = @('player')
-                provides = @([ordered]@{ kind = 'behaviour'; id = "$($addOn.id)-rules:behaviour/behaviour"; file = 'behaviour.json' }) }
-            [IO.File]::WriteAllText((Join-Path $rules 'package.json'), (ConvertTo-Json $rulesManifest -Depth 5))
-        }
-        [IO.File]::WriteAllText((Join-Path $dir 'package.json'), (ConvertTo-Json $manifest -Depth 5))
-        $credits += "- **$($original.title)** by $(@($original.authors) -join ', ')"
-        $shipping += $addOn
+        [IO.File]::WriteAllText((Join-Path $dir 'assets/asset.bin'), "stand-in $id")
+        [IO.File]::WriteAllText((Join-Path $dir 'package.json'), (ConvertTo-Json ([ordered]@{ schema_version = 1; id = $id; version = '1.0.0'; api = 1; name = $id }) -Depth 3))
     }
-    [IO.File]::WriteAllText((Join-Path $bundle 'CREDITS.md'), ($credits -join "`n") + "`n")
+    $override.packages += [ordered]@{ id = 'vehicle_fixture'; version = '1.0.0'; side = 'shared'; dir = 'addons/vehicle_fixture' }
+    [IO.File]::WriteAllText((Join-Path $fixture 'content/packages.json'), (ConvertTo-Json $override -Depth 5))
     $exe = Join-Path $fixture 'bin/bri-client.exe'
     [IO.File]::WriteAllBytes($exe, [byte[]](0x4d,0x5a,0x01,0x02))
     $exeHash = (Get-FileHash $exe -Algorithm SHA256).Hash
@@ -126,17 +91,6 @@ try {
     $caught = $false
     try { & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -ExecutablePath $exe -DestinationRoot (Join-Path $temp 'dist-tampered') -Version 'test-fixture' -ExpectedExecutableSha256 $exeHash -SkipVersionCheck -CompanionExecutables @() -ShaderCompilerArchive $tampered } catch { $caught = $_.Exception.Message }
     if ($caught -notlike '*not the pinned*') { throw "Packager accepted a shader compiler archive that is not the pinned one: $caught" }
-    # Repackaging an installed content list must not append default mods twice.
-    foreach ($id in @('tool_duplicator','tool_duplicator-rules')) {
-        $source = Join-Path $bundle "addons/$id"
-        $destination = Join-Path $fixture "content/addons/$id"
-        [IO.Directory]::CreateDirectory((Split-Path -Parent $destination)) | Out-Null
-        Copy-Item -LiteralPath $source -Destination $destination -Recurse
-        $metadata = Get-Content (Join-Path $source 'package.json') -Raw | ConvertFrom-Json
-        $side = if ($id -eq 'tool_duplicator-rules') { 'server' } else { 'shared' }
-        $override.packages += [ordered]@{ id=$id; version=$metadata.version; side=$side; dir="addons/$id" }
-    }
-    [IO.File]::WriteAllText((Join-Path $fixture 'content/packages.json'), (ConvertTo-Json $override -Depth 5))
     $dist = Join-Path $temp 'dist'
     & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -ExecutablePath $exe -DestinationRoot $dist -Version 'test-fixture' -ExpectedExecutableSha256 $exeHash -SkipVersionCheck -CompanionExecutables @() -ShaderCompilerArchive $dxcArchive
     $package = Join-Path $dist 'BlocklandReImagined-test-fixture-windows'
@@ -146,7 +100,7 @@ try {
     if (@(Get-ChildItem -LiteralPath $package -Filter 'V0.*').Count -ne 0) { throw 'Historical playtest artifacts leaked into the package.' }
     # The nested effects fixture (inside the effects-runtime pack) arrives
     # whole and exactly once: its own asset beside the runtime pack's.
-    $nested = @(Get-ChildItem -LiteralPath (Join-Path $package 'content/fixture-effects-runtime') -Recurse -File)
+    $nested = @(Get-ChildItem -LiteralPath (Join-Path $package 'content/fixture-effects_runtime') -Recurse -File)
     if ($nested.Count -ne 2) { throw "Expected the nested fixture packs to copy exactly (2 files), found $($nested.Count)." }
     & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -VerifyPackage $package
     # Update the integrity manifest too: semantic absence must still be caught.
@@ -162,24 +116,16 @@ try {
     $caught = $false
     try { & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -VerifyPackage $emptyMenu } catch { $caught = $_.Exception.Message -like '*menu image verification failed*' }
     if (-not $caught) { throw 'Verifier accepted a checksum-valid package with no menu images.' }
-    if (-not (Select-String -LiteralPath (Join-Path $package 'CREDITS.md') -Pattern 'Kaje, Ephialtes' -SimpleMatch -Quiet)) { throw 'Expected the Stunt Plane credited in CREDITS.md.' }
-    $shippedList = Get-Content (Join-Path $package 'content/packages.json') -Raw | ConvertFrom-Json
-    if (@($shippedList.packages | Group-Object id | Where-Object Count -gt 1).Count -gt 0 -or @($shippedList.packages | Group-Object dir | Where-Object Count -gt 1).Count -gt 0) { throw 'Repackaging duplicated an Add-On identity or directory.' }
-    # After the base game, in the list's order, on the sides the game derives.
-    $listed = @($shippedList.packages | Select-Object -Skip $fields.Count | ForEach-Object { "$($_.id)=$($_.side)@$($_.dir)" }) -join ' '
-    # The Duplicator's host rules right after it, host-only; the Rule
-    # Workshop toys are rules only, so host-only too.
-    $expected = @($shipping | Where-Object { $null -eq $_.PSObject.Properties['enabled'] -or $_.enabled } | ForEach-Object {
-        $side = if ($_.id -eq 'rule-workshop-toys') { 'server' } else { 'shared' }
-        "$($_.id)=$side@addons/$($_.id)"
-        if ($_.id -eq 'tool_duplicator') { "tool_duplicator-rules=server@addons/tool_duplicator-rules" } }) -join ' '
-    if ($listed -cne $expected) { throw "Expected the default Add-Ons turned on as $expected, got $listed." }
-    foreach ($addOn in $shipping) {
-        $source = if ($null -ne $addOn.PSObject.Properties['path']) { Join-Path $repo "packages/$($addOn.path)" } else { Join-Path $bundle "addons/$($addOn.id)" }
-        $copied = @(Get-ChildItem -LiteralPath (Join-Path $package "content/addons/$($addOn.id)") -Recurse -File).Count
-        if ($copied -ne @(Get-ChildItem -LiteralPath $source -Recurse -File).Count) { throw "Expected every file of $($addOn.id) in the release." }
+    if (-not (Select-String -LiteralPath (Join-Path $package 'CREDITS.md') -Pattern 'Invented Author' -SimpleMatch -Quiet)) { throw 'Expected the bundled original credited in CREDITS.md.' }
+    # The content's Add-Ons travel whole, listed or not, and its list as it is.
+    foreach ($id in @('vehicle_fixture','brick_fixture')) {
+        $copied = @(Get-ChildItem -LiteralPath (Join-Path $package "content/addons/$id") -Recurse -File).Count
+        if ($copied -ne 2) { throw "Expected every file of $id in the release, found $copied." }
     }
-    if (-not (Test-Path (Join-Path $package 'content/addons/tool_duplicator-rules/behaviour.json'))) { throw "Expected the Duplicator's host rules in the release." }
+    $shippedList = Get-Content (Join-Path $package 'content/packages.json') -Raw | ConvertFrom-Json
+    $listed = @($shippedList.packages | ForEach-Object { "$($_.id)@$($_.dir)" }) -join ' '
+    $expected = @($override.packages | ForEach-Object { "$($_.id)@$($_.dir)" }) -join ' '
+    if ($listed -cne $expected) { throw "Expected the content's list as it is, $expected, got $listed." }
     # The shader compiler sits beside the game, with its licence.
     foreach ($to in $dxcFiles.Values) { if (-not (Test-Path (Join-Path $package $to) -PathType Leaf)) { throw "Expected $to in the release." } }
     # The download keeps one name across versions and holds the versioned folder.
@@ -211,26 +157,21 @@ try {
     try { & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -VerifyPackage $withoutDxc } catch { $caught = $_.Exception.Message -like '*dxcompiler.dll*' }
     if (-not $caught) { throw 'Verifier accepted a release without the shader compiler.' }
 
-    # A release that turns the Stunt Plane off, or a build without it, is refused.
-    $withoutPlane = Join-Path $temp 'without-plane'
-    Copy-Item -LiteralPath $package -Destination $withoutPlane -Recurse
-    Remove-Item -LiteralPath (Join-Path $withoutPlane 'unexpected.txt')
-    $trimmed = [ordered]@{ schema_version = 1; packages = @($shippedList.packages | Where-Object { $_.id -ne 'vehicle_stunt_plane' }) }
-    $trimmedPath = Join-Path $withoutPlane 'content/packages.json'
-    [IO.File]::WriteAllText($trimmedPath, (ConvertTo-Json $trimmed -Depth 4))
-    # Re-list it, so only the default Add-On check can refuse it.
-    $manifest = Get-Content (Join-Path $withoutPlane 'MANIFEST.json') -Raw | ConvertFrom-Json
-    $listed = @($manifest.files | Where-Object { $_.path -eq 'content/packages.json' })[0]
-    $listed.bytes = (Get-Item $trimmedPath).Length
-    $listed.sha256 = (Get-FileHash $trimmedPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    [IO.File]::WriteAllText((Join-Path $withoutPlane 'MANIFEST.json'), (ConvertTo-Json $manifest -Depth 10))
+    # A release that no longer credits an original it carries is refused,
+    # even with its integrity manifest updated.
+    $uncredited = Join-Path $temp 'uncredited'
+    Copy-Item -LiteralPath $package -Destination $uncredited -Recurse
+    Remove-Item -LiteralPath (Join-Path $uncredited 'unexpected.txt')
+    $creditsPath = Join-Path $uncredited 'CREDITS.md'
+    [IO.File]::WriteAllText($creditsPath, '# Nobody')
+    $manifest = Get-Content (Join-Path $uncredited 'MANIFEST.json') -Raw | ConvertFrom-Json
+    $listedCredits = @($manifest.files | Where-Object { $_.path -eq 'CREDITS.md' })[0]
+    $listedCredits.bytes = (Get-Item $creditsPath).Length
+    $listedCredits.sha256 = (Get-FileHash $creditsPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText((Join-Path $uncredited 'MANIFEST.json'), (ConvertTo-Json $manifest -Depth 10))
     $caught = $false
-    try { & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -VerifyPackage $withoutPlane } catch { $caught = $_.Exception.Message -like '*vehicle_stunt_plane*' }
-    if (-not $caught) { throw 'Verifier accepted a release without the Stunt Plane.' }
-    Remove-Item -LiteralPath (Join-Path $bundle 'addons/vehicle_stunt_plane') -Recurse -Force
-    $caught = $false
-    try { & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -ExecutablePath $exe -DestinationRoot (Join-Path $temp 'dist2') -Version 'test-fixture' -ExpectedExecutableSha256 $exeHash -SkipVersionCheck -CompanionExecutables @() -ShaderCompilerArchive $dxcArchive } catch { $caught = $_.Exception.Message }
-    if ($caught -notlike '*lacks Vehicle_Stunt_Plane (vehicle_stunt_plane)*') { throw "Packager built a release without the Stunt Plane: $caught" }
+    try { & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -VerifyPackage $uncredited } catch { $caught = $_.Exception.Message -like '*credits verification failed*' }
+    if (-not $caught) { throw 'Verifier accepted a release that drops an Add-On credit.' }
 
     Write-Host 'Packaging fixture tests passed.'
 } finally {

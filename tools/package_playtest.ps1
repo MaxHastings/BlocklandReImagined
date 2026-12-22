@@ -138,7 +138,7 @@ function Get-ManifestEntries([string]$Root) {
 # reads packages/default-addons.json and the content's own addons/ folder,
 # on Windows, Linux and Mac alike.
 function Verify-ReleaseAddOns([string]$Root) {
-    & $Python (Join-Path $PSScriptRoot 'release_credits.py') --content (Join-Path $Root 'content') --credits (Join-Path $Root 'CREDITS.md') --check
+    & $Python (Join-Path $PSScriptRoot 'release_credits.py') --content (Join-Path $Root 'content') --credits (Join-Path $Root 'CREDITS.md') --check --repo $RepoRoot
     if ($LASTEXITCODE -ne 0) { throw 'Add-On credits verification failed.' }
 }
 
