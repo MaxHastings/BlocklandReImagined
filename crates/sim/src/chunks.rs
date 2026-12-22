@@ -10,9 +10,14 @@
 //! `Chunks::part_brick` maps a compound part back to its brick, for contact
 //! and hit identity.
 use crate::parking::Parking;
+use bri_motor::torque::Faces;
 use bri_world::BrickId;
 use rapier3d::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use rustc_hash::FxHashMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 /// Collider tag of a chunk: this, or'ed with the chunk's serial.
 pub const CHUNK_TAG: u128 = 4 << 64;
@@ -41,7 +46,13 @@ struct Chunk {
     handle: Option<ColliderHandle>,
     /// The brick of each compound part, in part order.
     parts: Vec<BrickId>,
+    /// The ready-made faces of each compound part, in part order.
+    faces: Vec<Option<Arc<Faces>>>,
 }
+
+/// Faces by shape and rotation: all the bricks of one kind turned one way
+/// share one set. The shape is held so its address stays its own.
+type FaceCache = FxHashMap<(usize, [u32; 4]), (SharedShape, Option<Arc<Faces>>)>;
 
 #[derive(Default)]
 pub struct Chunks {
@@ -55,6 +66,7 @@ pub struct Chunks {
     /// Bricks already in the chunks marked dirty since `take_rebuilt`: what
     /// the next `flush` builds again besides the bricks changed.
     rebuilt: usize,
+    faces: FaceCache,
 }
 
 impl Chunks {
@@ -70,6 +82,7 @@ impl Chunks {
                 members: BTreeSet::new(),
                 handle: None,
                 parts: Vec::new(),
+                faces: Vec::new(),
             }
         });
         let had = chunk.members.len();
@@ -197,6 +210,21 @@ impl Chunks {
                 self.by_serial.remove(&serial);
                 continue;
             }
+            let faces = parts
+                .iter()
+                .map(|(pose, part)| {
+                    let shape = Arc::as_ptr(&part.0).cast::<u8>() as usize;
+                    let rotation = pose.rotation.to_array().map(f32::to_bits);
+                    self.faces
+                        .entry((shape, rotation))
+                        .or_insert_with(|| {
+                            let faces = Faces::of(part.as_ref(), pose.rotation).map(Arc::new);
+                            (part.clone(), faces)
+                        })
+                        .1
+                        .clone()
+                })
+                .collect();
             let shape = SharedShape::compound(parts);
             match chunk.handle {
                 Some(handle) => {
@@ -212,6 +240,7 @@ impl Chunks {
                 }
             }
             chunk.parts = owners;
+            chunk.faces = faces;
         }
         if !retired.is_empty() {
             parking.remove(physics, &retired);
@@ -257,5 +286,12 @@ impl Chunks {
 impl bri_motor::torque::PartTags for Chunks {
     fn part_tag(&self, collider: u128, part: usize) -> Option<u128> {
         self.part_brick(collider, part).map(u128::from)
+    }
+    fn faces(&self, collider: u128, part: usize) -> Option<&Faces> {
+        if !is_chunk(collider) {
+            return None;
+        }
+        let key = self.by_serial.get(&(collider as u64))?;
+        self.chunks[key].faces.get(part)?.as_deref()
     }
 }
