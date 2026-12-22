@@ -81,9 +81,6 @@ pub struct Chunks {
     by_serial: BTreeMap<u64, ChunkKey>,
     dirty: BTreeSet<ChunkKey>,
     next_serial: u64,
-    /// Where fixed collision changed: the chunks' rebuilds, and what
-    /// [`Self::note_changed`] is told of.
-    pub(crate) changes: Changes,
     /// Bricks already in the chunks marked dirty since `take_rebuilt`: what
     /// the next `flush` builds again besides the bricks changed.
     rebuilt: usize,
@@ -153,7 +150,8 @@ impl Chunks {
         let key = self.by_serial.get(&(tag as u64))?;
         self.chunks.get(key)?.parts.get(part).copied()
     }
-    /// Rebuild every chunk changed since the last flush, each once.
+    /// Rebuild every chunk changed since the last flush, each once, telling
+    /// `changes` where the world is different.
     /// `shape_of` gives a brick's collision shape and world pose. An emptied
     /// chunk's collider leaves through `parking`.
     pub fn flush(
@@ -161,6 +159,7 @@ impl Chunks {
         physics: &mut PhysicsWorld,
         parking: &mut Parking,
         shape_of: impl Fn(BrickId) -> Option<(Pose, SharedShape)>,
+        mut changes: Option<&mut Changes>,
     ) {
         let mut retired = Vec::new();
         // The shapes rebuilt chunks had, freed off the tick.
@@ -192,7 +191,7 @@ impl Chunks {
             // Only the parts that differ from the chunk's last build are
             // changes: a brick knocked out of a crowded chunk forgets the
             // bots' samples over its own box, not over the whole chunk.
-            if self.changes.wants_boxes() {
+            if let Some(changes) = changes.as_deref_mut().filter(|c| c.wants_boxes()) {
                 let mut before = BTreeMap::new();
                 if let Some(handle) = chunk.handle
                     && let Some(compound) = physics.colliders[handle].shared_shape().as_compound()
@@ -215,13 +214,13 @@ impl Chunks {
                     for (id, built) in ours {
                         if theirs.get(id) != Some(built) {
                             for part in built {
-                                self.changes.note(part.aabb);
+                                changes.note(part.aabb);
                             }
                         }
                     }
                 }
-            } else {
-                self.changes.touch();
+            } else if let Some(changes) = changes.as_deref_mut() {
+                changes.touch();
             }
             if parts.is_empty() {
                 if let Some(handle) = chunk.handle.take() {
@@ -270,18 +269,6 @@ impl Chunks {
         if !old.is_empty() {
             crate::drop_later::drop_later(old);
         }
-    }
-    /// Start or stop recording the boxes of rebuilt chunks.
-    pub fn track_changes(&mut self, track: bool) {
-        self.changes.track(track);
-    }
-    /// Record a changed box from outside the chunks (map collision).
-    pub fn note_changed(&mut self, b: &Aabb) {
-        self.changes.note(aabb(b));
-    }
-    /// Boxes of collision rebuilt since the last take (old and new shapes).
-    pub fn take_changed(&mut self) -> Vec<([f32; 3], [f32; 3])> {
-        self.changes.take()
     }
     /// Chunks waiting for `flush`.
     pub fn is_dirty(&self) -> bool {

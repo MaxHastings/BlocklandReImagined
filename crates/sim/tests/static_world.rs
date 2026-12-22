@@ -154,3 +154,36 @@ fn a_snapshot_lasts_until_something_fixed_changes() {
             .is_empty()
     );
 }
+
+/// A door bots walk through swinging or vanishing must not empty their
+/// routes, and must still reach whoever holds a snapshot.
+#[test]
+fn a_door_bots_walk_through_is_news_to_the_snapshot_only() {
+    let w = World::new("Test".into(), "map".into(), vec![[1.0; 4]]);
+    let door = ColliderBuilder::cuboid(0.5, 1.0, 0.1).translation(Vector::new(0.0, 1.0, 0.0));
+    let mut sim = Simulation::new(w, definitions(), vec![door]).unwrap();
+    sim.set_bot_passable(0..1, true);
+    sim.track_collision_changes(true);
+    let first = sim.static_world();
+
+    sim.move_map_colliders(0..1, Pose::translation(3.0, 1.0, 0.0));
+    let moved = sim.static_world();
+    assert!(moved.version() > first.version());
+    let changes = sim.collision_changes_since(first.version()).unwrap();
+    assert!(!changes.is_empty(), "the snapshot is told of the swing");
+
+    sim.set_map_colliders(0..1, false).unwrap();
+    assert!(sim.static_world().colliders().is_empty());
+    assert!(
+        !sim.collision_changes_since(moved.version())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(sim.take_collision_changes().is_empty(), "walkers are not");
+
+    // A solid one is news to both.
+    sim.set_bot_passable(0..1, false);
+    sim.take_collision_changes();
+    sim.set_map_colliders(0..1, true).unwrap();
+    assert!(!sim.take_collision_changes().is_empty());
+}

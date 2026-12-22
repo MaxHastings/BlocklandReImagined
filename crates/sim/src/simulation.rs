@@ -1,3 +1,4 @@
+use crate::changes::Changes;
 use crate::static_world::StaticWorld;
 use crate::{
     definitions::{Definition, Definitions, Special, brick_water},
@@ -252,6 +253,9 @@ pub struct Simulation {
     handles: BTreeMap<BrickId, ColliderHandle>,
     /// Solid bricks' shared colliders (see `chunks`).
     chunks: crate::chunks::Chunks,
+    /// Where the fixed world changed: chunk rebuilds, map shapes, terrain,
+    /// water and openings.
+    changes: Changes,
     /// The last [`Self::static_world`].
     static_world: Option<std::sync::Arc<StaticWorld>>,
     /// Removed bricks' colliders (see `parking`).
@@ -337,6 +341,15 @@ pub fn brick_collider(brick: &Brick, definition: &Definition, id: BrickId) -> Co
         .position(pose(brick))
         .sensor(!brick.colliding || definition.special == Special::Water)
         .user_data(u128::from(id))
+}
+/// Journal a map collider's box; `walked` unless bots go through it.
+fn note_map(changes: &mut Changes, aabb: &Aabb, walked: bool) {
+    let b = (aabb.mins.to_array(), aabb.maxs.to_array());
+    if walked {
+        changes.note(b);
+    } else {
+        changes.note_unwalked(b);
+    }
 }
 /// `$TrustLevel::BuildOn`.
 /// Enable or disable a range of map colliders; shared with client mirrors.
@@ -608,6 +621,7 @@ impl Simulation {
             support_map_edit: false,
             handles,
             chunks,
+            changes: Default::default(),
             static_world: None,
             parked: Default::default(),
             holding: false,
@@ -761,14 +775,16 @@ impl Simulation {
             parked,
             authority,
             definitions,
+            changes,
             ..
         } = self;
         let bricks = &authority.state().bricks;
-        chunks.flush(physics, parked, |id| {
+        let shape_of = |id| {
             let brick = bricks.get(&id)?;
             let definition = definitions.get(brick).ok()?;
             Some(brick_shape(brick, definition))
-        });
+        };
+        chunks.flush(physics, parked, shape_of, Some(changes));
     }
     /// Position of a map collider in `NativeMap::colliders`.
     pub fn map_collider_index(&self, handle: ColliderHandle) -> Option<usize> {
@@ -776,7 +792,7 @@ impl Simulation {
     }
     pub fn set_map_surfaces(&mut self, surfaces: crate::map::MapSurfaces) {
         self.map_surfaces = std::sync::Arc::new(surfaces);
-        self.chunks.changes.touch();
+        self.changes.touch();
     }
     /// What the map's colliders are made of (`NativeMap::surfaces`).
     pub fn map_surfaces(&self) -> &crate::map::MapSurfaces {
@@ -914,7 +930,8 @@ impl Simulation {
                     // The walk grid samples solid map geometry at its current
                     // pose. Forget both the vacated and the occupied cells.
                     if collider.is_enabled() {
-                        self.chunks.note_changed(&aabb);
+                        let walked = !self.bot_passable.contains(handle);
+                        note_map(&mut self.changes, &aabb, walked);
                     }
                     let min =
                         std::array::from_fn(|a| (aabb.mins[a] / grid::CELL[a]).floor() as i32 - 1);
@@ -1112,7 +1129,7 @@ impl Simulation {
                 && let Some(collider) = self.physics.colliders.get(*handle)
                 && collider.is_enabled()
             {
-                self.chunks.note_changed(&collider.compute_aabb());
+                note_map(&mut self.changes, &collider.compute_aabb(), true);
             }
         }
     }
@@ -1151,7 +1168,8 @@ impl Simulation {
             if let Some(collider) = self.physics.colliders.get(*handle)
                 && collider.is_enabled() != enabled
             {
-                self.chunks.note_changed(&collider.compute_aabb());
+                let walked = !self.bot_passable.contains(handle);
+                note_map(&mut self.changes, &collider.compute_aabb(), walked);
             }
         }
         let changed = self
@@ -1175,13 +1193,14 @@ impl Simulation {
     /// Record where fixed collision changes (bricks, map shapes) for
     /// [`Self::take_collision_changes`], or stop.
     pub fn track_collision_changes(&mut self, track: bool) {
-        self.chunks.track_changes(track);
+        self.changes.track(track);
     }
-    /// Boxes (min, max) where fixed collision changed since the last take:
-    /// the shapes before and after, as chunks were rebuilt.
+    /// Boxes (min, max) where walking changed since the last take: the
+    /// shapes before and after, as chunks were rebuilt and map shapes moved.
+    /// A door bots walk through ([`Self::set_bot_passable`]) is not one.
     pub fn take_collision_changes(&mut self) -> Vec<(Vec3, Vec3)> {
-        self.chunks
-            .take_changed()
+        self.changes
+            .take()
             .into_iter()
             .map(|(min, max)| (Vec3::from(min), Vec3::from(max)))
             .collect()
@@ -1204,7 +1223,7 @@ impl Simulation {
         let mut stream = crate::map::TerrainStream::new(fields, MAP_TAG, anchors)?;
         stream.update(&mut self.physics);
         self.terrain = Some(stream);
-        self.chunks.changes.touch();
+        self.changes.touch();
         self.support_map_edit = true;
         self.support_epoch = self.support_epoch.wrapping_add(1);
         Ok(())
@@ -2278,18 +2297,18 @@ impl Simulation {
         self.links
             .flush(&self.authority.state().bricks, &self.definitions);
         let waters = self.liquids();
-        self.chunks.changes.watch();
+        self.changes.watch();
         if let Some(known) = &self.static_world {
             let same_water = std::sync::Arc::ptr_eq(&known.waters, &waters);
             if !same_water || known.openings != *self.links.passages() {
-                self.chunks.changes.touch();
-            } else if known.version == self.chunks.changes.version() {
+                self.changes.touch();
+            } else if known.version == self.changes.version() {
                 return known.clone();
             }
         }
         let terrain = self.terrain.as_ref();
         let mut snapshot = StaticWorld {
-            version: self.chunks.changes.version(),
+            version: self.changes.version(),
             colliders: Vec::new(),
             map: Vec::new(),
             map_len: self.map_handles.len(),
@@ -2328,7 +2347,7 @@ impl Simulation {
     /// Boxes (min, max) where fixed collision changed after `version` (a
     /// [`StaticWorld::version`]), or None: treat everything as changed.
     pub fn collision_changes_since(&self, version: u64) -> Option<Vec<(Vec3, Vec3)>> {
-        let boxes = self.chunks.changes.since(version)?;
+        let boxes = self.changes.since(version)?;
         Some(
             boxes
                 .into_iter()

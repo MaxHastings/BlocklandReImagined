@@ -15,8 +15,10 @@ grip or openings.
   None for "assume everything". The journal behind it (`changes.rs`) also
   serves `take_collision_changes`, so bot walk grids are unchanged.
 - Fixed on the way: a part turned or reshaped inside the same box was not
-  reported as a change; a map collider bots treat as open was not reported
-  when it moved or was switched off.
+  reported as a change.
+- A map collider bots walk through is journalled for snapshots only, so a
+  door swinging does not empty a bot's route (caught in review).
+- The journal lives on `Simulation`, which is what it describes.
 
 Checked: `bri-sim` lib and the collision, building, vehicle and navigation
 tests (`tests/static_world.rs` is new). Not checked: the kart planner using
