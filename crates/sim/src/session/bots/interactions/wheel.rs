@@ -165,7 +165,12 @@ impl Session {
             super::super::cadence::spread(bot, super::super::cadence::salt::DRIVING, 0, -1., 1.)
                 * self.bots.brains[&bot].kind.surprise.strength;
 
-        let jammed = backing_up(self.bots.brains[&bot].vehicle_headway.idle(tick));
+        let running_up = self.bots.brains[&bot]
+            .wheel
+            .attempt
+            .and_then(|a| a.1)
+            .is_some_and(|a| a.backing() && !a.overdue());
+        let jammed = !running_up && backing_up(self.bots.brains[&bot].vehicle_headway.idle(tick));
         let judged = road
             .filter(|view| {
                 // Getting out of a start bay is manoeuvring; a jump or a
@@ -223,18 +228,13 @@ impl Session {
             && self.vehicles.powered_down.contains(&v.id)
             || self.bot_assembling_crew(bot, tick) && self.bot_coming_aboard(bot, v.id.0, tick);
         let toward = has_road.then(|| flat(points[1] - at));
-        let running_up = self.bots.brains[&bot]
-            .wheel
-            .attempt
-            .and_then(|a| a.1)
-            .is_some_and(|a| a.backing() && !a.overdue());
-        let stuck = self.bots.brains.get_mut(&bot).unwrap().drive_idle_ticks(
-            at,
-            toward,
-            waiting || running_up,
-            tick,
-        );
-        let recovering = backing_up(stuck);
+        let stuck = self
+            .bots
+            .brains
+            .get_mut(&bot)
+            .unwrap()
+            .drive_idle_ticks(at, toward, waiting, tick);
+        let recovering = !running_up && backing_up(stuck);
 
         // Lining up a jump is no time to change lanes.
         let rig = pilot::Rig {
