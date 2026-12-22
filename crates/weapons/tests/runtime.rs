@@ -792,9 +792,9 @@ fn malicious_projectile_and_state_inputs_are_bounded(fx: &Fx) {
 #[ignore = "requires generated v20 content"]
 fn pack_complete_native_models_and_hidden_variants() {
     let p = load();
-    // The four core tools, the 17 v20 weapon items and the three Add-On
-    // items (gravity gun, NewDuplicator, HE grenade).
-    assert_eq!(p.items.len(), 24);
+    // The four core tools of the base pack plus every item the other
+    // registered packs offer, stock weapons and Add-Ons alike.
+    assert_eq!(p.items.len(), 35);
     for n in [
         "LeftHandedGunImage",
         "basketballShootImage",
@@ -1204,6 +1204,19 @@ fn explosion_debris_lowers_its_definitions(fx: &Fx) {
             .get(key)
             .map(|v| v.trim().trim_matches('"').trim().to_owned())
     };
+    // A trail resolves to the Add-On's own emitter when its pack defines
+    // one by that name, else the base game's — debris.rs's rule, mirrored.
+    let own_emitters: std::collections::BTreeMap<String, &str> = pack
+        .effects
+        .emitters
+        .iter()
+        .map(|e| {
+            (
+                bri_weapons::effect_symbol(&e.id).to_ascii_lowercase(),
+                e.id.as_str(),
+            )
+        })
+        .collect();
     for (explosion, spec) in &debris {
         let e = named(explosion, "ExplosionData");
         let d = named(&spec.name, "DebrisData");
@@ -1218,7 +1231,12 @@ fn explosion_debris_lowers_its_definitions(fx: &Fx) {
                 spec.emitters,
                 emitters
                     .split_whitespace()
-                    .map(|n| format!("v20/emitter/{}", n.to_ascii_lowercase()))
+                    .map(|n| {
+                        let n = n.to_ascii_lowercase();
+                        own_emitters
+                            .get(&n)
+                            .map_or_else(|| format!("v20/emitter/{n}"), |id| (*id).to_owned())
+                    })
                     .collect::<Vec<_>>(),
                 "{explosion}"
             );
@@ -1243,6 +1261,7 @@ fn explosion_debris_lowers_every_stock_debris_explosion() {
             "cannonbaseexplosion",
             "jeepexplosion",
             "jeepfinalexplosion",
+            "mininukeexplosion",
             "stuntplaneexplosion",
             "stuntplanefinalexplosion",
             "tankfinalexplosion",

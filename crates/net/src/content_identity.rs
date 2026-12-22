@@ -2116,17 +2116,18 @@ mod tests {
     }
     #[test]
     #[ignore = "requires generated v20 content"]
-    fn native_weapons_pack_identity_and_all_24_choices() {
+    fn native_weapons_pack_identity_and_all_35_choices() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let packages = bri_package::packages::PackageSet::load_root(&root).unwrap();
         let weapons_dir = packages.role_dir(&root, "weapons").unwrap();
         // The hosted pack is the base merged with every Add-On's
         // weapons.json, as `dedicated::load_packages_in` builds it.
         let extras = kind_providers(&root, &packages, "weapons.json").unwrap();
-        // 20 Add-On items plus the four core tools, which are v20 images too.
+        // 31 items from the other registered packs plus the four core
+        // tools, which are v20 images too.
         assert_eq!(
             weapons_pack_identity_and_every_choice(&weapons_dir, &extras),
-            24
+            35
         );
     }
     fn physics_fixture() -> (PathBuf, WeaponContent, serde_json::Value, serde_json::Value) {
@@ -2303,7 +2304,7 @@ mod tests {
     }
     #[test]
     #[ignore = "requires generated v20 content"]
-    fn native_item_physics_covers_all_24_and_pins_authored_bounds() {
+    fn native_item_physics_covers_all_35_and_pins_authored_bounds() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
         let packages = bri_package::packages::PackageSet::load_root(&root).unwrap();
         let weapons_dir = packages.role_dir(&root, "weapons").unwrap();
@@ -2317,7 +2318,7 @@ mod tests {
         let weapons = WeaponContent::load_with(&weapons_dir, &extras).unwrap();
         assert_eq!(
             item_physics_covers_every_item(&presentation_dir, &weapons, &extras),
-            24
+            35
         );
     }
 

@@ -3457,7 +3457,7 @@ mod bounds_tests {
     #[ignore = "requires generated v20 content"]
     fn original_dts_header_bounds_survive_native_float_roundtrip() -> Result<()> {
         let assets = Items::content()?.assets()?;
-        assert_eq!(assets.item_physics.items.len(), 24);
+        assert_eq!(assets.item_physics.items.len(), 35);
         // Independently inspected source pistol.dts bytes116..139, SHA
         // 5d197fac2d28b7141939ff223dfd312dc42ee7826c9f7e85653806b600fc2856.
         let source_min = [0xbe2e2336, 0xbe590c31, 0xbefc8617].map(f32::from_bits);
