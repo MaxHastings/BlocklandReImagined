@@ -17,48 +17,6 @@ target = "bri-sim/bot_probe"
 [[ci_skip_target]]
 target = "bri-vehicles/speedkart_pack"
 
-# The local `content/` tree also carries the SpeedKart pack the importer
-# registered — a private Add-On still being worked on. These two pins
-# measure the default content set, and the race audit reports on the pack
-# rather than gating on it.
-
-[[skip]]
-test = "native_catalog_assets_and_authored_values"
-reason = "SpeedKart's 15 karts join the merged catalog (28 against the pinned 13); the pin measures the default content set. Re-pin or un-skip once the private pack settles."
-
-[[skip]]
-test = "local_native_content_index_and_lazy_maps"
-reason = "SpeedKart's 7 reference-world tracks join the local index (42 against the pinned 35); same default-content reasoning as the vehicles catalog pin."
-
-[[skip]]
-test = "race_drivers"
-reason = "SpeedKart audit against the imported private pack: the race ended with the driver dead (winner_id -1, no sk_result) instead of a clean finish. Finding recorded 2026-12-22; investigate once the pack settles."
-
-# The jeep crash audit in crates/vehicles/tests/jeep_sections.rs reads the
-# same private pack, and the pack's 2026-12-21 regeneration moved its
-# authored damage values away from what the audit pins. Findings recorded
-# 2026-12-22 so they survive the skip: the rear section no longer authors a
-# part named "light" (parts are la/lb/lc/ld/au/ae/ex), the front's loosest
-# threshold (bumpers, 0.7) sits out of reach of one solid blow (health
-# bottoms at 0.7597), and a graze dips the rear to 0.8759 under its
-# loosest 0.88 (lc/ld). Un-skip once the pack's authoring settles.
-
-[[skip]]
-test = "the_shipped_jeep_loses_its_front_to_a_solid_wall_blow"
-reason = "SpeedKart pack drift: one solid nose blow leaves the front at 0.7597 against the 0.7 bumpers threshold, so no front part strips. Recorded 2026-12-22."
-
-[[skip]]
-test = "a_section_that_lost_its_parts_never_heals_back"
-reason = "SpeedKart pack drift: the scripted blow no longer pops the front's loosest parts (health [0.7597, 1.0, 1.0] vs the 0.7 bumpers threshold). Recorded 2026-12-22."
-
-[[skip]]
-test = "a_hard_tail_blow_takes_the_jeeps_taillight_bar_off"
-reason = "SpeedKart pack drift: the jeep's rear section no longer authors a part named \"light\", so the taillight-bar audit fails before physics. Recorded 2026-12-22."
-
-[[skip]]
-test = "a_grazed_section_heals_back_to_whole"
-reason = "SpeedKart pack drift: a graze dips the rear section to 0.8759, under its loosest part threshold 0.88 (lc/ld), so it pops a part a graze must not. Recorded 2026-12-22."
-
 # GPU-side tolerances recorded 2026-12-22 after re-running every gate
 # failure on the local machine (RTX 5090 Laptop, driver 620.85.02) while
 # Basalt held ~21.5 of 24 GiB VRAM at 99% utilization. These are
