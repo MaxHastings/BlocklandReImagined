@@ -1,3 +1,4 @@
+use crate::static_world::StaticWorld;
 use crate::{
     definitions::{Definition, Definitions, Special, brick_water},
     grid::{self, Bounds, Index},
@@ -251,6 +252,8 @@ pub struct Simulation {
     handles: BTreeMap<BrickId, ColliderHandle>,
     /// Solid bricks' shared colliders (see `chunks`).
     chunks: crate::chunks::Chunks,
+    /// The last [`Self::static_world`].
+    static_world: Option<std::sync::Arc<StaticWorld>>,
     /// Removed bricks' colliders (see `parking`).
     parked: crate::parking::Parking,
     /// Removals leave collisions to [`Self::settle`] while true
@@ -265,7 +268,7 @@ pub struct Simulation {
     /// where they stand now ([`Self::set_body_bones`]): shots meet these
     /// in place of the body's box.
     body_bones: BTreeMap<bri_world::OwnerId, std::sync::Arc<bri_motor::bones::Body>>,
-    map_surfaces: crate::map::MapSurfaces,
+    map_surfaces: std::sync::Arc<crate::map::MapSurfaces>,
     map_regions: Option<bri_content::regions::RegionMap>,
     /// The map colliders of static shapes (trees, props), which a plant
     /// never asks about ([`Ground::interior`]).
@@ -605,6 +608,7 @@ impl Simulation {
             support_map_edit: false,
             handles,
             chunks,
+            static_world: None,
             parked: Default::default(),
             holding: false,
             map_handles,
@@ -771,7 +775,8 @@ impl Simulation {
         self.map_handles.iter().position(|h| *h == handle)
     }
     pub fn set_map_surfaces(&mut self, surfaces: crate::map::MapSurfaces) {
-        self.map_surfaces = surfaces;
+        self.map_surfaces = std::sync::Arc::new(surfaces);
+        self.chunks.changes.touch();
     }
     /// What the map's colliders are made of (`NativeMap::surfaces`).
     pub fn map_surfaces(&self) -> &crate::map::MapSurfaces {
@@ -908,7 +913,7 @@ impl Simulation {
                 for aabb in [old, next] {
                     // The walk grid samples solid map geometry at its current
                     // pose. Forget both the vacated and the occupied cells.
-                    if collider.is_enabled() && !self.bot_passable.contains(handle) {
+                    if collider.is_enabled() {
                         self.chunks.note_changed(&aabb);
                     }
                     let min =
@@ -1145,7 +1150,6 @@ impl Simulation {
         for handle in self.map_handles.get(colliders.clone()).unwrap_or_default() {
             if let Some(collider) = self.physics.colliders.get(*handle)
                 && collider.is_enabled() != enabled
-                && !self.bot_passable.contains(handle)
             {
                 self.chunks.note_changed(&collider.compute_aabb());
             }
@@ -1200,6 +1204,7 @@ impl Simulation {
         let mut stream = crate::map::TerrainStream::new(fields, MAP_TAG, anchors)?;
         stream.update(&mut self.physics);
         self.terrain = Some(stream);
+        self.chunks.changes.touch();
         self.support_map_edit = true;
         self.support_epoch = self.support_epoch.wrapping_add(1);
         Ok(())
@@ -2265,6 +2270,71 @@ impl Simulation {
         self.plate = plate;
         self.seas = seas;
         self.set_waters(waters);
+    }
+    /// Everything fixed a body can run into, as it stands now. The same
+    /// snapshot until something in it changes.
+    pub fn static_world(&mut self) -> std::sync::Arc<StaticWorld> {
+        self.flush_chunks();
+        self.links
+            .flush(&self.authority.state().bricks, &self.definitions);
+        let waters = self.liquids();
+        self.chunks.changes.watch();
+        if let Some(known) = &self.static_world {
+            let same_water = std::sync::Arc::ptr_eq(&known.waters, &waters);
+            if !same_water || known.openings != *self.links.passages() {
+                self.chunks.changes.touch();
+            } else if known.version == self.chunks.changes.version() {
+                return known.clone();
+            }
+        }
+        let terrain = self.terrain.as_ref();
+        let mut snapshot = StaticWorld {
+            version: self.chunks.changes.version(),
+            colliders: Vec::new(),
+            map: Vec::new(),
+            map_len: self.map_handles.len(),
+            surfaces: self.map_surfaces.clone(),
+            terrain: terrain.map_or_else(Vec::new, |t| t.fields().to_vec()),
+            waters,
+            openings: self.links.passages().clone(),
+        };
+        let map: rustc_hash::FxHashMap<_, _> = self
+            .map_handles
+            .iter()
+            .enumerate()
+            .map(|(index, handle)| (*handle, index))
+            .collect();
+        for (handle, collider) in self.physics.colliders.iter() {
+            let fixed = collider
+                .parent()
+                .is_none_or(|body| self.physics.bodies[body].is_fixed());
+            if !fixed
+                || collider.is_sensor()
+                || !collider.is_enabled()
+                || bri_vehicles::is_vehicle(collider.user_data)
+                || terrain.is_some_and(|t| t.is_terrain_collider(handle))
+            {
+                continue;
+            }
+            if let Some(&index) = map.get(&handle) {
+                snapshot.map.push((snapshot.colliders.len(), index));
+            }
+            snapshot.colliders.push(collider.clone());
+        }
+        let snapshot = std::sync::Arc::new(snapshot);
+        self.static_world = Some(snapshot.clone());
+        snapshot
+    }
+    /// Boxes (min, max) where fixed collision changed after `version` (a
+    /// [`StaticWorld::version`]), or None: treat everything as changed.
+    pub fn collision_changes_since(&self, version: u64) -> Option<Vec<(Vec3, Vec3)>> {
+        let boxes = self.chunks.changes.since(version)?;
+        Some(
+            boxes
+                .into_iter()
+                .map(|(min, max)| (Vec3::from(min), Vec3::from(max)))
+                .collect(),
+        )
     }
     /// The plate this map stands on, when it is flat.
     pub fn plate(&self) -> Option<&bri_content::scene::Plate> {

@@ -119,6 +119,23 @@ fn solid_bricks_share_a_chunk_and_hits_name_their_brick() {
     assert_eq!(brick_below(&simulation, CHUNK_SIZE + 0.5), None);
 }
 
+/// Counts the parts `gather` got ready-made faces for.
+struct Counted<'a> {
+    chunks: &'a dyn bri_motor::torque::PartTags,
+    ready: std::cell::Cell<usize>,
+}
+impl bri_motor::torque::PartTags for Counted<'_> {
+    fn part_tag(&self, collider: u128, part: usize) -> Option<u128> {
+        self.chunks.part_tag(collider, part)
+    }
+    fn faces(&self, collider: u128, part: usize) -> Option<&bri_motor::torque::Faces> {
+        let faces = self.chunks.faces(collider, part);
+        self.ready
+            .set(self.ready.get() + usize::from(faces.is_some()));
+        faces
+    }
+}
+
 /// The chunks' ready-made faces are only a shortcut: a soup gathered with
 /// them is the soup the shapes themselves give, to the last bit.
 #[test]
@@ -177,7 +194,13 @@ fn ready_made_faces_give_the_same_soup_as_the_shapes() {
                     .map(|poly| format!("{poly:?} {:?}", soup.verts(poly)))
                     .collect::<Vec<_>>()
             };
-            let ready = gather(simulation.chunks());
+            let counted = Counted {
+                chunks: simulation.chunks(),
+                ready: Default::default(),
+            };
+            let ready = gather(&counted);
+            // Or the two soups agree because nothing was ready.
+            assert_eq!(counted.ready.get() > 0, !ready.is_empty(), "at {at}");
             assert_eq!(ready, gather(&FromShapes(simulation.chunks())), "at {at}");
             compared += ready.len();
         }
