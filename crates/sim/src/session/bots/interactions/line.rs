@@ -6,7 +6,6 @@
 use super::wheeled::{Chassis, KART, RIDER, Rig, SEAT, State};
 use super::*;
 use crate::reach::Handling;
-use bri_vehicles::Controls;
 
 /// Distance between stations.
 const SPACING: f32 = 3.;
@@ -123,9 +122,16 @@ impl Line {
             .unwrap_or(here)
     }
 
-    /// The pedals and steering for one tick, abreast of station `here`.
-    pub fn follow(&self, v: &VehicleSnapshot, here: usize, chassis: &Chassis) -> Controls {
-        self.follow_off(v, here, chassis, HELD[0])
+    /// The keys and mouse for one tick, abreast of station `here`, from the
+    /// ones `held` last tick. The game and practice both drive by these.
+    pub fn follow(
+        &self,
+        v: &VehicleSnapshot,
+        here: usize,
+        chassis: &Chassis,
+        held: &MoveInput,
+    ) -> MoveInput {
+        self.follow_off(v, here, chassis, held, HELD[0])
     }
 
     /// To the right of the line at a station, seen from above.
@@ -144,8 +150,9 @@ impl Line {
         v: &VehicleSnapshot,
         here: usize,
         chassis: &Chassis,
+        held: &MoveInput,
         entry: Entry,
-    ) -> Controls {
+    ) -> MoveInput {
         let pose = pilot::Pose6::of(v);
         let speed = flat(pose.velocity).length();
         let signed = flat(pose.velocity).dot(pose.forward());
@@ -159,16 +166,14 @@ impl Line {
             .clamp(-chassis.max_steering, chassis.max_steering);
         let wanted = self.stations[(here + 1).min(last)].speed * entry.pace;
         let brake = pose.grounded && (signed < -0.5 || signed > wanted + 1.5);
-        Controls {
-            throttle: if brake || signed >= wanted { 0. } else { 1. },
-            brake,
-            look_delta: [
-                (steer - pose.steering).clamp(-0.05, 0.05),
-                (-v.mouse_steering[1]).clamp(-0.05, 0.05),
-            ],
-            strafe_steering_off: true,
-            auto_return_off: true,
-            ..Default::default()
+        MoveInput {
+            forward: if brake || signed >= wanted { 0. } else { 1. },
+            right: 0.,
+            jump: brake,
+            yaw: wrap(held.yaw + (steer - pose.steering).clamp(-0.05, 0.05)),
+            pitch: (held.pitch + (-v.mouse_steering[1]).clamp(-0.05, 0.05)).clamp(-1.4, 1.4),
+            head_yaw: 0.,
+            ..*held
         }
     }
 
@@ -182,13 +187,14 @@ impl Line {
         chassis: &Chassis,
         waters: &[bri_content::water::Water],
         handling: &Handling,
+        prefs: (bool, bool),
     ) -> (usize, usize) {
         let last = self.stations.len() - 1;
         let (mut furthest, mut tries_here, mut drives) = (0, 0, 0);
         loop {
             let mut failed = None;
             for entry in HELD {
-                let reached = self.drive(rig, state, chassis, waters, entry).unwrap_or(0);
+                let reached = self.drive(rig, state, chassis, waters, entry, prefs).unwrap_or(0);
                 drives += 1;
                 if reached < last {
                     failed = Some((reached, entry));
@@ -227,6 +233,7 @@ impl Line {
         chassis: &Chassis,
         waters: &[bri_content::water::Water],
         entry: Entry,
+        (strafe, auto_return): (bool, bool),
     ) -> Option<usize> {
         rig.vehicles
             .restore_motion(&mut rig.world, KART, &state.motion)
@@ -235,6 +242,7 @@ impl Line {
         let length = self.stations.len() as f32 * SPACING;
         let limit = (length / SLOWEST * 120.) as u32 + 480;
         let (mut here, mut slow) = (0, 0);
+        let mut held = MoveInput::default();
         for tick in 0..limit {
             let v = rig.vehicles.vehicle_snapshot(&rig.world, KART)?;
             let at = Vec3::from(v.transform.position);
@@ -256,7 +264,15 @@ impl Line {
             {
                 break;
             }
-            let controls = self.follow_off(&v, here, chassis, entry);
+            let keys = self.follow_off(&v, here, chassis, &held, entry);
+            let controls = crate::session::vehicles::driver_controls(
+                &keys,
+                (held.yaw, held.pitch),
+                false,
+                (!strafe, !auto_return),
+                false,
+            );
+            held = keys;
             rig.vehicles.set_controls(RIDER, SEAT, controls).ok()?;
             rig.vehicles.pre_step(&mut rig.world, &[]).ok()?;
             rig.world.step();

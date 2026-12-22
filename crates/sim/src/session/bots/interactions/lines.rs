@@ -8,8 +8,8 @@ use super::*;
 use crate::reach::Handling;
 use std::{collections::BTreeMap, sync::Arc};
 
-/// Road, chassis definition and scale.
-type Key = (u64, String, u32);
+/// Road, chassis definition and scale, and the driver's steering.
+type Key = (u64, String, u32, (bool, bool));
 
 /// A chassis stands about this far over the road it rests on.
 const REST: f32 = 1.;
@@ -64,12 +64,14 @@ impl Session {
     /// first proof is still being worked out.
     pub(super) fn bot_line(
         &mut self,
+        bot: OwnerId,
         id: u64,
         v: &VehicleSnapshot,
         chassis: Chassis,
         handling: &Arc<Handling>,
     ) -> Option<Arc<Line>> {
-        let key = (id, v.definition.clone(), v.scale.to_bits());
+        let prefs = self.steering_prefs(bot);
+        let key = (id, v.definition.clone(), v.scale.to_bits(), prefs);
         let lines = &mut self.bots.planning.lines;
         let built = lines.built.entry(key.clone()).or_insert(Built {
             stale: true,
@@ -99,7 +101,7 @@ impl Session {
             let mut line = Line::new(&road, &handling);
             if let Some(mut rig) = Rig::new(world.colliders(), &definition, chassis.scale) {
                 let (reached, drives) =
-                    line.prove(&mut rig, &state, &chassis, world.waters(), &handling);
+                    line.prove(&mut rig, &state, &chassis, world.waters(), &handling, prefs);
                 if reached + 1 < line.stations.len() {
                     bri_console::warn(format!(
                         "Road unproven for {}: stuck at station {reached} of {} at {:?} after {drives} drives",

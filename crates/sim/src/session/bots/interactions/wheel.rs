@@ -90,8 +90,8 @@ enum Kind {
 
 /// The one thing a driver does in a tick.
 enum Act {
-    /// Follow the track's proven line.
-    Line(bri_vehicles::Controls),
+    /// Follow the track's proven line, with these keys and mouse.
+    Line(MoveInput),
     /// Follow the rehearsed move.
     Move(wheeled::Attempt),
     /// Steer the line by eye.
@@ -177,11 +177,12 @@ impl Session {
         // A track that carries its road is driven by its line, and by
         // nothing else: while it is being proven, the driver waits.
         let carried = s.course().and_then(|view| view.road);
-        let line = carried.and_then(|id| self.bot_line(id, s.v, chassis, &s.handling));
+        let line = carried.and_then(|id| self.bot_line(s.bot, id, s.v, chassis, &s.handling));
+        let held = self.peers[&s.bot].input;
         let on_line = line.filter(|_| !recovering).map(|line| {
             let wheel = &mut self.bots.brains.get_mut(&s.bot).unwrap().wheel;
             wheel.station = line.locate(wheel.station, at);
-            line.follow(s.v, wheel.station, &chassis)
+            line.follow(s.v, wheel.station, &chassis, &held)
         });
         let following = if recovering || carried.is_some() {
             None
@@ -541,12 +542,13 @@ impl Session {
         };
         let toward = |lock: f32| (lock - pose.steering).clamp(-0.05, 0.05);
         match act {
-            Act::Line(controls) => {
-                input.yaw = wrap(previous + controls.look_delta[0]);
-                input.pitch = (held_pitch + controls.look_delta[1]).clamp(-1.4, 1.4);
-                input.jump = controls.brake || obstacle;
+            Act::Line(keys) => {
+                input.yaw = keys.yaw;
+                input.pitch = keys.pitch;
+                input.head_yaw = keys.head_yaw;
+                input.jump = keys.jump || obstacle;
                 if !input.jump {
-                    input.forward = controls.throttle;
+                    input.forward = keys.forward;
                 }
             }
             Act::Move(mut attempt) => {
