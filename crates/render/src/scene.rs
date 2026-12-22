@@ -606,7 +606,7 @@ pub struct SceneData {
     pub ambient: [f32; 3],
     /// The map's ambient light where the sky cannot see (an interior's
     /// lamp-lit rooms), in place of `ambient`; Dynamic lighting blends to it
-    /// by how closed off from the sky a surface is (`sky_exposure`).
+    /// by how closed off from the sky a surface is (`sky_visibility`).
     pub enclosed_ambient: Option<[f32; 3]>,
     /// How much of a baked lightmap's static light came from the sun and
     /// sky, 0 to 1 (the sun node's `lightmap_sky_share`; 0 when absent: the
@@ -2741,7 +2741,7 @@ fn camera_group(
     volume: &VolumeBinding,
     map_lights: &MapLightBinding,
     probe: &crate::environment_probe::ProbeBinding,
-    sky: &crate::sky_exposure::SkyExposure,
+    sky: &crate::sky_visibility::SkyVisibility,
 ) -> wgpu::BindGroup {
     let [tiled, clamped, side] = filtering.diffuse_samplers();
     let exact = |address_mode| wgpu::SamplerDescriptor {
@@ -2834,11 +2834,11 @@ fn camera_group(
         },
         wgpu::BindGroupEntry {
             binding: 19,
-            resource: sky.depths.as_entire_binding(),
+            resource: sky.field.as_entire_binding(),
         },
         wgpu::BindGroupEntry {
             binding: 20,
-            resource: sky.receiver.as_entire_binding(),
+            resource: sky.info.as_entire_binding(),
         },
     ]);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -3411,7 +3411,6 @@ impl<'a> Bound<'a> {
 /// One camera the world is drawn from: the player's view (0), or a
 /// mirror's reflected view.
 struct View {
-    sky: crate::sky_exposure::SkyExposure,
     sky_on: bool,
     camera: wgpu::Buffer,
     group: wgpu::BindGroup,
@@ -3763,10 +3762,14 @@ pub struct SceneRenderer {
     /// Each sun cascade's kept brick layer, while bricks cast sun shadows
     /// (`crate::kept_shadows`).
     kept: std::cell::RefCell<Option<crate::kept_shadows::KeptShadows>>,
-    /// Directions of a skylight field drawn a frame while a new one is
-    /// staged (`crate::sky_exposure`): one, unless `sky_exposure_budget`
-    /// raises it.
+    /// The sky visibility field every view reads, centred on the player's
+    /// view (`crate::sky_visibility`).
+    sky: crate::sky_visibility::SkyVisibility,
+    /// Directions of the field drawn a frame while it is rebuilt
+    /// (`sky_visibility_budget`).
     sky_budget: std::cell::Cell<usize>,
+    /// The field was brought up to date since the player's camera last moved.
+    sky_prepared: std::cell::Cell<bool>,
     /// Whether bricks keep their sun shadow depth (on unless
     /// `BRI_KEPT_SHADOWS=0`, for comparing frame times).
     keep_brick_shadows: std::cell::Cell<bool>,
@@ -4068,6 +4071,13 @@ impl SceneRenderer {
         );
         let volume = VolumeBinding::new(device, None);
         let map_lights = MapLightBinding::new(device, None, None);
+        let sky = crate::sky_visibility::SkyVisibility::new(
+            device,
+            &shadows.caster_layout,
+            &material_layout,
+            &vertex_layouts(),
+            false,
+        );
         let mut renderer = Self {
             dynamic_uv: Default::default(),
             identity_instance: device.buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -4099,11 +4109,13 @@ impl SceneRenderer {
             occlusion_mask_pipelines: std::cell::RefCell::new(Vec::new()),
             filtering,
             samples,
+            sky,
             shadows,
             stats: Default::default(),
             timer: Default::default(),
             kept: Default::default(),
             sky_budget: std::cell::Cell::new(1),
+            sky_prepared: Default::default(),
             keep_brick_shadows: std::cell::Cell::new(
                 std::env::var("BRI_KEPT_SHADOWS").map_or(true, |v| v != "0"),
             ),
@@ -4135,7 +4147,7 @@ impl SceneRenderer {
             &self.volume,
             &self.map_lights,
             &self.probe,
-            &self.views[view].sky,
+            &self.sky,
         )
     }
     /// At least the player's view plus `count - 1` more (mirrors' reflected
@@ -4150,8 +4162,6 @@ impl SceneRenderer {
                 contents: bytemuck::bytes_of(&Camera::default()),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
-            let sky =
-                crate::sky_exposure::SkyExposure::new(device, &self.shadows.caster_layout, false);
             let group = camera_group(
                 device,
                 &self.camera_layout,
@@ -4164,10 +4174,9 @@ impl SceneRenderer {
                 &self.volume,
                 &self.map_lights,
                 &self.probe,
-                &sky,
+                &self.sky,
             );
             self.views.push(View {
-                sky,
                 sky_on: false,
                 camera,
                 group,
@@ -4987,8 +4996,8 @@ impl SceneRenderer {
                     .map(|lamp| (lamp.center, lamp.reach)),
             );
         }
-        for view in self.views.iter().filter(|v| v.sky_on && v.sky.enabled) {
-            reach.boxes.extend(view.sky.matrices.get());
+        if self.views.iter().any(|v| v.sky_on) {
+            reach.boxes.extend(self.sky.reach());
         }
         reach
     }
@@ -5223,17 +5232,23 @@ impl SceneRenderer {
         let mode = (camera.ambient[3] + 0.5) as i32;
         let sky_on = mode != 0 && camera.shading[0] > 0.0;
         let lighting_slot = self.prepare_lighting_slot(mode, sky_on);
-        if sky_on && !self.views[view].sky.enabled {
-            self.views[view].sky = crate::sky_exposure::SkyExposure::new(
+        if sky_on && !self.sky.enabled {
+            self.sky = crate::sky_visibility::SkyVisibility::new(
                 &self.device,
                 &self.shadows.caster_layout,
+                &self.material_layout,
+                &vertex_layouts(),
                 true,
             );
-            self.views[view].group = self.view_group(&self.device, view, &self.views[view].camera);
+            for i in 0..self.views.len() {
+                self.views[i].group = self.view_group(&self.device, i, &self.views[i].camera);
+            }
+        }
+        if view == 0 {
+            self.sky_prepared.set(false);
         }
         let v = &mut self.views[view];
         v.sky_on = sky_on;
-        v.sky.prepared.set(false);
         v.lighting_slot = lighting_slot;
         v.eye = Vec3::new(camera.eye[0], camera.eye[1], camera.eye[2]);
         v.frustum = Some(frustum_planes(Mat4::from_cols_array(
@@ -5288,12 +5303,18 @@ impl SceneRenderer {
             .set((lights.len() as u32, grid.most_per_cell()));
         Ok(())
     }
-    /// How many of a staged skylight field's nine directions draw a frame
-    /// (`crate::sky_exposure`): one by default, so a move or a build change
-    /// never redraws the whole world nine times in one frame; nine makes a
-    /// change show the same frame (tests).
-    pub fn sky_exposure_budget(&self, directions_per_frame: usize) {
+    /// How many of the sky visibility field's directions draw a frame while
+    /// it is rebuilt (`crate::sky_visibility`): a change shows once all 128
+    /// are in, so 128 shows it the same frame (tests and captures).
+    pub fn sky_visibility_budget(&self, directions_per_frame: usize) {
         self.sky_budget.set(directions_per_frame.max(1));
+    }
+    /// Whether view 0's sky visibility has caught up with the eye and the
+    /// geometry, as of the last [`Self::render_sky_visibility`]. Until then
+    /// a rebuild publishes over later frames, so captures that compare
+    /// frames wait for this. True when view 0 does not use the field.
+    pub fn sky_visibility_settled(&self) -> bool {
+        self.views.first().is_none_or(|v| !v.sky_on) || self.sky.settled()
     }
     /// Keep static bricks' sun shadow depth between frames (the default) or
     /// draw them into every cascade each frame.
@@ -5351,42 +5372,26 @@ impl SceneRenderer {
     )> {
         self.timer.borrow_mut().as_mut()?.collect(device).cloned()
     }
-    /// Measure sky exposure from current occluding geometry for this view.
-    /// Callers can supply the persistent map/build separately from moving
-    /// receivers, keeping the cache steady while characters and cars move.
-    /// All receivers, including secondary views, sample world-space visibility.
-    pub fn render_view_sky_exposure(
+    /// Bring the sky visibility field up to date with the map and build,
+    /// around the eye of view 0. Call once a frame after its
+    /// `update_camera` and before any pass; it records nothing while the
+    /// field is current or Soft Shading is off. Moving things are left out:
+    /// see `crate::sky_visibility`.
+    pub fn render_sky_visibility(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        view: usize,
         geometry: ShadowCasters<'_>,
     ) {
-        self.render_view_sky_exposure_with_moving(
-            encoder,
-            view,
-            geometry,
-            ShadowCasters::default(),
-        );
-    }
-
-    /// Keep the map/build cache while overlaying current moving occluders.
-    /// Moving geometry never writes back into the persistent depth maps.
-    pub fn render_view_sky_exposure_with_moving(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: usize,
-        geometry: ShadowCasters<'_>,
-        moving: ShadowCasters<'_>,
-    ) {
-        let Some(v) = self.views.get(view).filter(|v| v.sky_on) else {
+        let Some(v) = self.views.first().filter(|v| v.sky_on) else {
             return;
         };
         let Some(queue) = self.queue.borrow().clone() else {
             return;
         };
+        self.sky_prepared.set(true);
         let bounds = world_bounds(geometry);
-        // SkyExposure sorts these keys. Submission order alone must never
-        // restart a pending nine-direction rebuild.
+        // The field sorts these keys. Submission order alone must never
+        // start a rebuild.
         let key = geometry
             .scenes
             .iter()
@@ -5398,128 +5403,124 @@ impl SceneRenderer {
                     .map(|(s, i)| depth_key(s, Some(i))),
             )
             .collect();
-        // One direction of a new field a frame, into the pending maps; the
-        // field changes only once all nine are drawn.
-        let mut changed = false;
-        if let Some(directions) = v
+        let steps = self
             .sky
-            .plan(&queue, v.eye, key, bounds, self.sky_budget.get())
-        {
-            let layers: Vec<(&wgpu::TextureView, u32)> = directions
-                .map(|i| {
-                    (
-                        &v.sky.pending_layers[i],
-                        crate::sky_exposure::SkyExposure::pending_offset(i),
-                    )
-                })
-                .collect();
-            self.record_sky_depths(encoder, &v.sky, &layers, geometry, false);
-            changed = v.sky.finish(&queue, encoder);
-        }
-        let has_moving = !moving.scenes.is_empty()
-            || moving
-                .instances
-                .iter()
-                .any(|(_, i)| !i.transforms.is_empty());
-        let moving_key = has_moving.then(|| casters_signature(moving));
-        let kept = !changed && moving_key.is_some() && v.sky.moving_key.get() == moving_key;
-        v.sky.moving_key.set(moving_key);
-        if kept {
-            // The receivers' depths already hold this field with these
-            // moving casters in it.
-            let mut stats = self.stats.get();
-            stats.shadow_layers_kept += 1;
-            self.stats.set(stats);
-            v.sky.had_moving.set(true);
+            .plan(&queue, v.eye, key, bounds, self.sky_budget.get());
+        if steps.is_empty() {
             return;
         }
-        if has_moving {
-            v.sky.merge(encoder);
-            let layers: Vec<(&wgpu::TextureView, u32)> = v
-                .sky
-                .working_layers
-                .iter()
-                .enumerate()
-                .map(|(i, layer)| (layer, crate::sky_exposure::SkyExposure::offset(i)))
-                .collect();
-            self.record_sky_depths(encoder, &v.sky, &layers, moving, true);
+        for step in &steps {
+            self.sky.begin(encoder, step);
+            for lines in step.lines.iter().flatten() {
+                self.record_sky_lines(encoder, lines, geometry);
+            }
+            self.record_sky_depth(encoder, step, geometry);
+            self.sky.gather(encoder, step);
         }
-        if changed || has_moving || v.sky.had_moving.get() {
-            v.sky.copy(encoder, has_moving);
-            self.mark(encoder, "sky exposure");
-        }
-        v.sky.had_moving.set(has_moving);
+        self.sky.finish(&queue, encoder, steps.len());
+        self.mark(encoder, "sky exposure");
     }
 
-    /// Draws `geometry` into each of `layers` (a depth layer and the byte
-    /// offset of its projector in the sky's caster buffer), over what the
-    /// layer holds (`load`) or from clear.
-    fn record_sky_depths(
+    /// Draws `geometry` along one axis of the sky visibility lattice, which
+    /// records where its surfaces cross the lattice lines.
+    fn record_sky_lines(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        sky: &crate::sky_exposure::SkyExposure,
-        layers: &[(&wgpu::TextureView, u32)],
+        lines: &crate::sky_visibility::LinePass,
         geometry: ShadowCasters<'_>,
-        load: bool,
     ) {
-        for &(layer, offset) in layers {
-            let matrix = sky.projector(offset);
-            let planes = frustum_planes(matrix);
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("sky exposure"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: layer,
-                    depth_ops: Some(wgpu::Operations {
-                        load: if load {
-                            wgpu::LoadOp::Load
-                        } else {
-                            wgpu::LoadOp::Clear(1.0)
-                        },
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sky visibility lines"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.sky.lines_depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
                 }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_bind_group(0, &sky.group, &[offset]);
-            let mut bound = Bound::default();
-            for (scene, instance_buffer, range, cut) in
-                geometry.depth_draws(&self.identity_instance)
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let [width, height] = lines.size;
+        pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+        pass.set_bind_group(0, &self.sky.lines_group, &[lines.offset]);
+        let [solid, masked] = &self.sky.lines_pipelines;
+        self.draw_sky_occluders(&mut pass, lines.matrix, geometry, [solid, masked, solid]);
+    }
+
+    /// Draws `geometry` into the sky visibility depth map along one of the
+    /// field's directions.
+    fn record_sky_depth(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        step: &crate::sky_visibility::Step,
+        geometry: ShadowCasters<'_>,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sky visibility"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.sky.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, &self.sky.group, &[step.offset]);
+        let [solid, masked, cut] = &self.sky.depth_pipelines;
+        self.draw_sky_occluders(&mut pass, step.matrix, geometry, [solid, masked, cut]);
+    }
+
+    /// Draws what hides the sky (opaque and alpha-masked surfaces within
+    /// `matrix`) with `pipelines` for solid, masked and clipped batches.
+    fn draw_sky_occluders<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'_>,
+        matrix: Mat4,
+        geometry: ShadowCasters<'a>,
+        [solid, masked_pipeline, clipped]: [&'a wgpu::RenderPipeline; 3],
+    ) {
+        let planes = frustum_planes(matrix);
+        let mut bound = Bound::default();
+        for (scene, instance_buffer, range, cut) in geometry.depth_draws(&self.identity_instance) {
+            if scene.vertex_count == 0
+                || scene.index_count == 0
+                || scene.bounds.is_some_and(|b| !aabb_visible(&planes, b))
             {
-                if scene.vertex_count == 0
-                    || scene.index_count == 0
-                    || scene.bounds.is_some_and(|b| !aabb_visible(&planes, b))
-                {
+                continue;
+            }
+            bound.geometry(pass, &scene.vertices, instance_buffer, &scene.indices);
+            for batch in &scene.batches {
+                let (blend, _, background, masked, _) = scene.material_modes[batch.material];
+                if blend != 0 || background {
                     continue;
                 }
-                bound.geometry(&mut pass, &scene.vertices, instance_buffer, &scene.indices);
-                for batch in &scene.batches {
-                    let (blend, _, background, masked, _) = scene.material_modes[batch.material];
-                    if blend != 0 || background {
-                        continue;
-                    }
-                    bound.pipeline(
-                        &mut pass,
-                        &self.shadows.pipelines[if masked {
-                            1
-                        } else if cut {
-                            2
-                        } else {
-                            0
-                        }],
-                    );
+                bound.pipeline(
+                    pass,
                     if masked {
-                        bound.material(&mut pass, &scene.materials[batch.material]);
-                    }
-                    pass.draw_indexed(
-                        scene.index_range(&batch.indices),
-                        scene.base_vertex,
-                        range.clone(),
-                    );
+                        masked_pipeline
+                    } else if cut {
+                        clipped
+                    } else {
+                        solid
+                    },
+                );
+                if masked {
+                    bound.material(pass, &scene.materials[batch.material]);
                 }
+                pass.draw_indexed(
+                    scene.index_range(&batch.indices),
+                    scene.base_vertex,
+                    range.clone(),
+                );
             }
         }
     }
@@ -6770,22 +6771,12 @@ impl SceneRenderer {
         mut between: Option<&mut dyn FnMut(&mut wgpu::CommandEncoder)>,
         mask_only: bool,
     ) {
-        if !mask_only
-            && self
-                .views
-                .get(target.view)
-                .is_some_and(|v| v.sky_on && !v.sky.prepared.get())
-        {
-            self.render_view_sky_exposure_with_moving(
+        if !mask_only && target.view == 0 && !self.sky_prepared.get() {
+            self.render_sky_visibility(
                 encoder,
-                target.view,
                 ShadowCasters {
                     scenes,
                     instances: &[],
-                },
-                ShadowCasters {
-                    scenes: &[],
-                    instances,
                 },
             );
         }

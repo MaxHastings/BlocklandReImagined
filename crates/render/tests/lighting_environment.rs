@@ -549,71 +549,18 @@ fn glow_behind_the_floor_does_not_exempt_the_floor_from_ao() -> Result<()> {
     Ok(())
 }
 
-/// Actual geometry, rather than the sun or a map-name flag, determines whether
-/// sky colour reaches a floor. Cover/uncover it with both a build and a moving
-/// roof while retaining the same renderer and persistent exposure cache.
+/// Actual geometry, rather than the sun or a map-name flag, determines
+/// whether sky colour reaches a floor. A rebuild is staged over frames and
+/// the finished field stands until the new one is whole.
 #[test]
-fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<()> {
-    let (device, queue) = gpu()?;
-    let format = wgpu::TextureFormat::Rgba8Unorm;
-    let target = color_target(&device, format, 128, 128);
+fn roofs_block_sky_tint_once_the_rebuilt_field_is_whole() -> Result<()> {
     for mode in [1.0, 3.0] {
-        let mut renderer = SceneRenderer::new(&device, format);
-        let floor = renderer.upload(
-            &device,
-            &queue,
-            &cuboid(Vec3::new(-20., -1., -20.), Vec3::new(20., 0., 20.)),
-        )?;
-        let roof = renderer.upload(
-            &device,
-            &queue,
-            &cuboid(Vec3::new(-30., 6., -30.), Vec3::new(30., 7., 30.)),
-        )?;
-        let mut camera = Camera::perspective([0., 4., 8.], [0., 0., 0.], 1., 1.2, 0.05, 400.);
-        camera.ambient = [0.6, 0.6, 0.6, mode];
-        camera.sun_color = [0.; 4];
-        camera.sky_bands = [[[0.2, 0.5, 0.9, 1.0]; 8]; 16];
-        let mut moving = GpuInstances::new(&device, 1)?;
-        let mut frame = |renderer: &mut SceneRenderer,
-                         soft: bool,
-                         covered: bool,
-                         moving: &GpuInstances|
-         -> Result<Vec<u8>> {
-            camera.set_sky_ambient(soft);
-            renderer.update_camera(&queue, &camera);
-            let persistent = if covered {
-                vec![&floor, &roof]
-            } else {
-                vec![&floor]
-            };
-            let instances = [(&roof, moving)];
-            let mut encoder = device.create_command_encoder(&Default::default());
-            renderer.render_view_sky_exposure_with_moving(
-                &mut encoder,
-                0,
-                ShadowCasters {
-                    scenes: &persistent,
-                    instances: &[],
-                },
-                ShadowCasters {
-                    scenes: &[],
-                    instances: &instances,
-                },
-            );
-            let view = target.create_view(&Default::default());
-            let depth = create_depth(&device, 128, 128).create_view(&Default::default());
-            renderer.render(
-                &mut encoder,
-                &view,
-                &depth,
-                &[&floor],
-                Some(wgpu::Color::BLACK),
-            );
-            read_back(&device, &queue, encoder, &target)
-        };
-        let centre = |p: &[u8]| p[(64 * 128 + 64) * 4..(64 * 128 + 64) * 4 + 3].to_vec();
-        let original = frame(&mut renderer, false, false, &moving)?;
-        let open = frame(&mut renderer, true, false, &moving)?;
+        let mut room = SkyRoom::new(mode)?;
+        let floor = room.upload(Vec3::new(-20., -1., -20.), Vec3::new(20., 0., 20.))?;
+        let roof = room.upload(Vec3::new(-80., 6., -80.), Vec3::new(80., 7., 80.))?;
+        let original = room.frame(false, &[&floor])?;
+        room.renderer.sky_visibility_budget(128);
+        let open = room.settle(&[&floor])?;
         assert!(
             centre(&open)[0] + 20 < centre(&original)[0],
             "open sky tints the floor"
@@ -622,75 +569,200 @@ fn roofs_block_sky_tint_and_moving_roofs_do_not_leave_cached_shade() -> Result<(
             open.iter().zip(&original).all(|(a, b)| a <= b),
             "nothing brightens"
         );
-        // The normal budget refreshes one direction per frame. Cancel
-        // halfway through a roof build, then build it again. Neither the
-        // unfinished field nor the cancelled work may leak into the view.
+        room.renderer.sky_visibility_budget(8);
         for _ in 0..4 {
             assert_eq!(
-                frame(&mut renderer, true, true, &moving)?,
+                room.frame(true, &[&floor, &roof])?,
                 open,
-                "partial field"
+                "a partial rebuild never shows"
             );
         }
-        assert_eq!(
-            frame(&mut renderer, true, false, &moving)?,
-            open,
-            "cancelled roof"
+        // The centre still sees a sliver of sky past the roof's far edges.
+        let roofed = centre(&room.settle(&[&floor, &roof])?);
+        assert!(
+            roofed
+                .iter()
+                .zip(centre(&original))
+                .all(|(a, b)| a.abs_diff(b) <= 1),
+            "roof preserves indoor ambient: {roofed:?}"
         );
-        for _ in 0..8 {
-            assert_eq!(
-                frame(&mut renderer, true, true, &moving)?,
-                open,
-                "pending roof"
-            );
+        assert_eq!(room.settle(&[&floor])?, open, "complete removal");
+    }
+    Ok(())
+}
+
+/// Thin cover high overhead takes a sliver of the sky, spread wide: the open
+/// ground under it must shade smoothly, with none of the hard-edged copies a
+/// few sampled directions would cast.
+#[test]
+fn a_beam_overhead_casts_no_bands_on_the_ground() -> Result<()> {
+    let mut room = SkyRoom::new(3.0)?;
+    let floor = room.upload(Vec3::new(-60., -1., -60.), Vec3::new(60., 0., 60.))?;
+    // A gantry one unit wide, nine units up, out of the camera's picture.
+    let beam = room.upload(Vec3::new(-40., 9., -0.5), Vec3::new(40., 10., 0.5))?;
+    room.look([0., 7., 16.], [0., 0., 2.]);
+    room.renderer.sky_visibility_budget(128);
+    let open = room.settle(&[&floor])?;
+    let covered = room.settle(&[&floor, &beam])?;
+    let mut steepest = 0;
+    let mut deepest = 0;
+    // The floor fills the lower half of the picture.
+    for y in 64..128usize {
+        for x in 0..128usize {
+            let at = |p: &[u8], x: usize, y: usize| i32::from(p[(y * 128 + x) * 4]);
+            let shade = |x, y| at(&covered, x, y) - at(&open, x, y);
+            deepest = deepest.max(shade(x, y));
+            if x + 1 < 128 {
+                steepest = steepest.max((shade(x + 1, y) - shade(x, y)).abs());
+            }
+            if y + 1 < 128 {
+                steepest = steepest.max((shade(x, y + 1) - shade(x, y)).abs());
+            }
         }
-        assert_eq!(
-            centre(&frame(&mut renderer, true, true, &moving)?),
-            centre(&original),
-            "roof preserves indoor ambient"
+    }
+    // The beam spans about a sixteenth of the sky straight under it, so it
+    // may take back no more than a tenth of the tint, and gradually.
+    let flat = room.frame(false, &[&floor])?;
+    let tint = i32::from(centre(&flat)[0]) - i32::from(centre(&open)[0]);
+    assert!(tint > 60, "a strong tint to measure against: {tint}");
+    assert!(
+        deepest * 10 <= tint,
+        "a thin beam hides little sky: {deepest} of {tint}"
+    );
+    assert!(steepest <= 2, "a hard edge in the open: {steepest}");
+    Ok(())
+}
+
+fn centre(p: &[u8]) -> Vec<u8> {
+    p[(64 * 128 + 64) * 4..(64 * 128 + 64) * 4 + 3].to_vec()
+}
+
+/// A 128x128 view under a blue sky with no sun.
+struct SkyRoom {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    target: wgpu::Texture,
+    renderer: SceneRenderer,
+    camera: Camera,
+}
+
+impl SkyRoom {
+    fn new(mode: f32) -> Result<Self> {
+        let (device, queue) = gpu()?;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let target = color_target(&device, format, 128, 128);
+        let renderer = SceneRenderer::new(&device, format);
+        let mut camera = Camera::perspective([0., 4., 8.], [0., 0., 0.], 1., 1.2, 0.05, 400.);
+        camera.ambient = [0.6, 0.6, 0.6, mode];
+        camera.sun_color = [0.; 4];
+        camera.sky_bands = [[[0.2, 0.5, 0.9, 1.0]; 8]; 16];
+        Ok(Self {
+            device,
+            queue,
+            target,
+            renderer,
+            camera,
+        })
+    }
+
+    fn look(&mut self, eye: [f32; 3], at: [f32; 3]) {
+        let old = self.camera;
+        self.camera = Camera::perspective(eye, at, 1., 1.2, 0.05, 400.);
+        self.camera.ambient = old.ambient;
+        self.camera.sun_color = old.sun_color;
+        self.camera.sky_bands = old.sky_bands;
+    }
+
+    fn upload(&mut self, min: Vec3, max: Vec3) -> Result<GpuScene> {
+        self.renderer
+            .upload(&self.device, &self.queue, &cuboid(min, max))
+    }
+
+    /// One frame: the sky field advanced over `occluders`, `drawn` drawn.
+    fn draw(
+        &mut self,
+        soft: bool,
+        occluders: &[&GpuScene],
+        drawn: &[&GpuScene],
+    ) -> Result<Vec<u8>> {
+        self.camera.set_sky_ambient(soft);
+        self.renderer.update_camera(&self.queue, &self.camera);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        self.renderer.render_sky_visibility(
+            &mut encoder,
+            ShadowCasters {
+                scenes: occluders,
+                instances: &[],
+            },
         );
-        for _ in 0..8 {
-            assert_eq!(
-                centre(&frame(&mut renderer, true, false, &moving)?),
-                centre(&original),
-                "pending removal"
-            );
+        let view = self.target.create_view(&Default::default());
+        let depth = create_depth(&self.device, 128, 128).create_view(&Default::default());
+        self.renderer
+            .render(&mut encoder, &view, &depth, drawn, Some(wgpu::Color::BLACK));
+        read_back(&self.device, &self.queue, encoder, &self.target)
+    }
+
+    fn frame(&mut self, soft: bool, scenes: &[&GpuScene]) -> Result<Vec<u8>> {
+        self.draw(soft, scenes, &scenes[..1])
+    }
+
+    /// Frames enough for every cascade to be rebuilt at the full budget.
+    fn settle(&mut self, scenes: &[&GpuScene]) -> Result<Vec<u8>> {
+        self.settle_drawing(scenes, &scenes[..1])
+    }
+
+    fn settle_drawing(&mut self, occluders: &[&GpuScene], drawn: &[&GpuScene]) -> Result<Vec<u8>> {
+        for _ in 0..48 {
+            self.draw(true, occluders, drawn)?;
         }
-        assert_eq!(
-            frame(&mut renderer, true, false, &moving)?,
-            open,
-            "complete removal"
-        );
-        // At the full budget an edit still takes effect in one frame.
-        renderer.sky_exposure_budget(9);
-        assert_eq!(
-            centre(&frame(&mut renderer, true, true, &moving)?),
-            centre(&original)
-        );
-        assert_eq!(frame(&mut renderer, true, false, &moving)?, open);
-        moving.update(&queue, &[SceneTransform::default()])?;
-        assert_eq!(
-            centre(&frame(&mut renderer, true, false, &moving)?),
-            centre(&original),
-            "moving roof blocks sky"
-        );
-        moving.update(
-            &queue,
-            &[SceneTransform {
-                transform: Mat4::from_translation(Vec3::X * 1000.),
-                ..Default::default()
-            }],
-        )?;
-        assert_eq!(
-            frame(&mut renderer, true, false, &moving)?,
-            open,
-            "moving away restores exposure"
-        );
-        moving.update(&queue, &[])?;
-        assert_eq!(
-            frame(&mut renderer, true, false, &moving)?,
-            open,
-            "removal clears the moving overlay"
+        self.draw(true, occluders, drawn)
+    }
+}
+
+/// Walls one stud thick on the brick grid keep the sky out of a closed room:
+/// along all four of them and into the corners, wherever the room sits on the
+/// field's lattice, and seen from far enough up that a coarser cascade reads.
+#[test]
+fn stud_walls_keep_the_sky_out_right_up_to_them() -> Result<()> {
+    for (shift, eye) in [(0.0f32, 8.0f32), (0.5, 8.0), (0.0, 90.0), (0.5, 90.0)] {
+        let mut room = SkyRoom::new(3.0)?;
+        let floor = room.upload(Vec3::new(-20., -1., -20.), Vec3::new(20., 0., 20.))?;
+        let (lo, hi, t) = (shift - 4.0, shift + 4.0, 0.5);
+        let walls = [
+            ([lo - t, 0., lo - t], [lo, 6., hi + t]),
+            ([hi, 0., lo - t], [hi + t, 6., hi + t]),
+            ([lo, 0., lo - t], [hi, 6., lo]),
+            ([lo, 0., hi], [hi, 6., hi + t]),
+            ([lo - t, 6., lo - t], [hi + t, 6.6, hi + t]),
+        ]
+        .map(|(a, b)| room.upload(Vec3::from(a), Vec3::from(b)));
+        let walls = walls.into_iter().collect::<Result<Vec<_>>>()?;
+        room.look([shift, eye, shift + 0.01], [shift, 0., shift]);
+        let flat = room.frame(false, &[&floor])?;
+        room.renderer.sky_visibility_budget(128);
+        let scenes: Vec<&GpuScene> = std::iter::once(&floor).chain(&walls).collect();
+        let inside = room.settle_drawing(&scenes, &[&floor])?;
+        // World units a pixel on the floor (the camera's field of view is
+        // 1.2 radians).
+        let unit = 0.6f32.tan() * eye / 64.0;
+        let mut worst = (0, 0.0f32, 0.0f32);
+        for y in 0..128usize {
+            for x in 0..128usize {
+                let across = (x as f32 + 0.5 - 64.0) * unit;
+                let down = (y as f32 + 0.5 - 64.0) * unit;
+                if across.abs().max(down.abs()) > 4.0 - unit {
+                    continue;
+                }
+                let i = (y * 128 + x) * 4;
+                let leak = i32::from(flat[i]) - i32::from(inside[i]);
+                if leak > worst.0 {
+                    worst = (leak, across, down);
+                }
+            }
+        }
+        assert!(
+            worst.0 <= 3,
+            "room at {shift}, eye {eye}: sky through the walls {worst:?}"
         );
     }
     Ok(())

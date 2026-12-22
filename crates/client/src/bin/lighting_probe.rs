@@ -35,6 +35,8 @@
 //! turns them off). `BRI_WIDTH=2560` and `BRI_HEIGHT=1440` set the image size.
 //! `BRI_MSAA=4` the client's default samples (1 otherwise), `BRI_FRAMES=n`,
 //! `BRI_TIME=1` adds the GPU time of each stretch of the frame to the report.
+//! Each view draws with the whole sky visibility field built; `BRI_STAGED=1`
+//! builds it a direction a frame as play does, to time the rebuild.
 //! `BRI_OFF=i,j,...` switches those recovered lights off, as a broken bulb
 //! or tube does (each "Light shape" line lists its lights); `BRI_BREAK=1`
 //! breaks every bulb and tube by the client's rule. Each recovered light is
@@ -481,6 +483,10 @@ impl Pass {
             settings,
             SceneRenderer::prefer_lighting_specialization(device),
         );
+        // The finished sky field from the first frame of every view.
+        if std::env::var("BRI_STAGED").is_err() {
+            renderer.sky_visibility_budget(128);
+        }
         if let Some(lights) = lights {
             renderer.set_dynamic_lights(device, queue, lights)?;
         }

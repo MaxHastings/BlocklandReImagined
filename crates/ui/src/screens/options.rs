@@ -61,9 +61,8 @@ const ANISOTROPY: &str = "$pref::OpenGL::anisotropy";
 const SHADOW_QUALITY: &str = "$pref::ShadowQuality";
 /// Not a v20 setting: 4x MSAA, on unless turned off.
 const ANTI_ALIASING: &str = "$pref::Video::AntiAliasing";
-// Brick shadows are always on, soft sun shadows come with the Best shadow
-// quality, and soft shading is permanently disabled for now, so none of
-// the three gets a control here.
+// Brick shadows are always on, soft shading and soft sun shadows follow the
+// Shadow Quality menu, so none of the three gets a control here.
 /// Not a v20 setting: ambient occlusion, a contact-shading pass over the
 /// world in Unified and Dynamic lighting, on unless turned off.
 pub const AMBIENT_OCCLUSION: &str = "$pref::Video::AmbientOcclusion";
@@ -2253,10 +2252,9 @@ impl Options {
                 .id("OptGraphicsResolutionMenu")
                 .map(|m| v.node(m).ctrl.clone());
             // Two columns of effect toggles under the Resolution row and
-            // the Apply button. Brick shadows are always on, soft sun
-            // shadows follow the Best shadow quality and soft shading is
-            // permanently disabled for now, so none of the three gets a
-            // control here.
+            // the Apply button. Brick shadows are always on, and soft
+            // shading and soft sun shadows follow the Shadow Quality menu,
+            // so none of the three gets a control here.
             let apply_bottom = v
                 .node(parent)
                 .children

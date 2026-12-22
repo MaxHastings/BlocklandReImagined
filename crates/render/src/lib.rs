@@ -27,7 +27,7 @@ pub mod scene_loader;
 pub mod shadow;
 pub mod shape_material;
 pub mod shape_scene;
-mod sky_exposure;
+mod sky_visibility;
 pub mod surface_projections;
 pub mod terrain_scene;
 pub mod testing;
