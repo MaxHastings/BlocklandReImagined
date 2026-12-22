@@ -155,3 +155,22 @@ the old driver remains), protocol and history gate.
 Next: stop at a landing that cannot be reached; replace the internal-verdict
 tests with behaviour tests; the failing tracks; a normal-rules playtest
 build; PR.
+
+## Update: current state (2026-12-22)
+
+Head of the branch. `bot_racing` 17/17, `bot_interactions` 24/24,
+`bot_physical_objectives` 15/15, `bot_physics_interactions` 11/11 (with the
+converted kart), `bri-sim` lib 560 passed, clippy clean with warnings denied
+on the changed crates, history check ok. Jump tests now assert that a driver
+never falls and arrives or waits; two tests of a give-up rule were removed.
+
+Three bots, one grid, one run each, blocking planner:
+
+| Rules | Races with a finisher |
+| --- | --- |
+| Last-survivor win off (test copy) | 10 of 18 |
+| Normal | 7 of 18; 9 more end by survival, Sand Castle and Red Raceway time out |
+
+PR #515 at `df240bd32` finished 2 (Cavern Cross, Red Raceway). Red Raceway
+is a regression under the 5 minute limit. Not covered: several grids and
+seeds, all 18 tracks solo, styles by eye, any human playtest.

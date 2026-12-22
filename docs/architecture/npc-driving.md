@@ -5,50 +5,41 @@ Modes supply objectives, permissions and completion facts. A map name, bot
 name or match type cannot grant a manoeuvre. A lost race, wreck or death
 is a valid outcome. Only the host awards progress.
 
-For Speed Kart the feel target is a competitive, playful pack with
-recognizable driving styles. A tank escorting a carrier and a kart
-defending a lead can both exploit a clear passing lane. Whether the
-manoeuvre makes sense depends on the objective, available space, the
-vehicle's measured response and nearby people. Race position confers
-no physics advantage. Fix repeated bad choices in the shared mechanism
-and leave authored goals and scoring in the package.
+A driver is not told how a road goes. It tries it: from where its chassis
+is, it simulates moves with that chassis on a private copy of the scenery
+and drives the one that works. A new or rebuilt track needs nothing
+authored beyond the points the mode asks it to reach, and nothing is
+recorded from a player.
 
 ## From intention to motion
 
-Paths below are relative to [the simulation](../../crates/sim/src).
+Paths below are relative to [the simulation](../../crates/sim/src/session/bots).
 
 | Owner | Responsibility |
 | --- | --- |
-| `session/bots/{perception,sight,hearing,team,claims}` | Observe actors, threats and occupied resources. Coordinate seats, boarding and friendly movement. |
-| `session/bots/{package_objectives,work_objectives,objectives,planning}` | Ground offers in provider facts. A drive can specify a seat, point, exit, preview and launch. Keep the completion counter separate from steering progress. |
-| `session/bots/{behaviour,navigation,interactions}`, `route` | Select a goal, choose whether to board, derive a path for the chassis and a steering target. A chase may end in a runover or a dismount. A delivery may require staying mounted. |
-| `reach/handling`, `route` | Measure acceleration, stop distance, turn radius and arc speed per vehicle and scale. Select gear, pursuit speed and bounded preferences. |
-| `session/bots/interactions/{road,traffic,ramp}` | Preview bends, follow or pass with room to merge, plan a run-up and check the actual takeoff and receiving surface. |
-| `interactions::bot_seated_input`, `session/vehicles`, `bri-vehicles` | Apply ordinary throttle, reverse, steering and brake. Recovery must never command throttle and brake together. Physics owns traction, flight, collisions and damage. No extra forces, uprighting, teleport or reset. |
-| `session/bots/{combat,harm,tactics}` | Predict shots with moving occupants. Protect teammates who share the vehicle and cannot independently dodge. Preserve the normal damage trade for other actors. |
-| `interactions/recovery`, `objectives`, `why` | Measure headway toward the same goal, attempt a supported retreat, release failed assignments and expose the decision in bot thoughts. |
+| objectives, behaviour, navigation | Choose what to drive to: a road's points and any declared jump, or a walking path. |
+| `interactions/wheel` | Note the road and the karts nearby, ask for a move, press its pedals. Without a move, steer a walking path, and never drive off an unproven edge. |
+| `interactions/planner` | Search moves stretch by stretch up to 120 units ahead, taking back moves that lead nowhere. Remember what worked by place. Knows nothing about wheels. |
+| `interactions/wheeled` | What a wheeled move is (run-up, line, pace, arrival speed, nose in the air), how it presses a driver's controls, and what counts as arriving, falling or crashing. Another kind of vehicle needs its own of this. |
+| `interactions/pilot` | Plain steering for paths with no rehearsal: chases, errands, getting out of a start bay. |
 
-## Decisions that must stay distinct
+## Rules the search keeps
 
-- A preview can set pace. It cannot authorize crossing an edge. Brake for
-  unmarked drops, blocked landings and missing support in every mode.
-  Recheck the actual lane, flight and hull. A known exit allows a shorter
-  landing reserve. An endpoint needs stopping room. These estimates can fail.
-- Faster cruisers allow more space for braking. The takeoff uses measured
-  handling, with the same limits for every driver. When a centered leader
-  can be passed on either side, stable driver style breaks the tie. Both
-  choices have the same support, traffic and merge requirements. Repeating
-  a run with the same owners does not generate new personalities.
-- `edge_stop` carries braking across a shrinking observation range.
-  `RunUp.missed_speed` remembers a failed flight during that stop.
-  `SpentRunUp` prevents immediately reclaiming the failed assignment.
-  A blocked lane does not prove insufficient runway.
+- Rehearsal and race go through the same controls. No forces, uprighting,
+  resets or boosts exist for either.
+- A move is committed to only if it also works from slightly rougher starts.
+- Other karts are in the rehearsal: moving ones carry on as they are,
+  still ones are obstacles. A careful driver prefers room; a bold one may
+  choose contact.
+- A driver with no way through creeps and waits. A driver on a road stays
+  in its kart and keeps trying.
+- A live host plans on its own thread (`set_bot_planning_in_background`).
 
-## Evidence
+## Known gaps
 
-Use [focused probes and the rotation handoff](../progress/2026-12-21-driver-evidence.md)
-before changing thresholds. Compare the same route revision, vehicle, grid
-and owners. Check every entrant's progress, recoveries and losses alongside
-the official result. Separate a bad decision from an impossible line or a chassis
-that cannot execute it. Sampled decisions alone cannot establish causality.
-Human feel and fairness require Maxwell's playtest.
+- Worlds that change mid-race only drop what was learned when the brick
+  count changes.
+- Flying vehicles have no moves of their own.
+- Some climbs have no move the search can find.
+
+Evidence: [2026-12-21 look-ahead driver](../progress/2026-12-21-lookahead-driver.md).
