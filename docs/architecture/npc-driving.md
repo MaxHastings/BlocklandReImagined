@@ -36,6 +36,23 @@ by a tool that the builder can correct. It is never a recorded run.
 SpeedKart's per-track point lists are the first such data. They have no
 branches yet and are too sparse on some stretches.
 
+### Making and changing a road
+
+None of this is built yet, and it is game and builder work beside the driver.
+
+- A builder places road points in game, in order, as they would checkpoints:
+  drive or walk to a spot and mark it, split from a point to add a branch,
+  mark a jump's take-off. The points can be moved and removed.
+- The road is saved with the track, so a copied or shared track keeps it.
+- When bricks change, the touched stretches are proved again. A stretch that
+  no longer passes is reported to the builder and host by place. A change that
+  opens a better way adds nothing until it is marked.
+- On a track with no road the bots drive by eye toward the mode's points, as
+  they do off a course today, will often fail, and the host is told the track
+  has no road.
+- A tool that proposes a road, for the builder to correct, comes after the
+  one-track proof. It is not promised to find every road.
+
 ## Parts
 
 Each part has one job and can be tested alone.
