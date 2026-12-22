@@ -42,6 +42,34 @@ pub trait PartTags {
     /// The tag (`user_data`) of the object `part` of the collider tagged
     /// `collider` belongs to; None for an ordinary collider.
     fn part_tag(&self, collider: u128, part: usize) -> Option<u128>;
+    /// The faces of `part`, already worked out for the rotation it stands
+    /// at, or None to work them out from its shape.
+    fn faces(&self, _collider: u128, _part: usize) -> Option<&Faces> {
+        None
+    }
+}
+/// The polygons of one solid shape at one rotation, about the shape's own
+/// origin. Every brick of one kind turned the same way has the same ones, so
+/// an owner of many such parts builds these once and a soup only has to move
+/// them into place.
+pub struct Faces(Soup);
+impl Faces {
+    /// The faces of a box or convex hull turned by `rotation`; None for any
+    /// other shape.
+    pub fn of(shape: &dyn Shape, rotation: Rotation) -> Option<Self> {
+        if shape.as_cuboid().is_none() && shape.as_convex_polyhedron().is_none() {
+            return None;
+        }
+        let mut soup = Soup::default();
+        let pose = Pose::from_parts(Vector::ZERO, rotation);
+        // Neither kind of shape is culled by a region.
+        let everywhere = Box3 {
+            min: Vec3::ZERO,
+            max: Vec3::ZERO,
+        };
+        soup.add_shape(shape, &pose, Kind::Static, 0, &everywhere);
+        Some(Self(soup))
+    }
 }
 /// No merged colliders: every collider is one object.
 impl PartTags for () {
@@ -215,13 +243,11 @@ impl Soup {
             match (part, collider.shape().as_compound()) {
                 (Some(part), Some(compound)) => {
                     let (sub, shape) = &compound.shapes()[part];
-                    soup.add_shape(
-                        shape.as_ref(),
-                        &(*collider.position() * *sub),
-                        kind,
-                        tag,
-                        &region,
-                    );
+                    let pose = *collider.position() * *sub;
+                    match parts.faces(collider.user_data, part) {
+                        Some(faces) => soup.add_faces(faces, v3(pose.translation), kind, tag),
+                        None => soup.add_shape(shape.as_ref(), &pose, kind, tag, &region),
+                    }
                 }
                 _ => soup.add_shape(collider.shape(), collider.position(), kind, tag, &region),
             }
@@ -398,12 +424,26 @@ impl Soup {
                     (1., 1., -1.),
                 ],
             ];
-            for face in faces {
+            // Each face's own outward axis, in the order above. Taken from
+            // the box rather than from its placed corners, whose rounding
+            // depends on where the soup's origin is.
+            let axes = [
+                Vec3::X,
+                Vec3::NEG_X,
+                Vec3::Y,
+                Vec3::NEG_Y,
+                Vec3::Z,
+                Vec3::NEG_Z,
+            ];
+            for (face, axis) in faces.into_iter().zip(axes) {
                 let verts = face.map(|(x, y, z)| corner(x, y, z));
-                self.push(&verts, None, kind, tag);
+                let normal = v3(rotation * rv(axis));
+                self.push(&verts, Some(normal), kind, tag);
             }
         } else if let Some(c) = shape.as_convex_polyhedron() {
-            let points: Vec<Vec3> = c.points().iter().map(|p| to(*p)).collect();
+            // Wound about the hull's own origin, so where a face's ring
+            // starts does not depend on where the soup's origin is.
+            let points: Vec<Vec3> = c.points().iter().map(|p| v3(rotation * *p)).collect();
             let adjacent = c.vertices_adj_to_face();
             for face in c.faces() {
                 let normal = v3(pose.rotation * face.normal);
@@ -411,6 +451,9 @@ impl Soup {
                     ..(face.first_vertex_or_edge + face.num_vertices_or_edges) as usize];
                 let mut verts: Vec<Vec3> = ids.iter().map(|&i| points[i as usize]).collect();
                 wind(&mut verts, normal);
+                for vert in &mut verts {
+                    *vert += shift;
+                }
                 self.push(&verts, Some(normal), kind, tag);
             }
         } else if let Some(c) = shape.as_compound() {
@@ -447,6 +490,24 @@ impl Soup {
                 region,
             );
         }
+    }
+    /// Append `faces` standing at `at`.
+    fn add_faces(&mut self, faces: &Faces, at: Vec3, kind: Kind, tag: u128) {
+        // Relative to the origin before adding the small local offset.
+        let shift = at - self.origin;
+        let base = self.points.len() as u32;
+        self.points
+            .extend(faces.0.points.iter().map(|p| *p + shift));
+        self.polys.extend(faces.0.polys.iter().map(|face| Poly {
+            first: base + face.first,
+            kind,
+            tag,
+            collider: self.current,
+            frame: self.current_frame,
+            min: face.min + shift,
+            max: face.max + shift,
+            ..*face
+        }));
     }
     fn push(&mut self, verts: &[Vec3], normal: Option<Vec3>, kind: Kind, tag: u128) {
         let normal = match normal {
