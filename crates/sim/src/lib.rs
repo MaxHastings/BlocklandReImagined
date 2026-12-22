@@ -35,7 +35,6 @@ pub mod session;
 pub mod simulation;
 pub mod spawn;
 pub mod static_world;
-pub mod surface;
 pub mod testing;
 pub mod tool_catalog;
 pub mod tuning;
