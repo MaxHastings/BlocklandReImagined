@@ -1,5 +1,5 @@
 //! How long the world's pipelines take to build on this machine's adapter (a number for the log, not a pass/fail check).
-//! `cargo test -p bri-render --test pipeline_time -- --ignored --nocapture`; `WGPU_BACKEND` and `WGPU_DX12_SHADER_COMPILER` choose.
+//! `cargo test -p bri-render --test pipeline_time -- --ignored --nocapture`; `WGPU_BACKEND` and `WGPU_DX12_COMPILER` choose.
 use anyhow::Result;
 use bri_render::scene::SceneRenderer;
 use std::time::Instant;
