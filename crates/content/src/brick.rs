@@ -350,7 +350,8 @@ impl Link {
             ),
         }
     }
-    fn passage(&self, mesh: &Brick, face: Face) -> Opening {
+    /// Where bodies pass through one open side: inside the frame.
+    pub fn passage(&self, mesh: &Brick, face: Face) -> Opening {
         self.opening(mesh, face, self.frame)
     }
     /// What each open side shows, as a picture `inset` in from its edges.

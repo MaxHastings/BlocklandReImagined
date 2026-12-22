@@ -12,7 +12,7 @@ use bri_content::{
     passage::{Passage, Passages},
 };
 use bri_world::{Brick, BrickId, ContentRef, OwnerId};
-use glam::{Affine3A, Vec3};
+use glam::{Affine3A, Quat, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What links bricks: their owner and name (ignoring case). The
@@ -42,7 +42,10 @@ pub struct Side {
     pub brick: BrickId,
     pub partner: BrickId,
     pub face: Face,
-    /// Whether it leads anywhere (`partner` is itself when not).
+    /// Whether it leads somewhere: a partner stands behind it and the
+    /// partner's exit opening has this one's footprint — a mismatched
+    /// mouth stays shut, as an unlinked one does (`partner` is itself
+    /// when not).
     pub linked: bool,
     /// The picture: corners counterclockwise seen from in front.
     pub view: [Vec3; 4],
@@ -93,11 +96,20 @@ pub fn sides(
                 let c = o.centre + o.normal * 0.001;
                 [c - du - dv, c + du - dv, c + du + dv, c - du + dv].map(point)
             };
+            // Only equal footprints pair: the carry is rigid, so mapping a
+            // mouth onto a differently sized or turned one would stretch
+            // the world seen through the pair or squash its collision. A
+            // side whose mouths do not match stays shut, as an unlinked
+            // one does.
+            let mouth = link.carry(mesh, view.face, partner_mesh, partner_faces);
+            let to = link.passage(partner_mesh, link.exit(view.face, partner_faces));
+            let (_, turn, _) = mouth.to_scale_rotation_translation();
+            let paired = same_mouth(&pass, &to, turn);
             Side {
                 brick: id,
                 partner: partner_id,
                 face: view.face,
-                linked: partner_id != id,
+                linked: partner_id != id && paired,
                 view: corners(&view),
                 passage: Passage {
                     brick: id,
@@ -109,13 +121,31 @@ pub fn sides(
                     // The face's distance from the plane in world units —
                     // how deep the mouth reaches into the slab.
                     depth: mesh.half_extent(pass.normal) * 2.0 * link.depth,
-                    carry: there
-                        * link.carry(mesh, pass.face, partner_mesh, partner_faces)
-                        * here.inverse(),
+                    carry: there * mouth * here.inverse(),
                 },
             }
         })
         .collect()
+}
+
+/// Whether the carry's turn lays `from`'s mouth exactly onto `to`'s: each
+/// of its edges lands along one of `to`'s with the same half. The two
+/// mouths may name the same rectangle on different axes (a doorway's
+/// north and south sides do), so either edge pairing counts. A rigid
+/// carry cannot lay one mouth onto a differently sized or turned one
+/// without stretching the world seen through the pair or squashing its
+/// collision, so mouths that do not match this do not pair.
+fn same_mouth(
+    from: &bri_content::brick::Opening,
+    to: &bri_content::brick::Opening,
+    turn: Quat,
+) -> bool {
+    let aligned = |a: Vec3, ha: f32, b: Vec3, hb: f32| {
+        a.dot(b).abs() > 0.999 && (ha - hb).abs() < 1e-4
+    };
+    let (u, v) = (turn * from.u, turn * from.v);
+    (aligned(u, from.half.x, to.u, to.half.x) && aligned(v, from.half.y, to.v, to.half.y))
+        || (aligned(u, from.half.x, to.v, to.half.y) && aligned(v, from.half.y, to.u, to.half.x))
 }
 
 /// The linked bricks of a world, kept up to date as bricks change.

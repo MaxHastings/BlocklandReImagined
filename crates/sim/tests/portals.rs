@@ -347,6 +347,33 @@ fn an_unlinked_doorway_is_shut() {
     assert!(feet.z > -4.0 && feet.z < -3.0, "{feet}");
 }
 
+/// Openings of different footprints never pair: the carry is rigid and
+/// will not map one mouth onto the other, so a big doorway sharing a
+/// name with a small one leaves every side shut and nothing crosses.
+#[test]
+fn openings_of_different_sizes_do_not_pair() {
+    let mut sim = simulation(vec![
+        brick(PORTAL, [0.0, 1.5, -4.25], 0, Some("Portal_a")),
+        brick(BIG, [30.0, 3.0, -4.25], 0, Some("Portal_a")),
+    ]);
+    {
+        let links = sim.links();
+        // The bricks still pair by name; their mouths do not match.
+        assert_eq!(links.partner(1), Some(2));
+        assert!(
+            links.passages().list.is_empty(),
+            "mixed sizes paired: {:?}",
+            links.passages().list
+        );
+        assert_eq!(links.passages().closed.len(), 4, "all four sides stay shut");
+    }
+    // A walker meets the small one shut, as an unlinked doorway is.
+    let mut player = spawn(&mut sim, Vec3::new(0.0, 0.05, 0.0));
+    walk(&mut sim, &mut player, 0.0, 240);
+    let feet = Vec3::from(player.state().feet);
+    assert!(feet.z > -4.0 && feet.z < -3.0, "{feet}");
+}
+
 /// Shots through a portal: every projectile whose flight crosses the
 /// opening comes out of the partner with its speed, turned, and keeps its
 /// owner; a shot fired with the muzzle already past the opening goes
