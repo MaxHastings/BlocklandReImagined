@@ -15,6 +15,8 @@ const TRIES: usize = 1200;
 const BRANCHES: usize = 3;
 /// Batches of guesses before a stretch is given up on.
 const ROUNDS: usize = 8;
+/// Rounds tried with the wheels level before the nose is used too.
+const LEVEL: usize = 3;
 /// Room a careful driver likes to leave.
 const ROOM: f32 = 3.;
 /// Past this temper a driver goes looking for contact.
@@ -135,7 +137,7 @@ impl Search<'_> {
                     (0, 1) => Move::PLAIN,
                     _ => {
                         let near = known.filter(|_| i % 2 == 0 && round < 3);
-                        Move::guess(&mut self.dice, near)
+                        Move::guess(&mut self.dice, near, round >= LEVEL)
                     }
                 })
                 .collect();

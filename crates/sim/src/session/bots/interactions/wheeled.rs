@@ -74,8 +74,9 @@ impl Move {
         lift: 0.,
     };
 
-    /// Something to try: anything at all, or a small change to `near`.
-    pub fn guess(dice: &mut Dice, near: Option<Self>) -> Self {
+    /// Something to try: anything at all, or a small change to `near`. The
+    /// nose is only moved in the air once level driving has not answered.
+    pub fn guess(dice: &mut Dice, near: Option<Self>, airborne: bool) -> Self {
         if let Some(mut m) = near {
             for k in &mut m.offset {
                 *k = (*k + dice.within(-0.6, 0.6)).clamp(-2.5, 2.5);
@@ -87,7 +88,9 @@ impl Move {
                 m.runup = (m.runup + dice.within(-12., 12.)).clamp(0., 90.);
             }
             m.exit = (m.exit + dice.within(-0.2, 0.2)).clamp(0.2, 1.);
-            m.lift = (m.lift + dice.within(-0.3, 0.3)).clamp(-1., 1.);
+            if airborne {
+                m.lift = (m.lift + dice.within(-0.3, 0.3)).clamp(-1., 1.);
+            }
             return m;
         }
         let base = dice.within(-1.5, 1.5);
@@ -113,7 +116,7 @@ impl Move {
             } else {
                 dice.within(0.2, 0.9)
             },
-            lift: if dice.roll() < 0.5 {
+            lift: if !airborne || dice.roll() < 0.5 {
                 0.
             } else {
                 dice.within(-1., 1.)
