@@ -242,12 +242,12 @@ fn consecutive_floor_portals_pair_by_stem_across_definitions() -> anyhow::Result
     assert!(first.starts_with("FloorPortal_"), "{first}");
     assert_eq!(
         bricks[&b].name,
-        Some(first.clone().into()),
+        Some(first.clone()),
         "definitions apart, the stem pairs them"
     );
     // A third starts a new pair.
     let c = h.plant("floor_small", -20, 0, 0)?;
-    assert_ne!(h.s.simulation().state().bricks[&c].name, Some(first.into()));
+    assert_ne!(h.s.simulation().state().bricks[&c].name, Some(first));
     Ok(())
 }
 

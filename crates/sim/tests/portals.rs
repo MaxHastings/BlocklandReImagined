@@ -174,7 +174,7 @@ fn bricks_of_one_name_link_and_others_stay_shut() {
 /// long as the pair lasts.
 #[test]
 fn a_floor_and_ceiling_portal_carry_a_falling_body_on_forever() {
-    let mut sim = simulation(vec![
+    let sim = simulation(vec![
         brick(FLOOR, [0.0, 1.5, 0.25], 0, Some("FloorPortal")),
         brick(CEILING, [0.0, 7.5, 0.25], 0, Some("FloorPortal")),
     ]);
@@ -207,7 +207,7 @@ fn a_floor_and_ceiling_portal_carry_a_falling_body_on_forever() {
 /// rise — it pops up, falls back through, and pops up again.
 #[test]
 fn two_floor_portals_pop_a_falling_body_back_up() {
-    let mut sim = simulation(vec![
+    let sim = simulation(vec![
         brick(FLOOR, [0.0, 1.5, 0.25], 0, Some("FloorPortal")),
         brick(FLOOR, [6.0, 1.5, 0.25], 0, Some("FloorPortal")),
     ]);
