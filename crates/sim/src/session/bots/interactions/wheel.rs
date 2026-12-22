@@ -105,6 +105,8 @@ impl Session {
         // The road: a course's own points, else the path navigation found.
         let mut points = Vec::new();
         let mut stops = false;
+        // Nothing but the objective's own place to head for.
+        let mut bare = false;
         // Whether the current leg can be practised and trusted.
         let mut known_road = false;
         if let Some(view) = road {
@@ -146,6 +148,7 @@ impl Session {
             if let Some(view) = course
                 && points.len() == 1
             {
+                bare = true;
                 points.push(view.point);
             }
         }
@@ -246,6 +249,7 @@ impl Session {
         let pedals = if has_road {
             line = pilot::Line {
                 points: &points,
+                direct: road.is_none() && (course.is_none() || bare),
                 stops,
                 pace: [None, None],
                 offset: 0.,

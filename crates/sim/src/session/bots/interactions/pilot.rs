@@ -25,6 +25,8 @@ pub(super) struct Line<'a> {
     pub stops: bool,
     /// The pace each of the first two legs was practised at.
     pub pace: [Option<f32>; 2],
+    /// Steer straight at `points[1]` itself, as a walking path is driven.
+    pub direct: bool,
     /// Sideways shift of the aim, positive to the right of travel.
     pub offset: f32,
 }
@@ -183,7 +185,11 @@ pub(super) fn pedals(
 ) -> Pedals {
     let speed = flat(pose.velocity).length();
     let reach = (speed * AIM_SECONDS).clamp(rig.length, 4. * rig.length);
-    let mut target = aim(line, pose.at, reach);
+    let mut target = if line.direct {
+        line.points[1]
+    } else {
+        aim(line, pose.at, reach)
+    };
     if line.offset != 0. {
         let along = flat(target - pose.at).normalize_or_zero();
         target += along.cross(Vec3::Y) * line.offset;
