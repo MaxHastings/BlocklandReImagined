@@ -101,3 +101,31 @@ points ahead on 10-unit stretches. Still open:
 - Planning runs on the server tick (hitches); it needs its own thread.
 - Old driver tests not run or replaced; no styles; no brick-change
   invalidation beyond clearing on a brick-count change.
+
+## Update: one bot finishes in game (2026-12-22)
+
+The planner now plans from the kart's real state each time it takes a new
+point, through up to 120 units of road, taking back moves that lead
+nowhere. It replaces the background "road" solving described above.
+
+One bot driving, the other two held in their bays by a private test switch,
+on a private copy of the mode with last-survivor wins turned off (the mode
+otherwise removes parked karts and ends the race at 46 s):
+
+| Track | Bay 1 | Bay 2 | Bay 3 |
+| --- | ---: | ---: | ---: |
+| After Dark | 98.6 s | 114.8 s | 172.5 s |
+| Sierra Castle | 185.8 s | fell at 17/72 | 170.2 s |
+| Green Hills | 246.9 s | 212.7 s | time ran out, 82/92 |
+
+Cliffside Cruise reaches 79/80 and misses the line. Red Raceway and Harbor
+did not finish in the last runs that included them.
+
+Changes that made the difference: rehearsals judge a point from the
+driver's seat, as the mode does; a backing move that hits something drives
+forward; a drive along a road no longer times out and gets the bot out of
+its kart; the end of a road is aimed through closely.
+
+`bri-sim` lib tests: 560 passed, 5 ignored. Not run: the chaos bot suites,
+clippy (dead code from the old driver remains). Three-bot races, passing,
+styles, off-thread planning and brick changes are still to do.
