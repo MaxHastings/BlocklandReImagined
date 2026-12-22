@@ -8,9 +8,9 @@ use bri_vehicles::{
 };
 use rapier3d::prelude::PhysicsWorld;
 
-const KART: VehicleId = VehicleId(1);
-const RIDER: Rider = Rider(1);
-const SEAT: OccupantId = OccupantId(1);
+pub(super) const KART: VehicleId = VehicleId(1);
+pub(super) const RIDER: Rider = Rider(1);
+pub(super) const SEAT: OccupantId = OccupantId(1);
 /// A route point counts as reached this near (in all three axes).
 const REACHED: f32 = 4.5;
 /// Where a road ends is a finish, to be driven through the middle of.
@@ -320,8 +320,8 @@ impl State {
 
 /// One private copy of the scenery with one chassis to try moves in.
 pub(super) struct Rig {
-    world: PhysicsWorld,
-    vehicles: VehiclesWorld,
+    pub(super) world: PhysicsWorld,
+    pub(super) vehicles: VehiclesWorld,
 }
 
 impl Rig {

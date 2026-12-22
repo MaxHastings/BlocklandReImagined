@@ -1,6 +1,7 @@
 //! Environmental opportunities and short, exclusive commitments. The brain
 //! still chooses, paths and aims; this module discovers object capabilities
 //! and translates the chosen action into ordinary player controls.
+mod line;
 mod pilot;
 pub(super) mod planner;
 mod recovery;
