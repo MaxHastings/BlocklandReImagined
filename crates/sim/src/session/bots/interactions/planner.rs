@@ -235,10 +235,17 @@ impl Planner {
             best: Vec::new(),
             first: 0,
         };
+        // What stands still is scenery, and stays in the way.
+        let parked: Vec<Other> = q
+            .others
+            .iter()
+            .copied()
+            .filter(|o| o.velocity.length() < STOPPED_SPEED)
+            .collect();
         search.extend(0, &q.state, 0., &mut Vec::new());
-        if search.best.is_empty() && !q.others.is_empty() {
-            // No way through without touching someone: go anyway.
-            search.others = &[];
+        if search.best.is_empty() && parked.len() < q.others.len() {
+            // No way through without touching someone moving: go anyway.
+            search.others = &parked;
             search.tried = 0;
             search.extend(0, &q.state, 0., &mut Vec::new());
         }

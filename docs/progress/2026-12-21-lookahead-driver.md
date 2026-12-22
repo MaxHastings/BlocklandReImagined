@@ -129,3 +129,29 @@ its kart; the end of a road is aimed through closely.
 `bri-sim` lib tests: 560 passed, 5 ignored. Not run: the chaos bot suites,
 clippy (dead code from the old driver remains). Three-bot races, passing,
 styles, off-thread planning and brick changes are still to do.
+
+## Update: three-bot races, off-thread planning (2026-12-22)
+
+- Rehearsals include the karts nearby (moving ones carry on as they are,
+  parked ones anywhere along the stretch). A careful driver prefers room, a
+  bold one contact. Styles come from this preference; nobody has judged
+  them by eye yet.
+- A move may hold the nose up or down in the air, tried only when level
+  driving has no answer.
+- A live host plans on its own thread. At real speed, 1 to 5 ticks per race
+  ran over 8.3 ms (worst 37 ms); decisions take 16 ms median, 439 ms max.
+- Private test copy of the mode (last-survivor win off), three bots, one
+  grid: best full run finished 8 of 18 tracks (the old driver: 2). Results
+  vary between versions and, at real speed, between runs.
+- Voyage and Volcano have a climb nothing gets over, offline or in game.
+
+Tests: `bri-sim` lib passed earlier in the day; `bot_physical_objectives`
+and `bot_physics_interactions` passed; `bot_interactions` 23/24;
+`bot_racing` 7 passed, 12 failed. Some of the 12 assert the removed
+driver's internal verdicts. Others are behaviour still missing: stopping
+short of an unreachable or blocked landing. Not run: clippy (dead code from
+the old driver remains), protocol and history gate.
+
+Next: stop at a landing that cannot be reached; replace the internal-verdict
+tests with behaviour tests; the failing tracks; a normal-rules playtest
+build; PR.

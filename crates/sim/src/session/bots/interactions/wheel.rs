@@ -6,6 +6,8 @@ use crate::reach::Handling;
 
 /// How far along a navigation path a driver looks.
 const PATH_AHEAD: usize = 24;
+/// A first stretch this long is road rather than a way out of a bay.
+const FAR: f32 = 30.;
 /// How near another chassis has to be for a driver to plan around it.
 const NOTICE: f32 = 18.;
 
@@ -76,7 +78,9 @@ impl Session {
         let length = (d.bounds_max[2] - d.bounds_min[2]) * v.scale;
         let width = (d.bounds_max[0] - d.bounds_min[0]) * v.scale;
         let course = objective.filter(|view| view.drive == Some((v.id.0, seat)));
-        let road = course.filter(|view| view.exit.is_some());
+        // A way onward, or a declared jump, is road to be planned; a bare place
+        // is somewhere to pull up.
+        let road = course.filter(|view| view.exit.is_some() || view.launch.is_some());
         // A chassis that runs over the enemy it fights on foot is the blow
         // itself.
         let strike = self.bots.brains[&bot]
@@ -112,7 +116,8 @@ impl Session {
                 .wheel
                 .from(view.point, at);
             known_road = known;
-            points.extend([from, view.point, view.exit.unwrap()]);
+            points.extend([from, view.point]);
+            points.extend(view.exit);
             points.extend(view.lookahead.iter().flatten().copied());
         } else {
             points.push(at);
@@ -159,10 +164,16 @@ impl Session {
 
         let jammed = backing_up(self.bots.brains[&bot].vehicle_headway.idle(tick));
         let judged = road
-            .filter(|_| has_road && known_road && !jammed)
+            .filter(|view| {
+                // Getting out of a start bay is manoeuvring; a jump or a
+                // long run is road from wherever the seat was taken.
+                has_road
+                    && !jammed
+                    && (known_road || view.launch.is_some() || flat(points[1] - at).length() > FAR)
+            })
             .and_then(|_| {
                 let to = points[1];
-                let others = self.bot_others(v, d);
+                let others = self.bot_others(v, d, flat(to - at).length() + NOTICE);
                 match self.bots.brains[&bot].wheel.attempt {
                     Some((at, attempt, since))
                         if at.distance(to) < 0.5
@@ -295,11 +306,12 @@ impl Session {
             && speed > STOPPED_SPEED
             && !self.bot_vehicle_clear(bot, v, travel, stopping);
         let obstacle = ally || wall;
-        // Off a course nothing has proven the ground: never drive off it.
-        let drop =
-            road.is_none() && self.bot_vehicle_edge(v, at + travel * (stopping + radius), travel);
+        // With no move in hand nothing has proven the ground: never drive
+        // off it.
+        let unproven = judged.is_none();
+        let drop = unproven && self.bot_vehicle_edge(v, at + travel * (stopping + radius), travel);
         let brain = self.bots.brains.get_mut(&bot).unwrap();
-        brain.edge_stop = (drop || brain.edge_stop) && road.is_none() && speed > STOPPED_SPEED;
+        brain.edge_stop = (drop || brain.edge_stop) && unproven && speed > STOPPED_SPEED;
         let edge = drop || brain.edge_stop;
         brain.sweep = (d.runover_damage > 0.0 && (speed > STOPPED_SPEED || has_road)).then(|| {
             super::claims::Harmed {
@@ -364,7 +376,12 @@ impl Session {
     }
 
     /// The chassis near enough to matter to the next moment's driving.
-    fn bot_others(&self, v: &VehicleSnapshot, d: &bri_vehicles::Definition) -> Vec<wheeled::Other> {
+    fn bot_others(
+        &self,
+        v: &VehicleSnapshot,
+        d: &bri_vehicles::Definition,
+        stretch: f32,
+    ) -> Vec<wheeled::Other> {
         let Some(world) = self.vehicles.world.as_ref() else {
             return Vec::new();
         };
@@ -378,8 +395,10 @@ impl Session {
             .filter_map(|o| {
                 let delta = Vec3::from(o.transform.position) - at;
                 // Those behind are the ones who have to look out.
-                let near = delta.length() < NOTICE
-                    && delta.y.abs() < height * v.scale * 2.
+                // Something standing still blocks a landing from much further off.
+                let still = flat(Vec3::from(o.velocity)).length() < STOPPED_SPEED;
+                let near = delta.length() < if still { stretch } else { NOTICE }
+                    && delta.y.abs() < height * v.scale * 6.
                     && flat(delta).dot(ahead) > -d.bounds_max[2] * v.scale;
                 let other = world.definition_of(o.id).filter(|_| near)?;
                 Some(wheeled::Other {
