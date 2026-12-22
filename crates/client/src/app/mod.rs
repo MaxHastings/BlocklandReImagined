@@ -1989,8 +1989,9 @@ impl PlatformApp for App {
                     pipeline_cache,
                 );
                 if modern {
-                    // Soft shading is permanently disabled for now, so
-                    // the flat ambient skips the sky-tinted pipeline.
+                    // Soft shading follows the Shadow Quality menu,
+                    // so the warmed pipelines carry the sky tint
+                    // where Best and High run it.
                     renderer.prepare_lighting_pipelines(soft_shading, occlusion);
                 }
                 // From here a game never waits on a compile: what a scene needs later builds on workers.
