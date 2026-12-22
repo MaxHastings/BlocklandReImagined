@@ -59,19 +59,14 @@ impl Course {
         if let Some(end) = stations.last_mut().filter(|_| stops) {
             end.speed = PULL_UP;
         }
-        // Slow each station enough to reach the next one's speed. Where the
-        // road falls away too fast to follow, the wheels are off the ground
-        // and nothing slows or turns: that is done before it.
-        for i in (0..stations.len().saturating_sub(1)).rev() {
-            let next = stations[i + 1];
-            let room = flat(next.at - stations[i].at).length();
-            let braked = handling.stopping_speed(room + handling.stopping(next.speed));
-            let grounded = stations[i].speed.min(braked);
-            stations[i].speed = if flies(&stations, i, grounded, gravity) {
-                stations[i].speed.min(next.speed)
-            } else {
-                grounded
-            };
+        // Where the road falls away the wheels leave it and nothing slows or
+        // turns until they land, so what must be done is done before. How far
+        // a flight carries depends on the speed it is left at: find the flights
+        // at these speeds, slow for them, and look again at the slower ones.
+        brake(&mut stations, handling, &[]);
+        for _ in 0..2 {
+            let airborne = flights(&stations, gravity);
+            brake(&mut stations, handling, &airborne);
         }
         Self { stations, stops }
     }
@@ -99,6 +94,11 @@ impl Course {
         })
         .filter(|&here| self.stations[here].at.distance(at) <= ASTRAY)
         .unwrap_or_else(|| self.nearest(0..count, at))
+    }
+
+    /// The station where the road passes `point`.
+    pub fn passing(&self, point: Vec3) -> usize {
+        self.nearest(0..self.stations.len(), point)
     }
 
     /// The point of the road `reach` on from station `here`.
@@ -133,15 +133,12 @@ pub(in crate::session::bots) struct Roads {
 impl Roads {
     /// Keep the road a mode named `id`, for when a driver takes it.
     pub fn learn(&self, id: u64, points: &[[u32; 3]]) {
-        self.points
-            .borrow_mut()
-            .entry(id)
-            .or_insert_with(|| {
-                points
-                    .iter()
-                    .map(|p| Vec3::from_array(p.map(f32::from_bits)))
-                    .collect()
-            });
+        self.points.borrow_mut().entry(id).or_insert_with(|| {
+            points
+                .iter()
+                .map(|p| Vec3::from_array(p.map(f32::from_bits)))
+                .collect()
+        });
     }
 
     pub fn course(
@@ -162,18 +159,47 @@ impl Roads {
     }
 }
 
-/// Whether a chassis leaving station `i` at `speed` is still in the air at
-/// the next: it flies on the slope it came by while the road drops below that.
-fn flies(stations: &[Station], i: usize, speed: f32, gravity: f32) -> bool {
-    let next = stations[i + 1].at;
-    (i.saturating_sub(ARM * 2)..=i).skip(1).any(|from| {
-        let (before, at) = (stations[from - 1].at, stations[from].at);
-        let run = flat(at - before).length().max(f32::EPSILON);
-        let slope = (at.y - before.y) / run;
-        let gone = flat(next - at).length();
-        let time = gone / speed.max(1.);
-        at.y + slope * gone - 0.5 * gravity * time * time > next.y + CLEAR
-    })
+/// Slow each station enough to reach the next one's speed. Between stations
+/// flown over there is no slowing.
+fn brake(stations: &mut [Station], handling: &Handling, airborne: &[bool]) {
+    for i in (0..stations.len().saturating_sub(1)).rev() {
+        let next = stations[i + 1];
+        let fastest = if airborne.get(i).copied().unwrap_or(false) {
+            next.speed
+        } else {
+            let room = flat(next.at - stations[i].at).length();
+            handling.stopping_speed(room + handling.stopping(next.speed))
+        };
+        stations[i].speed = stations[i].speed.min(fastest);
+    }
+}
+
+/// The stations a chassis at these speeds is off the road at: where the road
+/// drops below the slope it came by, its flight is followed until it lands.
+fn flights(stations: &[Station], gravity: f32) -> Vec<bool> {
+    let count = stations.len();
+    let mut airborne = vec![false; count];
+    for from in 1..count {
+        let (before, take_off) = (stations[from - 1].at, stations[from].at);
+        let run = flat(take_off - before).length().max(f32::EPSILON);
+        let slope = (take_off.y - before.y) / run;
+        let speed = stations[from].speed.max(1.);
+        let mut gone = 0.;
+        for to in from + 1..count {
+            gone += flat(stations[to].at - stations[to - 1].at).length();
+            let time = gone / speed;
+            let height = take_off.y + slope * gone - 0.5 * gravity * time * time;
+            // Under the road again: landed, or never left it. A rounded
+            // crest is left by inches at first, so it is followed on.
+            if height < stations[to].at.y - 0.05 {
+                break;
+            }
+            if height > stations[to].at.y + CLEAR {
+                airborne[from..=to].fill(true);
+            }
+        }
+    }
+    airborne
 }
 
 /// The route as points [`SPACING`] apart.

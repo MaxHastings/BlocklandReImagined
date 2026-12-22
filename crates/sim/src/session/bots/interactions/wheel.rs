@@ -51,6 +51,8 @@ enum Way {
     Road {
         course: Arc<Course>,
         here: usize,
+        /// It has run past `to` without reaching it.
+        passed: bool,
         to: Vec3,
         trusted: bool,
     },
@@ -178,7 +180,8 @@ impl Session {
         } else {
             self.bot_ally_corridor(s.bot, s.v, at, travel, ally_reach, radius)
         };
-        let drop = !trusted && self.bot_vehicle_edge(s.v, at + travel * (stopping + radius), travel);
+        let drop =
+            !trusted && self.bot_vehicle_edge(s.v, at + travel * (stopping + radius), travel);
         let shut_behind = !trusted && {
             let back = -pose.forward();
             self.bot_vehicle_edge(s.v, at + back * (stopping + radius * 2.), back)
@@ -265,16 +268,14 @@ impl Session {
         if let Some(view) = course {
             // A track that carries its road is driven by it.
             if let Some(id) = view.road
-                && let Some(road) = self
-                    .bots
-                    .roads
-                    .course(id, s.v, &s.handling, s.d.gravity())
+                && let Some(road) = self.bots.roads.course(id, s.v, &s.handling, s.d.gravity())
             {
                 let wheel = &mut self.bots.brains.get_mut(&s.bot).unwrap().wheel;
                 let here = wheel.station.filter(|(on, _)| *on == id).map(|(_, at)| at);
                 let here = road.locate(here, at);
                 wheel.station = Some((id, here));
                 return Way::Road {
+                    passed: here > road.passing(view.point) + 1,
                     course: road,
                     here,
                     to: view.point,
@@ -289,6 +290,7 @@ impl Session {
                 points.extend(view.lookahead.iter().flatten().copied());
                 let road = Arc::new(Course::new(&points, &s.handling, s.d.gravity(), false));
                 return Way::Road {
+                    passed: false,
                     here: road.locate(None, at),
                     course: road,
                     to: view.point,
@@ -317,6 +319,7 @@ impl Session {
                 strike.is_none(),
             ));
             return Way::Road {
+                passed: false,
                 here: road.locate(None, at),
                 course: road,
                 to,
@@ -360,7 +363,13 @@ impl Session {
         }
         let mut gear = self.bots.brains[&s.bot].drive_gear;
         let (target, limit) = match way {
-            Way::Road { course, here, .. } => {
+            Way::Road {
+                course,
+                here,
+                passed,
+                to,
+                ..
+            } => {
                 // A road is never backed along: facing the wrong way, it is
                 // turned round on.
                 drive.reverse_limit = 0.;
@@ -368,10 +377,19 @@ impl Session {
                 // The boldest takes bends as fast as the chassis was
                 // measured to, the most careful well under it.
                 let verve = 0.9 + 0.1 * self.bot_nerve(s.bot).clamp(-1., 1.);
-                (
-                    course.ahead(*here, pilot::reach(rig, speed)),
-                    course.speed(*here) * verve,
-                )
+                if *passed {
+                    // Missed: go back for it, as tight as it turns.
+                    (*to, drive.manoeuvre)
+                } else {
+                    let target = course.ahead(*here, pilot::reach(rig, speed));
+                    // Off its line, the turn back may be tighter than the
+                    // road's own: no faster than that turn can be taken.
+                    let delta = flat(target - pose.at);
+                    let off = wrap(yaw_to(delta) - pose.heading).sin().abs();
+                    let turn = delta.length() / (2. * off).max(1e-3);
+                    let held = rig.handling.arc_speed(turn).max(drive.manoeuvre);
+                    (target, (course.speed(*here) * verve).min(held))
+                }
             }
             // Steered point by point, as tight a turn as it takes, pulling up
             // where it ends.
@@ -389,9 +407,10 @@ impl Session {
                         .last()
                         .map_or(delta.length(), |p| flat(p.feet - pose.at).length())
                 };
-                let limit = crate::route::pace(&rig.handling, &drive, gear, heading, delta.length())
-                    .max(2.)
-                    .min(rig.handling.stopping_speed(end).max(2.));
+                let limit =
+                    crate::route::pace(&rig.handling, &drive, gear, heading, delta.length())
+                        .max(2.)
+                        .min(rig.handling.stopping_speed(end).max(2.));
                 (to, limit)
             }
         };
