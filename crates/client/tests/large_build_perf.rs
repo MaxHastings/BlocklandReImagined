@@ -146,7 +146,7 @@ fn gpu() -> Result<Gpu> {
     // The platform tries every primary backend except Vulkan first (DX12 on
     // Windows), then Vulkan — the primary on Linux; WGPU_BACKEND overrides,
     // as it does in the game.
-    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    let mut descriptor = bri_render::offscreen::instance_descriptor();
     descriptor.backends = wgpu::Backends::from_env().unwrap_or_else(|| {
         let built = wgpu::Instance::enabled_backend_features();
         let preferred = wgpu::Backends::PRIMARY & !wgpu::Backends::VULKAN & built;

@@ -9,7 +9,7 @@ use std::time::Instant;
 fn world_pipelines_build_time() -> Result<()> {
     let (device, info) = pollster::block_on(async {
         // A game's flags, without the debug shaders (-Zi -Od) a debug build asks for.
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        let mut descriptor = bri_render::offscreen::instance_descriptor();
         descriptor.flags = wgpu::InstanceFlags::empty();
         let instance = wgpu::Instance::new(descriptor);
         let adapter = instance
