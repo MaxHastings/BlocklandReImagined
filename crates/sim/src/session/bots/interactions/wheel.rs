@@ -183,7 +183,7 @@ impl Session {
                             && attempt.map_or(tick < since + 60, |a| !a.overdue())
                             // Someone close by changes things: think again.
                             && (others.is_empty()
-                                || attempt.is_some_and(|a| a.backing())
+                                || attempt.is_some_and(|a| a.step.backs_up())
                                 || tick < since + 90) =>
                     {
                         attempt
@@ -223,12 +223,17 @@ impl Session {
             && self.vehicles.powered_down.contains(&v.id)
             || self.bot_assembling_crew(bot, tick) && self.bot_coming_aboard(bot, v.id.0, tick);
         let toward = has_road.then(|| flat(points[1] - at));
-        let stuck = self
-            .bots
-            .brains
-            .get_mut(&bot)
-            .unwrap()
-            .drive_idle_ticks(at, toward, waiting, tick);
+        let running_up = self.bots.brains[&bot]
+            .wheel
+            .attempt
+            .and_then(|a| a.1)
+            .is_some_and(|a| a.backing() && !a.overdue());
+        let stuck = self.bots.brains.get_mut(&bot).unwrap().drive_idle_ticks(
+            at,
+            toward,
+            waiting || running_up,
+            tick,
+        );
         let recovering = backing_up(stuck);
 
         // Lining up a jump is no time to change lanes.

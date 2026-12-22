@@ -149,7 +149,7 @@ impl Attempt {
         }
     }
 
-    /// Backing up for a run, which is not to be second-guessed.
+    /// Backing up for a run: ground given on purpose, not being stuck.
     pub fn backing(&self) -> bool {
         self.backing
     }
