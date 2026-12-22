@@ -2575,7 +2575,10 @@ impl VehiclesWorld {
                         } else {
                             pair.collider1
                         };
-                        let oc = &world.colliders[other];
+                        // A pair can outlive a hull removed this tick.
+                        let Some(oc) = world.colliders.get(other) else {
+                            continue;
+                        };
                         let Some(parent) = oc.parent() else {
                             continue;
                         };

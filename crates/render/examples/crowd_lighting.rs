@@ -194,16 +194,11 @@ fn main() -> Result<()> {
             let scenes = [&build];
             let groups = [(&actor, &instances)];
             let mut encoder = device.create_command_encoder(&Default::default());
-            renderer.render_view_sky_exposure_with_moving(
+            renderer.render_sky_visibility(
                 &mut encoder,
-                0,
                 ShadowCasters {
                     scenes: &scenes,
                     instances: &[],
-                },
-                ShadowCasters {
-                    scenes: &[],
-                    instances: &groups,
                 },
             );
             renderer.render_shadows(

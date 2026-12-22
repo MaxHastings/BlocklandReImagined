@@ -83,7 +83,7 @@ fn check_reflection(specialize: bool) -> Result<()> {
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let target = color_target(&device, format, 64, 64);
     let mut renderer = SceneRenderer::with_settings(&device, format, 1, None, specialize);
-    renderer.sky_exposure_budget(9);
+    renderer.sky_visibility_budget(128);
     let floor = renderer.upload(&device, &queue, &floor([128, 128, 255, 255], &surface()))?;
     let roof = renderer.upload(
         &device,
@@ -104,18 +104,16 @@ fn check_reflection(specialize: bool) -> Result<()> {
             vec![&floor]
         };
         let mut encoder = device.create_command_encoder(&Default::default());
-        renderer.render_view_sky_exposure_with_moving(
-            &mut encoder,
-            0,
-            ShadowCasters {
-                scenes: &scenes,
-                instances: &[],
-            },
-            ShadowCasters {
-                scenes: &[],
-                instances: &[],
-            },
-        );
+        // A changed build reaches the three cascades in three frames.
+        for _ in 0..3 {
+            renderer.render_sky_visibility(
+                &mut encoder,
+                ShadowCasters {
+                    scenes: &scenes,
+                    instances: &[],
+                },
+            );
+        }
         let view = target.create_view(&Default::default());
         let depth = create_depth(&device, 64, 64).create_view(&Default::default());
         renderer.render(
