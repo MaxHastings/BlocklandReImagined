@@ -8,7 +8,7 @@
 //! something.
 //!
 //! A new behaviour is a variant here with its name and score, and its
-//! goal and movement in `step_bot`.
+//! goal in `step/aim.rs` and its movement in `step/motion.rs`.
 
 /// What a bot is doing, most urgent first (the order breaks ties).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

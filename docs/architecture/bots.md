@@ -947,7 +947,7 @@ keep on, crouch, hop), clicking a door for fun is a goof (`door`),
 handing a weapon over is teamwork (`team.teamwork` 0 turns it off), idle
 play is an Interact opportunity (the `interact` weight), and a door in
 the way is always clicked. They live in
-`crates/sim/src/session/bots/extras.rs`, with a hook in `step_bot` and the
+`crates/sim/src/session/bots/extras.rs`, with a hook in `step/play.rs` and the
 Interact opportunity. Nothing reads a content name.
 
 | Option | When | Does |
@@ -1175,7 +1175,7 @@ kind attacks with its hands (weapons), its body (`melee`), a touch
 
 Add a variant to `Behaviour` at its place in the order, its name to
 `bot_kind::BEHAVIOURS` at the same place and its score to
-`Behaviour::score`, with a test there; its goal goes in `step_bot`'s goal match and its
+`Behaviour::score`, with a test there; its goal goes in the goal match in `step/aim.rs` and its
 movement in the movement match. Its numbers belong in the kind
 (`bots.json`) or the weapon's `bot` when they differ between kinds or
 weapons. Keep perception and the walk grid shared.
