@@ -179,6 +179,19 @@ impl Search<'_> {
                 through.swap(1, slowest);
             }
             for (step, end, ticks, _) in through {
+                // A move that only works from exactly here is a coin flip.
+                if chain.is_empty() {
+                    let mut dice = self.dice;
+                    let close = [state.roughened(&mut dice), state.roughened(&mut dice)];
+                    self.dice = dice;
+                    if close.iter().any(|near| {
+                        self.trial(leg, near, &[step])
+                            .first()
+                            .is_none_or(Option::is_none)
+                    }) {
+                        continue;
+                    }
+                }
                 if chain.is_empty() {
                     self.first = ticks;
                 }

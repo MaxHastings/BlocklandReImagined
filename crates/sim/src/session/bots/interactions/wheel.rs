@@ -251,6 +251,17 @@ impl Session {
                 offset: 0.,
             };
             let limit = pilot::speed_limit(&rig, &line, at, 1. + 0.12 * style);
+            // Knowing no way along this stretch, feel along it: never
+            // faster than it can turn and stop.
+            let lost = self.bots.brains[&bot]
+                .wheel
+                .attempt
+                .is_some_and(|a| a.0.distance(points[1]) < 0.5 && a.1.is_none());
+            let limit = if lost {
+                limit.min(drive.manoeuvre)
+            } else {
+                limit
+            };
             Some(pilot::pedals(&rig, &pose, &line, &mut gear, &drive, limit))
         } else {
             None
