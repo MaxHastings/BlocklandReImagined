@@ -10,6 +10,14 @@
 //! and gathered into every voxel by a compute pass. A receiver only
 //! interpolates the finished field (`sky_ambient.wgsl`).
 //!
+//! Interpolating voxels blindly would carry the sky through walls, so the
+//! field also holds where surfaces cross each voxel's three edges: the
+//! geometry is drawn along each lattice axis with one pixel per lattice line
+//! (`sky_links.wgsl`), which is exact for anything reaching a line, however
+//! thin. A receiver leaves out the voxels a surface stands between it and. A
+//! room smaller than a coarse cascade's spacing falls between its lines;
+//! the finer cascades resolve it.
+//!
 //! `CASCADES` boxes of the same voxel count centre on the eye, each four
 //! times coarser than the last. Voxels sit on a world-fixed lattice, so a
 //! recentre computes the same values where the boxes overlap. Each voxel
@@ -50,6 +58,9 @@ const STRIDE: u64 = 256;
 /// one submission do not overwrite each other's (`Queue::write_buffer` all
 /// land before the first command).
 const SLOTS: u64 = (CASCADES * DIRECTIONS) as u64;
+/// The depth attachment of the crossing passes, which nothing reads: the
+/// largest face of a cascade.
+const LINES: u32 = 128;
 
 fn slot(cascade: usize, direction: usize) -> u64 {
     (cascade * DIRECTIONS + direction) as u64 * STRIDE
@@ -61,6 +72,14 @@ struct Gather {
     clip_from_voxel: [f32; 16],
     add: [u32; 4],
     bias: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Axis {
+    clip_from_world: [f32; 16],
+    lattice: [f32; 4],
+    along: [u32; 4],
 }
 
 #[repr(C)]
@@ -92,6 +111,8 @@ struct Pending {
     cascade: usize,
     target: Target,
     matrices: Vec<Mat4>,
+    /// The crossing passes' matrices, one a lattice axis.
+    lines: [Mat4; 3],
     done: usize,
     /// Publish after every step: nothing stands in for this cascade yet.
     first: bool,
@@ -113,6 +134,18 @@ pub(crate) struct Step {
     pub direction: usize,
     pub offset: u32,
     pub matrix: Mat4,
+    /// Set on a rebuild's first step, which also records where surfaces
+    /// cross the lattice.
+    pub lines: Option<[LinePass; 3]>,
+}
+
+/// One lattice axis to draw the geometry along.
+#[derive(Clone, Copy)]
+pub(crate) struct LinePass {
+    pub offset: u32,
+    pub matrix: Mat4,
+    /// Lattice lines across and down: the viewport.
+    pub size: [u32; 2],
 }
 
 pub(crate) struct SkyVisibility {
@@ -124,6 +157,14 @@ pub(crate) struct SkyVisibility {
     pub depth: wgpu::TextureView,
     caster: wgpu::Buffer,
     pub group: wgpu::BindGroup,
+    /// Depth pipelines for solid, alpha-masked and clipped casters.
+    pub depth_pipelines: [wgpu::RenderPipeline; 3],
+    /// The unread attachment of the crossing passes, their parameters, and
+    /// their pipelines for solid and for alpha-masked materials.
+    pub lines_depth: wgpu::TextureView,
+    axes: wgpu::Buffer,
+    pub lines_group: wgpu::BindGroup,
+    pub lines_pipelines: [wgpu::RenderPipeline; 2],
     gather: wgpu::Buffer,
     resolve: wgpu::Buffer,
     compute_group: wgpu::BindGroup,
@@ -149,9 +190,28 @@ fn weights(d: Vec3) -> [u32; 5] {
 
 fn lattice_origin(eye: Vec3, spacing: f32) -> Vec3 {
     let step = STEP * spacing;
-    let centre = (eye / step).round() * step;
+    // The eye sits in the upper half of the box: what it looks at, and the
+    // ground under it, mostly lie below.
+    let centre = ((eye - Vec3::Y * step * 0.25) / step).round() * step;
     let half = Vec3::new(DIMS[0] as f32, DIMS[1] as f32, DIMS[2] as f32) * 0.5;
     centre - half * spacing + Vec3::splat(PHASE * spacing)
+}
+
+/// The projection along lattice `axis` that puts one pixel centre on each
+/// lattice line of the box at `origin`.
+fn line_projector(origin: Vec3, spacing: f32, axis: usize) -> Mat4 {
+    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+    let mut rows = [[0.0f32; 4]; 4];
+    // Voxel coordinate q = (world - origin) / spacing, then to clip space.
+    let mut row = |out: usize, along: usize, scale: f32, shift: f32| {
+        rows[out][along] = scale / spacing;
+        rows[out][3] = shift - origin[along] * scale / spacing;
+    };
+    row(0, u, 2.0 / DIMS[u] as f32, 1.0 / DIMS[u] as f32 - 1.0);
+    row(1, v, 2.0 / DIMS[v] as f32, 1.0 / DIMS[v] as f32 - 1.0);
+    row(2, axis, 1.0 / DIMS[axis] as f32, 0.0);
+    rows[3][3] = 1.0;
+    Mat4::from_cols_array_2d(&rows).transpose()
 }
 
 fn extent(spacing: f32) -> Vec3 {
@@ -196,8 +256,181 @@ fn projector(
     (projection * view, range)
 }
 
+/// The sun casters' shaders without their depth bias. That bias grows with a
+/// surface's slope, which would open a roof seen edge-on to the voxels under
+/// it; a voxel stands in open air and has no surface of its own to clear.
+fn depth_pipelines(
+    device: &wgpu::Device,
+    caster_layout: &wgpu::BindGroupLayout,
+    material_layout: &wgpu::BindGroupLayout,
+    vertex_layouts: &[Option<wgpu::VertexBufferLayout<'_>>],
+) -> [wgpu::RenderPipeline; 3] {
+    let module = device.create_shader_module(wgpu::include_wgsl!("shadow.wgsl"));
+    let pipeline = |fragment: Option<&str>, groups: &[Option<&wgpu::BindGroupLayout>]| {
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sky visibility casters"),
+            bind_group_layouts: groups,
+            immediate_size: 0,
+        });
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("sky visibility casters"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: vertex_layouts,
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: fragment.map(|entry| wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    [
+        pipeline(None, &[Some(caster_layout)]),
+        pipeline(
+            Some("fs_masked"),
+            &[Some(caster_layout), Some(material_layout)],
+        ),
+        pipeline(Some("fs_clipped"), &[Some(caster_layout)]),
+    ]
+}
+
+fn line_pipelines(
+    device: &wgpu::Device,
+    material_layout: &wgpu::BindGroupLayout,
+    vertex_layouts: &[Option<wgpu::VertexBufferLayout<'_>>],
+    axes: &wgpu::Buffer,
+    sampler: &wgpu::Sampler,
+    crossings: &wgpu::Buffer,
+) -> (wgpu::BindGroup, [wgpu::RenderPipeline; 2]) {
+    let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty,
+        count: None,
+    };
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("sky visibility lines"),
+        entries: &[
+            entry(
+                0,
+                wgpu::ShaderStages::VERTEX_FRAGMENT,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<Axis>() as u64),
+                },
+            ),
+            entry(
+                1,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            ),
+            entry(
+                2,
+                wgpu::ShaderStages::FRAGMENT,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ),
+        ],
+    });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("sky visibility lines"),
+        layout: &layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: axes,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(std::mem::size_of::<Axis>() as u64),
+                }),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: crossings.as_entire_binding(),
+            },
+        ],
+    });
+    let module = device.create_shader_module(wgpu::include_wgsl!("sky_links.wgsl"));
+    let pipeline = |fragment, groups: &[Option<&wgpu::BindGroupLayout>]| {
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sky visibility lines"),
+            bind_group_layouts: groups,
+            immediate_size: 0,
+        });
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(fragment),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: vertex_layouts,
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            // Every surface along a line counts, not just the first.
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(fragment),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let pipelines = [
+        pipeline("fs_solid", &[Some(&layout)]),
+        pipeline("fs_masked", &[Some(&layout), Some(material_layout)]),
+    ];
+    (group, pipelines)
+}
+
 impl SkyVisibility {
-    pub fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, enabled: bool) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        material_layout: &wgpu::BindGroupLayout,
+        vertex_layouts: &[Option<wgpu::VertexBufferLayout<'_>>],
+        enabled: bool,
+    ) -> Self {
         let voxels = if enabled { VOXELS } else { 1 };
         let buffer = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -209,7 +442,12 @@ impl SkyVisibility {
         };
         let field = buffer(
             "sky visibility field",
-            voxels * CASCADES as u64 * 8,
+            voxels * CASCADES as u64 * 12,
+            wgpu::BufferUsages::STORAGE,
+        );
+        let crossings = buffer(
+            "sky visibility crossings",
+            voxels * 24,
             wgpu::BufferUsages::STORAGE,
         );
         let sums = buffer(
@@ -287,6 +525,31 @@ impl SkyVisibility {
             has_dynamic_offset: false,
             min_binding_size: None,
         };
+        let lines_depth = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("sky visibility lines"),
+                size: wgpu::Extent3d {
+                    width: LINES,
+                    height: LINES,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let axes = buffer("sky visibility axes", STRIDE * CASCADES as u64 * 3, uniform);
+        let (lines_group, lines_pipelines) = line_pipelines(
+            device,
+            material_layout,
+            vertex_layouts,
+            &axes,
+            &sampler,
+            &crossings,
+        );
         let compute_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky visibility"),
             entries: &[
@@ -305,6 +568,7 @@ impl SkyVisibility {
                     uniform_entry(true, std::mem::size_of::<Resolve>() as u64),
                 ),
                 entry(4, storage_entry),
+                entry(5, storage_entry),
             ],
         });
         // The field is read by the scene shaders and written here, never both
@@ -341,6 +605,10 @@ impl SkyVisibility {
                     binding: 4,
                     resource: field.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: crossings.as_entire_binding(),
+                },
             ],
         });
         let module = device.create_shader_module(wgpu::include_wgsl!("sky_visibility.wgsl"));
@@ -366,6 +634,11 @@ impl SkyVisibility {
             depth,
             caster,
             group,
+            depth_pipelines: depth_pipelines(device, layout, material_layout, vertex_layouts),
+            lines_depth,
+            axes,
+            lines_group,
+            lines_pipelines,
             gather,
             resolve,
             compute_group,
@@ -425,10 +698,12 @@ impl SkyVisibility {
                 key,
             };
             let matrices = self.upload(queue, cascade, target.origin, bounds);
+            let lines = self.upload_lines(queue, cascade, target.origin);
             state.pending = Some(Pending {
                 cascade,
                 target,
                 matrices,
+                lines,
                 done: 0,
                 first: state.built[cascade].is_none(),
             });
@@ -445,6 +720,17 @@ impl SkyVisibility {
                 direction: i,
                 offset: slot(pending.cascade, i) as u32,
                 matrix: pending.matrices[i],
+                lines: (i == 0).then(|| {
+                    std::array::from_fn(|axis| {
+                        let matrix = pending.lines[axis];
+                        let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                        LinePass {
+                            offset: ((pending.cascade * 3 + axis) as u64 * STRIDE) as u32,
+                            matrix,
+                            size: [DIMS[u], DIMS[v]],
+                        }
+                    })
+                }),
             })
             .collect()
     }
@@ -480,6 +766,21 @@ impl SkyVisibility {
                 matrix
             })
             .collect()
+    }
+
+    fn upload_lines(&self, queue: &wgpu::Queue, cascade: usize, origin: Vec3) -> [Mat4; 3] {
+        let spacing = SPACING[cascade];
+        std::array::from_fn(|axis| {
+            let matrix = line_projector(origin, spacing, axis);
+            let step = Axis {
+                clip_from_world: matrix.to_cols_array(),
+                lattice: [origin.x, origin.y, origin.z, 1.0 / spacing],
+                along: [axis as u32, 0, 0, 0],
+            };
+            let at = (cascade * 3 + axis) as u64 * STRIDE;
+            queue.write_buffer(&self.axes, at, bytemuck::bytes_of(&step));
+            matrix
+        })
     }
 
     fn dispatch(

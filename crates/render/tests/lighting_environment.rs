@@ -633,40 +633,6 @@ fn a_beam_overhead_casts_no_bands_on_the_ground() -> Result<()> {
     Ok(())
 }
 
-/// A closed room of thin walls in the open: the sky outside must not reach
-/// the floor inside.
-#[test]
-fn thin_walls_keep_the_sky_out_of_a_closed_room() -> Result<()> {
-    let mut room = SkyRoom::new(3.0)?;
-    let floor = room.upload(Vec3::new(-20., -1., -20.), Vec3::new(20., 0., 20.))?;
-    let walls = [
-        ([-6.5, 0., -6.5], [-6., 6., 6.5]),
-        ([6., 0., -6.5], [6.5, 6., 6.5]),
-        ([-6., 0., -6.5], [6., 6., -6.]),
-        ([-6., 0., 6.], [6., 6., 6.5]),
-        ([-6.5, 6., -6.5], [6.5, 6.5, 6.5]),
-    ]
-    .map(|(a, b)| room.upload(Vec3::from(a), Vec3::from(b)));
-    let walls = walls.into_iter().collect::<Result<Vec<_>>>()?;
-    // Inside, under the roof, looking at where the floor meets a wall.
-    room.look([0., 4., 2.], [0., 0., -4.]);
-    let flat = room.frame(false, &[&floor])?;
-    room.renderer.sky_visibility_budget(128);
-    let scenes: Vec<&GpuScene> = std::iter::once(&floor).chain(&walls).collect();
-    // Only the floor is drawn, so the walls shade it without hiding it.
-    let inside = room.settle_drawing(&scenes, &[&floor])?;
-    // The strip of floor the camera sees inside the room.
-    let worst = (60..100usize)
-        .map(|y| {
-            let i = (y * 128 + 64) * 4;
-            i32::from(flat[i]) - i32::from(inside[i])
-        })
-        .max()
-        .unwrap();
-    assert!(worst <= 6, "sky leaks through the wall: {worst}");
-    Ok(())
-}
-
 fn centre(p: &[u8]) -> Vec<u8> {
     p[(64 * 128 + 64) * 4..(64 * 128 + 64) * 4 + 3].to_vec()
 }
@@ -751,4 +717,53 @@ impl SkyRoom {
         }
         self.draw(true, occluders, drawn)
     }
+}
+
+/// Walls one stud thick on the brick grid keep the sky out of a closed room:
+/// along all four of them and into the corners, wherever the room sits on the
+/// field's lattice, and seen from far enough up that a coarser cascade reads.
+#[test]
+fn stud_walls_keep_the_sky_out_right_up_to_them() -> Result<()> {
+    for (shift, eye) in [(0.0f32, 8.0f32), (0.5, 8.0), (0.0, 90.0), (0.5, 90.0)] {
+        let mut room = SkyRoom::new(3.0)?;
+        let floor = room.upload(Vec3::new(-20., -1., -20.), Vec3::new(20., 0., 20.))?;
+        let (lo, hi, t) = (shift - 4.0, shift + 4.0, 0.5);
+        let walls = [
+            ([lo - t, 0., lo - t], [lo, 6., hi + t]),
+            ([hi, 0., lo - t], [hi + t, 6., hi + t]),
+            ([lo, 0., lo - t], [hi, 6., lo]),
+            ([lo, 0., hi], [hi, 6., hi + t]),
+            ([lo - t, 6., lo - t], [hi + t, 6.6, hi + t]),
+        ]
+        .map(|(a, b)| room.upload(Vec3::from(a), Vec3::from(b)));
+        let walls = walls.into_iter().collect::<Result<Vec<_>>>()?;
+        room.look([shift, eye, shift + 0.01], [shift, 0., shift]);
+        let flat = room.frame(false, &[&floor])?;
+        room.renderer.sky_visibility_budget(128);
+        let scenes: Vec<&GpuScene> = std::iter::once(&floor).chain(&walls).collect();
+        let inside = room.settle_drawing(&scenes, &[&floor])?;
+        // World units a pixel on the floor (the camera's field of view is
+        // 1.2 radians).
+        let unit = 0.6f32.tan() * eye / 64.0;
+        let mut worst = (0, 0.0f32, 0.0f32);
+        for y in 0..128usize {
+            for x in 0..128usize {
+                let across = (x as f32 + 0.5 - 64.0) * unit;
+                let down = (y as f32 + 0.5 - 64.0) * unit;
+                if across.abs().max(down.abs()) > 4.0 - unit {
+                    continue;
+                }
+                let i = (y * 128 + x) * 4;
+                let leak = i32::from(flat[i]) - i32::from(inside[i]);
+                if leak > worst.0 {
+                    worst = (leak, across, down);
+                }
+            }
+        }
+        assert!(
+            worst.0 <= 3,
+            "room at {shift}, eye {eye}: sky through the walls {worst:?}"
+        );
+    }
+    Ok(())
 }

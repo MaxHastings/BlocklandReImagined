@@ -4071,6 +4071,13 @@ impl SceneRenderer {
         );
         let volume = VolumeBinding::new(device, None);
         let map_lights = MapLightBinding::new(device, None, None);
+        let sky = crate::sky_visibility::SkyVisibility::new(
+            device,
+            &shadows.caster_layout,
+            &material_layout,
+            &vertex_layouts(),
+            false,
+        );
         let mut renderer = Self {
             dynamic_uv: Default::default(),
             identity_instance: device.buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -4102,7 +4109,7 @@ impl SceneRenderer {
             occlusion_mask_pipelines: std::cell::RefCell::new(Vec::new()),
             filtering,
             samples,
-            sky: crate::sky_visibility::SkyVisibility::new(device, &shadows.caster_layout, false),
+            sky,
             shadows,
             stats: Default::default(),
             timer: Default::default(),
@@ -5229,6 +5236,8 @@ impl SceneRenderer {
             self.sky = crate::sky_visibility::SkyVisibility::new(
                 &self.device,
                 &self.shadows.caster_layout,
+                &self.material_layout,
+                &vertex_layouts(),
                 true,
             );
             for i in 0..self.views.len() {
@@ -5395,11 +5404,44 @@ impl SceneRenderer {
         }
         for step in &steps {
             self.sky.begin(encoder, step);
+            for lines in step.lines.iter().flatten() {
+                self.record_sky_lines(encoder, lines, geometry);
+            }
             self.record_sky_depth(encoder, step, geometry);
             self.sky.gather(encoder, step);
         }
         self.sky.finish(&queue, encoder, steps.len());
         self.mark(encoder, "sky exposure");
+    }
+
+    /// Draws `geometry` along one axis of the sky visibility lattice, which
+    /// records where its surfaces cross the lattice lines.
+    fn record_sky_lines(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        lines: &crate::sky_visibility::LinePass,
+        geometry: ShadowCasters<'_>,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sky visibility lines"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.sky.lines_depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        let [width, height] = lines.size;
+        pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+        pass.set_bind_group(0, &self.sky.lines_group, &[lines.offset]);
+        let [solid, masked] = &self.sky.lines_pipelines;
+        self.draw_sky_occluders(&mut pass, lines.matrix, geometry, [solid, masked, solid]);
     }
 
     /// Draws `geometry` into the sky visibility depth map along one of the
@@ -5410,7 +5452,6 @@ impl SceneRenderer {
         step: &crate::sky_visibility::Step,
         geometry: ShadowCasters<'_>,
     ) {
-        let planes = frustum_planes(step.matrix);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("sky visibility"),
             color_attachments: &[],
@@ -5427,6 +5468,20 @@ impl SceneRenderer {
             multiview_mask: None,
         });
         pass.set_bind_group(0, &self.sky.group, &[step.offset]);
+        let [solid, masked, cut] = &self.sky.depth_pipelines;
+        self.draw_sky_occluders(&mut pass, step.matrix, geometry, [solid, masked, cut]);
+    }
+
+    /// Draws what hides the sky (opaque and alpha-masked surfaces within
+    /// `matrix`) with `pipelines` for solid, masked and clipped batches.
+    fn draw_sky_occluders<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'_>,
+        matrix: Mat4,
+        geometry: ShadowCasters<'a>,
+        [solid, masked_pipeline, clipped]: [&'a wgpu::RenderPipeline; 3],
+    ) {
+        let planes = frustum_planes(matrix);
         let mut bound = Bound::default();
         for (scene, instance_buffer, range, cut) in geometry.depth_draws(&self.identity_instance) {
             if scene.vertex_count == 0
@@ -5435,24 +5490,24 @@ impl SceneRenderer {
             {
                 continue;
             }
-            bound.geometry(&mut pass, &scene.vertices, instance_buffer, &scene.indices);
+            bound.geometry(pass, &scene.vertices, instance_buffer, &scene.indices);
             for batch in &scene.batches {
                 let (blend, _, background, masked, _) = scene.material_modes[batch.material];
                 if blend != 0 || background {
                     continue;
                 }
                 bound.pipeline(
-                    &mut pass,
-                    &self.shadows.pipelines[if masked {
-                        1
+                    pass,
+                    if masked {
+                        masked_pipeline
                     } else if cut {
-                        2
+                        clipped
                     } else {
-                        0
-                    }],
+                        solid
+                    },
                 );
                 if masked {
-                    bound.material(&mut pass, &scene.materials[batch.material]);
+                    bound.material(pass, &scene.materials[batch.material]);
                 }
                 pass.draw_indexed(
                     scene.index_range(&batch.indices),

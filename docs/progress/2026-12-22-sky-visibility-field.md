@@ -30,18 +30,37 @@ remove them, because the information was nine samples.
 Moving things (players, vehicles) no longer block the sky; ambient occlusion
 covers contact darkening.
 
+## Walls (after review)
+
+Review found sky leaking through one-stud walls, and a closed room reading
+open from high above. Two causes:
+
+- Blind interpolation blended voxels from the far side of a wall. The field now
+  records where surfaces cross each voxel's three edges (`sky_links.wgsl`,
+  one pixel per lattice line, three passes per rebuild). A receiver leaves out
+  voxels a surface cuts it off from, judged by the lines around its cell; where
+  that leaves nothing, by each voxel's own lines.
+- The sky depth passes reused the sun casters' slope-scaled bias, which opened
+  roofs seen edge-on to the voxels under them. They now have unbiased
+  pipelines.
+
+Each cascade also sits a quarter step lower, so the eye is in its upper half.
+`stud_walls_keep_the_sky_out_right_up_to_them` covers all four walls and
+corners on two grid offsets, from 8 and 90 units up.
+
 ## Evidence
 
 GPU times are from `lighting_probe` on Maxwell's PC.
 
 | View | Before | After |
 |---|---|---|
-| Crazy Collage Madness, 187,762 bricks, 1080p, MSAA4, AO | 24.6 ms | 9.8 ms |
-| Beta City bedroom, spawn, Soft Shading's share | 3.24 ms | 1.03 ms |
-| Beta City bedroom, overview, Soft Shading's share | 4.63 ms | 1.46 ms |
+| Crazy Collage Madness, 187,762 bricks, 1080p, MSAA4, AO | 24.6 ms | 9.7 ms |
+| Beta City bedroom, spawn, whole frame, Soft Shading on | 3.24 ms | 1.31 ms |
+| Beta City bedroom, overview, whole frame, Soft Shading on | 4.63 ms | 2.01 ms |
 
-A rebuild costs about 3 ms per direction on Crazy Collage (measure with
-`BRI_STAGED=1`). The bedroom looks the same before and after, with no leaks.
+Soft Shading itself now adds about 2.1 ms on Crazy Collage (0.5 ms before the
+wall check) and 0.3 to 0.6 ms in the bedroom. A rebuild frame added about
+2.3 ms of sky work on Crazy Collage (`BRI_STAGED=1`). The bedroom looks the same before and after, with no leaks.
 On the Sand Castle ground the stripes are gone; a faint unevenness of one or
 two levels remains, visible only with the contrast stretched.
 
@@ -60,6 +79,7 @@ Checks run:
 ## Open
 
 - Maxwell's playtest. Only offscreen renders so far.
-- Walls thinner than about a unit could leak a little sky.
+- A room narrower than a coarse cascade's spacing (16 units, beyond about 250
+  units away) falls between its lines and can read open.
 - The tint catches up a few seconds after brick edits or a long move.
-- About 36 MB of GPU memory. Not measured on Intel or midrange hardware.
+- About 76 MB of GPU memory. Not measured on Intel or midrange hardware.
