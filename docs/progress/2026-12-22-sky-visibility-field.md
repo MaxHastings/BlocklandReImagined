@@ -54,12 +54,12 @@ GPU times are from `lighting_probe` on Maxwell's PC.
 
 | View | Before | After |
 |---|---|---|
-| Crazy Collage Madness, 187,762 bricks, 1080p, MSAA4, AO | 24.6 ms | 9.7 ms |
-| Beta City bedroom, spawn, whole frame, Soft Shading on | 3.24 ms | 1.31 ms |
-| Beta City bedroom, overview, whole frame, Soft Shading on | 4.63 ms | 2.01 ms |
+| Crazy Collage Madness, 187,762 bricks, 1080p, MSAA4, AO | 24.6 ms | 9.8 ms |
+| Beta City bedroom, spawn, whole frame, Soft Shading on | 3.24 ms | 1.25 ms |
+| Beta City bedroom, overview, whole frame, Soft Shading on | 4.63 ms | 1.92 ms |
 
 Soft Shading itself now adds about 2.1 ms on Crazy Collage (0.5 ms before the
-wall check) and 0.3 to 0.6 ms in the bedroom. A rebuild frame added about
+wall check) and 0.3 to 0.5 ms in the bedroom. A rebuild frame added about
 2.3 ms of sky work on Crazy Collage (`BRI_STAGED=1`). The bedroom looks the same before and after, with no leaks.
 On the Sand Castle ground the stripes are gone; a faint unevenness of one or
 two levels remains, visible only with the contrast stretched.
