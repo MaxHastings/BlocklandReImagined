@@ -272,6 +272,9 @@ impl Planner {
     }
 }
 
+/// Who asked, for which point, and the thread that has the planner.
+type Working = (OwnerId, Vec3, std::thread::JoinHandle<(Planner, Answer)>);
+
 /// The planner and the one question it may be working on in the background.
 #[derive(Default)]
 pub(in crate::session) struct Planning {
@@ -279,8 +282,7 @@ pub(in crate::session) struct Planning {
     /// within the tick.
     pub background: bool,
     planner: Planner,
-    /// Who asked, for which point, and the thread that has the planner.
-    working: Option<(OwnerId, Vec3, std::thread::JoinHandle<(Planner, Answer)>)>,
+    working: Option<Working>,
     ready: BTreeMap<OwnerId, (Vec3, Answer)>,
 }
 
@@ -294,6 +296,7 @@ impl Session {
     /// The move `bot` should make from where its chassis really is, with the
     /// road `points` ahead: `points[0]` to `points[1]` is the stretch in
     /// hand. `None` while it is still being worked out.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn bot_plan_move(
         &mut self,
         bot: OwnerId,

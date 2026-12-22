@@ -133,10 +133,10 @@ impl Session {
                     // Points under the chassis steer nothing.
                     .skip_while(|p| flat(*p - at).length() < width),
             );
-            if points.len() == 1 {
-                if let Some(p) = wanted.filter(|p| p.through.is_none()) {
-                    points.push(p.feet);
-                }
+            if points.len() == 1
+                && let Some(p) = wanted.filter(|p| p.through.is_none())
+            {
+                points.push(p.feet);
             }
             if let Some(feet) = strike {
                 if points.len() == 1 {

@@ -492,16 +492,16 @@ fn a_driver_held_at_an_unreachable_lip_stops_at_the_edge_and_gives_up() {
     // driver never abandons a moving car to the drop: it brakes to rest
     // short of the lip, the give-up follows at rest, and the car stays on
     // the approach instead of sticking below the deck.
-    check_failed_approach(96, false);
+    check_failed_approach(96);
 }
 
 #[test]
 fn a_short_rear_deck_is_reported_before_retrying_the_jump() {
-    check_failed_approach(12, true);
+    check_failed_approach(12);
 }
 
-fn check_failed_approach(deck: u8, short: bool) {
-    let (mut arena, host, bot, car) = grid(
+fn check_failed_approach(deck: u8) {
+    let (mut arena, _, bot, car) = grid(
         bri_vehicles::testing::CAR,
         None,
         Some(Jump::Late { gap: 20., deck }),

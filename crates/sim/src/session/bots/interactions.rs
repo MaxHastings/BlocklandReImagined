@@ -18,9 +18,7 @@ const DRIVE_FLOOR_COS: f32 = 0.85;
 #[derive(Clone, Copy)]
 enum Sweep {
     Clear,
-    Traffic,
     Climb,
-    Touchdown(Vec3),
 }
 /// What each unit of the walk to an opportunity takes off its utility.
 const TRAVEL_COST: f32 = 0.002;
@@ -32,7 +30,6 @@ const REVERSE_DEGREES: f32 = 103.0;
 const REVERSE_DISTANCE: f32 = 16.0;
 const DISMOUNT_BEAT: u64 = 360;
 const OBJECTS_PER_BOT: usize = 8;
-const LOOKAHEAD_POINTS: usize = 24;
 /// How far past its own half-length a driver that only carries its bot to
 /// an enemy stops and gets out: about where the bot fights from on foot.
 const LEAVE_REACH: f32 = 3.0;
@@ -585,9 +582,6 @@ impl Session {
                 // For an objective only the controls take it there.
                 // Exploring must not quietly reboard a car the driver just
                 // left at a drop. A new assignment still takes precedence.
-                if want == Want::Explore && self.bots.brains[&bot].objective.spent_run_up(v.id.0) {
-                    return None;
-                }
                 if want == Want::Objective && !role.controls {
                     return None;
                 }
@@ -1634,9 +1628,6 @@ impl Session {
             if c.user_data == own_tag {
                 return false;
             }
-            if matches!(sweep, Sweep::Traffic) {
-                return c.user_data >> 64 == super::super::vehicles::VEHICLE_TAG >> 64;
-            }
             if c.user_data >> 64 == 1 {
                 let owner = c.user_data as u64;
                 if owner == bot || self.mounted(owner).is_some_and(|(id, _)| id == v.id.0) {
@@ -1666,21 +1657,9 @@ impl Session {
             // Follow consecutive ramp faces only when they turn the sweep
             // farther uphill. A steep face or an exhausted budget blocks it.
             for _ in 0..4 {
-                let Some((handle, hit)) = query.cast_shape(&contact, delta, shape, options) else {
+                let Some((_, hit)) = query.cast_shape(&contact, delta, shape, options) else {
                     return true;
                 };
-                if let Sweep::Touchdown(landing) = sweep {
-                    // A nose can meet an incline above the centre's predicted
-                    // height. Test the actual plane, never a moving obstacle.
-                    let physics = &self.simulation.physics;
-                    return delta.y < 0.
-                        && hit.normal1.y >= DRIVE_FLOOR_COS
-                        && (hit.witness1 - landing).dot(hit.normal1).abs()
-                            <= crate::nav::HINT_BAND
-                        && physics.colliders[handle]
-                            .parent()
-                            .is_none_or(|body| physics.bodies[body].is_fixed());
-                }
                 if !matches!(sweep, Sweep::Climb) || hit.normal1.y < DRIVE_FLOOR_COS {
                     return false;
                 }

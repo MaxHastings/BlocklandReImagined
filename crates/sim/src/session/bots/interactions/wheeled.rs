@@ -377,47 +377,9 @@ impl Rig {
         Some(Self { world, vehicles })
     }
 
-    /// The chassis standing at `at`, facing along `way`, rolling at `speed`.
-    pub fn standing(
-        &mut self,
-        definition: &Definition,
-        scale: f32,
-        at: Vec3,
-        way: Vec3,
-        speed: f32,
-    ) -> Option<State> {
-        let support = definition
-            .wheels
-            .iter()
-            .map(|w| (w.position[1] - w.radius - w.rest_length) * scale)
-            .fold(definition.bounds_min[1] * scale, f32::min);
-        let above = at + Vec3::Y * 3.;
-        let floor = self
-            .world
-            .query_pipeline_with_filter(QueryFilter::only_fixed())
-            .cast_ray(&Ray::new(above, Vec3::NEG_Y), 16., true)
-            .map_or(at.y, |(_, t)| above.y - t);
-        let v = self.vehicles.vehicle_snapshot(&self.world, KART)?;
-        let q = glam::Quat::from_rotation_y(-yaw_to(flat(way)));
-        let mut state = State::of(&v);
-        let m = &mut state.motion;
-        m.transform = Transform {
-            position: [at.x, floor - support + 0.15, at.z],
-            rotation: q.to_array(),
-        };
-        m.velocity = (q * Vec3::NEG_Z * speed).to_array();
-        m.angular_velocity = [0.; 3];
-        m.mouse_steering = [0.; 2];
-        m.steering = 0.;
-        for (tire, w) in m.wheel_tire.iter_mut().zip(&definition.wheels) {
-            *tire = Default::default();
-            tire.spin = speed / (w.radius * scale).max(0.05);
-        }
-        Some(state)
-    }
-
     /// Make `step` from `state`: how it went on reaching `road[1]`, or
     /// `None` if it fell, stuck or wrecked. `others` are in the way.
+    #[allow(clippy::too_many_arguments)]
     pub fn among(
         &mut self,
         others: &[Other],

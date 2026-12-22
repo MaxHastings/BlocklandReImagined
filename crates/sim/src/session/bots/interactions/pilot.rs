@@ -172,7 +172,6 @@ pub(super) struct Pedals {
     /// The steering lock wanted, for a chassis steered by the look.
     pub steer: f32,
     pub travel_sign: f32,
-    pub heading_error: f32,
 }
 
 pub(super) fn pedals(
@@ -220,9 +219,7 @@ pub(super) fn pedals(
     let wrong_way = signed * travel_sign < -0.5;
     // Nothing brakes in the air, and no pedal helps there.
     let brake = pose.grounded && (wrong_way || signed * travel_sign > limit + 1.5);
-    let forward = if brake {
-        0.
-    } else if pose.grounded && signed * travel_sign > limit {
+    let forward = if brake || pose.grounded && signed * travel_sign > limit {
         0.
     } else {
         travel_sign * (1. - heading_error.abs() * 0.4).clamp(0.3, 1.)
@@ -233,7 +230,6 @@ pub(super) fn pedals(
         turn,
         steer,
         travel_sign,
-        heading_error,
     }
 }
 

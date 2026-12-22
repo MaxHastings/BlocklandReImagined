@@ -600,24 +600,11 @@ impl GroundingBudget {
     }
 }
 
-/// Remember where the car stopped, not a timeout that would make an
-/// unchanged run-up seem worth repeating.
-#[derive(Clone, Debug)]
-pub(super) struct SpentRunUp {
-    pub vehicle: u64,
-    pub at: Vec3,
-    pub length: f32,
-    pub revision: u64,
-}
-
 /// A step that failed, with the game, round and team it was tried in: one
 /// entry a step (`PartialEq` is by its action), forgotten when it lapses
 /// or its context goes.
 #[derive(Clone, Debug)]
 struct FailedAction {
-    // A spent run-up can be attempted again after the road changes or
-    // the vehicle has moved. The assignment already keys the round and leg.
-    run_up: Option<SpentRunUp>,
     action_id: String,
     cause: Cause,
     executor: Executor,
@@ -805,41 +792,23 @@ impl State {
                 }))
     }
     pub(super) fn fail(&mut self, tick: u64, reason: &'static str) {
-        self.fail_for(tick, reason, APPROACH_TIMEOUT * 2, None);
+        self.fail_for(tick, reason, APPROACH_TIMEOUT * 2);
     }
     /// A route attempt failed, not the action's rules or capabilities.
     /// Reaching a destination can work after a local replan; blacklisting
     /// delivery for a minute makes a carrier abandon it to chase enemies.
     pub(super) fn navigation_failed(&mut self, tick: u64, reason: &'static str) {
-        self.fail_for(tick, reason, UNREACHED_TICKS, None);
+        self.fail_for(tick, reason, UNREACHED_TICKS);
         // Revisit alternatives on the ordinary planning cadence, while the
         // failed approach is still excluded. Waiting until its exclusion
         // expires makes the same cheaper unreachable action win every turn.
         self.next = tick.saturating_add(REPLAN_TICKS);
     }
-    pub(super) fn spent_run_up(&self, vehicle: u64) -> bool {
-        self.failed
-            .iter()
-            .any(|f| f.run_up.as_ref().is_some_and(|r| r.vehicle == vehicle))
-    }
-
-    pub(super) fn run_up_failed(&mut self, tick: u64, run: SpentRunUp) {
-        self.fail_for(tick, "objective run-up exhausted", u64::MAX, Some(run));
-        self.next = tick.saturating_add(REPLAN_TICKS);
-    }
-
-    fn fail_for(
-        &mut self,
-        tick: u64,
-        reason: &'static str,
-        retry: u64,
-        run_up: Option<SpentRunUp>,
-    ) {
+    fn fail_for(&mut self, tick: u64, reason: &'static str, retry: u64) {
         self.paused = false;
         if let Some(step) = self.step.take() {
             self.failed.give_up(
                 FailedAction {
-                    run_up,
                     action_id: step.action_id,
                     cause: step.cause,
                     executor: step.executor,

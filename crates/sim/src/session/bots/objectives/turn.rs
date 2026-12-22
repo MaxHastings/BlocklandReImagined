@@ -39,12 +39,7 @@ impl Session {
         }
         if tick >= state.next {
             state.failed.prune(tick, |f| {
-                f.run_up.as_ref().is_none_or(|run| {
-                    self.simulation.state().revision == run.revision
-                        && self.observed_vehicle(run.vehicle).is_some_and(|v| {
-                            run.at.distance(Vec3::from(v.transform.position)) < run.length
-                        })
-                }) && f.executor.validate(self, bot)
+                f.executor.validate(self, bot)
                     && f.cause.validate(self, bot, true)
                     && self.game_of(bot) == Some(f.game)
                     && self
