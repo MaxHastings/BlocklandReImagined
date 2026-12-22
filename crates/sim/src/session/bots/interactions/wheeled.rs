@@ -47,6 +47,9 @@ pub(in crate::session::bots) struct Move {
     pace: [f32; 3],
     /// Share of top speed to be down to on arriving.
     exit: f32,
+    /// How the nose is held while in the air: the mouse pulled back or
+    /// pushed forward, as a share of its travel.
+    lift: f32,
 }
 
 fn along(k: [f32; 3], share: f32) -> f32 {
@@ -68,6 +71,7 @@ impl Move {
         offset: [0.; 3],
         pace: [1.; 3],
         exit: 1.,
+        lift: 0.,
     };
 
     /// Something to try: anything at all, or a small change to `near`.
@@ -83,6 +87,7 @@ impl Move {
                 m.runup = (m.runup + dice.within(-12., 12.)).clamp(0., 90.);
             }
             m.exit = (m.exit + dice.within(-0.2, 0.2)).clamp(0.2, 1.);
+            m.lift = (m.lift + dice.within(-0.3, 0.3)).clamp(-1., 1.);
             return m;
         }
         let base = dice.within(-1.5, 1.5);
@@ -107,6 +112,11 @@ impl Move {
                 1.
             } else {
                 dice.within(0.2, 0.9)
+            },
+            lift: if dice.roll() < 0.5 {
+                0.
+            } else {
+                dice.within(-1., 1.)
             },
         }
     }
@@ -215,7 +225,18 @@ impl Attempt {
                 wanted.signum()
             },
             brake,
-            look_delta: [(steer - pose.steering).clamp(-0.05, 0.05), 0.],
+            look_delta: [
+                (steer - pose.steering).clamp(-0.05, 0.05),
+                {
+                    // Level again once the wheels are down.
+                    let held = if pose.grounded {
+                        0.
+                    } else {
+                        self.step.lift * chassis.max_steering
+                    };
+                    (held - v.mouse_steering[1]).clamp(-0.05, 0.05)
+                },
+            ],
             strafe_steering_off: true,
             auto_return_off: true,
             ..Default::default()

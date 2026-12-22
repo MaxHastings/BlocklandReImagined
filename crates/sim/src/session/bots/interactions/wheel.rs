@@ -302,6 +302,7 @@ impl Session {
             input.jump = controls.brake || obstacle || waiting;
             input.forward = if input.jump { 0. } else { controls.throttle };
             input.yaw = wrap(previous + controls.look_delta[0]);
+            input.pitch = (self.peers[&bot].input.pitch + controls.look_delta[1]).clamp(-1.4, 1.4);
             return Driven {
                 input,
                 waypoint: Some(points[1]),
