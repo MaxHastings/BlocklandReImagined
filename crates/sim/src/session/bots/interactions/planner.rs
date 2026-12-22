@@ -197,23 +197,138 @@ impl Search<'_> {
     }
 }
 
+/// Everything one decision needs, owned, so it can be made off the game's
+/// own thread.
+struct Question {
+    definition: bri_vehicles::Definition,
+    chassis: Chassis,
+    state: State,
+    points: Vec<Vec3>,
+    others: Vec<Other>,
+    temper: f32,
+    waters: Vec<bri_content::water::Water>,
+}
+
+/// The move to make and how long it should take; `None` when nothing tried
+/// gets through.
+type Answer = Option<(Move, u32)>;
+
+impl Planner {
+    fn answer(&mut self, q: &Question) -> Answer {
+        let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let rigs = self
+            .rigs
+            .entry((q.definition.id.clone(), q.chassis.scale.to_bits()))
+            .or_insert_with(|| (0..cores.saturating_sub(1).max(2)).map(|_| None).collect());
+        let mut search = Search {
+            definition: &q.definition,
+            chassis: q.chassis,
+            colliders: &self.colliders,
+            waters: &q.waters,
+            known: &self.known,
+            rigs,
+            road: &q.points,
+            others: &q.others,
+            temper: q.temper,
+            dice: Dice(self.dice),
+            tried: 0,
+            best: Vec::new(),
+            first: 0,
+        };
+        search.extend(0, &q.state, 0., &mut Vec::new());
+        if search.best.is_empty() && !q.others.is_empty() {
+            // No way through without touching someone: go anyway.
+            search.others = &[];
+            search.tried = 0;
+            search.extend(0, &q.state, 0., &mut Vec::new());
+        }
+        let (dice, best, ticks) = (search.dice, search.best, search.first);
+        self.dice = dice.0;
+        for (leg, &step) in best.iter().enumerate() {
+            let at = key(q.points[leg], q.points[leg + 1]);
+            self.known.insert((q.definition.id.clone(), at), step);
+        }
+        best.first().map(|&step| (step, ticks))
+    }
+}
+
+/// The planner and the one question it may be working on in the background.
+#[derive(Default)]
+pub(in crate::session) struct Planning {
+    /// Answer on a thread of its own, as a live game does, instead of
+    /// within the tick.
+    pub background: bool,
+    planner: Planner,
+    /// Who asked, for which point, and the thread that has the planner.
+    working: Option<(OwnerId, Vec3, std::thread::JoinHandle<(Planner, Answer)>)>,
+    ready: BTreeMap<OwnerId, (Vec3, Answer)>,
+}
+
 impl Session {
-    /// The move to make from where this chassis really is, with the road
-    /// `points` ahead: `points[0]` to `points[1]` is the stretch in hand.
-    /// `None` when nothing tried gets through it.
+    /// Make bot decisions on a background thread, so that thinking never
+    /// holds up a tick. A live host turns this on.
+    pub fn set_bot_planning_in_background(&mut self, on: bool) {
+        self.bots.planning.background = on;
+    }
+
+    /// The move `bot` should make from where its chassis really is, with the
+    /// road `points` ahead: `points[0]` to `points[1]` is the stretch in
+    /// hand. `None` while it is still being worked out.
     pub(super) fn bot_plan_move(
         &mut self,
+        bot: OwnerId,
         definition: &str,
         chassis: Chassis,
         state: State,
         points: &[Vec3],
         others: &[Other],
         temper: f32,
-    ) -> Option<(Move, u32)> {
-        let mut planner = std::mem::take(&mut self.bots.planner);
+    ) -> Option<Answer> {
+        let mut planning = std::mem::take(&mut self.bots.planning);
+        let answer = self.planned(
+            &mut planning,
+            bot,
+            definition,
+            (chassis, state),
+            points,
+            others,
+            temper,
+        );
+        self.bots.planning = planning;
+        answer
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn planned(
+        &mut self,
+        planning: &mut Planning,
+        bot: OwnerId,
+        definition: &str,
+        (chassis, state): (Chassis, State),
+        points: &[Vec3],
+        others: &[Other],
+        temper: f32,
+    ) -> Option<Answer> {
+        if planning.working.as_ref().is_some_and(|w| w.2.is_finished())
+            && let Some((asker, to, thread)) = planning.working.take()
+            && let Ok((planner, answer)) = thread.join()
+        {
+            planning.planner = planner;
+            planning.ready.insert(asker, (to, answer));
+        }
+        let to = points[1];
+        if let Some((for_point, answer)) = planning.ready.remove(&bot)
+            && for_point.distance(to) < 0.5
+        {
+            return Some(answer);
+        }
+        if planning.working.is_some() {
+            return None;
+        }
         let bricks = self.simulation.state().bricks.len();
+        let planner = &mut planning.planner;
         if planner.bricks != bricks {
-            planner = Planner {
+            *planner = Planner {
                 bricks,
                 dice: planner.dice,
                 ..Default::default()
@@ -232,50 +347,32 @@ impl Session {
                 .map(|(_, c)| c.clone())
                 .collect();
         }
-        let chosen = self
-            .vehicles
-            .world
-            .as_ref()
-            .and_then(|w| w.definition(definition))
-            .and_then(|d| {
-                let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-                let rigs = planner
-                    .rigs
-                    .entry((definition.to_owned(), chassis.scale.to_bits()))
-                    .or_insert_with(|| (0..cores.max(2)).map(|_| None).collect());
-                let mut search = Search {
-                    definition: d,
-                    chassis,
-                    colliders: &planner.colliders,
-                    waters: &self.simulation.waters,
-                    known: &planner.known,
-                    rigs,
-                    road: points,
-                    others,
-                    temper,
-                    dice: Dice(planner.dice),
-                    tried: 0,
-                    best: Vec::new(),
-                    first: 0,
-                };
-                search.extend(0, &state, 0., &mut Vec::new());
-                if search.best.is_empty() && !others.is_empty() {
-                    // No way through without touching someone: go anyway.
-                    search.others = &[];
-                    search.tried = 0;
-                    search.extend(0, &state, 0., &mut Vec::new());
-                }
-                let (dice, best, ticks) = (search.dice, search.best, search.first);
-                planner.dice = dice.0;
-                for (leg, &step) in best.iter().enumerate() {
-                    planner.known.insert(
-                        (definition.to_owned(), key(points[leg], points[leg + 1])),
-                        step,
-                    );
-                }
-                best.first().map(|&step| (step, ticks))
-            });
-        self.bots.planner = planner;
-        chosen
+        let question = Question {
+            definition: self
+                .vehicles
+                .world
+                .as_ref()
+                .and_then(|w| w.definition(definition))?
+                .clone(),
+            chassis,
+            state,
+            points: points.to_vec(),
+            others: others.to_vec(),
+            temper,
+            waters: self.simulation.waters.clone(),
+        };
+        if !planning.background {
+            return Some(planner.answer(&question));
+        }
+        let mut planner = std::mem::take(planner);
+        planning.working = Some((
+            bot,
+            to,
+            std::thread::spawn(move || {
+                let answer = planner.answer(&question);
+                (planner, answer)
+            }),
+        ));
+        None
     }
 }

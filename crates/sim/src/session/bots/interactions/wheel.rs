@@ -176,14 +176,31 @@ impl Session {
                     }
                     _ => {
                         let state = wheeled::State::of(v);
-                        let attempt = self
-                            .bot_plan_move(&v.definition, chassis, state, &points, &others, style)
-                            .map(|(step, ticks)| {
-                                wheeled::Attempt::new(step, pose.at, to).expecting(ticks)
-                            });
-                        self.bots.brains.get_mut(&bot).unwrap().wheel.attempt =
-                            Some((to, attempt, tick));
-                        attempt
+                        let answer = self.bot_plan_move(
+                            bot,
+                            &v.definition,
+                            chassis,
+                            state,
+                            &points,
+                            &others,
+                            style,
+                        );
+                        match answer {
+                            Some(answer) => {
+                                let attempt = answer.map(|(step, ticks)| {
+                                    wheeled::Attempt::new(step, pose.at, to).expecting(ticks)
+                                });
+                                self.bots.brains.get_mut(&bot).unwrap().wheel.attempt =
+                                    Some((to, attempt, tick));
+                                attempt
+                            }
+                            // Still thinking: carry on with what it was doing.
+                            None => self.bots.brains[&bot]
+                                .wheel
+                                .attempt
+                                .filter(|a| a.0.distance(to) < 0.5)
+                                .and_then(|a| a.1),
+                        }
                     }
                 }
             });

@@ -228,18 +228,15 @@ impl Attempt {
                 wanted.signum()
             },
             brake,
-            look_delta: [
-                (steer - pose.steering).clamp(-0.05, 0.05),
-                {
-                    // Level again once the wheels are down.
-                    let held = if pose.grounded {
-                        0.
-                    } else {
-                        self.step.lift * chassis.max_steering
-                    };
-                    (held - v.mouse_steering[1]).clamp(-0.05, 0.05)
-                },
-            ],
+            look_delta: [(steer - pose.steering).clamp(-0.05, 0.05), {
+                // Level again once the wheels are down.
+                let held = if pose.grounded {
+                    0.
+                } else {
+                    self.step.lift * chassis.max_steering
+                };
+                (held - v.mouse_steering[1]).clamp(-0.05, 0.05)
+            }],
             strafe_steering_off: true,
             auto_return_off: true,
             ..Default::default()

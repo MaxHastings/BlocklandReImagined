@@ -252,6 +252,7 @@ impl HostSetup {
         let content = &self.content;
         let mut session = Session::new(map.simulation);
         session.set_lan_host(self.lan);
+        session.set_bot_planning_in_background(true);
         if let Some(root) = &self.world_saves {
             session.set_world_save_root(root.clone());
         }
