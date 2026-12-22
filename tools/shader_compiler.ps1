@@ -40,10 +40,10 @@ function Expand-ShaderCompiler($Pin, [string]$Archive, [string]$Destination) {
         foreach ($file in @($Pin.ships)) {
             $entry = $zip.GetEntry([string]$file.from)
             if ($null -eq $entry) { throw "The shader compiler archive has no $($file.from)." }
-            $destination = Join-Path $Destination (([string]$file.to).Replace('/',[IO.Path]::DirectorySeparatorChar))
-            [IO.Directory]::CreateDirectory((Split-Path -Parent $destination)) | Out-Null
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination, $true)
-            $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+            $target = Join-Path $Destination (([string]$file.to).Replace('/',[IO.Path]::DirectorySeparatorChar))
+            [IO.Directory]::CreateDirectory((Split-Path -Parent $target)) | Out-Null
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+            $hash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($hash -cne [string]$file.sha256) { throw "$($file.from) in the shader compiler archive has sha256 $hash, not the pinned $($file.sha256)." }
         }
     } finally { $zip.Dispose() }

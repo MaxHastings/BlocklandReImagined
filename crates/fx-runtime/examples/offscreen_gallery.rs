@@ -171,8 +171,7 @@ async fn run() -> Result<()> {
     );
     std::fs::create_dir_all(&args[1])?;
     let pack = EffectsPack::load(&args[0])?;
-    let instance =
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let instance = bri_render::offscreen::instance();
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,

@@ -33,8 +33,7 @@ fn planar_sprites_keep_source_roll_spin_and_edge_on_geometry() {
             }],
         )
         .unwrap();
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = bri_render::offscreen::instance();
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let (device, queue) = adapter.request_device(&Default::default()).await.unwrap();
         let mut renderer = EffectsRenderer::new(
@@ -238,8 +237,7 @@ fn a_reloaded_pack_needs_its_own_atlas_and_invalid_values_remain_errors() {
         };
         let base = make_pack(&["base"]);
         let addon = make_pack(&["base", "addon-icon"]);
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = bri_render::offscreen::instance();
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let (device, queue) = adapter.request_device(&Default::default()).await.unwrap();
         let renderer = |pack: &EffectsPack| {
@@ -389,8 +387,7 @@ fn billboard_blends_and_depth_match_the_host_pass() {
             });
         }
         let pack = EffectsPack::from_parts(library, pack.manifest.clone(), textures).unwrap();
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = bri_render::offscreen::instance();
         let adapter = instance.request_adapter(&Default::default()).await.unwrap();
         let (device, queue) = adapter.request_device(&Default::default()).await.unwrap();
         let mut renderer = EffectsRenderer::new(
