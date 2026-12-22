@@ -1,12 +1,14 @@
 //! A bot at the wheel, the same for every mode: a mode only says where to
-//! go. Each tick it works out the road ahead (`Road`), decides on exactly
-//! one thing to be doing (`Act`), and presses a driver's controls for it.
+//! go. Each tick it works out the way ahead (`Way`), decides on exactly one
+//! thing to be doing (`Act`), and presses a driver's controls for it.
 //!
-//! On a road with a rehearsed move (`planner`) it follows the move. Without
-//! one it steers by eye (`pilot`) and trusts nothing: it stops at drops,
-//! backs off them, and backs out of jams.
+//! A road, the mode's own or the few points it names, is read as a `course`
+//! and driven as it lies. A walking path or a bare place is not road: there
+//! the driver watches the ground, stops at drops and backs off them.
+use super::course::Course;
 use super::*;
 use crate::reach::Handling;
+use std::sync::Arc;
 
 /// How far along a walking path a driver looks.
 const PATH_AHEAD: usize = 24;
@@ -14,91 +16,65 @@ const PATH_AHEAD: usize = 24;
 const CRAWL: f32 = 4.;
 /// Ticks spent backing away from a drop before looking again.
 const RETREAT: u64 = 150;
-/// A first stretch this long is road rather than a way out of a bay.
-const FAR: f32 = 30.;
-/// How near a moving chassis has to be to matter to a plan.
-const NOTICE: f32 = 18.;
-/// How often a move is thought over while others are near.
-const RECONSIDER: u64 = 90;
-/// How long "no way found" stands before it is asked again.
-const ASK_AGAIN: u64 = 60;
 
 /// What the driver remembers between ticks.
 #[derive(Default)]
 pub(in crate::session::bots) struct Wheel {
-    /// The course point it drives to, where that stretch set out from, and
-    /// whether that start was itself a course point.
-    leg: Option<(Vec3, Vec3, bool)>,
-    plan: Option<Plan>,
-    /// Where it is along the track's line.
-    station: usize,
+    /// The course point it drives to and where that stretch set out from.
+    leg: Option<(Vec3, Vec3)>,
+    /// The mode's road it is on, and where along it.
+    station: Option<(u64, usize)>,
     /// Braking to rest for a drop ahead: once begun it is finished.
     braking_for_drop: bool,
     /// Backing away from a drop until this tick.
     retreat: u64,
 }
 
-/// What the planner last said about the stretch to `to`.
-#[derive(Clone, Copy)]
-struct Plan {
-    to: Vec3,
-    /// The move being made; `None` when nothing tried gets through.
-    attempt: Option<wheeled::Attempt>,
-    since: u64,
-}
-
 impl Wheel {
-    /// The start of the stretch to `to`, and whether it is a stretch of road
-    /// rather than the way from wherever the seat was taken.
-    fn stretch(&mut self, to: Vec3, at: Vec3) -> (Vec3, bool) {
+    /// Where the stretch to `to` set out from.
+    fn stretch(&mut self, to: Vec3, at: Vec3) -> Vec3 {
         match self.leg {
-            Some((point, from, road)) if point.distance(to) < 0.5 => (from, road),
+            Some((point, from)) if point.distance(to) < 0.5 => from,
             previous => {
-                let from = previous.map_or(at, |(point, ..)| point);
-                self.leg = Some((to, from, previous.is_some()));
-                (from, previous.is_some())
+                let from = previous.map_or(at, |(point, _)| point);
+                self.leg = Some((to, from));
+                from
             }
         }
-    }
-
-    fn plan_for(&self, to: Vec3) -> Option<Plan> {
-        self.plan.filter(|p| p.to.distance(to) < 0.5)
     }
 }
 
 /// Where this tick's driving is headed.
-struct Road {
-    /// `points[0]` is where the stretch in hand set out from, `points[1]`
-    /// what it drives to, the rest what follows.
-    points: Vec<Vec3>,
-    kind: Kind,
+enum Way {
+    /// A road, and where along it the chassis is. `trusted` when the mode
+    /// laid it, so the ground under it needs no watching.
+    Road {
+        course: Arc<Course>,
+        here: usize,
+        to: Vec3,
+        trusted: bool,
+    },
+    /// A walking path or a bare place, steered at point by point, pulling up
+    /// where it ends when `stops`.
+    Walk { to: Option<Vec3>, stops: bool },
 }
 
-#[derive(Clone, Copy)]
-enum Kind {
-    /// A mode's road, or a declared jump: something to rehearse. `proven`
-    /// when the stretch in hand is road and not the way out of a bay.
-    Course { proven: bool, jump: bool },
-    /// A walking path or a bare destination, steered by eye.
-    Path {
-        /// Pull up where it ends.
-        stops: bool,
-        /// Steer straight at the next point, as a walking path is driven.
-        direct: bool,
-    },
+impl Way {
+    fn to(&self) -> Option<Vec3> {
+        match self {
+            Way::Road { to, .. } => Some(*to),
+            Way::Walk { to, .. } => *to,
+        }
+    }
 }
 
 /// The one thing a driver does in a tick.
 enum Act {
-    /// Follow the track's proven line, with these keys and mouse.
-    Line(MoveInput),
-    /// Follow the rehearsed move.
-    Move(wheeled::Attempt),
-    /// Steer the line by eye.
+    /// Steer the way.
     Steer(pilot::Pedals),
-    /// Brake, keeping the wheel where the line wants it.
+    /// Brake, keeping the wheel where the way wants it.
     Hold(Option<pilot::Pedals>),
-    /// Give ground away from a drop with no way over it.
+    /// Give ground away from a drop.
     Retreat,
     /// Back out of a jam, a different lock each time.
     Unstick(pilot::Pedals),
@@ -146,58 +122,23 @@ impl Session {
         let (at, speed) = (pose.at, flat(pose.velocity).length());
         let signed = flat(pose.velocity).dot(pose.forward());
         let strike = self.bot_strike(&s);
-        let road = self.bot_road(&s, strike);
-        let to = road.points.get(1).copied();
-
+        let way = self.bot_way(&s, strike);
+        let to = way.to();
+        let trusted = matches!(way, Way::Road { trusted: true, .. });
         let waiting = s.course().is_some_and(|view| view.waiting)
             && self.vehicles.powered_down.contains(&s.v.id)
             || self.bot_assembling_crew(s.bot, s.tick)
                 && self.bot_coming_aboard(s.bot, s.v.id.0, s.tick);
         let brain = self.bots.brains.get_mut(&s.bot).unwrap();
         let stuck = brain.drive_idle_ticks(at, to.map(|to| flat(to - at)), waiting, s.tick);
-        // A run-up gives ground on purpose, and a kart under way is not
-        // stuck, whatever the clock says.
-        let running_up = brain
-            .wheel
-            .plan
-            .and_then(|p| p.attempt)
-            .is_some_and(|a| a.backing() && !a.overdue());
-        let recovering = !running_up && signed < CRAWL && backing_up(stuck);
-        if recovering {
-            // Whatever it was doing did not work: start it over afterwards.
-            brain.wheel.plan = None;
-        }
-
-        let chassis = wheeled::Chassis {
-            width: s.size().x,
-            top: s.handling.top,
-            max_steering: s.d.max_steering,
-            scale: s.v.scale,
-        };
-        // A track that carries its road is driven by its line, and by
-        // nothing else: while it is being proven, the driver waits.
-        let carried = s.course().and_then(|view| view.road);
-        let line = carried.and_then(|id| self.bot_line(s.bot, id, s.v, chassis, &s.handling));
-        let held = self.peers[&s.bot].input;
-        let on_line = line.filter(|_| !recovering).map(|line| {
-            let wheel = &mut self.bots.brains.get_mut(&s.bot).unwrap().wheel;
-            wheel.station = line.locate(wheel.station, at);
-            line.follow(s.v, wheel.station, &chassis, &held)
-        });
-        let following = if recovering || carried.is_some() {
-            None
-        } else {
-            self.bot_move_for(&s, &road, &pose, chassis)
-        };
+        let recovering = signed < CRAWL && backing_up(stuck);
 
         let rig = pilot::Rig {
             length: s.size().z,
             max_steering: s.d.max_steering,
             handling: s.handling.clone(),
         };
-        let pedals = to
-            .filter(|_| following.is_none() && on_line.is_none())
-            .map(|to| self.bot_steer(&s, &rig, &road, &pose, to, strike));
+        let pedals = self.bot_steer(&s, &rig, &way, &pose, strike);
 
         // Which way it is about to roll.
         let intended = pedals.map_or(1., |p| p.travel_sign) * if recovering { -1. } else { 1. };
@@ -207,7 +148,7 @@ impl Session {
             intended
         };
         let travel = pose.forward() * rolling;
-        let radius = chassis.width * 0.5;
+        let radius = s.size().x * 0.5;
         let nose = if rolling > 0. {
             -s.d.bounds_min[2]
         } else {
@@ -216,9 +157,9 @@ impl Session {
         let stopping = rig.handling.stopping(speed);
         let ally_reach = nose + stopping + ALLY_ROOM;
 
-        // Allies on foot are braked for anywhere; scenery only on a path
-        // nobody rehearses, along the arc it is turning on.
-        let obstacle = if following.is_none() && on_line.is_none() && matches!(road.kind, Kind::Path { .. }) {
+        // Allies on foot are braked for anywhere; scenery only off a road,
+        // along the arc it is turning on.
+        let obstacle = if matches!(way, Way::Walk { .. }) {
             let curvature = (s.v.angular_velocity[1] / speed.max(f32::EPSILON))
                 .clamp(-1. / rig.handling.tightest, 1. / rig.handling.tightest);
             let reach = if recovering {
@@ -237,17 +178,14 @@ impl Session {
         } else {
             self.bot_ally_corridor(s.bot, s.v, at, travel, ally_reach, radius)
         };
-        // With no move in hand nothing has proven the ground.
-        let drop = following.is_none()
-            && on_line.is_none()
-            && self.bot_vehicle_edge(s.v, at + travel * (stopping + radius), travel);
-        let shut_behind = following.is_none() && on_line.is_none() && {
+        let drop = !trusted && self.bot_vehicle_edge(s.v, at + travel * (stopping + radius), travel);
+        let shut_behind = !trusted && {
             let back = -pose.forward();
             self.bot_vehicle_edge(s.v, at + back * (stopping + radius * 2.), back)
         };
         let brain = self.bots.brains.get_mut(&s.bot).unwrap();
         brain.wheel.braking_for_drop =
-            following.is_none() && (drop || brain.wheel.braking_for_drop) && speed > STOPPED_SPEED;
+            !trusted && (drop || brain.wheel.braking_for_drop) && speed > STOPPED_SPEED;
         let edge = drop || brain.wheel.braking_for_drop;
         // Stopped on the lip: give ground and look again.
         if drop && speed < STOPPED_SPEED && !recovering {
@@ -272,10 +210,6 @@ impl Session {
 
         let act = if waiting {
             Act::Hold(pedals)
-        } else if let Some(controls) = on_line {
-            Act::Line(controls)
-        } else if let Some(attempt) = following {
-            Act::Move(attempt)
         } else if retreating {
             Act::Retreat
         } else {
@@ -292,14 +226,14 @@ impl Session {
                 p => Act::Hold(p),
             }
         };
-        self.bot_press(&s, &pose, act, obstacle, &road, chassis, &mut input);
+        self.bot_press(&s, &pose, act, &mut input);
 
         Driven {
             input,
             waypoint: to,
             obstacle,
             edge,
-            planned: following.is_some() || on_line.is_some(),
+            planned: trusted,
             waiting,
             recovering,
             stuck,
@@ -323,135 +257,100 @@ impl Session {
             .then_some(feet)
     }
 
-    /// The road: a course's own points, else the path navigation found.
-    fn bot_road(&mut self, s: &Seat<'_>, strike: Option<Vec3>) -> Road {
+    /// The way ahead: the mode's road, else the points a course names, else
+    /// the path navigation found.
+    fn bot_way(&mut self, s: &Seat<'_>, strike: Option<Vec3>) -> Way {
         let at = Vec3::from(s.v.transform.position);
         let course = s.course();
-        // A way onward, or a declared jump, is road; a bare place is
-        // somewhere to pull up.
-        if let Some(view) = course.filter(|v| v.exit.is_some() || v.launch.is_some()) {
-            let brain = self.bots.brains.get_mut(&s.bot).unwrap();
-            let (from, proven) = brain.wheel.stretch(view.point, at);
-            let mut points = vec![from, view.point];
-            points.extend(view.exit);
-            points.extend(view.lookahead.iter().flatten().copied());
-            let jump = view.launch.is_some();
-            return Road {
-                points,
-                kind: Kind::Course { proven, jump },
-            };
+        if let Some(view) = course {
+            // A track that carries its road is driven by it.
+            if let Some(id) = view.road
+                && let Some(road) = self
+                    .bots
+                    .roads
+                    .course(id, s.v, &s.handling, s.d.gravity())
+            {
+                let wheel = &mut self.bots.brains.get_mut(&s.bot).unwrap().wheel;
+                let here = wheel.station.filter(|(on, _)| *on == id).map(|(_, at)| at);
+                let here = road.locate(here, at);
+                wheel.station = Some((id, here));
+                return Way::Road {
+                    course: road,
+                    here,
+                    to: view.point,
+                    trusted: true,
+                };
+            }
+            // A way onward, or a declared jump, is road too.
+            if view.exit.is_some() || view.launch.is_some() {
+                let brain = self.bots.brains.get_mut(&s.bot).unwrap();
+                let mut points = vec![brain.wheel.stretch(view.point, at), view.point];
+                points.extend(view.exit);
+                points.extend(view.lookahead.iter().flatten().copied());
+                let road = Arc::new(Course::new(&points, &s.handling, s.d.gravity(), false));
+                return Way::Road {
+                    here: road.locate(None, at),
+                    course: road,
+                    to: view.point,
+                    trusted: true,
+                };
+            }
         }
         let brain = &self.bots.brains[&s.bot];
-        let mut points = vec![at];
-        points.extend(
-            brain
-                .plan
-                .iter()
-                .take(PATH_AHEAD)
-                .take_while(|p| p.through.is_none())
-                .map(|p| p.feet)
-                // Points under the chassis steer nothing.
-                .skip_while(|p| flat(*p - at).length() < s.size().x),
-        );
-        if points.len() == 1 {
-            points.extend(s.wanted.filter(|p| p.through.is_none()).map(|p| p.feet));
+        let mut points: Vec<Vec3> = brain
+            .plan
+            .iter()
+            .take(PATH_AHEAD)
+            .take_while(|p| p.through.is_none())
+            .map(|p| p.feet)
+            // Points under the chassis steer nothing.
+            .skip_while(|p| flat(*p - at).length() < s.size().x)
+            .collect();
+        // A course reached by a walking path pulls up at the path's end.
+        if course.is_some() && !points.is_empty() {
+            let to = points[0];
+            points.insert(0, at);
+            let road = Arc::new(Course::new(
+                &points,
+                &s.handling,
+                s.d.gravity(),
+                strike.is_none(),
+            ));
+            return Way::Road {
+                here: road.locate(None, at),
+                course: road,
+                to,
+                trusted: false,
+            };
         }
-        if points.len() == 1 {
-            points.extend(strike);
-        }
-        // Nothing but the objective's own place to head for.
-        let bare = points.len() == 1 && course.is_some();
-        if bare {
-            points.extend(course.map(|view| view.point));
-        }
-        Road {
-            points,
-            kind: Kind::Path {
-                stops: strike.is_none(),
-                direct: course.is_none() || bare,
-            },
-        }
-    }
-
-    /// The rehearsed move for the stretch in hand, asking the planner for a
-    /// new one when this one is spent or the road around it has changed.
-    fn bot_move_for(
-        &mut self,
-        s: &Seat<'_>,
-        road: &Road,
-        pose: &pilot::Pose6,
-        chassis: wheeled::Chassis,
-    ) -> Option<wheeled::Attempt> {
-        let Kind::Course { proven, jump } = road.kind else {
-            return None;
-        };
-        let to = *road.points.get(1)?;
-        let stretch = flat(to - pose.at).length();
-        // Getting out of a start bay is manoeuvring.
-        if !(proven || jump || stretch > FAR) {
-            return None;
-        }
-        let others = self.bot_others(s, stretch + NOTICE);
-        let held = self.bots.brains[&s.bot].wheel.plan_for(to);
-        let keep = held.filter(|held| {
-            // Nothing can be started in mid-air.
-            !pose.grounded
-                || match held.attempt {
-                    None => s.tick < held.since + ASK_AGAIN,
-                    // A run-up is seen through; otherwise someone close by
-                    // is reason to think again.
-                    Some(a) => {
-                        !a.overdue()
-                            && (others.is_empty()
-                                || a.step.backs_up()
-                                || s.tick < held.since + RECONSIDER)
-                    }
-                }
-        });
-        if let Some(plan) = keep {
-            return plan.attempt;
-        }
-        // Its own nerve: how it treats the others.
-        let temper = self.bot_nerve(s.bot);
-        let state = wheeled::State::of(s.v);
-        let Some(answer) = self.bot_plan_move(
-            s.bot,
-            &s.v.definition,
-            chassis,
-            state,
-            &road.points,
-            &others,
-            temper,
-        ) else {
-            // Still thinking: carry on with what it was doing.
-            return held?.attempt;
-        };
-        let attempt =
-            answer.map(|(step, ticks)| wheeled::Attempt::new(step, pose.at, to).expecting(ticks));
-        self.bots.brains.get_mut(&s.bot).unwrap().wheel.plan = Some(Plan {
+        let to = points
+            .first()
+            .copied()
+            .or_else(|| s.wanted.filter(|p| p.through.is_none()).map(|p| p.feet))
+            .or(strike)
+            // Nothing but the objective's own place to head for.
+            .or_else(|| course.map(|view| view.point));
+        Way::Walk {
             to,
-            attempt,
-            since: s.tick,
-        });
-        attempt
+            stops: strike.is_none(),
+        }
     }
 
-    /// A driver's own daring, at corners and among others.
+    /// A driver's own daring at bends.
     fn bot_nerve(&self, bot: OwnerId) -> f32 {
         super::super::cadence::spread(bot, super::super::cadence::salt::DRIVING, 0, -1., 1.)
             * self.bots.brains[&bot].kind.surprise.strength
     }
 
-    /// Steer the road by eye.
+    /// Where to steer and how hard to press, for the way ahead.
     fn bot_steer(
         &mut self,
         s: &Seat<'_>,
         rig: &pilot::Rig,
-        road: &Road,
+        way: &Way,
         pose: &pilot::Pose6,
-        to: Vec3,
         strike: Option<Vec3>,
-    ) -> pilot::Pedals {
+    ) -> Option<pilot::Pedals> {
         let mut drive = pilot::drive_rule(s.d, s.v.scale, &rig.handling);
         if matches!(
             s.behaviour,
@@ -459,25 +358,30 @@ impl Session {
         ) {
             drive.reverse_limit = REVERSE_DISTANCE;
         }
-        let (stops, direct) = match road.kind {
-            Kind::Course { .. } => (false, false),
-            Kind::Path { stops, direct } => (stops, direct),
-        };
-        let line = pilot::Line {
-            points: &road.points,
-            stops,
-            direct,
-        };
         let mut gear = self.bots.brains[&s.bot].drive_gear;
-        let limit = match road.kind {
-            // A walking path is steered point by point, as tight a turn as
-            // it takes, pulling up where it ends.
-            Kind::Path { .. } => {
+        let (target, limit) = match way {
+            Way::Road { course, here, .. } => {
+                // A road is never backed along: facing the wrong way, it is
+                // turned round on.
+                drive.reverse_limit = 0.;
+                let speed = flat(pose.velocity).length();
+                // The boldest takes bends as fast as the chassis was
+                // measured to, the most careful well under it.
+                let verve = 0.9 + 0.1 * self.bot_nerve(s.bot).clamp(-1., 1.);
+                (
+                    course.ahead(*here, pilot::reach(rig, speed)),
+                    course.speed(*here) * verve,
+                )
+            }
+            // Steered point by point, as tight a turn as it takes, pulling up
+            // where it ends.
+            Way::Walk { to, stops } => {
+                let to = (*to)?;
                 let delta = flat(to - pose.at);
                 let error = wrap(yaw_to(delta) - pose.heading);
                 let (_, heading) =
                     crate::route::gear(&drive, error, delta.length(), gear).steer(error);
-                let end = if strike.is_some() {
+                let end = if !*stops || strike.is_some() {
                     f32::INFINITY
                 } else {
                     self.bots.brains[&s.bot]
@@ -485,44 +389,20 @@ impl Session {
                         .last()
                         .map_or(delta.length(), |p| flat(p.feet - pose.at).length())
                 };
-                crate::route::pace(&rig.handling, &drive, gear, heading, delta.length())
+                let limit = crate::route::pace(&rig.handling, &drive, gear, heading, delta.length())
                     .max(2.)
-                    .min(rig.handling.stopping_speed(end).max(2.))
-            }
-            Kind::Course { .. } => {
-                let verve = 1. + 0.12 * self.bot_nerve(s.bot);
-                let limit = pilot::speed_limit(rig, &line, pose.at, verve);
-                // Knowing no way along this stretch, feel along it.
-                let lost = self.bots.brains[&s.bot]
-                    .wheel
-                    .plan_for(to)
-                    .is_some_and(|p| p.attempt.is_none());
-                if lost {
-                    limit.min(drive.manoeuvre)
-                } else {
-                    limit
-                }
+                    .min(rig.handling.stopping_speed(end).max(2.));
+                (to, limit)
             }
         };
-        let pedals = pilot::pedals(rig, pose, &line, &mut gear, &drive, limit);
+        let pedals = pilot::pedals(rig, pose, target, &mut gear, &drive, limit);
         self.bots.brains.get_mut(&s.bot).unwrap().drive_gear = gear;
-        pedals
+        Some(pedals)
     }
 
     /// Turn what was decided into a driver's controls.
-    #[allow(clippy::too_many_arguments)]
-    fn bot_press(
-        &mut self,
-        s: &Seat<'_>,
-        pose: &pilot::Pose6,
-        act: Act,
-        obstacle: bool,
-        road: &Road,
-        chassis: wheeled::Chassis,
-        input: &mut MoveInput,
-    ) {
+    fn bot_press(&mut self, s: &Seat<'_>, pose: &pilot::Pose6, act: Act, input: &mut MoveInput) {
         let previous = self.peers[&s.bot].input.yaw;
-        let held_pitch = self.peers[&s.bot].input.pitch;
         input.yaw = previous;
         input.pitch = 0.;
         input.right = 0.;
@@ -542,36 +422,6 @@ impl Session {
         };
         let toward = |lock: f32| (lock - pose.steering).clamp(-0.05, 0.05);
         match act {
-            Act::Line(keys) => {
-                input.yaw = keys.yaw;
-                input.pitch = keys.pitch;
-                input.head_yaw = keys.head_yaw;
-                input.jump = keys.jump || obstacle;
-                if !input.jump {
-                    input.forward = keys.forward;
-                }
-            }
-            Act::Move(mut attempt) => {
-                let controls = attempt.press(s.v, &road.points, &chassis);
-                // Where the move has got to is what is remembered.
-                if let Some(plan) = self
-                    .bots
-                    .brains
-                    .get_mut(&s.bot)
-                    .unwrap()
-                    .wheel
-                    .plan
-                    .as_mut()
-                {
-                    plan.attempt = Some(attempt);
-                }
-                input.yaw = wrap(previous + controls.look_delta[0]);
-                input.pitch = (held_pitch + controls.look_delta[1]).clamp(-1.4, 1.4);
-                input.jump = controls.brake || obstacle;
-                if !input.jump {
-                    input.forward = controls.throttle;
-                }
-            }
             Act::Steer(p) => {
                 steer(input, p.steer, p.turn);
                 input.forward = p.forward;
@@ -593,37 +443,5 @@ impl Session {
                 input.forward = -0.6 * p.travel_sign;
             }
         }
-    }
-
-    /// The chassis near enough to matter to a plan: moving ones close by,
-    /// still ones anywhere along the stretch.
-    fn bot_others(&self, s: &Seat<'_>, stretch: f32) -> Vec<wheeled::Other> {
-        let Some(world) = self.vehicles.world.as_ref() else {
-            return Vec::new();
-        };
-        let at = Vec3::from(s.v.transform.position);
-        let ahead = flat(Vec3::from(s.v.velocity)).normalize_or_zero();
-        self.bots
-            .objects
-            .iter()
-            .filter(|o| o.id != s.v.id && !o.seats.is_empty())
-            .filter_map(|o| {
-                let delta = Vec3::from(o.transform.position) - at;
-                let velocity = flat(Vec3::from(o.velocity));
-                let still = velocity.length() < STOPPED_SPEED;
-                let near = delta.length() < if still { stretch } else { NOTICE }
-                    && delta.y.abs() < s.size().y * 6.
-                    // Those behind are the ones who have to look out.
-                    && flat(delta).dot(ahead) > -s.d.bounds_max[2] * s.v.scale;
-                let other = world.definition_of(o.id).filter(|_| near)?;
-                Some(wheeled::Other {
-                    position: Vec3::from(o.transform.position),
-                    rotation: glam::Quat::from_array(o.transform.rotation),
-                    velocity: if still { Vec3::ZERO } else { velocity },
-                    half: (Vec3::from(other.bounds_max) - Vec3::from(other.bounds_min))
-                        * (o.scale * 0.5),
-                })
-            })
-            .collect()
     }
 }

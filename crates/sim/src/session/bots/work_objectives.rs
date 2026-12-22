@@ -548,7 +548,7 @@ impl Session {
             let road: std::sync::Arc<[[u32; 3]]> =
                 goal.road.iter().map(|at| at.map(f32::to_bits)).collect();
             if road.len() > 1 {
-                self.bots.planning.lines.learn(road_id(&road), &road);
+                self.bots.roads.learn(road_id(&road), &road);
             }
             let place = stamp(
                 offer.package,

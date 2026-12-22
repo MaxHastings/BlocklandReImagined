@@ -881,20 +881,6 @@ impl VehiclesWorld {
             portal: Default::default(),
         })
     }
-    /// An empty world holding one of these definitions, for trying a drive
-    /// on a private copy of the scenery without touching this one.
-    pub fn practice(&self, definition: &str) -> Option<Self> {
-        let definition = self.catalog.get(definition)?.clone();
-        Self::new(Pack {
-            schema_version: crate::schema::SCHEMA_VERSION,
-            definitions: vec![definition],
-            assets: vec![],
-            evidence: vec![],
-            unresolved: vec![],
-            animation_aliases: Default::default(),
-        })
-        .ok()
-    }
     /// Wheel rays cast so far (one per wheel per vehicle step while awake).
     /// The physics hooks for the next step: contacts of the bodies part
     /// way through openings, as their twins beyond stand for them. Pass

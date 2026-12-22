@@ -1,13 +1,10 @@
 //! Environmental opportunities and short, exclusive commitments. The brain
 //! still chooses, paths and aims; this module discovers object capabilities
 //! and translates the chosen action into ordinary player controls.
-mod line;
-pub(super) mod lines;
+pub(super) mod course;
 mod pilot;
-pub(super) mod planner;
 mod recovery;
 pub(super) mod wheel;
-mod wheeled;
 use super::*;
 use bri_vehicles::{Family, VehicleId, VehicleSnapshot};
 use rapier3d::parry::query::ShapeCastOptions;

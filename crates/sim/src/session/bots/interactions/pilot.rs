@@ -1,12 +1,8 @@
-//! How a bot drives a line: where to steer and how hard to press, as a
-//! pure function of the chassis it sits in: the driving done by eye, where
-//! there is no rehearsed move. It only ever produces a driver's pedals and
-//! mouse turn.
+//! A bot's hands and feet: the pedals and mouse turn that take its chassis
+//! toward a point at no more than a speed.
 use super::*;
 use crate::reach::Handling;
 
-/// How near a route point a line is kept: a corner is cut by no more.
-const CORNER_SLACK: f32 = 3.5;
 /// Seconds ahead the steering aims.
 const AIM_SECONDS: f32 = 0.4;
 
@@ -15,16 +11,6 @@ pub(super) struct Rig {
     pub handling: std::sync::Arc<Handling>,
     pub length: f32,
     pub max_steering: f32,
-}
-
-/// The road ahead: `points[0]` is where this leg set out from and
-/// `points[1]` what it drives to; any further points are what follows.
-pub(super) struct Line<'a> {
-    pub points: &'a [Vec3],
-    /// The road ends at its last point: stop there.
-    pub stops: bool,
-    /// Steer straight at `points[1]` itself, as a walking path is driven.
-    pub direct: bool,
 }
 
 /// Where the chassis is now.
@@ -54,99 +40,6 @@ impl Pose6 {
     }
 }
 
-/// The point to steer at: `reach` along the line from where the chassis is
-/// abreast of it.
-fn aim(line: &Line, at: Vec3, reach: f32) -> Vec3 {
-    let p = line.points;
-    let mut leg = 0;
-    let a = flat(p[0]);
-    let b = flat(p[1]);
-    let span = b - a;
-    let share = if span.length_squared() > 0.01 {
-        ((flat(at) - a).dot(span) / span.length_squared()).clamp(0., 1.)
-    } else {
-        1.
-    };
-    // Run past the point still uncollected: go back for it.
-    if share >= 1. && flat(at - p[1]).length() > CORNER_SLACK {
-        return p[1];
-    }
-    let mut from = a + span * share;
-    let mut left = reach;
-    // Not past the next point until near enough that rounding it still
-    // passes within reach of it.
-    let turn = p.get(2).map_or(0., |next| {
-        let (u, v) = (b - a, flat(*next) - b);
-        u.normalize_or_zero()
-            .dot(v.normalize_or_zero())
-            .clamp(-1., 1.)
-            .acos()
-    });
-    let cut = CORNER_SLACK / (turn * 0.5).sin().max(1e-3);
-    let near = flat(p[1] - at).length() < reach.min(cut).max(CORNER_SLACK);
-    while leg + 1 < p.len() {
-        let to = flat(p[leg + 1]);
-        let run = (to - from).length();
-        if run >= left {
-            return from + (to - from).normalize_or_zero() * left;
-        }
-        if leg == 0 && !near {
-            return p[1];
-        }
-        left -= run;
-        from = to;
-        leg += 1;
-    }
-    let last = flat(p[p.len() - 1]);
-    if line.stops || p.len() < 2 {
-        return last;
-    }
-    last + (last - flat(p[p.len() - 2])).normalize_or_zero() * left
-}
-
-/// The fastest a corner at `b` can be taken while passing within
-/// [`CORNER_SLACK`] of it.
-fn corner_speed(h: &Handling, a: Vec3, b: Vec3, c: Vec3) -> f32 {
-    let into = flat(b - a);
-    let out = flat(c - b);
-    let (Some(u), Some(v)) = (into.try_normalize(), out.try_normalize()) else {
-        return f32::INFINITY;
-    };
-    let turn = u.dot(v).clamp(-1., 1.).acos();
-    if turn < 0.12 {
-        return f32::INFINITY;
-    }
-    let half = (turn * 0.5).cos();
-    let wide = CORNER_SLACK * half / (1. - half).max(1e-3);
-    let room = 0.6 * into.length().min(out.length()) / (turn * 0.5).tan().max(1e-3);
-    h.arc_speed(wide.min(room.max(h.tightest)))
-}
-
-/// The speed to be doing here: slow enough to brake for every corner
-/// ahead. `verve` scales what it dares at a corner.
-pub(super) fn speed_limit(rig: &Rig, line: &Line, at: Vec3, verve: f32) -> f32 {
-    let h = &rig.handling;
-    let p = line.points;
-    let mut limit = f32::INFINITY;
-    let mut distance = flat(p[1] - at).length();
-    for i in 1..p.len() {
-        if i + 1 < p.len() {
-            let corner = corner_speed(h, p[i - 1], p[i], p[i + 1]) * verve;
-            if corner.is_finite() {
-                let slack = (distance - rig.length).max(0.);
-                limit = limit.min(h.stopping_speed(slack + h.stopping(corner)));
-            }
-            distance += flat(p[i + 1] - p[i]).length();
-        } else if line.stops {
-            limit = limit.min(h.stopping_speed(distance).max(2.));
-        }
-        if distance > h.stopping(h.top) + 3. * rig.length {
-            break;
-        }
-    }
-    limit
-}
-
 /// One tick's pedals and the mouse turn, in the direction chosen by
 /// `gear`.
 #[derive(Clone, Copy, Debug)]
@@ -160,21 +53,19 @@ pub(super) struct Pedals {
     pub travel_sign: f32,
 }
 
+/// How far ahead a driver at this speed looks for where to steer.
+pub(super) fn reach(rig: &Rig, speed: f32) -> f32 {
+    (speed * AIM_SECONDS).clamp(rig.length, 4. * rig.length)
+}
+
 pub(super) fn pedals(
     rig: &Rig,
     pose: &Pose6,
-    line: &Line,
+    target: Vec3,
     gear: &mut crate::route::Gear,
     drive: &crate::route::Driving,
     limit: f32,
 ) -> Pedals {
-    let speed = flat(pose.velocity).length();
-    let reach = (speed * AIM_SECONDS).clamp(rig.length, 4. * rig.length);
-    let target = if line.direct {
-        line.points[1]
-    } else {
-        aim(line, pose.at, reach)
-    };
     let delta = flat(target - pose.at);
     let error = wrap(yaw_to(delta) - pose.heading);
     *gear = crate::route::gear(drive, error, delta.length(), *gear);

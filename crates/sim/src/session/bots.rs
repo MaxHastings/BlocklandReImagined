@@ -431,8 +431,8 @@ const SWIM_COVERAGE: f32 = 0.5;
 
 #[derive(Default)]
 pub(super) struct Bots {
-    /// What drivers have learned of the roads they race (`practice`).
-    planning: interactions::planner::Planning,
+    /// The roads modes carry, as drivers read them.
+    roads: interactions::course::Roads,
     /// Kinds the enabled Add-Ons provide.
     kinds: Vec<BotKind>,
     by_brick: BTreeMap<BrickId, OwnerId>,
@@ -708,7 +708,7 @@ struct Brain {
     /// What the chassis it drives sweeps before it can stop, while that
     /// runs people over: published as its harm (`team`), taken each tick.
     sweep: Option<claims::Harmed>,
-    /// Its road and the pass it has committed to, at the wheel.
+    /// What it remembers at the wheel.
     wheel: interactions::wheel::Wheel,
     /// The jet leg of its route it is flying, if any.
     jet_leg: Option<crate::route::JetLeg>,
@@ -1599,9 +1599,6 @@ impl Session {
         }
         self.simulation.track_collision_changes(true);
         let changes = self.simulation.take_collision_changes();
-        if !changes.is_empty() {
-            self.bots.planning.scenery_changed(&changes);
-        }
         let tick = self.simulation.state().tick;
         let crowd = self.bots.brains.len();
         self.bots.breach_budget = 2;
