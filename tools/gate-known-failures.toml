@@ -71,6 +71,97 @@ reason = "Passes before the surface_projections binary SIGSEGVs mid-run; skipped
 test = "ordinary_local_view_has_real_projection_pixels_effects_and_lifecycle"
 reason = "Flaky: consecutive runs failed at different points (world-camera drift ~0.015, then render_stats() None), and the binary SIGSEGVs at teardown. Recorded 2026-12-22."
 
+# NVIDIA driver crash family, recorded 2026-12-22 during v0.5.1 prep. Every
+# gate run on this machine (RTX 5090 Laptop, driver 620.85.02) kills random
+# render binaries inside the NVIDIA user-space stack: the glvkspirv/gpucomp
+# shader compiler heap-corrupts or SIGSEGVs around wgpu pipeline creation,
+# and the Vulkan loader NULL-jumps through libGLX_nvidia during ICD
+# enumeration at wgpu instance init. Nine cores from the clean Basalt-stopped
+# run: every faulting frame is libnvidia-*/libvulkan/glibc, never a BRI
+# frame. Membership is random (23 distinct binaries died across seven runs
+# on 2026-12-22, only four recur); the fourteen reported as process_exit and
+# player_types_render, masked behind an OOM failure, are tolerated here.
+# These are [[failure]], not [[skip]]: every test still runs everywhere and
+# only the synthesized process_exit key is tolerated. CI draws on WARP and
+# never sees this. Full evidence and upstream parallels: #530. When a driver
+# update stops the crashes, re-run the clean gate and remove the entries
+# that no longer fire.
+
+[[failure]]
+test = "bri-client/app_item_render::process_exit"
+owner = "#530"
+reason = "SEGVs inside the gpucomp shader compiler around pipeline creation; the most frequent crasher of 2026-12-22 (9 cores, reported in 3 runs). See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-render/baked_actor_lit::process_exit"
+owner = "#530"
+reason = "NULL jump in the Vulkan loader during wgpu instance init; crashed mid-run in the clean run. See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-render/baked_lightmap::process_exit"
+owner = "#530"
+reason = "Same Vulkan-loader NULL jump during instance init; mid-run crash in the clean run. See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-client/camera_snapshot_freshness::process_exit"
+owner = "#530"
+reason = "glibc abort from the gpucomp heap-corruption checker on the avatar-preview thread after 7 tests passed; one SEGV core too. See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-render/dynamic_sprites::process_exit"
+owner = "#530"
+reason = "SEGV inside the gpucomp shader compiler; one core on 2026-12-22. See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-client/graphics_rebuild::process_exit"
+owner = "#530"
+reason = "SEGV inside the gpucomp shader compiler around pipeline creation; dies at teardown after all tests pass (3 runs, 9 cores). See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-client/held_items_render::process_exit"
+owner = "#530"
+reason = "SEGV inside the gpucomp shader compiler; dies at teardown after all tests pass (3 cores). See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-client/horse_riding_render::process_exit"
+owner = "#530"
+reason = "SEGV inside the gpucomp shader compiler; dies at teardown after all tests pass (3 runs, 5 cores). See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-client/map_shapes::process_exit"
+owner = "#530"
+reason = "gpucomp crash family: three SEGV and one glibc-abort core on 2026-12-22; reported in one run. See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-client/mirror_render::process_exit"
+owner = "#530"
+reason = "gpucomp family: four SEGV and one glibc-abort core; dies at teardown after all tests pass (2 runs reported). See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-client/multiplayer::process_exit"
+owner = "#530"
+reason = "SEGV inside the gpucomp shader compiler (4 cores) plus one glibc abort; reported in 3 runs. See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-render/physical_surface::process_exit"
+owner = "#530"
+reason = "NULL jump in the Vulkan loader during wgpu instance init; mid-run crash in the clean run (2 cores). See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-client/player_types_render::process_exit"
+owner = "#530"
+reason = "SEGV core on 2026-12-22, masked behind an OOM test failure so the gate never synthesized process_exit; tolerated ahead of it. See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-client/shadow_render::process_exit"
+owner = "#530"
+reason = "gpucomp crash family: two SEGV and one glibc-abort core on 2026-12-22. See the comment block above. Recorded 2026-12-22."
+
+[[failure]]
+test = "bri-client/weapon_frame_probe::process_exit"
+owner = "#530"
+reason = "SEGV inside the gpucomp shader compiler; two cores on 2026-12-22, reported in one run. See the comment block above. Recorded 2026-12-22."
+
 # Baseline on main, 2026-09-27.
 
 # Tests the gate never runs: they need hardware or setup a gate run lacks.
