@@ -16,7 +16,9 @@ on:
         required: true
 
 permissions:
-  contents: read
+  # ci_content.py fetch lists the ci-content draft release; draft releases
+  # are only visible to tokens with push access, so this needs write.
+  contents: write
   actions: read
 
 env:
