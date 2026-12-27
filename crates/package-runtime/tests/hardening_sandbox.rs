@@ -1726,3 +1726,136 @@ fn voxel_coordinates_use_signed_bounds_at_authorization() {
         }
     }
 }
+
+#[test]
+fn connection_and_body_views_never_alias_by_query_order() {
+    use bri_package_runtime::script::{ConnectionView, RayHit, World};
+    struct Connected;
+    impl World for Connected {
+        fn raycast(&self, _: [f32; 3], _: [f32; 3], _: f32, _: Option<u64>) -> Option<RayHit> {
+            None
+        }
+        fn can_damage(&self, _: u64, _: ObjectRef) -> bool {
+            false
+        }
+        fn brick_box(&self, _: u64) -> Option<([f32; 3], [f32; 3])> {
+            None
+        }
+        fn voxel(&self, _: u64) -> Option<([i64; 3], String)> {
+            None
+        }
+        fn can_place_voxel(&self, _: [i64; 3]) -> bool {
+            false
+        }
+        fn connection(&self, owner: u64) -> Option<ConnectionView> {
+            Some(ConnectionView {
+                id: owner,
+                name: "P1".into(),
+                loading: false,
+                minigame: Some(8),
+                team: Some(3),
+                alive: Some(true),
+                position: Some([1., 2., 3.]),
+            })
+        }
+    }
+    let (_, rt) = runtime(
+        r#"
+        fn body_first(){ let a=player(1); let c=connection(1); [a.health, c.loading, a.tools.len(), c.minigame, c.x, "loading" in a, "tools" in c] }
+        fn connection_first(){ let c=connection(1); let a=player(1); [a.health, c.loading, a.tools.len(), c.minigame, c.x, "loading" in a, "tools" in c] }
+    "#,
+        json!([]),
+    );
+    for function in ["body_first", "connection_first"] {
+        let mut input = call(function, Budget::Command);
+        input.world = Some(&Connected);
+        let got = rt.call("probe", input).unwrap().returned;
+        let values = got.into_array().unwrap();
+        assert!(values[0].as_float().is_ok(), "body health was not a float");
+        assert!(!values[1].as_bool().unwrap(), "connection loading flag");
+        assert!(values[2].as_int().is_ok());
+        assert_eq!(values[3].as_int().unwrap(), 8);
+        assert_eq!(values[4].as_float().unwrap(), 1.0);
+        assert!(!values[5].as_bool().unwrap());
+        assert!(!values[6].as_bool().unwrap());
+    }
+}
+
+// Actual host views: a full 4096-brick export is supported, while repeated
+// aliases of one view may not multiply native materialization without bound.
+#[test]
+fn expanded_host_views_have_a_chain_native_work_budget() {
+    use bri_package_runtime::script::{BrickView, MAX_BRICKS_LISTED, RayHit, World};
+    struct BrickWorld;
+    impl World for BrickWorld {
+        fn raycast(&self, _: [f32; 3], _: [f32; 3], _: f32, _: Option<u64>) -> Option<RayHit> {
+            None
+        }
+        fn can_damage(&self, _: u64, _: ObjectRef) -> bool {
+            false
+        }
+        fn brick_box(&self, _: u64) -> Option<([f32; 3], [f32; 3])> {
+            None
+        }
+        fn voxel(&self, _: u64) -> Option<([i64; 3], String)> {
+            None
+        }
+        fn can_place_voxel(&self, _: [i64; 3]) -> bool {
+            false
+        }
+        fn bricks_of(&self, kind: &str, limit: usize) -> Vec<BrickView> {
+            assert_eq!(limit, MAX_BRICKS_LISTED);
+            (0..limit)
+                .map(|i| BrickView {
+                    id: i as u64 + 1,
+                    kind: kind.into(),
+                    position: [i as f32, 0., 0.],
+                    turns: 0,
+                    min: [i as f32 - 0.5, 0., 0.],
+                    max: [i as f32 + 0.5, 0.5, 1.],
+                    color: 7,
+                    owner: 1,
+                    game: Some(3),
+                    name: format!("spawn_{i:04}"),
+                    item: "probe:weapon/sample".into(),
+                    ui_name: "Large sample spawning brick".into(),
+                })
+                .collect()
+        }
+    }
+    let (_, rt) = runtime(
+        r#"
+        fn full() { bricks("probe:brick/sample") }
+        fn aliases() { let v=player(1); let s=""; s.pad(4000, 'x'); v.note=s; let out=[]; for i in 0..8192 {out.push(v);} out }
+    "#,
+        json!([]),
+    );
+    let world = BrickWorld;
+    let mut full = call("full", Budget::Generate);
+    full.world = Some(&world);
+    let outcome = rt.call("probe", full).unwrap();
+    let values = outcome.returned.read_lock::<rhai::Array>().unwrap();
+    assert_eq!(values.len(), MAX_BRICKS_LISTED);
+    assert!(rt.last_operations() > 100_000, "native export work charged");
+    let err = rt
+        .call("probe", call("aliases", Budget::Generate))
+        .unwrap_err();
+    assert_eq!(err.code, "script.limit", "{err:?}");
+    assert!(err.message.contains("native work budget"), "{err:?}");
+    assert!(
+        rt.last_operations() >= 400_000,
+        "failed expansion work charged"
+    );
+    // A later call receives a fresh allowance after failure.
+    let mut full = call("full", Budget::Command);
+    full.world = Some(&world);
+    assert_eq!(
+        rt.call("probe", full)
+            .unwrap()
+            .returned
+            .read_lock::<rhai::Array>()
+            .unwrap()
+            .len(),
+        MAX_BRICKS_LISTED
+    );
+}

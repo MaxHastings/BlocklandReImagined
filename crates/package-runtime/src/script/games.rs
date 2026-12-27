@@ -394,7 +394,7 @@ fn report_from(mut report: Map) -> Fallible<Report> {
             }
         }
     }
-    rhai::serde::from_dynamic(&view::plain(&Dynamic::from_map(report)))
+    rhai::serde::from_dynamic(&view::plain(&Dynamic::from_map(report))?)
         .map_err(|e| format!("show_report: {e}").into())
 }
 /// `drop_item(item, #{ at, velocity, paint, data, seconds })`.
@@ -411,7 +411,7 @@ fn drop_with(item: &str, options: Map) -> Fallible<INT> {
         None => None,
         Some(d) if d.is_unit() => None,
         Some(d) => Some(
-            rhai::serde::from_dynamic::<serde_json::Value>(&view::plain(d))
+            rhai::serde::from_dynamic::<serde_json::Value>(&view::plain(d)?)
                 .map_err(|_| "`data` must be plain values: numbers, text, arrays, maps")?,
         ),
     };
@@ -575,7 +575,7 @@ pub(super) fn register(engine: &mut Engine) {
         let value = if value.is_unit() {
             None
         } else {
-            let json: serde_json::Value = rhai::serde::from_dynamic(&view::plain(&value))?;
+            let json: serde_json::Value = rhai::serde::from_dynamic(&view::plain(&value)?)?;
             Some(json)
         };
         push(Op::SetHostData(ops::SetHostData {
@@ -612,7 +612,7 @@ pub(super) fn register(engine: &mut Engine) {
         })
     });
     engine.register_fn("restore_minigame", |game: Dynamic, snapshot: Dynamic| {
-        let snapshot: serde_json::Value = rhai::serde::from_dynamic(&view::plain(&snapshot))?;
+        let snapshot: serde_json::Value = rhai::serde::from_dynamic(&view::plain(&snapshot)?)?;
         push(Op::RestoreMinigame(ops::RestoreMinigame {
             game: id(&game)?,
             snapshot,
@@ -876,7 +876,7 @@ pub(super) fn register(engine: &mut Engine) {
     // `on_panel`. `close_panel(p, id)` takes it away.
     engine.register_fn("show_panel", |player: Dynamic, panel: Map| {
         let panel: crate::panel::Panel =
-            rhai::serde::from_dynamic(&view::plain(&Dynamic::from_map(panel)))
+            rhai::serde::from_dynamic(&view::plain(&Dynamic::from_map(panel))?)
                 .map_err(|e| format!("a panel is #{{ id, title, items: [...] }}: {e}"))?;
         if let Some(problem) = panel.problem() {
             return fail(problem);

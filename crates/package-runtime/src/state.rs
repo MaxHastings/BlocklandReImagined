@@ -7,7 +7,10 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, io::Read};
+use std::{
+    collections::BTreeMap,
+    io::{self, Read, Write},
+};
 
 pub const STORE_SCHEMA: u32 = 1;
 /// The most bytes one state value may hold.
@@ -22,14 +25,62 @@ pub const MAX_GLOBAL_STATE_BYTES: usize = 256 * 1024;
 /// saved (stress campaign W7).
 pub const MAX_STATE_BYTES: usize = MAX_STORE_BYTES - 1024 * 1024;
 
+/// Exact compact JSON byte count without an allocated serialized copy. The
+/// writer stops immediately on overflow, never stores payload bytes, and
+/// uses the same serde_json escaping/number rules as the actual store.
+struct JsonCount {
+    bytes: usize,
+    limit: usize,
+    exceeded: bool,
+}
+impl Write for JsonCount {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        match self
+            .bytes
+            .checked_add(data.len())
+            .filter(|n| *n <= self.limit)
+        {
+            Some(n) => {
+                self.bytes = n;
+                Ok(data.len())
+            }
+            None => {
+                self.exceeded = true;
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "JSON exceeds byte limit",
+                ))
+            }
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+fn json_size(value: &impl Serialize, limit: usize) -> Result<Option<usize>> {
+    let mut count = JsonCount {
+        bytes: 0,
+        limit,
+        exceeded: false,
+    };
+    let result = serde_json::to_writer(&mut count, value);
+    if count.exceeded {
+        return Ok(None);
+    }
+    result?;
+    Ok(Some(count.bytes))
+}
+
 /// What one map of values adds to the store file, including its key and
 /// punctuation: the unit package state is budgeted in.
 pub fn stored_size(values: &BTreeMap<String, Value>) -> usize {
     if values.is_empty() {
         return 0;
     }
-    serde_json::to_vec(values)
-        .map_or(usize::MAX, |b| b.len())
+    json_size(values, usize::MAX)
+        .ok()
+        .flatten()
+        .unwrap_or(usize::MAX)
         .saturating_add(96)
 }
 
@@ -87,16 +138,16 @@ impl PlayerKey {
 
 /// Values are JSON scalars, short strings, and small arrays or objects.
 pub fn check_value(value: &Value) -> Result<()> {
-    fn depth(v: &Value) -> usize {
+    fn fits_depth(v: &Value, left: usize) -> bool {
         match v {
-            Value::Array(a) => 1 + a.iter().map(depth).max().unwrap_or(0),
-            Value::Object(o) => 1 + o.values().map(depth).max().unwrap_or(0),
-            _ => 0,
+            Value::Array(a) => left > 0 && a.iter().all(|v| fits_depth(v, left - 1)),
+            Value::Object(o) => left > 0 && o.values().all(|v| fits_depth(v, left - 1)),
+            _ => true,
         }
     }
-    ensure!(depth(value) <= 4, "state values nest at most 4 deep");
+    ensure!(fits_depth(value, 4), "state values nest at most 4 deep");
     ensure!(
-        serde_json::to_vec(value)?.len() <= MAX_VALUE_BYTES,
+        json_size(value, MAX_VALUE_BYTES)?.is_some(),
         "a state value is at most {MAX_VALUE_BYTES} bytes"
     );
     if let Value::Number(n) = value {
@@ -259,6 +310,42 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn json_count_preserves_exact_store_bytes_and_value_boundaries() {
+        let values = [
+            serde_json::json!(null),
+            serde_json::json!(true),
+            serde_json::json!(-42.5),
+            serde_json::json!("quoted \" \\ \n \u{0} café 🐈"),
+            serde_json::json!({"key\n":[1, false, {"nested": []}]}),
+        ];
+        for value in &values {
+            let expected = serde_json::to_vec(value).unwrap().len();
+            assert_eq!(json_size(value, expected).unwrap(), Some(expected));
+            assert_eq!(json_size(value, expected - 1).unwrap(), None);
+            assert!(check_value(value).is_ok());
+        }
+        let map: BTreeMap<String, Value> = values
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| (format!("key-{i}\n"), v))
+            .collect();
+        assert_eq!(
+            stored_size(&map),
+            serde_json::to_vec(&map).unwrap().len() + 96
+        );
+        assert_eq!(stored_size(&BTreeMap::new()), 0);
+        assert!(check_value(&Value::String("x".repeat(MAX_VALUE_BYTES - 2))).is_ok());
+        assert!(check_value(&Value::String("x".repeat(MAX_VALUE_BYTES - 1))).is_err());
+        assert!(check_value(&serde_json::json!([[[[]]]])).is_ok());
+        assert!(
+            check_value(&serde_json::json!([[[[[]]]]]))
+                .unwrap_err()
+                .to_string()
+                .contains("4 deep")
+        );
+    }
+
     #[test]
     fn saved_identity_keys_are_canonical_and_uid_is_safe_for_arbitrary_input() {
         let key = PlayerKey::principal(&[7; 32]);

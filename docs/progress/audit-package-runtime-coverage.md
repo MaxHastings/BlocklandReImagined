@@ -272,3 +272,100 @@ fallible, aggregate expansion budget must preserve legitimate large world
 view results and be shared across all plain consumers. This is a peak
 resource concern, not a permission bypass; deferred rather than adding an
 unmeasured limit during this freeze.
+
+
+## Third manual pass (after 984c80996, pending edit window)
+
+- `R` package-runtime/src/check.rs: 1–1020 (entire original checker; all
+  source-read paths, sibling discovery, provided file diagnostic checks,
+  sound decoder, brick/UI/native map/presentation contracts). Reviewed
+  `package/src/path.rs` complete current implementation and `files/src/lib.rs`
+  shared bounded reader. `P` client/src/content.rs: 30–34,280–335,
+  1051–1111,1169–1208,1378–1414; net/src/content_identity.rs 12–14,1195–1199
+  and Kind::max_bytes 168–178 as actual native policy references.
+- `R` package-runtime/src/ops/{build.rs 1–411, physics.rs 1–386,
+  effects.rs 1–471, player.rs 1–1238, damage.rs 1–166, environment.rs
+  1–24, lighting.rs 1–29, log.rs 1–46, movers.rs 1–57, list.rs 1–236}.
+  Apparent weak checks verified against actual authority: numeric point
+  finite() means finite and ≤1e6, not just floating-point finite;
+  avatar unlit state admits max8; drive direction/acceleration/duration
+  validated by motor Drive::valid; untether keep validated by Rhai and
+  clamped by actual host; negative highlight duration intentionally holds
+  selection glow. Host save load canonicalizes beneath explicit content
+  root and checks regular file length before read; bounded actual read
+  would close file-growth gap, reported to sim owner (not changed here).
+- `P` package-runtime/src/script.rs additionally 948–1200 (map construction,
+  partial overlap earlier pass), 1401–1720, 2050–2501 (registered operation
+  binding forms, actual view creation and spawn conversion); not claimed
+  line-complete. View expansion all 11 `plain` consumers located and
+  source-traced; full explicit runtime characterization planned before
+  changing. Existing 4096 actual host brick view per result and view count
+  16384 guide legitimate export size; no cap on in-script iteration changed.
+
+- Additional `P` script.rs exact current ranges 2502–3521, 3591–3676,
+  3782–4016. Registered `connection(owner)` and `player(owner)` use same
+  `Of::Player` key with incompatible schemas; body-first and connection-first
+  reads produce whichever view was cached first. Actual `ScriptWorld` calls
+  Session::connection (connections.rs 1–45), not a body; loading owner
+  may have no body at all. Narrow distinct Connection key + two-order fixture
+  prepared pending approval. Remaining 71–200, full 441–718,
+  1201–1400, 3522–3590 gaps, 3677–3781, 4017 onward outside already-listed
+  runtime/compilation ranges still not claimed complete.
+- Additional complete actual source read ranges in script.rs: 71–200,
+  441–718, 1200–1400, 4017–5015; source-level setter options, conversion,
+  snapshot object views, environment patch handling and camera lifecycle
+  requests into typed ops. No extra setter rewrites absent a verified
+  behavioral difference. Continue to mark the file partial until gaps
+  between reviewed ranges have actually been read.
+- Additional exact production script.rs 5095–5311, 5312–5490 (except one
+  truncated middle excerpt), 5700–5760, tests 5761–5833; syntax/combined
+  AST and hook validation, actual operation counters, voxel conversion,
+  read-only query regressions. No claim that all registrations or typed
+  content schemas were executed. `connection` fix and checker source applied
+  in coordinator-authorized joint edit window; source waiting exact tests.
+
+Third-pass implementation and baseline results:
+
+- Checker and distinct connection/body cache key passed exact package-runtime
+  suites (57 unit, 4 co_located, 41 hardening) before native expansion changes.
+  Checker now uses the same confined portable path and bounded file reader
+  as content loading, with native kind/index/geometry limits, including actual
+  bytes not preflight metadata only. Existing optional absent files still
+  work; unsafe/oversize optional native packs are reported. Real two-order
+  connection/body fixture returns each actual schema regardless of lookup order.
+- Baseline actual Runtime characterisation: 4096 distinct brick views returned
+  86,017 Dynamic nodes, 503,808 text bytes, 57,344 keys (54.9ms debug);
+  8192 aliases of one player view carrying a 4000-byte note expanded to
+  638,977 nodes, 35,921,920 text bytes, 606,208 keys (210.9ms). Dynamic is
+  16 bytes on this build. No altered gameplay world or huge JSON allocation
+  needed to prove the violation. One native chain budget of 400,000 weighted
+  units (existing max Tick work; each value/key and 16-byte text chunk charged)
+  preflights exact expansion before materializing, including mutation copy
+  measurement, with depth 64. VM callback allowance remains separate, and
+  actual scheduler charge sums both. Nested VM accounting fixes subtracting
+  the *entry* operation count, not current offset (which already includes
+  grandchild work). All eleven plain consumers fallible. Full host query,
+  actual shared chain and known alias tests all passed exact audit8 package-runtime.
+- `state::stored_size` and `check_value` no longer allocate an entire JSON
+  serialization to obtain length. Exact compact serde_json writer counts
+  byte chunks, stops before value budget overflow; depth traversal exits on
+  first too-deep node. Preserve the existing 96-byte overhead on nonempty
+  maps and 4KiB value/depth-4 admission. Actual serialized byte parity and depth/size boundaries passed.
+- Public state producer admits 512 enabled packages and 4096 declared state
+  keys in each behaviour (global plus player). Old replica validation used
+  256 namespaces/global keys; the actual host can emit 257 visible small
+  defaults, then its own client rejects them. Reuse PackageSet::MAX_PACKAGES,
+  exact declared key grammar and global+union of visible player schema keys,
+  retain existing per-value validation and participant count. Older loaded
+  state that exceeds *growth* quotas must remain readable; this isn't a new
+  per-map byte cap. Actual Session producer fixture and direct namespace/union
+  boundaries pending. `net/src/replica.rs:344,692` calls this same validate
+  gate. Remaining transfer budget separately: 16MiB compressed/128MiB raw,
+  whole-public-view send closes peer on overflow; a sufficiently large/high-
+  entropy old or newly admitted public store could exceed that. Solving this
+  without deleting progress requires preflight or partitioned replication,
+  not making this receiver reject valid schemas; distinct issue documented.
+
+Exact audit8 compiled package-runtime binaries: 59 unit + 41 hardening +
+4 co_located = 104 passed / 0 failed. Actual producer fixture and integrated
+sim/network remain pending coordinator's joined suite.

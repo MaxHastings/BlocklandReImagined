@@ -15,11 +15,39 @@ use bri_package::{
 use serde::Serialize;
 use std::{
     collections::{BTreeMap, VecDeque},
+    io,
     path::{Path, PathBuf},
 };
 
 /// Sibling folders read while looking for dependencies.
 const MAX_SIBLINGS: usize = 4096;
+// Native client content policies (client/src/content.rs). A map's provided
+// bundle uses its stricter Kind::Map limit; scene and model are subordinate.
+const INDEX_LIMIT: u64 = 32 << 20;
+const GEOMETRY_LIMIT: u64 = 256 << 20;
+const MAP_GEOMETRY_LIMIT: u64 = 1024 << 20;
+
+fn confined(root: &Path, name: &str) -> io::Result<PathBuf> {
+    bri_package::path::inside(root, name).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+fn read(root: &Path, name: &str, limit: u64) -> io::Result<Vec<u8>> {
+    bri_files::read_file_bounded(&confined(root, name)?, limit)
+}
+
+fn regular(root: &Path, name: &str, limit: u64) -> Option<PathBuf> {
+    let path = confined(root, name).ok()?;
+    let meta = std::fs::metadata(&path).ok()?;
+    (meta.is_file() && meta.len() <= limit).then_some(path)
+}
+
+fn read_optional(root: &Path, name: &str, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    match read(root, name, limit) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
@@ -64,7 +92,7 @@ pub fn side_for<'a>(kinds: impl IntoIterator<Item = &'a str>) -> Option<Side> {
 }
 
 fn manifest_id(dir: &Path) -> Option<String> {
-    let bytes = std::fs::read(dir.join(MANIFEST_FILE)).ok()?;
+    let bytes = read(dir, MANIFEST_FILE, bri_package::library::MAX_MANIFEST_BYTES).ok()?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     value.get("id")?.as_str().map(str::to_owned)
 }
@@ -93,7 +121,10 @@ fn collect_nested(
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        if !file_type.is_dir() {
+        if !file_type.is_dir()
+            || std::fs::symlink_metadata(entry.path())
+                .map_or(true, |meta| bri_files::is_link(&meta))
+        {
             continue;
         }
         let file_name = entry.file_name();
@@ -200,6 +231,11 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
     let mut visited = 0usize;
     if let Ok(dirs) = std::fs::read_dir(&parent) {
         for dir in dirs.flatten().take(MAX_SIBLINGS) {
+            if std::fs::symlink_metadata(dir.path())
+                .map_or(true, |m| !m.is_dir() || bri_files::is_link(&m))
+            {
+                continue;
+            }
             let Some(dir_name) = dir.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
@@ -232,7 +268,23 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
             continue;
         }
         let dir = siblings[&id].clone();
-        let bytes = std::fs::read(parent.join(&dir).join(MANIFEST_FILE)).unwrap_or_default();
+        let bytes = match read(
+            &parent,
+            &format!("{dir}/{MANIFEST_FILE}"),
+            bri_package::library::MAX_MANIFEST_BYTES,
+        ) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                diagnostics.push(
+                    Diagnostic::error("check.manifest", e.to_string())
+                        .at(format!("{id}/{MANIFEST_FILE}")),
+                );
+                if id == target {
+                    return fail(diagnostics);
+                }
+                continue;
+            }
+        };
         match Manifest::parse(&bytes, &id) {
             Ok(manifest) => {
                 for dependency in manifest.dependencies.keys() {
@@ -367,9 +419,21 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
     // Every sound the set declares, lower case, and whether it loops.
     let mut sounds = BTreeMap::new();
     for (manifest, dir) in &found {
-        let file = parent.join(dir).join("assets/weapons.json");
-        let Ok(bytes) = std::fs::read(&file) else {
-            continue;
+        let folder = parent.join(dir);
+        let bytes = match read_optional(
+            &folder,
+            "assets/weapons.json",
+            crate::content::Kind::Weapons.max_bytes() as u64,
+        ) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(e) => {
+                diagnostics.push(
+                    Diagnostic::error("check.weapons", e.to_string())
+                        .at(format!("{}/assets/weapons.json", manifest.id)),
+                );
+                continue;
+            }
         };
         let pack = match bri_weapons::Pack::from_json(&bytes) {
             Ok(pack) => pack,
@@ -393,7 +457,9 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
         ));
         // The Add-On's own models (model files beside weapons.json) and
         // the PNG each of their materials names.
-        let assets = parent.join(dir).join("assets");
+        let Ok(assets) = confined(&folder, "assets") else {
+            continue;
+        };
         let models: std::collections::BTreeSet<&str> = pack
             .items
             .values()
@@ -475,7 +541,11 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
     // Each vehicle's engine sound, against the sounds the set declares.
     for (manifest, dir) in &found {
         for provided in manifest.provides.iter().filter(|p| p.kind == "vehicles") {
-            let Ok(bytes) = std::fs::read(parent.join(dir).join(&provided.file)) else {
+            let Ok(bytes) = read(
+                &parent.join(dir),
+                &provided.file,
+                crate::content::Kind::Vehicles.max_bytes() as u64,
+            ) else {
                 continue;
             };
             diagnostics.extend(engine_sound_problems(
@@ -489,7 +559,9 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
     // spawn points and lights.
     for (manifest, dir) in &found {
         for provided in manifest.provides.iter().filter(|p| p.kind == "map") {
-            let bundle = parent.join(dir).join(&provided.file);
+            let Ok(bundle) = confined(&parent.join(dir), &provided.file) else {
+                continue;
+            };
             let at = format!("{}/{}", manifest.id, provided.file);
             diagnostics.extend(map_problems(&bundle, &provided.id, &at));
         }
@@ -497,7 +569,11 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
     // The state each behaviour declares, against the limits it will meet.
     for (manifest, dir) in &found {
         for provided in manifest.provides.iter().filter(|p| p.kind == "behaviour") {
-            let Ok(bytes) = std::fs::read(parent.join(dir).join(&provided.file)) else {
+            let Ok(bytes) = read(
+                &parent.join(dir),
+                &provided.file,
+                crate::content::Kind::Behaviour.max_bytes() as u64,
+            ) else {
                 continue;
             };
             if let Ok(behaviour) = serde_json::from_slice::<crate::content::Behaviour>(&bytes) {
@@ -525,19 +601,11 @@ fn check_in(folder: &Path, scope: Option<&Path>) -> Report {
 /// Same native index and byte admission as the actual client loader.
 fn ui_image_problems(folder: &Path, owner: &str, pixels_left: &mut u64) -> Vec<Diagnostic> {
     let assets = folder.join("assets");
-    let index = assets.join("ui-images.json");
-    if !index.exists() {
-        return vec![];
-    }
     let mut inspect = || -> anyhow::Result<()> {
-        let index =
-            bri_package::path::inside(&assets, "ui-images.json").map_err(anyhow::Error::msg)?;
-        anyhow::ensure!(
-            std::fs::metadata(&index)?.len() <= 16 * 1024 * 1024,
-            "UI image index exceeds byte budget"
-        );
-        let pack: bri_content::screen_image::ImagePack =
-            serde_json::from_slice(&std::fs::read(index)?)?;
+        let Some(index) = read_optional(folder, "assets/ui-images.json", 16 * 1024 * 1024)? else {
+            return Ok(());
+        };
+        let pack: bri_content::screen_image::ImagePack = serde_json::from_slice(&index)?;
         pack.validate(owner)?;
         anyhow::ensure!(
             pack.pixels() <= *pixels_left,
@@ -545,13 +613,11 @@ fn ui_image_problems(folder: &Path, owner: &str, pixels_left: &mut u64) -> Vec<D
         );
         *pixels_left -= pack.pixels();
         for entry in pack.images {
-            let file =
-                bri_package::path::inside(&assets, &entry.file).map_err(anyhow::Error::msg)?;
-            anyhow::ensure!(
-                std::fs::metadata(&file)?.len() <= bri_content::screen_image::ImageEntry::MAX_BYTES,
-                "UI image exceeds byte budget"
-            );
-            entry.verify(&std::fs::read(file)?)?;
+            entry.verify(&read(
+                &assets,
+                &entry.file,
+                bri_content::screen_image::ImageEntry::MAX_BYTES,
+            )?)?;
         }
         Ok(())
     };
@@ -567,9 +633,19 @@ fn ui_image_problems(folder: &Path, owner: &str, pixels_left: &mut u64) -> Vec<D
 /// Imported brick declarations do not load on their own: the runtime uses
 /// the generated stock catalog, mesh bindings and collision recipes.
 fn imported_brick_problems(folder: &Path, id: &str) -> Vec<Diagnostic> {
-    let path = folder.join("assets/bricks.json");
-    let Ok(bytes) = std::fs::read(&path) else {
-        return vec![];
+    let bytes = match read_optional(
+        folder,
+        "assets/bricks.json",
+        crate::content::Kind::Bricks.max_bytes() as u64,
+    ) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return vec![],
+        Err(e) => {
+            return vec![
+                Diagnostic::error("check.bricks.source", e.to_string())
+                    .at(format!("{id}/assets/bricks.json")),
+            ];
+        }
     };
     let source: serde_json::Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
@@ -606,18 +682,29 @@ fn imported_brick_problems(folder: &Path, id: &str) -> Vec<Diagnostic> {
                 .map_or_else(|| format!("<entry {i} without id>"), str::to_owned)
         })
         .collect();
-    let dir = folder.join("assets/brick-catalog");
-    let catalog = std::fs::read(dir.join("stock-catalog.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<bri_content::brick::Catalog>(&b).ok())
-        .filter(|c| c.schema_version == 1);
-    let audit = std::fs::read(dir.join("catalog-audit.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    let collisions = std::fs::read(dir.join("native-collisions.json"))
-        .ok()
-        .and_then(|b| serde_json::from_slice::<bri_content::collision::CollisionLibrary>(&b).ok())
-        .filter(|c| c.schema_version == 1);
+    let catalog = read(
+        folder,
+        "assets/brick-catalog/stock-catalog.json",
+        INDEX_LIMIT,
+    )
+    .ok()
+    .and_then(|b| serde_json::from_slice::<bri_content::brick::Catalog>(&b).ok())
+    .filter(|c| c.schema_version == 1);
+    let audit = read(
+        folder,
+        "assets/brick-catalog/catalog-audit.json",
+        INDEX_LIMIT,
+    )
+    .ok()
+    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+    let collisions = read(
+        folder,
+        "assets/brick-catalog/native-collisions.json",
+        INDEX_LIMIT,
+    )
+    .ok()
+    .and_then(|b| serde_json::from_slice::<bri_content::collision::CollisionLibrary>(&b).ok())
+    .filter(|c| c.schema_version == 1);
     let loadable = |name: &str| {
         let (Some(catalog), Some(audit), Some(collisions)) = (&catalog, &audit, &collisions) else {
             return false;
@@ -646,9 +733,9 @@ fn imported_brick_problems(folder: &Path, id: &str) -> Vec<Diagnostic> {
         else {
             return false;
         };
-        let mesh = bri_package::path::inside(&dir, file)
+        let mesh = confined(folder, "assets/brick-catalog")
             .ok()
-            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|dir| read(&dir, file, GEOMETRY_LIMIT).ok())
             .and_then(|b| serde_json::from_slice::<bri_content::brick::Brick>(&b).ok());
         mesh.is_some_and(|m| m.id == entry.mesh_id && m.validate().is_ok())
             && collisions
@@ -722,11 +809,12 @@ fn engine_sound_problems(
 /// Why an item's own model `model` (relative to `assets`) will not draw,
 /// if it will not: missing, unreadable, or a material without its PNG.
 fn own_model_problem(assets: &Path, model: &str) -> Option<String> {
-    let file = assets.join(model);
-    if model.contains("..") || !file.is_file() {
-        return Some(format!("model {model} is not in the Add-On"));
-    }
-    let value: serde_json::Value = match std::fs::read(&file).map(|b| serde_json::from_slice(&b)) {
+    let Some(file) = regular(assets, model, GEOMETRY_LIMIT) else {
+        return Some(format!("model {model} is not a bounded file in the Add-On"));
+    };
+    let value: serde_json::Value = match bri_files::read_file_bounded(&file, GEOMETRY_LIMIT)
+        .map(|b| serde_json::from_slice(&b))
+    {
         Ok(Ok(value)) => value,
         Ok(Err(e)) => return Some(format!("model {model} does not read: {e}")),
         Err(e) => return Some(format!("model {model} does not read: {e}")),
@@ -738,7 +826,7 @@ fn own_model_problem(assets: &Path, model: &str) -> Option<String> {
         .flatten()
         .filter_map(|m| m.get("name")?.as_str())
     {
-        if !folder.join(format!("{name}.png")).is_file() {
+        if regular(folder, &format!("{name}.png"), INDEX_LIMIT).is_none() {
             return Some(format!(
                 "material {name} of {model} has no {name}.png beside it"
             ));
@@ -751,7 +839,7 @@ fn own_model_problem(assets: &Path, model: &str) -> Option<String> {
 /// it will not: missing, unreadable, or written for other `weapons` bytes.
 fn presentation_problem(assets: &Path, weapons: &[u8]) -> Option<String> {
     use sha2::Digest;
-    let Ok(bytes) = std::fs::read(assets.join("presentation.json")) else {
+    let Ok(bytes) = read(assets, "presentation.json", INDEX_LIMIT) else {
         return Some("weapons.json has no presentation.json beside it".into());
     };
     let value: serde_json::Value = match serde_json::from_slice(&bytes) {
@@ -812,17 +900,21 @@ fn map_problems(bundle: &Path, id: &str, at: &str) -> Vec<Diagnostic> {
     let Some(root) = bundle.parent() else {
         return out;
     };
-    let Ok(index) = std::fs::read(bundle)
-        .map_err(|e| e.to_string())
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).map_err(|e| e.to_string()))
+    let Ok(index) =
+        bri_files::read_file_bounded(bundle, crate::content::Kind::Map.max_bytes() as u64)
+            .map_err(|e| e.to_string())
+            .and_then(|b| {
+                serde_json::from_slice::<serde_json::Value>(&b).map_err(|e| e.to_string())
+            })
     else {
         return out;
     };
     // Bundle files sit flat beside bundle.json.
-    let file = |name: &str| {
-        (!name.is_empty() && !name.contains(['/', '\\']) && name != "..")
-            .then(|| root.join(name))
-            .filter(|p| p.is_file())
+    let file = |name: &str, limit| {
+        if name.contains('/') {
+            return None;
+        }
+        regular(root, name, limit)
     };
     let map = index["maps"]
         .as_array()
@@ -830,7 +922,7 @@ fn map_problems(bundle: &Path, id: &str, at: &str) -> Vec<Diagnostic> {
     let Some(scene_file) = map.and_then(|m| m["file"].as_str()) else {
         return out;
     };
-    let Some(scene_path) = file(scene_file) else {
+    let Some(scene_path) = file(scene_file, INDEX_LIMIT) else {
         out.push(
             Diagnostic::error(
                 "check.map",
@@ -841,7 +933,7 @@ fn map_problems(bundle: &Path, id: &str, at: &str) -> Vec<Diagnostic> {
         );
         return out;
     };
-    let scene: Scene = match std::fs::read(&scene_path)
+    let scene: Scene = match bri_files::read_file_bounded(&scene_path, INDEX_LIMIT)
         .map_err(anyhow::Error::from)
         .and_then(|b| Ok(serde_json::from_slice(&b)?))
     {
@@ -914,8 +1006,8 @@ fn map_problems(bundle: &Path, id: &str, at: &str) -> Vec<Diagnostic> {
             );
             continue;
         };
-        let shape = file(model_file)
-            .and_then(|p| std::fs::read(p).ok())
+        let shape = file(model_file, MAP_GEOMETRY_LIMIT)
+            .and_then(|p| bri_files::read_file_bounded(&p, MAP_GEOMETRY_LIMIT).ok())
             .and_then(|b| bri_gltf::read_model(&b).ok());
         let Some(shape) = shape else {
             out.push(
@@ -942,11 +1034,11 @@ fn map_problems(bundle: &Path, id: &str, at: &str) -> Vec<Diagnostic> {
         };
         // The binding names the file the game reads; `textures` maps a
         // converted map's original texture paths to those files.
-        let found = file(texture).or_else(|| {
+        let found = file(texture, INDEX_LIMIT).or_else(|| {
             textures
                 .and_then(|t| t.get(texture))
                 .and_then(|f| f.as_str())
-                .and_then(file)
+                .and_then(|name| file(name, INDEX_LIMIT))
         });
         if found.is_none() {
             out.push(
@@ -1016,5 +1108,31 @@ mod map_tests {
         assert!(has("disco"), "{text:#?}");
         assert!(has("m.shape.json is missing"), "{text:#?}");
         assert!(has("texture wood.png is missing"), "{text:#?}");
+    }
+}
+
+#[cfg(test)]
+mod confined_read_tests {
+    use super::*;
+    #[test]
+    fn native_read_refuses_escape_oversize_and_nonfiles() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("package");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(temp.path().join("outside.json"), b"{}").unwrap();
+        std::fs::write(root.join("valid.json"), b"{}").unwrap();
+        assert_eq!(read(&root, "valid.json", 2).unwrap(), b"{}");
+        assert!(read(&root, "valid.json", 1).is_err());
+        assert!(read(&root, "../outside.json", 2).is_err());
+        assert!(read(&root, "valid.json:stream", 2).is_err());
+        assert!(read(&root, "NUL.json", 2).is_err());
+        assert!(read_optional(&root, "missing.json", 2).unwrap().is_none());
+        std::fs::create_dir(root.join("dir")).unwrap();
+        assert!(read_optional(&root, "dir", 2).is_err());
+        std::fs::File::create(root.join("assets.json"))
+            .unwrap()
+            .set_len(INDEX_LIMIT + 1)
+            .unwrap();
+        assert!(read(&root, "assets.json", INDEX_LIMIT).is_err());
     }
 }

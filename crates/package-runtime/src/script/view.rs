@@ -12,7 +12,8 @@
 //! script's own limits however big the build or the server. Each call
 //! instead makes at most [`MAX_VIEWS`] distinct views (the same player or
 //! brick asked again is the same view) and may write at most
-//! [`MAX_VIEW_WRITES`] bytes into views, so a call's memory stays bounded.
+//! [`MAX_VIEW_WRITES`] bytes into views. Expanding them into ordinary values also has a shared
+//! native chain budget; retaining the views inside a script stays cheap.
 use super::{Fallible, Invocation, fail, with};
 use rhai::{Array, Dynamic, Engine, ImmutableString, Map};
 use std::sync::Arc;
@@ -32,6 +33,7 @@ pub struct View(Arc<Map>);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum Of {
     Player(u64),
+    Connection(u64),
     Brick(u64),
     Entity(u64),
     Drop(u64),
@@ -64,42 +66,137 @@ pub(super) fn view_in(
     Ok(Dynamic::from(v))
 }
 
-/// Roughly how many bytes a value holds.
-fn weight(value: &Dynamic) -> usize {
+/// Separate native work allowance, shared by all calls into another Add-On.
+/// One tick's existing maximum script work gives room for a full real host
+/// query (4096 bricks), without silently multiplying arbitrary aliases. The
+/// VM still has its own per-hook instruction allowance. The scheduler sees
+/// both as work done. Charge one per value/key and one per Dynamic-sized
+/// chunk of text before materializing the expanded value.
+const MAX_NATIVE_WORK: usize = super::Budget::Tick.operations() as usize;
+const MAX_VALUE_DEPTH: usize = 64;
+const NATIVE_LIMIT: &str = "expanded host value (native work budget)";
+thread_local! {
+    static NATIVE_LEFT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+pub(super) struct NativeBudget(Option<usize>);
+impl NativeBudget {
+    pub(super) fn begin() -> Self {
+        Self(NATIVE_LEFT.with(|n| n.replace(Some(MAX_NATIVE_WORK))))
+    }
+    pub(super) fn spent(&self) -> u64 {
+        NATIVE_LEFT.with(|n| MAX_NATIVE_WORK - n.get().unwrap_or(MAX_NATIVE_WORK)) as u64
+    }
+}
+impl Drop for NativeBudget {
+    fn drop(&mut self) {
+        NATIVE_LEFT.with(|n| n.set(self.0));
+    }
+}
+fn native_error() -> Box<rhai::EvalAltResult> {
+    Box::new(rhai::EvalAltResult::ErrorDataTooLarge(
+        NATIVE_LIMIT.into(),
+        rhai::Position::NONE,
+    ))
+}
+pub(super) fn is_native_error(error: &rhai::EvalAltResult) -> bool {
+    matches!(error, rhai::EvalAltResult::ErrorDataTooLarge(kind, _) if kind == NATIVE_LIMIT)
+}
+fn with_budget<T>(f: impl FnOnce(&mut usize) -> Fallible<T>) -> Fallible<T> {
+    NATIVE_LEFT.with(|cell| {
+        let active = cell.get();
+        let mut left = active.unwrap_or(MAX_NATIVE_WORK);
+        let result = f(&mut left);
+        if active.is_some() {
+            cell.set(Some(left));
+        }
+        result
+    })
+}
+fn native_charge(left: &mut usize, units: usize) -> Fallible<()> {
+    match left.checked_sub(units) {
+        Some(rest) => {
+            *left = rest;
+            Ok(())
+        }
+        None => {
+            *left = 0;
+            Err(native_error())
+        }
+    }
+}
+fn bytes_charge(left: &mut Option<usize>, bytes: usize) -> Fallible<()> {
+    if let Some(left) = left {
+        *left = left.checked_sub(bytes).ok_or_else(|| {
+            Box::<rhai::EvalAltResult>::from(format!("a call changes at most {MAX_VIEW_WRITES} bytes of what it reads; copy what it keeps into its own map"))
+        })?;
+    }
+    Ok(())
+}
+fn text_work(bytes: usize) -> usize {
+    bytes.div_ceil(std::mem::size_of::<Dynamic>())
+}
+fn measure_key(key: &str, native: &mut usize, writes: &mut Option<usize>) -> Fallible<()> {
+    native_charge(native, 1 + text_work(key.len()))?;
+    bytes_charge(writes, key.len())
+}
+// Traverse shared views as they will actually expand, not as one Arc pointer.
+// Also bounds mutation copy accounting itself before the old map is cloned.
+fn measure(
+    value: &Dynamic,
+    depth: usize,
+    native: &mut usize,
+    writes: &mut Option<usize>,
+) -> Fallible<()> {
+    native_charge(native, 1)?;
+    if depth > MAX_VALUE_DEPTH {
+        return Err(native_error());
+    }
+    bytes_charge(writes, 16)?;
     if let Some(s) = value.read_lock::<ImmutableString>() {
-        return 16 + s.len();
+        native_charge(native, text_work(s.len()))?;
+        bytes_charge(writes, s.len())?;
+    } else if let Some(a) = value.read_lock::<Array>() {
+        for x in a.iter() {
+            measure(x, depth + 1, native, writes)?;
+        }
+    } else if let Some(m) = value.read_lock::<Map>() {
+        measure_map(&m, depth, native, writes)?;
+    } else if let Some(v) = value.read_lock::<View>() {
+        measure_map(&v.0, depth, native, writes)?;
     }
-    if let Some(a) = value.read_lock::<Array>() {
-        return 16 + a.iter().map(weight).sum::<usize>();
+    Ok(())
+}
+fn measure_map(
+    map: &Map,
+    depth: usize,
+    native: &mut usize,
+    writes: &mut Option<usize>,
+) -> Fallible<()> {
+    for (key, value) in map {
+        measure_key(key.as_str(), native, writes)?;
+        measure(value, depth + 1, native, writes)?;
     }
-    if let Some(m) = value.read_lock::<Map>() {
-        return 16 + m.iter().map(|(k, v)| k.len() + weight(v)).sum::<usize>();
-    }
-    if let Some(v) = value.read_lock::<View>() {
-        return 16 + v.0.iter().map(|(k, v)| k.len() + weight(v)).sum::<usize>();
-    }
-    16
+    Ok(())
 }
 
 impl View {
-    /// The view's own map to change, charged to the call's writes: `adding`
-    /// bytes, and a copy of the map when another value shares it.
-    fn make_mut(&mut self, adding: usize) -> Fallible<&mut Map> {
-        let copy = if Arc::strong_count(&self.0) > 1 {
-            self.0
-                .iter()
-                .map(|(k, v)| k.len() + weight(v))
-                .sum::<usize>()
-        } else {
-            0
-        };
-        with(|i| {
-            i.view_writes += copy + adding;
-            if i.view_writes > MAX_VIEW_WRITES {
-                return fail(format!(
-                    "a call changes at most {MAX_VIEW_WRITES} bytes of what it reads; copy what it keeps into its own map"
-                ));
+    /// The view's own map to change, charged for the added value and the
+    /// copy of the map if shared. Refuse before doing either allocation.
+    fn make_mut(&mut self, adding: Option<(&str, &Dynamic)>) -> Fallible<&mut Map> {
+        let before = with(|i| Ok(MAX_VIEW_WRITES.saturating_sub(i.view_writes)))?;
+        let mut writes = Some(before);
+        with_budget(|native| {
+            if let Some((key, value)) = adding {
+                measure_key(key, native, &mut writes)?;
+                measure(value, 0, native, &mut writes)?;
             }
+            if Arc::strong_count(&self.0) > 1 {
+                measure_map(&self.0, 0, native, &mut writes)?;
+            }
+            Ok(())
+        })?;
+        with(|i| {
+            i.view_writes += before - writes.expect("write accounting enabled");
             Ok(())
         })?;
         Ok(Arc::make_mut(&mut self.0))
@@ -111,15 +208,27 @@ impl View {
 
 /// `value` with each view in it turned back into a plain map, for what
 /// leaves the script (state, operations, a hook's answer).
-pub fn plain(value: &Dynamic) -> Dynamic {
+pub fn plain(value: &Dynamic) -> Fallible<Dynamic> {
+    with_budget(|native| measure(value, 0, native, &mut None))?;
+    Ok(plain_measured(value))
+}
+fn plain_measured(value: &Dynamic) -> Dynamic {
     if let Some(v) = value.read_lock::<View>() {
-        return Dynamic::from_map(v.0.iter().map(|(k, x)| (k.clone(), plain(x))).collect());
+        return Dynamic::from_map(
+            v.0.iter()
+                .map(|(k, x)| (k.clone(), plain_measured(x)))
+                .collect(),
+        );
     }
     if let Some(a) = value.read_lock::<Array>() {
-        return Dynamic::from_array(a.iter().map(plain).collect());
+        return Dynamic::from_array(a.iter().map(plain_measured).collect());
     }
     if let Some(m) = value.read_lock::<Map>() {
-        return Dynamic::from_map(m.iter().map(|(k, x)| (k.clone(), plain(x))).collect());
+        return Dynamic::from_map(
+            m.iter()
+                .map(|(k, x)| (k.clone(), plain_measured(x)))
+                .collect(),
+        );
     }
     value.clone()
 }
@@ -146,8 +255,7 @@ pub(super) fn register(engine: &mut Engine) {
         v.0.get(key).cloned().unwrap_or(Dynamic::UNIT)
     });
     engine.register_indexer_set(|v: &mut View, key: &str, value: Dynamic| -> Fallible<()> {
-        let adding = key.len() + weight(&value);
-        v.make_mut(adding)?.insert(key.into(), value);
+        v.make_mut(Some((key, &value)))?.insert(key.into(), value);
         Ok(())
     });
     engine.register_fn("contains", |v: &mut View, key: &str| v.0.contains_key(key));
@@ -162,7 +270,7 @@ pub(super) fn register(engine: &mut Engine) {
     engine.register_fn("len", |v: &mut View| v.0.len() as i64);
     engine.register_fn("is_empty", |v: &mut View| v.0.is_empty());
     engine.register_fn("remove", |v: &mut View, key: &str| -> Fallible<Dynamic> {
-        Ok(v.make_mut(0)?.remove(key).unwrap_or(Dynamic::UNIT))
+        Ok(v.make_mut(None)?.remove(key).unwrap_or(Dynamic::UNIT))
     });
     // The script's own map of it, counted against its limits like any.
     engine.register_fn("to_map", |v: &mut View| v.map());

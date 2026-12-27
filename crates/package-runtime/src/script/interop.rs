@@ -270,7 +270,9 @@ fn call_addon(addon: &str, function: &str, args: Vec<Dynamic>) -> Fallible<Dynam
     let mut call_args = Vec::with_capacity(args.len() + 1);
     call_args.push(Dynamic::from(from));
     // Views are the calling call's; the other Add-On reads plain values.
-    call_args.extend(args.iter().map(view::plain));
+    for arg in &args {
+        call_args.push(view::plain(arg)?);
+    }
     let api = format!("api_{function}");
     let call = Call {
         function: &api,
