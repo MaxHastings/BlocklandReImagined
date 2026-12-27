@@ -1083,7 +1083,10 @@ fn a_dead_servers_trust_invites_do_not_survive_the_session() {
     u.update(16);
     assert_eq!(u.core.trust_invites.len(), 1);
     u.core.request(UiAction::Disconnect);
-    assert!(u.core.trust_invites.is_empty(), "the offer died with the session");
+    assert!(
+        u.core.trust_invites.is_empty(),
+        "the offer died with the session"
+    );
 }
 
 fn start_join(u: &mut Ui) -> bri_ui::api::RequestId {
