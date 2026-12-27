@@ -75,6 +75,10 @@ run; this is a scoped pass, not a full one.
 | `18cb1ac5d` | net #2 | Voice refresh skipped while no voice policy runs and every connection holds its state; proximity behaviour while voice runs unchanged |
 | `18cb1ac5d` | net lint | JoinReply checkpoint boxed (serde-transparent, wire unchanged) |
 | `f8654c05c` | branch lint | sim clippy warnings the branch's own work left, fixed |
+| `88c84609e` | re-review #4 (bug) | The voice refresh cut keys on each peer's held metadata (enabled, source epoch, mute set, conversation), not mere presence — a peer still holding voice-on state is never treated as settled; regression test proves a voiceless host announces off to first and late joiners and the cut stops redundant announcements |
+| `d7a4b1ecb` | re-review #1/#2/#3/#7 | Prone-rider seat test; tick-hook caller-less refusal test with a hook-alive counter; `may_move`-mirror comment names its divergences; glTF budget-message pin + sparse-only bounds test; seams.md and ci-timings.json stale emitter references retired |
+| `401cf0207` | render #1 (high) | A fitting plane evicts exactly the sun layers it writes (its cascades' caster/occluder layers, plus map layers when it draws a map) instead of clearing the whole kept-layers cache; the player's kept layers above them survive. Mirrors and shadow-occluder suites pass |
+| `5a4cd0228` | sim-core #1 | `Simulation::edit` refreshes collisions only when the brick's collision changed, as `mutate` does: a collider derives only from pose, definition shape and `colliding` (`brick_shape`); `Edit` changes `colliding` and nothing else a collider reads. Sim lib 578 + hardening/items/playground/duplicator pass |
 
 Resume-on-reconnect (net #1) was examined and **retained as intended**: v20
 respawns on reconnect, identity/owner number/kept world changes survive, and
@@ -98,24 +102,33 @@ with the exact location and the smallest correct fix. Full detail in each
    as Add-On folders (`bri-import-addon map`), enrich/bake lighting per folder,
    drop the `vehicles` argument, re-stamp. Needs its own verified run against
    the v20 reference — not a casual edit.
-2. **Render kept-layers cache cleared every frame (render #1).**
-   `crates/render/src/scene.rs:5617` clears the whole kept-layers cache on every
-   non-player shadow pass; with a mirror fitting its own sun shadow the player's
-   cascade-keep optimization is dead every frame. Fix: evict only the layers the
-   plane drew into.
-3. **Render full vertex re-upload every frame (render #2).**
+2. ~~**Render kept-layers cache cleared every frame (render #1).**~~ **Fixed
+   `401cf0207`.** The plane evicts only the layers it writes; see the table
+   above. A test that pins the surviving-keeps behaviour needs a fixture whose
+   plane fits fewer cascades than the player (or draws no map) — the harness
+   cannot force that yet; recorded as the test gap, not a behaviour gap.
+3. **Render full vertex re-upload every frame (render #2).** — **Deferred.**
    `scene.rs:1970-2010` re-uploads every float of every posed scene per frame
    (avatars, items, vehicles, fades, contrails) plus a finite scan and extent
-   recomputation. Fix: dirty flags at the callers, extent per revision.
-4. **Quota scans at million-brick scale (sim-session-2 #1).**
+   recomputation. Fix: dirty flags at the callers, extent per revision. Needs
+   its own pass: the dirty flags touch every posed-scene caller, and the extent
+   per revision changes the upload contract.
+4. **Quota scans at million-brick scale (sim-session-2 #1).** — **Deferred.**
    `crates/sim/src/session/quotas.rs:34-68` full-brick scans per event row /
    wrench send / copied brick; a copy job in a 1M-brick world is ~10^9 visits.
-   Fix: maintained per-owner counters.
+   Fix: maintained per-owner counters. The maintenance surface is ~12 mutation
+   sites plus save/load; a missed decrement drifts a quota silently, so it needs
+   its own verified run with drift tests, not a pre-handoff refactor.
 
 ### Medium (confirmed unless marked)
 
-- sim-core #1 `simulation.rs:1955`: `edit` ignores `sync_flags` and always runs
-  the full physics pass; gate like `mutate` (2043) does.
+- ~~sim-core #1 `simulation.rs:1955`~~ **Fixed `5a4cd0228`**: `edit` refreshes
+  collisions only when the brick's collision changed, as `mutate` does. Evidence
+  the gate is safe: a collider derives only from pose, definition shape and
+  `colliding` (`brick_shape`/`brick_collider`); `Edit` changes `colliding` and
+  nothing else a collider reads (`rule_region` shapes bounds/regions, and
+  `flush_chunks` rebuilds from `brick_shape`). Sim lib 578 plus
+  hardening/items/playground/duplicator pass.
 - sim-core #2 `item_spawners.rs:120`: `validate_edit` counts every brick per
   item-setting edit; maintain an incremental item count.
 - sim-core #3 `prediction.rs:353`: every changed-brick batch clones all waters
@@ -209,9 +222,13 @@ with the exact location and the smallest correct fix. Full detail in each
   `ClientContent`. Against the 5s/3s load targets this is megabytes per load.
 - client-core-2 #3 `item_ui.rs:161`: each arriving icon flips `uploaded=false`
   so every icon re-uploads (O(n²) at startup); upload only newly drawn keys.
-- package-runtime #1 `package.rs:1080`: `Catalog::only` deep-clones every
+- package-runtime #1 `package.rs:1130`: `Catalog::only` deep-clones every
   retained package's asset bytes (up to 2 GiB each) on every host creation /
-  map load; `Arc<Package>`.
+  map load; `Arc<Package>`. — **Deferred**: the heavy fields are several
+  (`assets` bytes, `models`, `textures`, `controllers`), so the fix is a
+  sharing refactor across package-runtime/sim/net/client with one mutable
+  site (`packages.rs:4471`); it needs its own verified run, not a pre-handoff
+  type change.
 - package-runtime #2 `package.rs:590`: `skipping` re-inspects the whole set per
   loop iteration; N bad Add-Ons cost N full re-reads at startup.
 - package-runtime #3 `script/interop.rs:234`: every cross-Add-On call clones
