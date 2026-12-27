@@ -158,8 +158,14 @@ exit 0 on both (227 known fallbacks).
 
 ## Next
 
-1. Matched perf verification on the final candidate (perf_probe, bridge scene)
-   — in progress at the time of writing.
+1. ~~Matched perf verification on the final candidate~~ — **blocked**: the
+   `perf_probe` diagnostic is stale against the current content model (its GPU
+   map load needs the removed `map_bundle` role; its weapon load is base-only,
+   so the default mini-game loadout's Add-On weapons are absent). Both are
+   symptoms of the content pipeline re-wire (High #1); the probe must be re-wired
+   with the content model in its own verified run. The Codex thread's recorded
+   bridge baseline stands as the reference; this candidate claims no frame gains.
+   Full detail in FINDINGS.md "Performance phase status".
 2. Playable candidate handoff: stage `tools/package_playtest.ps1` with the
    stamped preview version, launch via the staged `Launch-Playtest.cmd`, hand
    Maxwell the launch steps and a compact checklist; human playtest gate
@@ -167,4 +173,5 @@ exit 0 on both (227 known fallbacks).
 3. Remaining follow-ups from `docs/audits/claude-first-principles/FINDINGS.md`
    (the deferred items above and the medium list) and the Codex lenses' open
    residuals.
-4. Content pipeline re-wire (maps as Add-Ons) — its own verified v20 run.
+4. Content pipeline re-wire (maps as Add-Ons, and the perf probe with it) — its
+   own verified v20 run.

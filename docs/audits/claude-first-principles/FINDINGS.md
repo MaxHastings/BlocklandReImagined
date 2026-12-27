@@ -268,6 +268,27 @@ carry a matched measurement on the representative workloads (million-brick map,
 mirror-heavy scene, ball-heavy minigame, 64-player+bot server) per the audit
 brief. No perf number in this branch is claimed as measured.
 
+**The matched Golden Gate Bridge check on the final candidate is blocked.** The
+`perf_probe` diagnostic is stale against the current content model:
+
+- Its GPU map load depends on the removed `map_bundle` role (`scene.rs` context
+  "The perf probe needs the base map bundle"); Add-On maps now live in Add-On
+  folders and the world-entry map id (`v20/add-ons/map_slate/slate.mis`) does
+  not resolve to the native bundle's canonical map id (`map_slate:map/map_slate`).
+- Its weapon load is base-only (`WeaponContent::load`), so the default
+  mini-game loadout's Add-On weapons (`gunitem`, `rocketlauncheritem`) are
+  absent and creating a default game fails with "Unknown item or player type".
+  (The game loads base + Add-On via `paths.weapon_content()`; the probe does
+  not.)
+
+Both are symptoms of the content pipeline re-wire (High #1): the probe's map and
+weapon loading must be re-wired with the content model, in its own verified run.
+The Codex thread's recorded bridge baseline (44,481 bricks, 16 bots, 2560x1440,
+180 frames/view, quiet RTX4070 SUPER; candidate p95 3.703/4.515/7.179 ms, "not
+faster on whole frames") stands as the reference; this candidate's changes
+(voice cut, kept-layers eviction, edit collision gate) do not claim frame gains,
+and none is measured here. Re-running the matched check needs the probe re-wired.
+
 ## Coverage
 
 `ledger.tsv` marks all 1,054 shipping files `reviewed`; per-file read depth
