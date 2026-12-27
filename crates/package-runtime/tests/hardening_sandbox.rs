@@ -1701,3 +1701,28 @@ fn signed_score_extremes_are_refused_in_rhai_and_authorization() {
         }
     }
 }
+
+#[test]
+fn voxel_coordinates_use_signed_bounds_at_authorization() {
+    for value in [
+        i64::MIN,
+        -1_000_001,
+        -1_000_000,
+        0,
+        1_000_000,
+        1_000_001,
+        i64::MAX,
+    ] {
+        let ok = (-1_000_000..=1_000_000).contains(&value);
+        for axis in 0..3 {
+            let mut position = [0; 3];
+            position[axis] = value;
+            let op = Op::PlaceVoxel(ops::PlaceVoxel {
+                position,
+                material: "probe:material/dirt".into(),
+            });
+            assert_eq!(ops::voxel_position_valid(position), ok);
+            assert_eq!(authorize("probe", &["world.edit".into()], &op).is_ok(), ok);
+        }
+    }
+}

@@ -209,8 +209,11 @@ column overrides compose into more cells than the report's own cap.
 `Report::apply` needs its input contract to validate unique actual columns
 and matching row keys (Slayer/CTF source uses actual column keys). Client
 presentation ignores hidden cells, so this is a bounded wire/definition
-invariant, not a demonstrated visible scoreboard crash. Fixes pending
-scratch and later exact test window.
+invariant, not a demonstrated visible scoreboard crash. Corrections applied in coordinated next window: reserve `close` in the
+common control-id gate, reject local-only action events while allowing their
+button widgets, share Text/List RGBA validation, and require unique actual
+columns and matching cell keys before report override composition. No new
+UI behavior for normal controls or valid Slayer reports. Regression passed (package-runtime 56 unit + 4 co_located + 39 hardening tests).
 
 Further recorded limits, no speculative fixes:
 
@@ -249,3 +252,23 @@ state schema, zones, interop, declared settings and mode/world validation.
 Unreviewed remainder stays P. Weapon cycle diagnostic arithmetic is bounded
 by the actual weapons loader limit of 64 states and 36,000 ticks/state in
 `weapons/src/lib.rs:4513,4762`, not an unconstrained sum.
+
+Further `R`: `ops/storage.rs` (entire), `ops/world_edit.rs` (entire),
+`ops/brick_events.rs` (entire). Signed-coordinate check uses an inclusive
+range for `PlaceVoxel.position: [i64;3]` instead of `i64::abs`; direct
+`can_place_voxel` uses same guard in Session::voxel_fits. GeneratedWorld
+in_bounds uses signed comparisons, so a chunk coordinate of i64::MIN cannot
+panic (chunk_voxels=1 is allowed). Actual query source traced
+`script.rs:3547`, `script_world.rs:150–152`, `packages.rs:299–325,2326–2420`.
+Prepared direct authorization boundaries for all axes and real generated
+world command/fit fixture for normal/extreme coordinates; passed (3/3 mode_and_voxels).
+
+Unresolved view expansion detail: `script/view.rs:114–125 plain()` recursively
+expands each Arc-backed View into plain maps at return, to_json and nested
+export boundaries. Existing MAX_VIEWS counts distinct construction and
+MAX_VIEW_WRITES mutations, not repeated aliases in one Rhai array; native
+expansion may clone far more host data than those limits represent. A
+fallible, aggregate expansion budget must preserve legitimate large world
+view results and be shared across all plain consumers. This is a peak
+resource concern, not a permission bypass; deferred rather than adding an
+unmeasured limit during this freeze.

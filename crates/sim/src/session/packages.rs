@@ -298,7 +298,7 @@ impl GeneratedWorld {
     }
     fn in_bounds(&self, chunk: (i64, i64)) -> bool {
         let r = i64::from(self.def.radius_chunks);
-        chunk.0.abs() < r && chunk.1.abs() < r
+        chunk.0 > -r && chunk.0 < r && chunk.1 > -r && chunk.1 < r
     }
     fn center(&self, v: [i64; 3]) -> [f32; 3] {
         let s = self.def.voxel_size;
@@ -2406,6 +2406,9 @@ impl Session {
     }
     /// Whether a voxel could go at `position` now (`can_place_voxel`).
     pub(super) fn voxel_fits(&self, position: [i64; 3]) -> bool {
+        if !ops::voxel_position_valid(position) {
+            return false;
+        }
         let Some(world) = self.packages.as_ref().and_then(|h| h.world.as_ref()) else {
             return false;
         };

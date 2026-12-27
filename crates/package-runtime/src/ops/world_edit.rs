@@ -72,6 +72,13 @@ impl ScriptOp for PlantBrick {
     }
 }
 
+/// Shared signed coordinate bound for voxel placement and fit queries.
+pub fn voxel_position_valid(position: [i64; 3]) -> bool {
+    position
+        .iter()
+        .all(|c| (-1_000_000..=1_000_000).contains(c))
+}
+
 /// Put a voxel of the generated world's `material` (its id) at voxel
 /// coordinates `position`: dirt thrown back into a trench. It becomes
 /// part of the world, saved with its edits, and is refused where
@@ -86,8 +93,7 @@ impl ScriptOp for PlaceVoxel {
     const NAME: &str = "place_voxel";
     fn bounded(&self) -> bool {
         let PlaceVoxel { position, material } = self;
-        position.iter().all(|c| c.abs() <= 1_000_000)
-            && bri_package::id::ContentId::parse(material).is_ok()
+        voxel_position_valid(*position) && bri_package::id::ContentId::parse(material).is_ok()
     }
 }
 

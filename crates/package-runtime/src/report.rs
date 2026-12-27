@@ -8,7 +8,7 @@
 //! `scoreListAdd` callbacks did. The engine puts the two together when it
 //! sends the report, so neither Add-On depends on the other running first.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Most columns a report has, the name column included.
 pub const MAX_REPORT_COLUMNS: usize = 12;
@@ -95,9 +95,13 @@ impl Report {
     /// Within the report's limits.
     pub fn is_bounded(&self) -> bool {
         let rows: usize = self.sections.iter().map(|s| s.rows.len()).sum();
+        if self.columns.len() >= MAX_REPORT_COLUMNS {
+            return false;
+        }
+        let keys: BTreeSet<&str> = self.columns.iter().map(|c| c.key.as_str()).collect();
         is_text(&self.title)
             && self.banner.as_deref().is_none_or(is_text)
-            && self.columns.len() < MAX_REPORT_COLUMNS
+            && keys.len() == self.columns.len()
             && self
                 .columns
                 .iter()
@@ -110,7 +114,9 @@ impl Report {
                         (r.key.is_empty() || is_report_key(&r.key))
                             && is_text(&r.name)
                             && r.cells.len() < MAX_REPORT_COLUMNS
-                            && r.cells.iter().all(|(k, v)| is_report_key(k) && is_text(v))
+                            && r.cells
+                                .iter()
+                                .all(|(k, v)| keys.contains(k.as_str()) && is_text(v))
                     })
             })
     }
@@ -227,6 +233,59 @@ mod tests {
         );
         assert_eq!(rows[1].cells.get("assists").map(String::as_str), Some("7"));
         assert_eq!(rows[0].cells.get("score").map(String::as_str), Some("3"));
+    }
+
+    #[test]
+    fn only_real_unique_columns_can_hold_cells_and_overrides_preserve_bounds() {
+        let mut report = Report {
+            columns: (0..MAX_REPORT_COLUMNS - 2)
+                .map(|i| ReportColumn {
+                    key: format!("c{i}"),
+                    title: "Score".into(),
+                })
+                .collect(),
+            sections: vec![ReportSection {
+                title: "Players".into(),
+                rows: vec![row("player:1", &[])],
+            }],
+            ..Default::default()
+        };
+        for c in &report.columns {
+            report.sections[0].rows[0]
+                .cells
+                .insert(c.key.clone(), "1".into());
+        }
+        assert!(report.is_bounded());
+        let mut duplicate = report.clone();
+        duplicate.columns.push(duplicate.columns[0].clone());
+        assert!(
+            !duplicate.is_bounded(),
+            "duplicate visible columns are ambiguous"
+        );
+        let mut ghost = report.clone();
+        ghost.sections[0].rows[0]
+            .cells
+            .insert("ghost".into(), "2".into());
+        assert!(
+            !ghost.is_bounded(),
+            "unknown cell keys cannot spend hidden capacity"
+        );
+        let changes: Vec<_> = (0..MAX_REPORT_OVERRIDES)
+            .map(|i| ColumnChange {
+                key: format!("extra{i}"),
+                title: Some("Extra".into()),
+                cells: BTreeMap::from([("player:1".into(), "5".into())]),
+            })
+            .collect();
+        assert!(changes.iter().all(ColumnChange::is_bounded));
+        report.apply(&changes);
+        assert!(report.is_bounded());
+        assert_eq!(report.columns.len(), MAX_REPORT_COLUMNS - 1);
+        assert_eq!(
+            report.sections[0].rows[0].cells.len(),
+            MAX_REPORT_COLUMNS - 1
+        );
+        assert_eq!(report.sections[0].rows[0].cells["extra0"], "5");
     }
 
     #[test]
