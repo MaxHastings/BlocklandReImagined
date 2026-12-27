@@ -341,6 +341,16 @@ impl Session {
         let tick = self.simulation.state().tick;
         Ok(self.map_movers.states[index].go_to(tick, key, seconds))
     }
+    /// Resolve the optional attachment before a world item is published.
+    pub(super) fn check_pin_mover(&self, mover: Option<&str>) -> Result<Option<usize>> {
+        mover
+            .map(|id| {
+                self.mover_index(id)
+                    .with_context(|| format!("No map mover called {id}"))
+            })
+            .transpose()
+    }
+
     /// Hold world item `drop` at `position` turned to `rotation`; with
     /// `mover` it rides that mover, keeping its place on it.
     pub(super) fn pin_drop(
@@ -350,13 +360,7 @@ impl Session {
         rotation: glam::Quat,
         mover: Option<&str>,
     ) -> Result<()> {
-        let index = match mover {
-            Some(id) => Some(
-                self.mover_index(id)
-                    .with_context(|| format!("No map mover called {id}"))?,
-            ),
-            None => None,
-        };
+        let index = self.check_pin_mover(mover)?;
         self.weapons.pin_drop(drop, rotation)?;
         self.weapons.set_drop_pose(drop, position, rotation);
         if let Some(index) = index {
