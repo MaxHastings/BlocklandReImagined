@@ -112,7 +112,7 @@ fi
 # as JSON.
 plan_file="$(mktemp)"
 python3 - "$repo" "$stress_lab" > "$plan_file" <<'PY'
-import json, pathlib, sys
+import json, pathlib, re, sys
 repo, stress_lab = pathlib.Path(sys.argv[1]), sys.argv[2] == '1'
 sys.path.insert(0, str(repo / 'tools'))
 import content_packs
@@ -153,13 +153,20 @@ def side(manifest):
     return 'shared'
 
 def mod(directory, prefix):
+    if directory.is_symlink() or (directory / 'package.json').is_symlink():
+        fail(f'Add-On package may not be a link: {directory}')
     manifest = json.loads((directory / 'package.json').read_text())
+    # Same lowercase namespace shape as bri_package::id::namespace_problem.
+    if not re.fullmatch(r'[a-z](?:[a-z0-9_-]{0,30}[a-z0-9])?', str(manifest.get('id',''))):
+        fail(f'unsafe or invalid Add-On package id: {manifest.get("id")}')
     return {'id': manifest['id'], 'version': manifest['version'], 'side': side(manifest),
             'path': str(directory), 'dir': f"{prefix}/{manifest['id']}"}
 
 # Every Add-On folder the content carries travels whole; the Stress Lab ones
 # join them with --stress-lab, from the repository's packages/stresslab.
 addons_root = repo / 'content' / 'addons'
+if addons_root.is_symlink():
+    fail(f'Add-Ons root may not be a link: {addons_root}')
 addons = ([{'dir': f'addons/{d.name}', 'path': str(d)} for d in sorted(addons_root.iterdir()) if d.is_dir()]
           if addons_root.is_dir() else [])
 mods = []

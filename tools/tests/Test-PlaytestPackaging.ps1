@@ -91,6 +91,31 @@ try {
     $caught = $false
     try { & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -ExecutablePath $exe -DestinationRoot (Join-Path $temp 'dist-tampered') -Version 'test-fixture' -ExpectedExecutableSha256 $exeHash -SkipVersionCheck -CompanionExecutables @() -ShaderCompilerArchive $tampered } catch { $caught = $_.Exception.Message }
     if ($caught -notlike '*not the pinned*') { throw "Packager accepted a shader compiler archive that is not the pinned one: $caught" }
+    # Discovered folders are not necessarily in packages.json. Reject
+    # nested junctions at preflight rather than copying outside content.
+    $link = Join-Path $fixture 'content/addons/brick_fixture/linked'
+    $outside = Join-Path $temp 'external-files'
+    [IO.Directory]::CreateDirectory($outside) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $outside 'sentinel.bin'), 'not game content')
+    New-Item -ItemType Junction -Path $link -Target $outside | Out-Null
+    try {
+        $caught = $false
+        try { & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -ExecutablePath $exe -CompanionExecutables @() -ValidateOnly } catch { $caught = $_.Exception.Message }
+        if ($caught -notlike '*symbolic links or junctions*') { throw "Nested linked Add-On accepted: $caught" }
+    } finally {
+        # Remove the junction itself, not its target or contents.
+        [IO.Directory]::Delete($link)
+    }
+    if (-not (Test-Path (Join-Path $outside 'sentinel.bin'))) { throw 'Fixture junction target changed.' }
+
+    # A mod id is data, never an unchecked destination-path segment.
+    $badMod = Join-Path $fixture 'packages/stresslab/bad'
+    [IO.Directory]::CreateDirectory($badMod) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $badMod 'package.json'), '{"id":"../../outside","version":"1.0.0"}')
+    $caught = $false
+    try { & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -ExecutablePath $exe -CompanionExecutables @() -StressLab -ValidateOnly } catch { $caught = $_.Exception.Message }
+    if ($caught -notlike '*invalid Add-On package id*') { throw "Unsafe mod destination accepted: $caught" }
+
     $dist = Join-Path $temp 'dist'
     & (Join-Path $repo 'tools/package_playtest.ps1') -RepoRoot $fixture -ExecutablePath $exe -DestinationRoot $dist -Version 'test-fixture' -ExpectedExecutableSha256 $exeHash -SkipVersionCheck -CompanionExecutables @() -ShaderCompilerArchive $dxcArchive
     $package = Join-Path $dist 'BlocklandReImagined-test-fixture-windows'

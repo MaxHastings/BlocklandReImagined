@@ -54,6 +54,8 @@ $DestinationRoot = [IO.Path]::GetFullPath($DestinationRoot)
 $script:PackFields = @('brick_catalog','geometry','effects','worlds','ui_pack','brick_materials','avatar','effects_runtime','audio','weather','foliage','weapons','events','tutorial')
 
 function Get-PackageFiles([string]$Path) {
+    $root = Get-Item -LiteralPath $Path
+    if (($root.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Package directory may not be a link: $Path" }
     $all = @(Get-ChildItem -LiteralPath $Path -Force -Recurse)
     foreach ($item in $all) {
         if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Package inputs may not contain symbolic links or junctions: $($item.FullName)" }
@@ -70,6 +72,9 @@ function Get-PackageFiles([string]$Path) {
 function Copy-MergedDirectory([string]$Source, [string]$Destination) {
     [IO.Directory]::CreateDirectory($Destination) | Out-Null
     foreach ($child in Get-ChildItem -LiteralPath $Source -Force) {
+        # Add-On directories can be discovered even when absent from
+        # packages.json. Apply the same input rule at the actual copy.
+        if (($child.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Package inputs may not contain symbolic links or junctions: $($child.FullName)" }
         $target = Join-Path $Destination $child.Name
         if ($child.PSIsContainer) {
             Copy-MergedDirectory $child.FullName $target
@@ -148,8 +153,12 @@ function Verify-ReleaseAddOns([string]$Root) {
 # shared. Client code makes it shared (the host decides and joiners download
 # it) unless its manifest marks it personal, which keeps it client.
 function New-ModPackage([string]$Directory, [string]$Prefix) {
-    $manifest = Get-Content -LiteralPath (Join-Path $Directory 'package.json') -Raw | ConvertFrom-Json
     $files = @(Get-PackageFiles $Directory)
+    $manifest = Get-Content -LiteralPath (Join-Path $Directory 'package.json') -Raw | ConvertFrom-Json
+    # Same lowercase namespace shape as bri_package::id::namespace_problem.
+    if ([string]$manifest.id -cnotmatch '^[a-z](?:[a-z0-9_-]{0,30}[a-z0-9])?$') {
+        throw "Unsafe or invalid Add-On package id: $($manifest.id)"
+    }
     # Strict mode: a client-code-only Add-On has no provides at all.
     $provides = $manifest.PSObject.Properties['provides']
     $kinds = @($(if ($provides) { $provides.Value }) | Where-Object { $_ } | ForEach-Object { [string]$_.kind })
@@ -331,9 +340,13 @@ foreach ($package in @($effective.list.packages)) {
 # for a player to turn on), on or off as the content's own lists say. The
 # Stress Lab ones join them with -StressLab, from packages/stresslab.
 $addonsRoot = Join-Path $sourceContent 'addons'
+if ((Test-Path -LiteralPath $addonsRoot) -and ((Get-Item -LiteralPath $addonsRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+    throw "Add-Ons root may not be a link: $addonsRoot"
+}
 $addonFolders = @(Get-ChildItem -LiteralPath $addonsRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name)
 foreach ($folder in $addonFolders) {
     if (($folder.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw "Add-On folder may not be a link: $($folder.FullName)" }
+    if ($ValidateOnly) { $null = Get-PackageFiles $folder.FullName }
 }
 $modPackages = @()
 if ($StressLab) {
@@ -398,7 +411,7 @@ try {
     Add-ShaderCompiler $releasePath
     if (-not [string]::IsNullOrWhiteSpace($SignCertificateThumbprint)) { Invoke-CodeSigning $releasePath }
     foreach ($packageInput in $docInputs) { Copy-Item -LiteralPath $packageInput.source -Destination (Join-Path $releasePath $packageInput.destination) }
-    & python (Join-Path $PSScriptRoot 'package_guides.py') $releasePath $Version
+    & $Python (Join-Path $PSScriptRoot 'package_guides.py') $releasePath $Version
     if ($LASTEXITCODE -ne 0) { throw 'Could not package the Rule Workshop guides.' }
     $packagedContent = Join-Path $releasePath 'content'
     [IO.Directory]::CreateDirectory($packagedContent) | Out-Null

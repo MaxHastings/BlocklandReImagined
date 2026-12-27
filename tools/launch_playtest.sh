@@ -7,10 +7,7 @@
 set -u
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$root"
-mkdir -p logs
-stamp="$(date -u +%Y%m%d-%H%M%S)"
-stdout="logs/client-$stamp.stdout.log"
-stderr="logs/client-$stamp.stderr.log"
+stamp="$(date -u +%Y%m%d-%H%M%S)-$$"
 
 # Print a message, and show it in a desktop dialog too when the launcher was
 # started without a terminal (double-clicked in a file manager).
@@ -23,6 +20,27 @@ tell() {
         kdialog --title "Blockland ReImagined" --error "$1" 2>/dev/null
     fi
 }
+
+# A read-only installation is valid; keep launcher logs in per-user
+# state if the package's log directory cannot hold them.
+log_dir="$root/logs"
+open_logs() {
+    mkdir -p "$1" 2>/dev/null && [[ -w "$1" ]] || return 1
+    stdout="$1/client-$stamp.stdout.log"
+    stderr="$1/client-$stamp.stderr.log"
+    (set -o noclobber; : > "$stdout" && : > "$stderr") 2>/dev/null
+}
+if ! open_logs "$log_dir"; then
+    if [[ -n "${XDG_DATA_HOME:-}" && "$XDG_DATA_HOME" == /* ]]; then
+        log_dir="$XDG_DATA_HOME/blockland-reimagined/logs"
+    elif [[ -n "${HOME:-}" ]]; then
+        log_dir="$HOME/.local/share/blockland-reimagined/logs"
+    else
+        tell "Neither package nor per-user log directory is available."
+        exit 1
+    fi
+    open_logs "$log_dir" || { tell "Could not create launcher logs in $log_dir."; exit 1; }
+fi
 
 if [[ ! -f ./bri-client || ! -f content/packages.json ]]; then
     tell "This package is incomplete: bri-client or content/packages.json is missing. Extract the whole zip again."

@@ -61,7 +61,8 @@ original menu images are present with their approved bytes; a self-consistent
 file manifest alone cannot detect semantically missing art.
 
 Launch with `Launch.cmd`. It sets the working directory to the package
-folder, saves separate timestamped logs under `logs/`, and runs the game with
+folder, saves separate timestamped logs under `logs/` (or the per-user state
+folder's logs if the release folder is read-only), and runs the game with
 its per-user state folder (`%LOCALAPPDATA%\BlocklandReImagined`; Mac and
 Linux use theirs). Settings, saves and saved host certificates therefore
 outlive the release folder, and a newer release's folder finds them. Below,
