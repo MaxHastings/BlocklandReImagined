@@ -88,10 +88,17 @@ thread_local! {
 /// every report made on this thread inside it that names none, so a loader
 /// states whose content it is reading once instead of at every site.
 pub fn with_owner<R>(owner: &str, f: impl FnOnce() -> R) -> R {
+    struct Scope;
+    impl Drop for Scope {
+        fn drop(&mut self) {
+            OWNER.with(|o| {
+                o.borrow_mut().pop();
+            });
+        }
+    }
     OWNER.with(|o| o.borrow_mut().push(owner.to_owned()));
-    let result = f();
-    OWNER.with(|o| o.borrow_mut().pop());
-    result
+    let _scope = Scope;
+    f()
 }
 
 /// Record that `item` of `addon` could not be honoured and `fallback` was used
@@ -237,5 +244,29 @@ mod tests {
         assert_eq!(overflow(), 5);
         clear();
         assert_eq!(overflow(), 0);
+    }
+    #[test]
+    fn caught_panic_restores_outer_fallback_owner() {
+        let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+        clear();
+        with_owner("outer-map", || {
+            let _ = std::panic::catch_unwind(|| with_owner("failed-map", || panic!("fixture")));
+            report(kind::OTHER, "", "after-failure", "default");
+        });
+        report(kind::OTHER, "", "outside", "default");
+        let entries = snapshot();
+        assert_eq!(
+            entries
+                .iter()
+                .find(|e| e.item == "after-failure")
+                .unwrap()
+                .addon,
+            "outer-map"
+        );
+        assert_eq!(
+            entries.iter().find(|e| e.item == "outside").unwrap().addon,
+            ""
+        );
+        clear();
     }
 }

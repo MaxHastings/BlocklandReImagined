@@ -34,7 +34,7 @@ pub struct ConsoleState {
     /// Commands the host app runs, published with `Ui::set_console_commands`.
     pub host_commands: Vec<CommandInfo>,
     /// Requests whose answer the console reports.
-    requests: BTreeMap<RequestId, String>,
+    requests: BTreeMap<RequestId, (String, bool)>,
     admin: BTreeMap<RequestId, AdminAction>,
     /// `changemap` waiting for the host's map list.
     pending_map: Option<String>,
@@ -82,6 +82,17 @@ impl Store for Core {
     }
     fn keys(&self) -> Vec<String> {
         self.prefs.keys()
+    }
+    fn secret_key(key: &str) -> bool {
+        // Host menu's actual password preferences, including the classic
+        // join password key. Only display policy; no preference is changed.
+        [
+            "$pref::Server::Password",
+            "$pref::Server::AdminPassword",
+            "$pref::Server::SuperAdminPassword",
+        ]
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(key))
     }
 }
 
@@ -241,10 +252,7 @@ pub fn registry(core: &Core) -> Registry<Core> {
                 {
                     continue;
                 }
-                out.echo(format!(
-                    "  {key} = \"{}\"",
-                    core.prefs.get(&key).unwrap_or_default()
-                ));
+                out.echo(format!("  {key} = \"{}\"", core.display_value(&key)));
                 n += 1;
             }
             out.echo(format!("{n} pref(s)."));
@@ -617,13 +625,12 @@ impl Console {
     }
 
     fn refresh_log(&mut self) {
-        let revision = bri_console::log::revision();
-        if self.revision == Some(revision) {
-            return;
-        }
-        self.revision = Some(revision);
         let Some(log) = self.log else { return };
-        self.view.state(log).items = bri_console::log::lines()
+        let Some((revision, lines)) = bri_console::log::snapshot_if_changed(self.revision) else {
+            return;
+        };
+        self.revision = Some(revision);
+        self.view.state(log).items = lines
             .into_iter()
             .map(|l| {
                 let level = match l.level {
@@ -671,6 +678,12 @@ impl Console {
         for statement in split_statements(&text) {
             // `/command args` is a chat command, as in the chat box.
             if let Some(rest) = statement.strip_prefix('/') {
+                // Known private console arguments must not accidentally
+                // pass through the generic chat-command path.
+                if self.registry.redact(rest).1 {
+                    bri_console::error("Use private console commands without the slash.");
+                    continue;
+                }
                 let mut words = tokenize(rest).into_iter();
                 let Some(name) = words.next() else { continue };
                 if !core.in_game() {
@@ -681,15 +694,18 @@ impl Console {
                     name: name.clone(),
                     args: words.collect(),
                 });
-                core.console.requests.insert(id, format!("/{name}"));
+                core.console
+                    .requests
+                    .insert(id, (format!("/{name}"), false));
                 continue;
             }
             let mut out = Output::default();
             let forwarded = self.registry.exec(core, &statement, &mut out);
             out.flush();
             for line in forwarded {
-                let id = core.request(UiAction::Console { line: line.clone() });
-                core.console.requests.insert(id, line);
+                let label = self.registry.redact(&line);
+                let id = core.request(UiAction::Console { line });
+                core.console.requests.insert(id, label);
             }
         }
     }
@@ -829,11 +845,15 @@ impl Screen for Console {
         result: &Result<(), String>,
         core: &mut Core,
     ) -> bool {
-        let Some(what) = core.console.requests.remove(&id) else {
+        let Some((what, secret)) = core.console.requests.remove(&id) else {
             return false;
         };
         if let Err(e) = result {
-            bri_console::error(format!("{what}: {e}"));
+            if secret {
+                bri_console::error(format!("{what}: private command failed"));
+            } else {
+                bri_console::error(format!("{what}: {e}"));
+            }
         }
         true
     }
