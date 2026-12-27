@@ -124,7 +124,7 @@ impl ClientScatter {
                 // Like foliage's view buffers, grow to actual visible work.
                 // Keep high-water capacity, but sparse layers do not pay for
                 // a full 16K chunk they never draw.
-                let capacity = part.len().next_power_of_two().max(16).min(CHUNK);
+                let capacity = part.len().next_power_of_two().clamp(16, CHUNK);
                 if n == layer.chunks.len() {
                     layer.chunks.push(GpuInstances::new(device, capacity)?);
                 } else if layer.chunks[n].capacity() < part.len() {

@@ -132,9 +132,13 @@ fn main() -> Result<()> {
     let waters = loaded.simulation.waters.clone();
     let simulation = loaded.simulation;
 
-    let weapons = bri_net::content_identity::WeaponContent::load(&paths.weapons)?;
-    let item_physics =
-        bri_net::content_identity::ItemPhysicsContent::load(&paths.item_presentation, &weapons)?;
+    // Load content the way the game does: weapons are the base pack merged
+    // with every Add-On's (the default mini-game loadout names Add-On
+    // weapons), and the map resolves through the MapCatalog — the world
+    // entry's v20 mission id maps to its catalog id and bundle root, the
+    // same resolution the simulation and loaders use.
+    let weapons = paths.weapon_content()?;
+    let item_physics = paths.item_physics(&weapons)?;
     let mut session = Session::new(simulation);
     let mut catalog = ToolCatalog {
         vehicles: VEHICLES
@@ -431,11 +435,15 @@ fn main() -> Result<()> {
         .unwrap_or(0);
 
     // ---- GPU: offscreen frames ---------------------------------------------
-    let bundle = paths
-        .map_bundle
-        .as_deref()
-        .context("The perf probe needs the base map bundle")?;
-    let loaded = load_map_bundle(bundle, &entry.map_id)?;
+    // The world entry names the map by its v20 mission id; the MapCatalog
+    // resolves it to the catalog id and the bundle root (the base bundle when
+    // a package fills the `map_bundle` role, else the Add-On folder the map
+    // lives in). The scene loader matches the catalog id.
+    let source = paths
+        .maps
+        .get(&entry.map_id)
+        .with_context(|| format!("Map {} is not installed", entry.map_id))?;
+    let loaded = load_map_bundle(&source.root, &source.id)?;
     let waters: Vec<_> = loaded
         .repeated_water
         .into_iter()
@@ -577,7 +585,10 @@ fn gpu_frames(
         required_limits: adapter.limits(),
         ..Default::default()
     }))?;
-    let (width, height) = (1920, 1080);
+    // The audit's matched-measurement protocol (the recorded Golden Gate
+    // Bridge runs): 2560x1440, 180 frames per view, so a frozen baseline is
+    // reproducible with one command.
+    let (width, height) = (2560, 1440);
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("perf target"),
@@ -670,7 +681,9 @@ fn gpu_frames(
         camera.apply_environment(map);
         renderer.update_camera(&queue, &camera);
         let mut frames = Vec::new();
-        for i in 0..70 {
+        // 180 rendered frames per view (the first 10 warm), per the audit's
+        // matched-measurement protocol.
+        for i in 0..180 {
             let t = Instant::now();
             let mut encoder = device.create_command_encoder(&Default::default());
             renderer.render(
