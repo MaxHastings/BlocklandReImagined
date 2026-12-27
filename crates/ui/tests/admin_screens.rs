@@ -1129,8 +1129,10 @@ fn environment_changes_go_to_the_host_live_once_they_settle() {
     assert!(sent(&ui).is_empty());
     // Another admin changed a field while our window was open. A live
     // editor that hasn't edited anything must never send the old value back.
-    let mut remote = Settings::default();
-    remote.direct_light = Some([0.8; 3]);
+    let remote = Settings {
+        direct_light: Some([0.8; 3]),
+        ..Default::default()
+    };
     ui.apply(UiUpdate::Environment(view(remote)));
     ui.update(1000);
     assert!(
