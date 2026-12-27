@@ -212,3 +212,72 @@ fn a_prone_body_can_rise_to_a_crouch_that_fits_below_the_ceiling() {
         p.state().feet
     );
 }
+
+#[test]
+fn seat_placement_keeps_collider_and_standing_state_in_sync() {
+    let mut w = world(None);
+    let tuning = soldier();
+    let mut p = Player::spawn(&mut w, 1, Vec3::new(0.0, 0.05, 0.0), tuning.clone()).unwrap();
+    settle(
+        &mut w,
+        &mut p,
+        MoveInput {
+            crouch: true,
+            ..Default::default()
+        },
+        5,
+    );
+    assert!(p.state().crouched);
+    let shape_height = |world: &PhysicsWorld, player: &Player| {
+        world.colliders[player.collider()]
+            .shape()
+            .compute_local_aabb()
+            .half_extents()
+            .y
+            * 2.0
+    };
+    assert!((shape_height(&w, &p) - tuning.crouch_height).abs() < 1e-5);
+    p.set_seated(true);
+    p.set_solid(&mut w, false);
+    p.place(&mut w, Vec3::new(2.0, 2.0, 0.0), 0.0, Vec3::ZERO);
+    p.set_seated(false);
+    p.set_solid(&mut w, true);
+    assert!(!p.state().crouched);
+    assert!((shape_height(&w, &p) - tuning.stand_height).abs() < 1e-5);
+    let (min, max) = p.world_bounds();
+    assert!((shape_height(&w, &p) - (max[1] - min[1])).abs() < 1e-5);
+}
+
+#[test]
+fn prone_teleport_preserves_prone_and_unposed_archetype() {
+    let mut w = world(None);
+    let tuning = soldier();
+    let mut p = Player::spawn(&mut w, 1, Vec3::new(0.0, 0.05, 0.0), tuning.clone()).unwrap();
+    assert!(p.set_prone(&mut w, true));
+    p.teleport(&mut w, Vec3::new(4.0, 0.05, 0.0), 0.0).unwrap();
+    assert!(p.state().posture.prone && p.state().crouched);
+    assert!(
+        (w.colliders[p.collider()]
+            .shape()
+            .compute_local_aabb()
+            .half_extents()
+            .y
+            * 2.0
+            - 0.5)
+            .abs()
+            < 1e-5
+    );
+    assert!(p.set_prone(&mut w, false));
+    assert_eq!(p.tuning(), &tuning);
+    assert!(
+        (w.colliders[p.collider()]
+            .shape()
+            .compute_local_aabb()
+            .half_extents()
+            .y
+            * 2.0
+            - tuning.crouch_height)
+            .abs()
+            < 1e-5
+    );
+}

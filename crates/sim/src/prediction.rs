@@ -1565,7 +1565,7 @@ impl Predictor {
             let mut kept = corrected.clone();
             kept.feet = predicted.feet;
             kept.velocity = predicted.velocity;
-            let tuning = self.player.tuning().clone();
+            let tuning = self.archetypes.tuning(kept.archetype, kept.scale);
             self.player.restore(&mut self.world.physics, kept, tuning)?;
             return Ok(Some(Vec3::ZERO));
         }
@@ -1584,5 +1584,50 @@ impl Predictor {
         self.server_tick = Some(tick);
         self.acknowledged = ack.min(self.sequence);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archetype::ArchetypeId;
+    use crate::player::Prone;
+
+    #[test]
+    fn submillimetre_prone_correction_keeps_base_tuning() {
+        let mut archetypes = Archetypes::default();
+        let id = ArchetypeId(0);
+        let mut archetype = archetypes.resolve(id).clone();
+        archetype.movement.prone = Some(Prone {
+            height: 0.4,
+            eye: 0.3,
+            seconds: 0.0,
+            forward: 1.0,
+            backward: 0.5,
+            sideways: 0.5,
+        });
+        archetypes.replace(id, archetype).unwrap();
+        let tuning = archetypes.tuning(id, 1.0);
+        let mut physics = bri_physics::new_world();
+        let mut body =
+            Player::spawn(&mut physics, 1, Vec3::new(0.0, 2.0, 0.0), tuning.clone()).unwrap();
+        assert!(body.set_prone(&mut physics, true));
+        let mut state = body.state().clone();
+        state.archetype = id;
+        let mirror = CollisionMirror::new(Definitions::default(), vec![], vec![]);
+        let mut predictor = Predictor::new(mirror, state.clone(), archetypes).unwrap();
+        state.feet[0] += NOISE * 0.5;
+        assert_eq!(
+            predictor
+                .reconcile(1, 0, state, Default::default())
+                .unwrap(),
+            Some(Vec3::ZERO)
+        );
+        assert!(
+            predictor
+                .player
+                .set_prone(&mut predictor.world.physics, false)
+        );
+        assert_eq!(predictor.player.tuning(), &tuning);
     }
 }

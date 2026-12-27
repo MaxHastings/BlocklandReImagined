@@ -2011,19 +2011,19 @@ impl Player {
             (yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         state.pitch = 0.0;
         state.grounded = false;
-        state.crouched = false;
+        state.crouched = state.posture.prone;
         state.jetting = false;
         state.jump.jet_flight = false;
         state.jump.jump_flight = false;
         state.tether = None;
-        self.restore(physics, state, self.tuning.clone())?;
+        self.restore(physics, state, self.base.clone())?;
         // A relocation is a jump, not travel: the body is there at once.
         // Left as the next kinematic pose, the step would sweep the body
         // from where it was at the jump's speed (a respawn across the map
         // is thousands of units a second), and the contact solver would
         // hand that speed to whatever it was touching: a corpse lying on a
         // parked jeep threw the jeep off the map as it respawned.
-        let pose = self.body_pose(feet, false);
+        let pose = self.body_pose(feet, self.state.crouched);
         physics.bodies[self.body].set_position(pose, true);
         self.relocations += 1;
         self.support_tag = None;
@@ -2052,7 +2052,13 @@ impl Player {
         self.state.yaw =
             (yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         self.state.grounded = true;
-        self.state.crouched = false;
+        // A seat releases ordinary crouch, but not a rule's prone posture.
+        // Keep the actual collider in step with the authoritative flag.
+        let crouched = self.state.posture.prone;
+        if self.state.crouched != crouched {
+            self.state.crouched = crouched;
+            physics.colliders[self.collider].set_shape(self.tuning.shape(crouched));
+        }
         self.state.jetting = false;
         self.state.jump.jet_flight = false;
         self.state.jump.jump_flight = false;
