@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    io::Read,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -22,7 +21,7 @@ use std::{
 };
 
 /// Bump when conversion output changes so cached saves convert again.
-const CONVERTER_VERSION: u32 = 3;
+const CONVERTER_VERSION: u32 = 4;
 const MAX_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_SOURCES: usize = 2000;
 /// Where loose `.bls` files, in no map folder, are listed.
@@ -45,22 +44,36 @@ struct Bindings {
 impl Converter {
     pub fn new(content: &crate::content::ClientContent) -> Result<Self> {
         let paths = &content.paths;
-        let read = |path: PathBuf| std::fs::read(&path).with_context(|| path.display().to_string());
-        let audio = read(paths.audio.join("manifest.json"))?;
-        let weapons = read(paths.weapons.join("weapons.json"))?;
-        // The base vehicles package was removed 2026-12-15 (the vehicles
-        // live in Add-On folders). `from_packs` reads `definitions` alone,
-        // so an empty pack reads exactly as the hollowed stub did; as with
-        // the weapons read above, Add-On packs are not merged in here.
-        let vehicles = match &paths.vehicles {
-            Some(dir) => read(dir.join("vehicles.json"))?,
-            None => serde_json::to_vec(&serde_json::json!({ "definitions": [] }))
-                .expect("an empty definitions object serializes"),
+        // Same native catalog budget as ClientContent's INDEX_LIMIT.
+        let read = |path: PathBuf| {
+            bri_files::read_file_bounded(&path, 32 * 1024 * 1024)
+                .with_context(|| path.display().to_string())
         };
+        let audio = read(paths.audio.join("manifest.json"))?;
+        // Bind names from the effective catalog (including enabled game
+        // items), not just the base file's old snapshot.
+        let item_names = serde_json::json!({
+            "items": content.weapons.pack.items.iter().map(|(id, v)|
+                (id, serde_json::json!({"name":v.name, "ui_name":v.ui_name}))
+            ).collect::<BTreeMap<_, _>>(),
+            "projectiles": content.weapons.pack.projectiles.iter().map(|(id, v)|
+                (id, serde_json::json!({"name":v.name}))
+            ).collect::<BTreeMap<_, _>>()
+        });
+        let weapons = serde_json::to_vec(&item_names)?;
+        // Use the same merged enabled definitions as the game. The old
+        // base-only role went away when stock vehicles moved into Add-Ons.
+        // Only the identity fields the alias parser consumes are serialized.
+        let vehicle_names = serde_json::json!({
+            "definitions": content.vehicles.definitions.iter().map(|v|
+                serde_json::json!({"id": v.id, "datablock": v.datablock, "name": v.name})
+            ).collect::<Vec<_>>()
+        });
+        let vehicles = serde_json::to_vec(&vehicle_names)?;
         let aliases = Aliases::from_packs(
             &serde_json::from_slice(&audio)?,
-            &serde_json::from_slice(&weapons)?,
-            &serde_json::from_slice(&vehicles)?,
+            &item_names,
+            &vehicle_names,
             &content.effects,
         )?;
         // Later names win in the reader, so Add-On bricks go first and a
@@ -83,6 +96,11 @@ impl Converter {
         }
         for bytes in [&audio, &weapons, &vehicles] {
             hash.update(Sha256::digest(bytes));
+        }
+        // Item display-name binding can depend on the enabled pack order.
+        for (package, _) in &paths.weapon_extras {
+            hash.update((package.len() as u64).to_le_bytes());
+            hash.update(package.as_bytes());
         }
         hash.update(serde_json::to_vec(&content.effects)?);
         hash.update(content.events.fingerprint());
@@ -189,6 +207,30 @@ pub struct OldSaves {
     again: AtomicBool,
     changed: AtomicBool,
 }
+/// The previous cache format had two hash parts. Keep recognizing it for
+/// cleanup after conversion, but no external or nested index path is valid.
+fn owned_cache_name(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".world.json") else {
+        return false;
+    };
+    let mut parts = stem.split('-');
+    let hex = |s: &str, len| {
+        s.len() == len
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    let (Some(original), Some(second)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    if !hex(original, 64) || !hex(second, 16) {
+        return false;
+    }
+    match parts.next() {
+        None => true, // previous cache generation
+        Some(third) => hex(third, 16) && parts.next().is_none(),
+    }
+}
+
 impl OldSaves {
     /// `saves` is the folder players drop saves into; `cache` holds the
     /// native copies and is ours alone.
@@ -265,7 +307,7 @@ impl OldSaves {
             .iter()
             .flat_map(|m| m.values())
             .filter_map(|c| {
-                let file = c.file.as_ref()?;
+                let file = c.file.as_ref().filter(|f| owned_cache_name(f))?;
                 let name = c.source.file_stem()?.to_string_lossy().into_owned();
                 Some(Listed {
                     name,
@@ -343,6 +385,7 @@ impl OldSaves {
                     saved
                         .saves
                         .into_iter()
+                        .filter(|c| c.file.as_ref().is_none_or(|f| owned_cache_name(f)))
                         .map(|c| (c.source.clone(), c))
                         .collect(),
                 );
@@ -399,9 +442,7 @@ impl OldSaves {
         // Native copies nothing refers to any more are ours to remove.
         for entry in std::fs::read_dir(&self.cache)?.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".world.json")
-                && !saves.iter().any(|c| c.file.as_ref() == Some(&name))
-            {
+            if owned_cache_name(&name) && !saves.iter().any(|c| c.file.as_ref() == Some(&name)) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
@@ -436,10 +477,7 @@ impl OldSaves {
         };
         let result = (|| -> Result<(String, World)> {
             ensure!(length <= MAX_SOURCE_BYTES, "file is too large");
-            let mut bytes = vec![];
-            std::fs::File::open(path)?
-                .take(MAX_SOURCE_BYTES + 1)
-                .read_to_end(&mut bytes)?;
+            let bytes = bri_files::read_file_bounded(path, MAX_SOURCE_BYTES)?;
             let name = path
                 .file_stem()
                 .context("no file name")?
@@ -450,9 +488,21 @@ impl OldSaves {
                 "its name can't be used for a save"
             );
             let world = converter.convert(&bytes, &name, &map_id)?;
+            // Byte-identical original files can have different selected
+            // map/name metadata. They must not replace one another's cache.
+            let mut context = Sha256::new();
+            for field in [&name, &map_id] {
+                context.update((field.len() as u64).to_le_bytes());
+                context.update(field.as_bytes());
+            }
+            let context = format!("{:x}", context.finalize());
             let file = format!(
-                "{:x}-{}.world.json",
-                Sha256::digest(&bytes),
+                "{}-{}-{}.world.json",
+                world
+                    .source_sha256
+                    .as_deref()
+                    .context("missing converted source identity")?,
+                &context[..16],
                 &converter.fingerprint[..16]
             );
             Ok((file, world))
@@ -460,9 +510,9 @@ impl OldSaves {
         match result.and_then(|(file, world)| {
             // Packed and compressed: a big save reads back in a fraction
             // of the time its JSON would take.
-            let build = bri_world::build::SavedBuild::new(world.clone());
+            let build = bri_world::build::SavedBuild::new(world);
             bri_files::replace(&self.cache.join(&file), &bri_world::build::encode(&build)?)?;
-            Ok((file, world))
+            Ok((file, build.world))
         }) {
             Ok((file, world)) => {
                 record.file = Some(file);
@@ -781,6 +831,91 @@ mod tests {
         // Their copies went with them; the install itself is untouched.
         assert_eq!(native_copies(&f.cache), 3);
         assert_eq!(snapshot(&f.old), before);
+        Ok(())
+    }
+    #[test]
+    fn identical_source_bytes_on_different_maps_or_names_have_distinct_native_identity()
+    -> Result<()> {
+        let f = fixture();
+        let first = f.saves.join("Slate/House.bls");
+        let other_map = f.saves.join("Kitchen/House.bls");
+        let other_name = f.saves.join("Slate/House Copy.bls");
+        std::fs::create_dir_all(other_map.parent().unwrap())?;
+        for target in [&other_map, &other_name] {
+            std::fs::copy(&first, target)?;
+        }
+        let o = OldSaves::new(f.saves.clone(), f.cache.clone());
+        o.set_converter(Converter::bricks_only(catalog(), "a"));
+        o.sync()?;
+        let listed = o.list();
+        let mut paths = std::collections::BTreeSet::new();
+        for src in [&first, &other_map, &other_name] {
+            let record = listed.iter().find(|l| &l.source == src).unwrap();
+            assert!(paths.insert(&record.path));
+            let world = bri_world::build::decode(&std::fs::read(&record.path)?)?.world;
+            assert_eq!(world.name, record.name);
+            assert_eq!(world.map_id, record.map_id);
+            assert_eq!(world.bricks.len(), 2);
+        }
+        assert!(!owned_cache_name("../unrelated.world.json"));
+        assert!(!owned_cache_name("C:/unrelated.world.json"));
+        assert!(
+            paths
+                .iter()
+                .all(|p| owned_cache_name(p.file_name().unwrap().to_str().unwrap()))
+        );
+        assert_eq!(std::fs::read(&first)?, std::fs::read(&other_map)?);
+        Ok(())
+    }
+    /// Local acceptance probe with the real shipped v20 saves and current
+    /// enabled packages, no writes to the source install or player state.
+    #[test]
+    #[ignore = "requires the original stock 35 saves and installed game content"]
+    fn stock_vehicle_attachments_use_the_merged_enabled_content() -> Result<()> {
+        let content =
+            PathBuf::from(std::env::var_os("BRI_AUDIT_CONTENT").context("BRI_AUDIT_CONTENT")?);
+        let originals = PathBuf::from(
+            std::env::var_os("BRI_AUDIT_STOCK_SAVES").context("BRI_AUDIT_STOCK_SAVES")?,
+        );
+        let content = crate::content::ClientContent::load(&content)?;
+        let converter = Converter::new(&content)?;
+        let mut files = 0;
+        let mut vehicles = 0;
+        let mut resolved = 0;
+        for folder in std::fs::read_dir(originals)? {
+            let folder = folder?.path();
+            if !folder.is_dir() {
+                continue;
+            }
+            for file in std::fs::read_dir(&folder)? {
+                let path = file?.path();
+                if !path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("bls"))
+                {
+                    continue;
+                }
+                files += 1;
+                let world = converter.convert(
+                    &bri_files::read_file_bounded(&path, MAX_SOURCE_BYTES)?,
+                    path.file_stem().unwrap().to_string_lossy().as_ref(),
+                    "audit/stock",
+                )?;
+                for brick in world.bricks.values() {
+                    vehicles += brick
+                        .source_records
+                        .iter()
+                        .filter(|r| r.text.starts_with("+-VEHICLE "))
+                        .count();
+                    resolved +=
+                        usize::from(brick.vehicle.as_ref().is_some_and(|v| {
+                            matches!(&v.vehicle, bri_world::ContentRef::Resolved(_))
+                        }));
+                }
+            }
+        }
+        println!("STOCK files={files}, vehicle rows={vehicles}, resolved spawn bricks={resolved}");
+        assert_eq!((files, vehicles, resolved), (35, 8, 8));
         Ok(())
     }
 }
