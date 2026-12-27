@@ -152,7 +152,7 @@ fn parse_new(line: &str) -> Option<(String, String, bool)> {
         return None;
     }
     let close = t.rfind(')')?;
-    let args = t[open + 1..close].trim().trim_matches('"').to_string();
+    let args = t.get(open + 1..close)?.trim().trim_matches('"').to_string();
     let rest = t[close + 1..].trim();
     if rest.starts_with('{') {
         Some((class.to_string(), args, true))
@@ -179,7 +179,10 @@ fn parse_field(line: &str) -> Option<(String, Value)> {
 }
 
 /// Parse all static object literals in `text`.
-pub fn parse_objects(text: &str) -> Vec<Object> {
+pub fn parse_objects(text: &str) -> Result<Vec<Object>, String> {
+    // Object trees are traversed recursively for layout conversion, lookup and
+    // destruction. Bound the actual nesting at the parser, not each consumer.
+    const MAX_OBJECT_DEPTH: usize = 64;
     let mut roots = Vec::new();
     let mut stack: Vec<Object> = Vec::new();
     let mut pending: Option<Object> = None;
@@ -202,16 +205,25 @@ pub fn parse_objects(text: &str) -> Vec<Object> {
             continue;
         }
         if let Some(obj) = pending.take() {
+            if line.is_empty() || line.starts_with("//") {
+                pending = Some(obj);
+                continue;
+            }
             if line == "{" {
                 stack.push(obj);
                 continue;
             }
-            match stack.last_mut() {
-                Some(parent) => parent.children.push(obj),
-                None => roots.push(obj),
-            }
+            return Err(format!(
+                "object at line {} has no opening body (at line {ln})",
+                obj.line
+            ));
         }
         if let Some((class, args, opens)) = parse_new(raw) {
+            if stack.len() >= MAX_OBJECT_DEPTH {
+                return Err(format!(
+                    "object nesting exceeds {MAX_OBJECT_DEPTH} at line {ln}"
+                ));
+            }
             let (name, parent) = match args.split_once(':') {
                 Some((n, p)) => (n.trim().to_string(), Some(p.trim().to_string())),
                 None => (args.clone(), None),
@@ -270,7 +282,10 @@ pub fn parse_objects(text: &str) -> Vec<Object> {
             guard_depth -= 1;
         }
     }
-    roots
+    if let Some(obj) = pending.as_ref().or_else(|| stack.first()) {
+        return Err(format!("unclosed object at line {}", obj.line));
+    }
+    Ok(roots)
 }
 
 /// Top-level function bodies by name: (start line, lines).
@@ -317,6 +332,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_missing_body_and_excess_object_depth() {
+        assert!(parse_objects("new GuiControl(Root)\n").is_err());
+        assert!(parse_objects("new GuiControl(Root)\n{\nnew GuiControl(Child)\n{\n};").is_err());
+        let too_deep = "new GuiControl() {\n".repeat(65);
+        assert!(parse_objects(&too_deep).unwrap_err().contains("nesting"));
+        let exact = "new GuiControl() {\n".repeat(64) + &"};\n".repeat(64);
+        assert_eq!(parse_objects(&exact).unwrap().len(), 1);
+        assert_eq!(
+            parse_objects("new GuiControl(Root)\n// comment\n\n{\n};")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(parse_new("new GuiControl) (").is_none());
+    }
+
+    #[test]
     fn parses_nested_literals_guards_and_skips_functions() {
         let src = r#"
 new GuiControl(Root)
@@ -348,7 +380,7 @@ new GuiControlProfile(Child : GuiDefaultProfile)
 	fontSize = 18;
 };
 "#;
-        let objs = parse_objects(src);
+        let objs = parse_objects(src).unwrap();
         let names: Vec<_> = objs.iter().map(|o| o.name.clone().unwrap()).collect();
         assert_eq!(names, ["Root", "GuiDefaultProfile", "Child"]);
         let btn = objs[0].find("Btn").unwrap();

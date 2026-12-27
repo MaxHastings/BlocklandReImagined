@@ -95,7 +95,7 @@ pub fn refresh(input: &Path, out: &Path) -> Result<()> {
     }
     ensure!(!maps.is_empty(), "native map package has no maps");
     let mut provides = manifest["provides"].as_array().unwrap().clone();
-    let result = export(input, out, &namespace, &version, &maps, &mut provides)?;
+    let result = export(input, out, &namespace, &version, &maps, &mut provides, None)?;
     let rules = result
         .rules
         .as_ref()
@@ -425,6 +425,7 @@ pub fn export(
     version: &str,
     maps: &[(String, String, Value)],
     provides: &mut Vec<Value>,
+    fresh_rules_sources: Option<&[&Path]>,
 ) -> Result<Export> {
     let mut result = Export::default();
     if !maps.iter().any(|(_, _, scene)| {
@@ -531,19 +532,47 @@ pub fn export(
         }
     }
     if !sounds.is_empty() {
-        let assets = out.join("assets");
+        let rules_id = format!("{namespace}_ambience_rules");
+        let requested_rules = out
+            .parent()
+            .context("map output has no parent")?
+            .join(&rules_id);
+        let rules = if let Some(sources) = fresh_rules_sources {
+            bri_package::path::fresh_destination(&requested_rules, sources)
+        } else {
+            bri_package::path::protected_destination(&requested_rules, &[input, out])
+        }
+        .map_err(anyhow::Error::msg)?;
+        if rules.exists() {
+            let path =
+                bri_package::path::inside(&rules, "package.json").map_err(anyhow::Error::msg)?;
+            let prior: Value =
+                serde_json::from_slice(&bri_files::read_file_bounded(&path, 4 << 20)?)?;
+            ensure!(
+                prior["id"] == rules_id && prior["provenance"]["generator"] == "literal-map-audio",
+                "refusing to overwrite an unrelated rules package"
+            );
+        }
+
+        let assets = bri_package::path::inside(out, "assets").map_err(anyhow::Error::msg)?;
+        let sound_pack =
+            bri_package::path::inside(out, "assets/weapons.json").map_err(anyhow::Error::msg)?;
         ensure!(
-            !assets.join("weapons.json").exists(),
+            std::fs::symlink_metadata(&sound_pack)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
             "map audio must not overwrite an existing native sound pack"
         );
-        std::fs::create_dir_all(assets.join("map-audio"))?;
+        let clips_dir =
+            bri_package::path::inside(out, "assets/map-audio").map_err(anyhow::Error::msg)?;
+        std::fs::create_dir_all(&clips_dir)?;
         for (file, bytes) in clips {
-            std::fs::write(assets.join(file), bytes)?;
+            let path = bri_package::path::inside(&assets, &file).map_err(anyhow::Error::msg)?;
+            bri_files::create_new(&path, &bytes)?;
             result.files += 1;
         }
-        std::fs::write(
-            assets.join("weapons.json"),
-            serde_json::to_vec_pretty(&json!({
+        bri_files::create_new(
+            &sound_pack,
+            &serde_json::to_vec_pretty(&json!({
                 "schema_version":bri_weapons::SCHEMA,"id":namespace,"sounds":sounds,
             }))?,
         )?;
@@ -573,30 +602,31 @@ pub fn export(
             ));
         }
         script.push_str("[]\n}\nfn start_beds() {\nif get(\"started\") { return; }\nfor bed in map_beds() {\nlet options = #{fade:0.25};\nif bed.at != () { options.at = bed.at; }\nplay_ambient_all(bed.key, bed.track, options);\n}\nset(\"started\",true);\n}\nfn on_tick() { start_beds(); }\n");
-        let rules_id = format!("{namespace}_ambience_rules");
-        let rules = out
-            .parent()
-            .context("map output has no parent")?
-            .join(&rules_id);
-        if rules.exists() {
-            let prior: Value = serde_json::from_slice(&std::fs::read(rules.join("package.json"))?)?;
-            ensure!(
-                prior["id"] == rules_id && prior["provenance"]["generator"] == "literal-map-audio",
-                "refusing to overwrite an unrelated rules package"
-            );
+        if fresh_rules_sources.is_some() || !rules.exists() {
+            std::fs::create_dir(&rules)?;
         }
-        std::fs::create_dir_all(&rules)?;
-        std::fs::write(rules.join("map-audio.rhai"), script)?;
-        std::fs::write(
-            rules.join("map-audio-behaviour.json"),
-            serde_json::to_vec_pretty(&json!({
+        // The explicit audio refresh can update its own prior generated rules.
+        // Atomic name replacement cannot truncate another file's hard link.
+        let write = |name: &str, bytes: &[u8]| -> Result<()> {
+            let path = bri_package::path::inside(&rules, name).map_err(anyhow::Error::msg)?;
+            if fresh_rules_sources.is_some() {
+                bri_files::create_new(&path, bytes)?;
+            } else {
+                bri_files::replace(&path, bytes)?;
+            }
+            Ok(())
+        };
+        write("map-audio.rhai", script.as_bytes())?;
+        write(
+            "map-audio-behaviour.json",
+            &serde_json::to_vec_pretty(&json!({
                 "schema_version":1,"script":"map-audio.rhai","tick_interval":120,
-                "state":{"global":{"started":{"default":false,"persist":false}}},
+                "state":{"global":{"started":{"default":false,"persist":false}}}
             }))?,
         )?;
-        std::fs::write(
-            rules.join("package.json"),
-            serde_json::to_vec_pretty(&json!({
+        write(
+            "package.json",
+            &serde_json::to_vec_pretty(&json!({
                 "schema_version":1,"id":rules_id,"version":version,"api":1,
                 "name":"Authored map ambience policy","authors":["Blockland ReImagined"],"license":"CC0-1.0",
                 "provenance":{"source":"original native policy generated from literal mission emitters","generator":"literal-map-audio"},
@@ -620,14 +650,18 @@ pub fn export(
         });
         result.files += 4;
     }
-    std::fs::write(
-        out.join("map-audio-provenance.json"),
-        serde_json::to_vec_pretty(&json!({
-            "schema_version":1,"source_archive_sha256":src.sha256,"sources":receipts,
-            "diagnostics":result.diagnostics,"license":"Original map package provenance; no relicensing of original recordings",
-            "evidence":"Source mission/profile literals; cone/outsideAmbient interpretation also supported by related-family OpenMBU legacy code, not original Blockland binary proof",
-        }))?,
-    )?;
+    let provenance_path =
+        bri_package::path::inside(out, "map-audio-provenance.json").map_err(anyhow::Error::msg)?;
+    let provenance = serde_json::to_vec_pretty(&json!({
+        "schema_version":1,"source_archive_sha256":src.sha256,"sources":receipts,
+        "diagnostics":result.diagnostics,"license":"Original map package provenance; no relicensing of original recordings",
+        "evidence":"Source mission/profile literals; cone/outsideAmbient interpretation also supported by related-family OpenMBU legacy code, not original Blockland binary proof",
+    }))?;
+    if fresh_rules_sources.is_some() {
+        bri_files::create_new(&provenance_path, &provenance)?;
+    } else {
+        bri_files::replace(&provenance_path, &provenance)?;
+    }
     result.files += 1;
     Ok(result)
 }
@@ -698,7 +732,36 @@ mod tests {
             json!({"schema_version":1,"id":"audio:map/long_original_mission_identity","name":"Audio fixture","nodes":[a,b,c,d]}),
         )];
         let mut provides = Vec::new();
-        let result = export(&input, &out, "audio", "1.0.0", &maps, &mut provides).unwrap();
+        let result = export(
+            &input,
+            &out,
+            "audio",
+            "1.0.0",
+            &maps,
+            &mut provides,
+            Some(&[&input]),
+        )
+        .unwrap();
+        // A second fresh import with the same namespace must not modify an
+        // existing sibling generated rules package, even if it looks ours.
+        let rules_manifest = temp.path().join("audio_ambience_rules/package.json");
+        let old_rules = std::fs::read(&rules_manifest).unwrap();
+        let next = temp.path().join("another-native");
+        std::fs::create_dir(&next).unwrap();
+        assert!(
+            export(
+                &input,
+                &next,
+                "audio",
+                "1.0.0",
+                &maps,
+                &mut Vec::new(),
+                Some(&[&input])
+            )
+            .is_err()
+        );
+        assert!(!next.join("assets").exists());
+        assert_eq!(std::fs::read(&rules_manifest).unwrap(), old_rules);
         assert_eq!(
             result.covered["audio:map/long_original_mission_identity"],
             BTreeSet::from([0, 1])

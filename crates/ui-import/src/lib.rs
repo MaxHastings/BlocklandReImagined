@@ -411,8 +411,12 @@ pub fn convert(inputs: &Inputs, out: &Path) -> Result<Report> {
     if let Some(path) = &inputs.brick_catalog {
         let _ = read_text(path, &mut sources)?;
     }
-    let gui_objects = torque::parse_objects(&gui_text);
-    let script_objects = torque::parse_objects(&client_text);
+    let gui_objects = torque::parse_objects(&gui_text)
+        .map_err(anyhow::Error::msg)
+        .context("reading GUI object literals")?;
+    let script_objects = torque::parse_objects(&client_text)
+        .map_err(anyhow::Error::msg)
+        .context("reading script object literals")?;
 
     // 4. Styles (profiles from both files; GUI-file definitions override).
     let mut profiles = BTreeMap::new();
