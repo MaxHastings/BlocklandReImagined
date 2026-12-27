@@ -538,6 +538,12 @@ impl App {
             }
         }
         if !first_person {
+            // Leaving first person takes the flash away, and the take has to
+            // reach the UI: an early return here would leave the overlay
+            // flashed for the session.
+            if let Some(draw) = update {
+                self.ui.apply(UiUpdate::ScreenFlash(draw));
+            }
             return;
         }
         let latest = cues.into_iter().rfind(|(actor, ..)| Some(*actor) == owner);
