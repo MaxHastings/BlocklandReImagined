@@ -39,7 +39,9 @@ enum JoinReply {
         owner: OwnerId,
         administrator: bool,
         resume: ResumeToken,
-        checkpoint: Checkpoint,
+        // Boxed so the reply enum stays small: the checkpoint is the whole
+        // world snapshot and every JoinReply value would otherwise carry it.
+        checkpoint: Box<Checkpoint>,
     },
     Rejected(String),
     PackagesDiffer(Vec<bri_package::environment::Mismatch>),
@@ -904,9 +906,9 @@ impl Client {
                 .ok_or_else(|| {
                     anyhow::anyhow!("Welcome keeps a world this client did not offer")
                 })?;
-            WorldAssembly::kept(checkpoint, kept.bricks)?
+            WorldAssembly::kept(*checkpoint, kept.bricks)?
         } else {
-            WorldAssembly::new(checkpoint)?
+            WorldAssembly::new(*checkpoint)?
         };
         // Decompress in parallel under one raw-byte budget, then restore
         // exactly one packed graph and admit it into the cumulative world.

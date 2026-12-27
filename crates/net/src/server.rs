@@ -1700,6 +1700,26 @@ impl VoiceRouting {
         })
     }
     fn refresh(&mut self, session: &mut Session, peers: VoicePeers<'_>, now: std::time::Instant) {
+        // With no voice policy running and every current connection already
+        // holding its voice state, there is nothing to refresh: the ticker
+        // wakes 120 times a second and rebuilding the context map would cost
+        // a voice_context call per peer for nobody. The first rebuild after
+        // voice switches off clears the sources and tells every peer it is
+        // off, so this cuts in once the state has settled.
+        if !session.voice_chat() && self.sources.is_empty() {
+            self.sent.retain(|id, _| peers.contains_key(id));
+            let mut total = 0;
+            let mut covered = 0;
+            for (id, _) in peers.iter() {
+                total += 1;
+                if self.sent.contains_key(id) {
+                    covered += 1;
+                }
+            }
+            if covered == total && self.sent.len() == total {
+                return;
+            }
+        }
         let context: BTreeMap<_, _> = peers
             .iter()
             .map(|(id, peer)| (*id, (peer.generation, session.voice_context(*id))))
