@@ -1,0 +1,223 @@
+# First-principles audit: consolidated findings and disposition
+
+Audit of all 22 shipping slices (~207k shipping lines; the ledger's other 561
+files are tests/harnesses, out of full-read scope per `BRIEF.md`). Every slice
+was reviewed by a dedicated read-only reviewer that read every listed file and
+wrote `review/<slice>.md` with intent, findings (severity/confidence/file:line),
+retained exceptions and honest per-file coverage. Root then triaged every
+report, verified the fix-worthy findings against the code, and implemented the
+corrections below. Line counts in the slice files predate the branch; the
+reports record actual reads.
+
+Deviation: `AGENTS.md` asks for GPT-6.3 Astra subagents; that model is not
+available in this deployment, so reviewers ran on the default subagent model.
+
+## Fixed in this branch
+
+| Commit | Finding (slice #) | Change |
+|---|---|---|
+| `bdff3c12b` | — | BRIEF pointed reviewers away from this very branch; now points at it |
+| `aad1117c5` | motor-physics-world #2 | `Edit::Properties` applied light/emitter/item_spawn/sound/vehicle at BUILD trust; any world-affecting change now needs FULL (test: `world_affecting_property_changes_need_full_trust`) |
+| `b0b6de6fe` | sim-session-1 #1 | `adopt()` never carried `voice_muted`/`voice_muted_principals`; a map change silently lifted every mute (test: `a_map_change_keeps_admin_voice_mutes`) |
+| `c8b3325e0` | sim-session-2 #2 | `set_volumes` now forgets remembered `on_volume` membership; indexes belonged to the replaced list (test: `replacing_volumes_forgets_the_remembered_membership`) |
+| `974443986` | vehicles-weapons #1 | Seatless Skis definitions paniced the host (`v.seats[0]` every tick); `Pack::validate` refuses them (test: `a_seatless_ski_definition_is_refused_at_load`) |
+| `ca29e4186` | sim-core #6 | The Admin command branch rolled the rate window but reset only 2 of 6 counters; one `Peer::roll_window` now serves every path |
+| `6c399a7fd` | motor-physics-world #3 | `Player::place` forced `crouched=false` without resizing; a crouch-then-mount rider kept a crouch-height collider (test: `a_crouched_rider_stands_into_a_standing_collider`) |
+| `b60c04199` | fx-audio-env #2 | glTF accessors allocated rows before bounds checks; crafted counts over tiny buffers spiked ~1.5 GB before refusal (test: `a_crafted_accessor_is_refused_before_it_allocates`) |
+| `9594068bb` | ui-core #1 | `reset_session` never cleared `trust_invites`; a dead server's offers survived into the next session (test: `a_dead_servers_trust_invites_do_not_survive_the_session`) |
+| `aa08d919b` | client-core-3 #1 | Unconditional lamp console trace on the render path (~25 lines per headlight ramp); deleted with its `lamp_log` state |
+| `2fbba25ef` | net #5 | Add-On state files replaced `:`/`/` with `-`, so `a:b` and `a-b` shared one file; percent-encoded injectively (test: `distinct_save_keys_never_share_a_state_file`) |
+| `df7cc5ef6` | importers #1 | `environment_pack` deleted its output dir without checking it was outside the read-only source install; now refuses, like every other importer |
+| `de54e3b6c` | importers #2 | The stock name table ran over Add-On images too, contradicting its own documented rule; now vanilla names only (test: `declare_gives_add_on_names_nothing_from_the_table`) |
+| `452d71bc8` | client-app #1 | Leaving first person during a screen flash returned before applying the clear; the overlay stayed flashed for the session |
+| `27c84d1e5` | client-app #12 | Shipped casing debug `eprintln` block and its `casings_told` state deleted |
+| `71bcb0990` | client-app #2 | `host()` decided "is the Tutorial" with `map.contains("map_tutorial")`; now the tested `bri_sim::tutorial::is_map`, so a foreign id containing the substring is no longer forced single-player |
+| `470348962` | events-minigames-runtime #5 | `set_addon_settings` could fail `Capacity` mid-loop after applying earlier changes with no effect emitted; now copy-then-commit, atomic |
+| `9b7081e97` | tooling #1/#2 (partial) | The pipeline-disagreement failure now names the known 2026-12-15 re-wire instead of a bare set mismatch |
+| `bc0048ea1` | client-app #11 | `gpu_stopped`'s buffer-clear blocks ran after the buffers were set `None`; dead code deleted |
+
+Scoped checks for every touched crate: `cargo fmt` + warning-free `cargo clippy
+--all-targets` + the affected unit/integration targets (bri-world 19, bri-sim
+lib 564 + tools/vehicles/showcase/playground/item_lifecycle/server_settings/
+hardening_session/volume_hooks, bri-motor 17, bri-vehicles 40, bri-gltf 3,
+bri-minigames 42, bri-client, bri-net lib, bri-weapons-import 13,
+bri-addon-import slayer 51, bri-ui runtime_input). No full-workspace gate was
+run; this is a scoped pass, not a full one.
+
+## Follow-ups, highest value first
+
+These are confirmed or likely findings the root did **not** fix in this pass,
+with the exact location and the smallest correct fix. Full detail in each
+`review/<slice>.md`.
+
+### High
+
+1. **Content pipeline re-wire (tooling #1/#2).** `tools/regenerate_content.py`
+   still targets the removed `map_bundle` pack: the step/package check fails at
+   startup, and `bind()`/`worlds()`/`tutorial()` would `KeyError` on a
+   `vehicles` pack no package fills (`bind_world_events` still demands 7 args).
+   `docs/content-regeneration.md` documents the pause; `AGENTS.md`'s one-command
+   bootstrap promise is false until the re-wire lands. Fix: import the 14 maps
+   as Add-On folders (`bri-import-addon map`), enrich/bake lighting per folder,
+   drop the `vehicles` argument, re-stamp. Needs its own verified run against
+   the v20 reference — not a casual edit.
+2. **Render kept-layers cache cleared every frame (render #1).**
+   `crates/render/src/scene.rs:5617` clears the whole kept-layers cache on every
+   non-player shadow pass; with a mirror fitting its own sun shadow the player's
+   cascade-keep optimization is dead every frame. Fix: evict only the layers the
+   plane drew into.
+3. **Render full vertex re-upload every frame (render #2).**
+   `scene.rs:1970-2010` re-uploads every float of every posed scene per frame
+   (avatars, items, vehicles, fades, contrails) plus a finite scan and extent
+   recomputation. Fix: dirty flags at the callers, extent per revision.
+4. **Quota scans at million-brick scale (sim-session-2 #1).**
+   `crates/sim/src/session/quotas.rs:34-68` full-brick scans per event row /
+   wrench send / copied brick; a copy job in a 1M-brick world is ~10^9 visits.
+   Fix: maintained per-owner counters.
+
+### Medium (confirmed unless marked)
+
+- sim-core #1 `simulation.rs:1955`: `edit` ignores `sync_flags` and always runs
+  the full physics pass; gate like `mutate` (2043) does.
+- sim-core #2 `item_spawners.rs:120`: `validate_edit` counts every brick per
+  item-setting edit; maintain an incremental item count.
+- sim-core #3 `prediction.rs:353`: every changed-brick batch clones all waters
+  and bumps `water_generation`, invalidating the client liquid cache every tick;
+  bump only when `brick_waters` membership changed.
+- sim-core #4 `gait.rs:404` + `content/body.rs:877`: `RoleClips::resolve` runs
+  per body per tick; resolve once per (archetype, model) per tick.
+- sim-core #5 `weapon_query.rs:551`: `vehicle_frame` linear-scans all colliders
+  per stuck projectile/homing missile per tick; maintain a vehicle-id index.
+- sim-session-1 #2 `perform.rs:452` *(question)*: `SetVehiclePower`/
+  `SetAngularVelocity`/`SetVehicleStereo` have no ownership check while
+  `RemoveVehicle`/Push/Hold do; confirm v20 intent, then gate or document.
+- sim-session-1 #3 `destruction.rs:413`: `damage_scope` deep-clones the whole
+  `MinigamesWorld` per blast/hit; one shared `Arc<Scope>` per tick.
+- sim-session-2 #3 `perform/build.rs:479`: `LoadWorldSave` reads up to 1 GiB
+  and decodes synchronously on the tick thread; stage off-tick with a budget.
+- sim-session-2 #4 `trust.rs:493`: `refresh_trust` parses hex principals
+  O(P×(P+departed+owners)) per join/leave/minute; cache parsed principals.
+- sim-session-2 #5 `vehicles.rs:73`: vehicle occupancy has two sources of truth
+  (`vehicles.mounted` vs bri-vehicles seats); the code documents its own drift.
+- sim-bots-a #1 `bots/extras.rs:365`: `bot_incoming` re-snapshots the vehicle
+  world every tick per dodging bot; iterate the tick's `self.bots.objects`.
+- sim-bots-a #2 `reach/handling.rs:75`: `Handling::of` holds the global mutex
+  across up to 160 simulated seconds; measure outside the lock like `Reach::of`
+  and evict stale fingerprints.
+- motor #1 `player.rs:2705` + `torque.rs:201`: the collision soup is rebuilt
+  from scratch per player per 32 ms tick; reuse the soup buffers.
+- net #1 `server.rs:2263` *(question)*: resume respawns at a spawn point,
+  dropping position across a reconnect; verify against `resume_verified`.
+- net #2 `server.rs:1625`: `VoiceRouting::refresh` rebuilds the per-peer
+  context map every 120 Hz wake even with voice off; early-out before building.
+- net #6 `server.rs:2326`: commands from a replaced generation drop with no
+  `Reply`, stalling `Client::command`; trace client-side wait semantics, then
+  answer or drop explicitly.
+- vehicles-weapons #2 `weapons/runtime.rs:2391`: `burn_fuse` clones the whole
+  `Image` per tick per cooking actor; borrow, clone only `Cook`.
+- vehicles-weapons #3 `runtime.rs:3583`: every drop runs 2-5 world queries per
+  tick at 120 Hz even when resting; add the vehicles' settle-style sleep path.
+- fx #1 `fx-runtime/world.rs:666` + `client/weapon_effects.rs:1247`:
+  `attachment_alive`/`carry_attachment` scan all 65,536 particles per timed cue,
+  twice per advance; owner-count index.
+- fx #3 `audio/decode.rs:179` *(likely)*: decode trusts the container's frame
+  count and checks the resident budget after decoding; crafted packs can abort
+  the client at join; bound rows before allocating.
+- fx #4 `weather/simulation.rs:594`: per frame per view, a string-key texture
+  lookup per drop, a fresh ~2 MB Vec and a double-distance sort; resolve per
+  `System` once.
+- fx #5/#6/#7: the UE2 particle emitter module (~4,400 lines) has no production
+  consumer; `seams.md:216` records the seam. **Wire it or park it — needs
+  Maxwell's decision**; the unbounded recursion/spawn bugs (#6/#7) only matter
+  once wired.
+- events #1 `events/runtime.rs:999`: `advance()` scans every origin queue per
+  executed step; one global min-heap on the existing `(due, order, sequence)`.
+- events #2 `runtime.rs:1172`: every executed row builds trace `format!`
+  strings the host discards unless `/ruleexplain` is on; gate at the source.
+- events #3 `runtime.rs:215`: the ~145-line event checkpoint has no shipping
+  caller and its reappear horizon contradicts `disappear`'s unclamped seconds;
+  wire with a compile-time bound or delete.
+- ui-core #2 `ui/view.rs:536`: `clear_children`/`detach` never free nodes; the
+  selector rebuilds per keystroke and leaks; recycle detached ids.
+- ui-core #3 `ui/fallback.rs:77`: one uncovered character makes `covering()`
+  parse every candidate font (up to 2048) per miss; remember exhaustion.
+- ui-screens #1 `ui/screens/minigame_window.rs:458`: the whole `core.minigames`
+  model is cloned, serialized and hashed per applied update; a display
+  revision or field-scoped fingerprint.
+- ui-screens #2 `ui/screens/wrench.rs:3235`: wrench dialogs deep-compare the
+  event/datablocks catalogs per update; revision counters.
+- ui-screens #3 `splash.rs:127`: u32 underflow on an Add-On splash range with
+  max < min panics the main menu; saturating math or validate at load.
+- client-app #5 `app/lighting.rs:639`: map light tints recomputed and
+  re-uploaded every frame despite the doc claiming "only when a tint changed";
+  implement the claimed gate.
+- client-app #6 `lighting.rs:188`: `actor_lamps` scans and sorts every map lamp
+  per frame with a `find` inside; index spots by light.
+- client-app #7 `app/hud.rs:327`: a fresh `MiniGameUiState` plus double clones
+  every frame to compare with `revision` zeroed; compare fields directly.
+- client-app #8 `app/addons.rs:841`: `feed_lines()` clones up to 64 lines per
+  frame whether or not a HUD region claims a feed; gate and borrow.
+- client-app #9 `app/view.rs:281`: `view_camera` runs twice per frame with
+  identical arguments; compute once.
+- client-app #10 `app/net_events.rs:289`: the replicated `View` is deep-cloned
+  up to twice per published delta; Arc the hot fields.
+- client-app #13 `app/mod.rs:1715`: `LIGHT_SHAPES` decides breakables-that-are-
+  lamps by v20 datablock name; an Add-On bulb never switches off. Decide by
+  capability/light component, not name.
+- client-core-2 #1 `building.rs:716`: `ghost_blocked()` recomputes per frame
+  while dragging (O(copy bricks) + footprint rays + full clone); memoize on
+  ghost generation + world revision.
+- client-core-2 #2 `content.rs:564`: every Host/Join/Change Map re-reads and
+  re-validates the catalog JSONs and stats every mesh; validate once per
+  `ClientContent`. Against the 5s/3s load targets this is megabytes per load.
+- client-core-2 #3 `item_ui.rs:161`: each arriving icon flips `uploaded=false`
+  so every icon re-uploads (O(n²) at startup); upload only newly drawn keys.
+- package-runtime #1 `package.rs:1080`: `Catalog::only` deep-clones every
+  retained package's asset bytes (up to 2 GiB each) on every host creation /
+  map load; `Arc<Package>`.
+- package-runtime #2 `package.rs:590`: `skipping` re-inspects the whole set per
+  loop iteration; N bad Add-Ons cost N full re-reads at startup.
+- package-runtime #3 `script/interop.rs:234`: every cross-Add-On call clones
+  the transaction, namespace and entity vars; borrow or Arc.
+- package-runtime #4 `client-sandbox/addon.rs:192`: client sounds are capped
+  per file only (~1 GiB retained per Add-On); give them the aggregate budget
+  textures have.
+- importers #4: nine independent TorqueScript readers with divergent
+  hostile-input semantics; converge on `bri_convert::tscript`, keep all offline.
+- addon-ports #1 `slayer.rhai:2087`: `check_points`/`check_time` run during the
+  fly-through intro on the previous round's clock; a time-ended round can
+  fly→end→reset loop. Gate on `running(g.id)` or clear `clock`/`told` in
+  `start_fly_through`. Rhai change: verify with a sim run and a playtest.
+- addon-ports #2 `ctf.rhai:371`: a flag carried by a player who disappears stays
+  `carried` forever; reclaim carrier-less flags in `on_tick`.
+- tooling #3 `gate.py:994`: the bare `passed/<sha>` receipt is keyed by nothing
+  while `PASSED_TREES` is keyed by toolchain+content; a content change lets a
+  commit reuse a stale pass. Delete the bare fast path.
+- tooling #4: the Add-On `side` rule is restated in three packaging scripts and
+  falls through to `'shared'` for kinds the engine rejects; share the one rule.
+
+### Low
+
+The remaining confirmed/likely low findings (rate windows, per-frame clones in
+client-core-1/3, lobby/rendezvous details, replay header bounds, interior count
+bounds, port cleanup, etc.) are recorded in the slice reports with exact
+locations. Each earns its place in the next sweep by severity; none blocks the
+alpha contract on its own.
+
+## Performance phase status
+
+This pass fixed correctness and small design/perf costs and catalogued the
+recurring-cost findings above with frequency and scale. **Matched before/after
+measurements for the large perf fixes were not run** — implementing them (dirty
+flags, indices, counters, soup reuse) is the next work package, and each should
+carry a matched measurement on the representative workloads (million-brick map,
+mirror-heavy scene, ball-heavy minigame, 64-player+bot server) per the audit
+brief. No perf number in this branch is claimed as measured.
+
+## Coverage
+
+`ledger.tsv` marks all 1,054 shipping files `reviewed`; per-file read depth
+(`full`/`partial`/`none`) is in each `review/<slice>.md` Coverage section. Two
+reviewers recorded honest partials: ui-screens (test blocks of `options.rs` and
+`wrench.rs`) and the slices whose reviewers noted stale line counts. Nothing
+claims `full` without the report saying so.
