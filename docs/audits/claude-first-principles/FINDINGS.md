@@ -145,6 +145,14 @@ with the exact location and the smallest correct fix. Full detail in each
    Fix: maintained per-owner counters. The maintenance surface is ~12 mutation
    sites plus save/load; a missed decrement drifts a quota silently, so it needs
    its own verified run with drift tests, not a pre-handoff refactor.
+   — **Stays deferred, with scale evidence**: the scans are event-driven (wrench
+   send `tools.rs:1424`, copy jobs `copy_edits/jobs.rs:445`, quota checks
+   `events.rs:1531-1533`), not per-frame, so they are not the server-tick
+   bottleneck at the baseline (tick p95 4.43 ms, 5 of 2400 over budget — mostly
+   physics/motor). At the baseline's 44k bricks each scan is 44k iterations on a
+   wrench/copy event, not a per-frame cost. The ~10^9-visit case is the 1M-brick
+   copy-job target, which needs the counter refactor with drift tests as its own
+   verified run.
 
 ### Medium (confirmed unless marked)
 
@@ -290,7 +298,10 @@ with the exact location and the smallest correct fix. Full detail in each
   (`assets` bytes, `models`, `textures`, `controllers`), so the fix is a
   sharing refactor across package-runtime/sim/net/client with one mutable
   site (`packages.rs:4471`); it needs its own verified run, not a pre-handoff
-  type change.
+  type change. Scale evidence: the shipped content is 0.8 GB total, so the
+  per-load clone copies well under that, not the 2 GiB worst case; the win at
+  this scale is modest against a cross-crate `Arc<Package>` type change with a
+  mutable site, so it stays a design item for the content-pipeline batch.
 - package-runtime #2 `package.rs:590`: `skipping` re-inspects the whole set per
   loop iteration; N bad Add-Ons cost N full re-reads at startup.
 - package-runtime #3 `script/interop.rs:234`: every cross-Add-On call clones
@@ -354,6 +365,16 @@ catalog id and bundle root — the same resolution the simulation and loaders
 use), instead of the removed `map_bundle` role. The measurement protocol
 (2560x1440, 180 frames/view) is pinned in the probe so the baseline is one
 command.
+
+**`load.total_ms` is not the load-to-playable time.** The probe's `total_ms`
+(perf_probe.rs:469, from `started` at :73) also runs a 20-second server
+benchmark (`TICKS = 120 * 20` = 2400 timed `session.step()` at :249), three
+mesh builds, the collision/building/one-brick and replication benchmarks — so
+the 42.1 s figure is load *plus* those benchmark loops, not selection-to-
+playable. The load-relevant components are `server_map_and_world_ms` (10.27 s,
+the authoritative map+world load) and `upload_map_and_world_ms` (2.49 s GPU);
+the 5 s/3 s acceptance target is measured selection-to-playable, which the
+probe does not directly report. Do not read 42.1 s as the load time.
 
 **Frozen baseline** (`baseline-bridge-perf.json`, commit `b6852a87a`): Golden
 Gate Bridge, 44,465 bricks, RTX 4070 SUPER (Vulkan), 2560x1440, 170 samples/view.
