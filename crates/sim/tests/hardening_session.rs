@@ -1834,6 +1834,20 @@ fn voice_moderation_follows_verified_identity_through_reconnect_and_rename() {
     assert!(!session.is_voice_muted(heard_again));
 }
 
+#[test]
+fn voice_moderation_survives_map_change_and_reconnect() {
+    let mut first = voice();
+    let host = first.join("Host".into(), B_SPAWN, true).unwrap();
+    let speaker = verified(&mut first, "Muted", A_SPAWN, 4);
+    first.mute_voice(speaker).unwrap();
+    let mut next = voice();
+    next.adopt(first, host).unwrap();
+    assert!(next.is_voice_muted(speaker));
+    next.disconnect(speaker).unwrap();
+    let rejoined = verified(&mut next, "Still muted", A_SPAWN, 4);
+    assert!(next.is_voice_muted(rejoined));
+}
+
 /// Requests (host): Admin(VoiceMute guest); Admin(VoiceUnmute guest).
 #[test]
 fn an_admin_mutes_a_players_voice_and_the_snapshot_says_so() {
@@ -2696,4 +2710,51 @@ fn prepared_events_leave_the_first_tick_nothing_to_install() {
     assert_eq!(lazy.last_event_work().installed, 8);
     lazy.step().unwrap();
     assert_eq!(lazy.last_event_work().installed, 0);
+}
+
+/// Repeated input and replication dirtiness must not rebuild the same program.
+#[test]
+fn identical_event_programs_are_not_recompiled_after_paint_or_repeated_input() {
+    let mut world = World::new(
+        "Hardening".into(),
+        "hardening".into(),
+        vec![[1.0; 4], [0.0; 4]],
+    );
+    let mut brick = Brick::new(
+        bri_world::ContentRef::Resolved("plate".into()),
+        [2.5, 0.1, 10.25],
+        0,
+    );
+    brick.events = vec![color_row(1)];
+    world.bricks.insert(1, brick);
+    world.next_brick_id = 2;
+    let mut s = plain_with(world);
+    let owner = s
+        .join("Builder".into(), Vec3::new(0.0, 0.1, 0.0), true)
+        .unwrap();
+    s.prepare_events();
+    s.edit_brick(owner, 1, bri_world::authority::Edit::Color(1))
+        .unwrap();
+    for _ in 0..3 {
+        s.fire_brick_input(1, "onActivate", Some(owner));
+    }
+    s.step().unwrap();
+    assert_eq!(s.last_event_work().compiled, 0);
+    assert_eq!(s.simulation().state().bricks[&1].color, 1);
+    s.edit_brick(
+        owner,
+        1,
+        bri_world::authority::Edit::Events(vec![color_row(0)]),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        s.fire_brick_input(1, "onActivate", Some(owner));
+    }
+    s.step().unwrap();
+    assert_eq!(
+        s.last_event_work().compiled,
+        1,
+        "the first input compiles the changed program; subsequent inputs and phase reuse it"
+    );
+    assert_eq!(s.simulation().state().bricks[&1].color, 0);
 }

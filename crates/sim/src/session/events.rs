@@ -64,6 +64,10 @@ pub(super) struct Events {
     /// Actual admitted physical bot inputs, bounded diagnostics/lifecycle data.
     pub(in crate::session) objective_inputs: BTreeMap<ObjectiveInputKey, ObjectiveInputObservation>,
     scanned: bool,
+    /// The engine toggled rows in place. Reconcile the derived objective
+    /// indices even if the saved program now matches it byte for byte.
+    index_refresh: BTreeSet<BrickId>,
+    compiled_since_phase: usize,
     origin: u64,
     /// Projectile outputs of zero-delay `onProjectileHit` rows, applied by the
     /// weapon runtime at the moment of contact.
@@ -163,6 +167,9 @@ pub struct EventWork {
     /// since the last one, or every brick with events on a session's first
     /// phase unless [`Session::prepare_events`] already did that.
     pub installed: usize,
+    /// Actual program compilations attempted since the last event phase,
+    /// including inputs that reconciled a program before the phase.
+    pub compiled: usize,
     /// Wall time the phase took, for benchmarks and the watchdog only.
     pub elapsed_us: u64,
 }
@@ -370,10 +377,30 @@ impl Session {
         self.events.bindings.palette_len = palette_len;
         self.events.scanned = false;
     }
-    fn install_program(&mut self, brick_id: BrickId) {
+    fn install_program(&mut self, brick_id: BrickId, force: bool) {
         let Some(world) = self.events.world.as_mut() else {
             return;
         };
+        let refresh_indices = self.events.index_refresh.remove(&brick_id);
+        let brick = self
+            .simulation
+            .state()
+            .bricks
+            .get(&brick_id)
+            .filter(|b| !b.events.is_empty() || b.name.is_some());
+        if !force
+            && !refresh_indices
+            && let (Some(brick), Some(previous)) = (brick, world.program(id(brick_id)))
+            && previous.owner_scope == brick.owner
+            && previous.name.as_deref() == brick.name.as_deref()
+            && previous.rows == brick.events
+            && previous.print_count == print_digit(brick.print.as_ref())
+        {
+            // Dirty replication includes paint and other appearance-only
+            // changes. Identical programs keep their compiled rows, their
+            // named-target/listener indices and existing delayed jobs.
+            return;
+        }
         if let Some(previous) = world.program(id(brick_id)) {
             for index in [
                 &mut self.events.objective_sources,
@@ -388,12 +415,6 @@ impl Session {
                 }
             }
         }
-        let brick = self
-            .simulation
-            .state()
-            .bricks
-            .get(&brick_id)
-            .filter(|b| !b.events.is_empty() || b.name.is_some());
         let Some(brick) = brick else {
             self.events
                 .objective_inputs
@@ -485,6 +506,7 @@ impl Session {
             })
             .map(|(i, _)| i as u16)
             .collect();
+        self.events.compiled_since_phase += 1;
         match world.install_brick(program) {
             Ok(()) => {
                 self.events.installed.insert(brick_id);
@@ -536,7 +558,10 @@ impl Session {
     /// world with events does not stall the first tick that also answers
     /// joins.
     pub fn prepare_events(&mut self) -> usize {
-        self.sync_event_programs(&BTreeSet::new())
+        let scanned = self.sync_event_programs(&BTreeSet::new());
+        // Preparation is off the tick; count only work that interrupts play.
+        self.events.compiled_since_phase = 0;
+        scanned
     }
     /// Install the programs of `changed` bricks, or of every brick when the
     /// world has not been scanned yet; returns how many bricks were looked at.
@@ -545,16 +570,25 @@ impl Session {
             return 0;
         }
         self.follow_palette();
-        let ids: Vec<BrickId> = if self.events.scanned {
-            changed.iter().copied().collect()
+        let force = !self.events.scanned;
+        let ids: BTreeSet<BrickId> = if force {
+            // A palette refresh may coincide with deletion. Include old
+            // installed IDs so their listeners/queued work cannot survive.
+            self.simulation
+                .state()
+                .bricks
+                .keys()
+                .copied()
+                .chain(self.events.installed.iter().copied())
+                .collect()
         } else {
-            self.events.scanned = true;
-            self.simulation.state().bricks.keys().copied().collect()
+            changed.clone()
         };
         let count = ids.len();
         for brick in ids {
-            self.install_program(brick);
+            self.install_program(brick, force);
         }
+        self.events.scanned = true;
         count
     }
     /// Fire an input on a brick. `player` supplies the Player/Bot, Client
@@ -574,7 +608,7 @@ impl Session {
         // Bricks edited since the last event phase run their new program.
         self.follow_palette();
         if self.dirty.unread_by_events(&brick) || !self.events.scanned {
-            self.install_program(brick);
+            self.install_program(brick, !self.events.scanned);
         }
         if !self.events.installed.contains(&brick) {
             return;
@@ -907,6 +941,7 @@ impl Session {
                 pending: report.pending,
                 due_pending: report.due_pending,
                 installed,
+                compiled: std::mem::take(&mut self.events.compiled_since_phase),
                 elapsed_us: elapsed.as_micros() as u64,
             };
             if elapsed > EVENT_WATCHDOG {
@@ -925,6 +960,7 @@ impl Session {
                         }
                     });
                     self.dirty.insert(program.index);
+                    self.events.index_refresh.insert(program.index);
                     // The next projectile contact already sees the change.
                     if let Some(brick) = self.simulation.state().bricks.get(&program.index) {
                         set_projectile_response(

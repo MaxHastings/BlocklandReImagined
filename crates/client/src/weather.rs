@@ -63,10 +63,12 @@ impl ClientWeather {
         for water in &waters {
             water.validate()?;
         }
-        if self.sky.take().is_some() {
-            self.replace(self.base.clone())?;
+        if self.sky.is_some() {
+            self.replace(self.base.clone(), map)?;
+            self.sky = None;
+        } else {
+            Self::start(&mut self.world, map)?;
         }
-        self.start(map)?;
         self.waters = waters;
         Ok(())
     }
@@ -80,37 +82,54 @@ impl ClientWeather {
         let Some(map) = self.world.map_id().map(str::to_owned) else {
             return Ok(false);
         };
-        self.sky = rain.as_ref().map(|r| r.sky.to_owned());
+        let sky = rain.as_ref().map(|r| r.sky.to_owned());
         let pack = match rain {
             Some(rain) => with_sky_rain(&self.base, &map, rain)?,
             None => self.base.clone(),
         };
-        self.replace(pack)?;
-        self.start(&map)?;
+        self.replace(pack, &map)?;
+        self.sky = sky;
         Ok(true)
     }
-    fn replace(&mut self, pack: std::sync::Arc<WeatherPack>) -> Result<()> {
-        self.world = WeatherWorld::new(pack, WeatherLimits::default(), SEED)?;
-        self.world.set_density(self.density)?;
+    fn replace(&mut self, pack: std::sync::Arc<WeatherPack>, map: &str) -> Result<()> {
+        // Pack admission, density, map selection and wind must all succeed
+        // before the active weather and its GPU revision are published.
+        let mut world = WeatherWorld::new(pack, WeatherLimits::default(), SEED)?;
+        world.set_density(self.density)?;
+        Self::start(&mut world, map)?;
+        self.world = world;
         self.revision += 1;
         Ok(())
     }
-    fn start(&mut self, map: &str) -> Result<()> {
-        self.world.set_map(map)?;
-        let wind = self
-            .world
+    fn start(world: &mut WeatherWorld, map: &str) -> Result<()> {
+        world.set_map(map)?;
+        let wind = world
             .pack()
             .placements_for(map)
             .next()
             .map_or(Vec3::ZERO, |p| Vec3::from_array(p.reference_wind_velocity));
-        self.world.set_environment(WeatherEnvironment {
+        world.set_environment(WeatherEnvironment {
             wind_velocity: wind,
         })?;
         Ok(())
     }
     /// The liquids rain and snow stop at (the Environment window's water).
     pub fn set_waters(&mut self, waters: Vec<Water>) {
+        // Weather's cached rays use the still-water top and horizontal
+        // footprint, independently of the solid-building query generation.
+        // A changed water height or tiling must invalidate those rays;
+        // a color/texture-only edit cannot affect them.
+        let geometry_changed = self.waters.len() != waters.len()
+            || self.waters.iter().zip(&waters).any(|(before, after)| {
+                before.min[0] != after.min[0]
+                    || before.min[2] != after.min[2]
+                    || before.max != after.max
+                    || before.repeat_period != after.repeat_period
+            });
         self.waters = waters;
+        if geometry_changed {
+            self.world.invalidate_collision();
+        }
     }
     pub fn clear(&mut self) {
         self.world.clear();
@@ -359,6 +378,13 @@ mod tests {
             drop: (&image, bri_weather::testing::texture("", 8, 8, 200)),
             splash: None,
         };
+        // A rejected asset must not mark the sky applied and suppress
+        // the next valid request for the same sky.
+        let mut invalid = rain();
+        invalid.drop.1.rgba.pop();
+        assert!(weather.set_sky(Some(invalid)).is_err());
+        assert_eq!(weather.revision, 0);
+        assert!(weather.sky.is_none());
         assert!(weather.set_sky(Some(rain())).unwrap());
         assert!(!weather.set_sky(Some(rain())).unwrap(), "already falling");
         assert_eq!(weather.revision, 1);
@@ -414,6 +440,30 @@ mod tests {
             "fixture/rain"
         );
     }
+    #[test]
+    fn water_geometry_invalidates_weather_cutoffs_but_color_does_not() {
+        let base = bri_weather::testing::showcase_pack();
+        let mut weather = ClientWeather {
+            world: WeatherWorld::new(base.clone(), WeatherLimits::default(), SEED).unwrap(),
+            waters: vec![],
+            base,
+            sky: None,
+            density: 1.0,
+            revision: 0,
+        };
+        weather.set_map("fixture/storm", vec![]).unwrap();
+        let mut water = Water::volume([-10., -5., -10.], [10., 2., 10.]);
+        let count = weather.world.diagnostics().invalidations;
+        weather.set_waters(vec![water.clone()]);
+        assert_eq!(weather.world.diagnostics().invalidations, count + 1);
+        water.tint = Some([0.2, 0.4, 0.8, 0.5]);
+        weather.set_waters(vec![water.clone()]);
+        assert_eq!(weather.world.diagnostics().invalidations, count + 1);
+        water.max[1] = 5.;
+        weather.set_waters(vec![water]);
+        assert_eq!(weather.world.diagnostics().invalidations, count + 2);
+    }
+
     use rapier3d::prelude::{ColliderBuilder, Vector};
     /// A map's waters, the first repeating: a made-up repeating sea, or
     /// the converted Slate Sea's.

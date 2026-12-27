@@ -1062,6 +1062,55 @@ fn world_shapes_replicate_by_set_and_are_checked() {
 }
 
 #[test]
+fn world_shapes_admit_the_final_set_atomically_even_for_a_full_replacement() {
+    use bri_package_runtime::ops::WorldShape;
+    let limit = bri_sim::session::MAX_SHAPE_SETS;
+    let shape = WorldShape {
+        min: [0., 0., 0.],
+        max: [1., 1., 1.],
+        color: [0, 0, 0, 89],
+        inside: [0, 0, 0, 153],
+        sides: None,
+        label: "Box".into(),
+    };
+    let mut start = checkpoint();
+    start.world_shapes = (0..limit)
+        .map(|n| (format!("old/{n}"), vec![shape.clone()]))
+        .collect();
+    let mut replica = Replica::new(start).unwrap();
+    let mut delta = contact_geometry_delta(vec![]);
+    delta
+        .world_shapes
+        .insert("too-many".into(), vec![shape.clone()]);
+    assert!(replica.update(delta.clone()).is_err());
+    assert_eq!(replica.cursor, 0);
+    assert!(
+        replica.world.bricks.is_empty(),
+        "rejected delta must not plant the unrelated brick"
+    );
+    assert_eq!(replica.world_shapes.len(), limit);
+    assert!(!replica.world_shapes.contains_key("too-many"));
+
+    delta.world_shapes = (0..limit)
+        .flat_map(|n| {
+            [
+                (format!("old/{n}"), Vec::new()),
+                (format!("new/{n}"), vec![shape.clone()]),
+            ]
+        })
+        .collect();
+    replica.update(delta).unwrap();
+    assert_eq!(replica.world_shapes.len(), limit);
+    assert!(
+        replica
+            .world_shapes
+            .keys()
+            .all(|key| key.starts_with("new/"))
+    );
+    assert!(replica.world.bricks.contains_key(&1));
+}
+
+#[test]
 fn environment_replicates_whole_and_is_checked() {
     use bri_content::atmosphere::{DayCycle, Settings};
     let set = Settings {
@@ -1197,6 +1246,13 @@ fn malformed_passage_frames_are_rejected_after_codec_decode_in_both_pose_streams
         };
         assert!(replica.vehicle_pose(decoded).is_err());
         assert!(replica.vehicle_poses.is_empty(), "refusal is atomic");
+        let mut unknown = bad_vehicle.clone();
+        unknown.passage_frame = Default::default();
+        replica.vehicle_pose(unknown).unwrap();
+        assert!(
+            replica.vehicle_poses.is_empty(),
+            "late/unknown poses cannot recreate vehicles"
+        );
         let mut cp = checkpoint();
         cp.vehicle_poses.push(bad_vehicle);
         let encoded = codec::encode(&cp).unwrap();

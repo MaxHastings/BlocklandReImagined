@@ -1556,6 +1556,15 @@ impl Player {
             embedded_for: 0.0,
         })
     }
+    /// Validate an actor mount before its caller inserts physics handles.
+    pub fn validate_adoption(feet: Vec3, yaw: f32, tuning: &PlayerTuning) -> Result<()> {
+        tuning.validate()?;
+        ensure!(
+            feet.is_finite() && feet.abs().max_element() <= MAX_FEET && yaw.is_finite(),
+            "Invalid mount pose"
+        );
+        Ok(())
+    }
     /// Drive a player-type mount (horse, rowboat, cannon, turret) with the
     /// motor. Its kinematic body sits at the feet, turned to `yaw`, with its
     /// box collider raised by half its height.
@@ -1566,11 +1575,7 @@ impl Player {
         yaw: f32,
         tuning: PlayerTuning,
     ) -> Result<Self> {
-        tuning.validate()?;
-        ensure!(
-            feet.is_finite() && feet.abs().max_element() <= 1_000_000.0 && yaw.is_finite(),
-            "Invalid mount pose"
-        );
+        Self::validate_adoption(feet, yaw, &tuning)?;
         Ok(Self {
             state: PlayerState {
                 owner: 1,

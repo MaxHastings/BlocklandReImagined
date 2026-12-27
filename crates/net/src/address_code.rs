@@ -22,7 +22,7 @@ pub fn encode(address: SocketAddr) -> Option<String> {
     let IpAddr::V4(ip) = address.ip() else {
         return None;
     };
-    if !is_public(address.ip()) {
+    if address.port() == 0 || !is_public(address.ip()) {
         return None;
     }
     let value = (u64::from(u32::from(ip)) << 16) | u64::from(address.port());
@@ -96,20 +96,20 @@ mod tests {
     }
     #[test]
     fn a_code_names_its_address_and_forgives_typing() {
-        for text in ["203.0.113.10:28000", "8.8.4.4:1", "198.51.100.200:65535"] {
+        for text in ["8.8.8.8:28000", "8.8.4.4:1", "9.9.9.9:65535"] {
             let code = encode(addr(text)).unwrap();
             assert_eq!(code.len(), 13, "{code}");
             assert_eq!(decode(&code), Some(addr(text)), "{code}");
             assert_eq!(decode(&code.to_ascii_lowercase()), Some(addr(text)));
             assert_eq!(decode(&code.replace('-', " ")), Some(addr(text)));
         }
-        let code = encode(addr("203.0.113.10:28000")).unwrap();
+        let code = encode(addr("8.8.8.8:28000")).unwrap();
         let confused = code.replace('0', "O").replace('1', "l");
-        assert_eq!(decode(&confused), Some(addr("203.0.113.10:28000")));
+        assert_eq!(decode(&confused), Some(addr("8.8.8.8:28000")));
     }
     #[test]
     fn any_single_wrong_character_is_refused() {
-        let code = encode(addr("203.0.113.10:28000")).unwrap();
+        let code = encode(addr("8.8.8.8:28000")).unwrap();
         for at in (0..code.len()).filter(|&i| code.as_bytes()[i] != b'-') {
             for &other in ALPHABET {
                 if other == code.as_bytes()[at] {
@@ -124,7 +124,14 @@ mod tests {
     }
     #[test]
     fn only_public_ipv4_addresses_have_codes_and_names_are_not_codes() {
-        for text in ["192.168.1.5:28000", "127.0.0.1:28000", "100.64.0.1:28000"] {
+        for text in [
+            "192.168.1.5:28000",
+            "127.0.0.1:28000",
+            "100.64.0.1:28000",
+            "8.8.8.8:0",
+            "203.0.113.10:28000",
+            "224.0.0.1:28000",
+        ] {
             assert_eq!(encode(addr(text)), None, "{text}");
         }
         assert_eq!(encode(addr("[2001:db8::1]:28000")), None);

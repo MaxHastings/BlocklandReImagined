@@ -2200,6 +2200,7 @@ impl Session {
     }
     pub fn disconnect(&mut self, owner: OwnerId) -> Result<()> {
         self.voice_muted.remove(&owner);
+        self.forget_map_teleporter_owner(owner);
         // Left while still loading: they had nothing in the world to undo.
         if self.arrivals.contains_key(&owner) {
             self.announce(owner, "has left the game.", "ClientDropSound");
@@ -2254,6 +2255,21 @@ impl Session {
         self.trust_disconnect(owner);
         self.set_steering_prefs(owner, DEFAULT_STEERING.0, DEFAULT_STEERING.1);
         Ok(())
+    }
+    /// Retire a disconnected owner's resume-only state after transport
+    /// has discarded their last resume ticket. Durable identity still
+    /// grants its world ownership on a new authenticated join.
+    pub fn forget_resume(&mut self, owner: OwnerId) {
+        if self.peers.contains_key(&owner) || self.arrivals.contains_key(&owner) {
+            return;
+        }
+        if let Some((_, _, _, principal)) = self.departed.remove(&owner) {
+            // An anonymous connection with no ticket cannot ever reuse
+            // this owner. A verified principal may join under it again.
+            if principal.is_none() {
+                self.last_membership.remove(&owner);
+            }
+        }
     }
     /// Call only after the transport authenticates its server-issued resume token.
     pub fn resume(&mut self, owner: OwnerId, spawn: Vec3) -> Result<()> {
@@ -4004,3 +4020,54 @@ mod input_drain_tests {
 pub use voice::{
     VoiceContext, VoiceConversation, VoiceEffects, VoicePlayback, VoiceRoute, VoiceSelection,
 };
+
+#[cfg(test)]
+mod recorder_start_tests {
+    use super::*;
+    use std::io::{Error, Write};
+    struct Broken {
+        fail_write: bool,
+    }
+    impl Write for Broken {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.fail_write {
+                Err(Error::other("write failure"))
+            } else {
+                Ok(bytes.len())
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(Error::other("flush failure"))
+        }
+    }
+    #[test]
+    fn failed_recorder_start_does_not_install_a_live_tape() {
+        let simulation = Simulation::new(
+            World::new("record".into(), "fixture".into(), vec![[1.0; 4]]),
+            crate::definitions::Definitions::default(),
+            vec![],
+        )
+        .unwrap();
+        let mut session = Session::new(simulation);
+        for fail_write in [true, false] {
+            assert!(
+                crate::replay::Recorder::start(
+                    &mut session,
+                    crate::replay::Secrets::default(),
+                    Box::new(Broken { fail_write })
+                )
+                .is_err()
+            );
+            assert!(session.tape.is_none());
+            session.step().unwrap();
+        }
+        let mut recorder = crate::replay::Recorder::start(
+            &mut session,
+            crate::replay::Secrets::default(),
+            Box::new(std::io::sink()),
+        )
+        .unwrap();
+        assert!(session.tape.is_some());
+        recorder.finish();
+    }
+}

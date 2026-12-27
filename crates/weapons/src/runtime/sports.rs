@@ -82,7 +82,7 @@ impl WeaponsWorld {
         let Some(image) = self.mount_ball(id, &image) else {
             return Ok(false);
         };
-        let p = self.projectiles.remove(&projectile).unwrap();
+        let p = self.take_projectile(projectile).unwrap();
         let d = self.pack.projectiles[&p.definition].clone();
         self.football_catch(&p, &d, id);
         self.events.push(Event::Removed { projectile });

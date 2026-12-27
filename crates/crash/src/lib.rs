@@ -13,7 +13,7 @@
 //! [`KEEP_CRASHES`] crash reports are kept.
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
@@ -38,6 +38,9 @@ pub const NATIVE_CAPTURE_WAIT: std::time::Duration =
     windows::DUMP_WAIT.saturating_add(windows::DRAIN_WAIT);
 /// Lines of the session log copied into a crash report.
 const LOG_TAIL: usize = 200;
+// A crash after a long session or under memory pressure must not allocate
+// the entire log to retain its final lines.
+const LOG_TAIL_BYTES: u64 = 256 * 1024;
 
 /// Where this run's files live. Held for the life of the program.
 #[derive(Debug)]
@@ -49,6 +52,7 @@ pub struct Capture {
 }
 
 static STATE: OnceLock<State> = OnceLock::new();
+static INSTALL: Mutex<()> = Mutex::new(());
 struct State {
     directory: PathBuf,
     session_log: PathBuf,
@@ -65,6 +69,7 @@ struct State {
 /// (normally `<game>/logs`, then a per-user fallback for read-only installs).
 /// Idempotent: later calls return the first installation's paths.
 pub fn install(program: &str, candidates: &[PathBuf]) -> io::Result<Capture> {
+    let _install = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(state) = STATE.get() {
         return Ok(state.capture());
     }
@@ -97,13 +102,19 @@ pub fn install(program: &str, candidates: &[PathBuf]) -> io::Result<Capture> {
         dialogs: std::sync::atomic::AtomicBool::new(false),
         writing: Mutex::new(()),
     };
+    #[cfg(windows)]
+    if let Err(error) = windows::install(log) {
+        // A tee may have been created before the dump worker failed.
+        // Restore stderr and leave installation retryable, never publish
+        // a capture that does not actually have its hooks.
+        windows::finish();
+        return Err(error);
+    }
+    #[cfg(not(windows))]
+    drop(log);
     if STATE.set(state).is_err() {
         return Ok(STATE.get().expect("installed").capture());
     }
-    #[cfg(windows)]
-    windows::install(log)?;
-    #[cfg(not(windows))]
-    drop(log);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if let Some(state) = STATE.get()
@@ -326,7 +337,7 @@ impl State {
         Ok(path)
     }
     fn append_log_tail(&self, out: &mut impl Write) -> io::Result<()> {
-        let log = fs::read(&self.session_log).unwrap_or_default();
+        let (log, truncated) = log_tail(&self.session_log).unwrap_or_default();
         let text = String::from_utf8_lossy(&log);
         let lines: Vec<_> = text.lines().collect();
         writeln!(
@@ -334,11 +345,30 @@ impl State {
             "\nlast {LOG_TAIL} lines of {}:",
             self.session_log.display()
         )?;
+        if truncated && lines.len() <= LOG_TAIL {
+            writeln!(out, "(earlier log bytes omitted)")?;
+        }
         for line in &lines[lines.len().saturating_sub(LOG_TAIL)..] {
             writeln!(out, "{line}")?;
         }
         Ok(())
     }
+}
+
+/// Read at most the bounded suffix of a potentially very large log.
+fn log_tail(path: &Path) -> io::Result<(Vec<u8>, bool)> {
+    let mut file = File::open(path)?;
+    let offset = file.metadata()?.len().saturating_sub(LOG_TAIL_BYTES);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(LOG_TAIL_BYTES).read_to_end(&mut bytes)?;
+    if offset > 0
+        && let Some(newline) = bytes.iter().position(|b| *b == b'\n')
+    {
+        // Discard a potentially partial first line.
+        bytes.drain(..=newline);
+    }
+    Ok((bytes, offset > 0))
 }
 
 #[cfg(windows)]
@@ -463,6 +493,21 @@ pub fn timestamp(time: SystemTime) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn crash_tail_reads_only_the_bounded_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("long.log");
+        let mut file = File::create(&log).unwrap();
+        file.write_all(&vec![b'x'; LOG_TAIL_BYTES as usize * 2])
+            .unwrap();
+        writeln!(file, "\nlast known line").unwrap();
+        drop(file);
+        let (tail, truncated) = log_tail(&log).unwrap();
+        assert!(truncated);
+        assert!(tail.len() <= LOG_TAIL_BYTES as usize);
+        assert_eq!(&tail, b"last known line\n");
+    }
 
     #[test]
     fn timestamps_are_sortable_utc() {

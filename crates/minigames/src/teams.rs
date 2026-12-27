@@ -169,21 +169,18 @@ impl MinigamesWorld {
                 return Err(Error::StaleTeam);
             }
         }
-        let g = self.games.get_mut(&game).expect("validated game");
+        let mut staged = BTreeMap::<Option<TeamId>, BTreeMap<String, SettingValue>>::new();
         let mut keys = BTreeSet::new();
         for c in changes {
-            let map = match c.team {
-                None => &mut g.addon_settings,
-                Some(t) => {
-                    &mut g
-                        .teams
-                        .list
-                        .iter_mut()
-                        .find(|team| team.id == t)
-                        .expect("validated team")
-                        .addon_settings
-                }
-            };
+            let map = staged.entry(c.team).or_insert_with(|| match c.team {
+                None => g.addon_settings.clone(),
+                Some(t) => g
+                    .teams
+                    .get(t)
+                    .expect("validated team")
+                    .addon_settings
+                    .clone(),
+            });
             let changed = match c.value {
                 Some(v) => {
                     if !map.contains_key(&c.key) && map.len() >= MAX_ADDON_SETTINGS {
@@ -195,6 +192,20 @@ impl MinigamesWorld {
             };
             if changed {
                 keys.insert(c.key);
+            }
+        }
+        let g = self.games.get_mut(&game).expect("validated game");
+        for (team, map) in staged {
+            match team {
+                None => g.addon_settings = map,
+                Some(t) => {
+                    g.teams
+                        .list
+                        .iter_mut()
+                        .find(|team| team.id == t)
+                        .expect("validated team")
+                        .addon_settings = map;
+                }
             }
         }
         Ok(if keys.is_empty() {

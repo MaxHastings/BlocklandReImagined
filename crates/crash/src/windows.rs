@@ -4,7 +4,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     mem::ManuallyDrop,
-    os::windows::io::{FromRawHandle, RawHandle},
+    os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, RawHandle},
     time::SystemTime,
 };
 use windows_sys::Win32::{
@@ -229,6 +229,9 @@ fn tee_stderr(mut log: File) -> io::Result<()> {
     let original = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
     // SAFETY: `read` is a fresh pipe handle this function now owns.
     let mut reader = unsafe { File::from_raw_handle(read as RawHandle) };
+    // Own the write handle until successful publication; if spawning or
+    // setting stderr fails, dropping it wakes the reader and closes the pipe.
+    let writer = unsafe { File::from_raw_handle(write as RawHandle) };
     // The original stderr is borrowed, never closed.
     let echo = (!original.is_null() && original != INVALID_HANDLE_VALUE)
         // SAFETY: a valid standard handle; ManuallyDrop keeps it open.
@@ -251,11 +254,11 @@ fn tee_stderr(mut log: File) -> io::Result<()> {
             let _ = send.send(log);
         })?;
     // SAFETY: `write` is the pipe's write end, kept open until `finish`.
-    if unsafe { SetStdHandle(STD_ERROR_HANDLE, write) } == 0 {
+    if unsafe { SetStdHandle(STD_ERROR_HANDLE, writer.as_raw_handle() as HANDLE) } == 0 {
         return Err(io::Error::last_os_error());
     }
     *TEE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Tee {
-        write: write as usize,
+        write: writer.into_raw_handle() as usize,
         original: original as usize,
         done,
     });

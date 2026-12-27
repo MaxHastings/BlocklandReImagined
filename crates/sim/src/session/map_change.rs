@@ -61,6 +61,8 @@ impl Session {
         self.admin.maps_available = !self.map_list.is_empty();
         self.admin_disconnects = std::mem::take(&mut old.admin_disconnects);
         self.admin_disconnect_messages = std::mem::take(&mut old.admin_disconnect_messages);
+        self.voice_muted = std::mem::take(&mut old.voice_muted);
+        self.voice_muted_principals = std::mem::take(&mut old.voice_muted_principals);
         self.trust = std::mem::take(&mut old.trust);
         self.trust.forget_published();
         self.chat = std::mem::take(&mut old.chat);
@@ -128,6 +130,7 @@ impl Session {
                         "Map change could not place {} ({owner}): {error:#}",
                         peer.name
                     );
+                    self.voice_muted.remove(&owner);
                     self.admin.disconnect(owner);
                     self.admin_disconnects.push_back(owner);
                     self.admin_disconnect_messages

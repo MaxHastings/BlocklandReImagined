@@ -25,6 +25,7 @@ pub struct Mapping {
     /// The port the router opened outside (usually the same number).
     pub external_port: u16,
     pub lease: u32,
+    requested_lease: u32,
     pub external_ip: Option<Ipv4Addr>,
     /// The retry schedule for every request to this router.
     waits: &'static [Duration],
@@ -42,17 +43,31 @@ impl Mapping {
         lease: u32,
         waits: &'static [Duration],
     ) -> Result<Self> {
+        ensure!(
+            port != 0 && lease != 0,
+            "A port forward needs a port and a lease"
+        );
         let external_ip = external_address(gateway, waits).ok();
-        let (external_port, lease) = map(gateway, waits, port, port, lease)?;
+        let requested_lease = lease;
+        let (external_port, lease) = map(gateway, waits, port, port, requested_lease)?;
+        ensure!(
+            external_port != 0 && lease != 0,
+            "Router granted no port forward"
+        );
         Ok(Self {
             gateway,
             internal: port,
             external_port,
             lease,
+            requested_lease,
             external_ip,
             waits,
         })
     }
+    pub fn renew_after(&self) -> Duration {
+        (Duration::from_secs(u64::from(self.lease)) / 2).min(crate::upnp::RENEW_EVERY)
+    }
+
     /// Blocking: extend the lease before it runs out.
     pub fn renew(&mut self) -> Result<()> {
         let (external_port, lease) = map(
@@ -60,8 +75,17 @@ impl Mapping {
             self.waits,
             self.internal,
             self.external_port,
-            self.lease,
+            self.requested_lease,
         )?;
+        ensure!(
+            external_port != 0 && lease != 0,
+            "Router granted no renewed port forward"
+        );
+        if external_port != self.external_port {
+            bri_console::warn(
+                "The router changed the game's public port; the previous invite may no longer work.",
+            );
+        }
         self.external_port = external_port;
         self.lease = lease;
         Ok(())
@@ -258,6 +282,9 @@ mod tests {
         let mut mapping = Mapping::open_at(gateway, 28000, 3600, PATIENT).unwrap();
         assert_eq!(mapping.external_ip, Some(Ipv4Addr::new(198, 51, 100, 7)));
         assert_eq!((mapping.external_port, mapping.lease), (28000, 3600));
+        assert_eq!(mapping.renew_after(), crate::upnp::RENEW_EVERY);
+        mapping.lease = 10;
+        assert_eq!(mapping.renew_after(), Duration::from_secs(5));
         mapping.renew().unwrap();
         drop(mapping);
         let seen = serve.join().unwrap();

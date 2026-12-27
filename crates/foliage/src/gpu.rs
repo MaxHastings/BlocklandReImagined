@@ -54,6 +54,9 @@ pub struct FoliageRenderer {
     views: Vec<View>,
     fields: Vec<FoliageField>,
     offsets: Vec<u32>,
+    // The CPU cull results are scratch for the view being prepared.
+    indices: Vec<u32>,
+    visible: Vec<u32>,
     stats: RenderStats,
 }
 /// One camera's visible plants.
@@ -61,6 +64,7 @@ struct View {
     uniform: wgpu::Buffer,
     camera_bind: wgpu::BindGroup,
     indices: wgpu::Buffer,
+    capacity: usize,
     runs: Vec<Run>,
 }
 impl FoliageRenderer {
@@ -347,16 +351,18 @@ impl FoliageRenderer {
             views: vec![],
             fields,
             offsets,
+            indices: Vec::new(),
+            visible: Vec::new(),
             stats: RenderStats {
                 sources: total,
                 resident_instance_bytes,
                 ..Default::default()
             },
         };
-        renderer.add_view(device);
+        renderer.add_view(device, total.max(1));
         Ok(renderer)
     }
-    fn add_view(&mut self, device: &wgpu::Device) {
+    fn add_view(&mut self, device: &wgpu::Device, capacity: usize) {
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("foliage camera"),
             size: std::mem::size_of::<Uniform>() as u64,
@@ -377,18 +383,22 @@ impl FoliageRenderer {
                 },
             ],
         });
-        let indices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("visible foliage indices only"),
-            size: (self.stats.sources.max(1) * 4) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let indices = Self::index_buffer(device, capacity);
         self.views.push(View {
             uniform,
             camera_bind,
             indices,
+            capacity,
             runs: vec![],
         });
+    }
+    fn index_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("visible foliage indices only"),
+            size: (capacity * 4) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
     }
     /// Environment light shared by the player's view, mirrors and probes.
     pub fn set_illumination(&mut self, illumination: [f32; 3]) -> Result<()> {
@@ -442,7 +452,7 @@ impl FoliageRenderer {
             self.time_origin = origin;
             self.stats.phase_rebases += 1;
         }
-        let (visible, culling) = self.write(queue, 0, camera, seconds, fog_start, fog_end)?;
+        let (visible, culling) = self.write(queue, None, 0, camera, seconds, fog_start, fog_end)?;
         self.stats.visible = visible;
         self.stats.upload_bytes = std::mem::size_of::<Uniform>() + visible * 4 + rebase_bytes;
         self.stats.draw_calls = self.views[0].runs.len();
@@ -468,34 +478,44 @@ impl FoliageRenderer {
         // Views past the ones in use (an environment probe's after the
         // mirrors') leave the ones between empty until they are prepared.
         while self.views.len() <= view {
-            self.add_view(device);
+            self.add_view(device, 256.min(self.stats.sources.max(1)));
         }
         Ok(self
-            .write(queue, view, camera, seconds, fog_start, fog_end)?
+            .write(
+                queue,
+                Some(device),
+                view,
+                camera,
+                seconds,
+                fog_start,
+                fog_end,
+            )?
             .0)
     }
     /// Cull for `camera` and upload view `view`'s visible plants and uniform.
+    #[allow(clippy::too_many_arguments)]
     fn write(
         &mut self,
         queue: &wgpu::Queue,
+        device: Option<&wgpu::Device>,
         view: usize,
         camera: &Camera,
         seconds: f64,
         fog_start: f32,
         fog_end: f32,
     ) -> Result<(usize, Vec<CullStats>)> {
-        let mut indices = vec![];
-        let mut visible = vec![];
+        self.indices.clear();
         let mut runs = vec![];
         let mut culling = vec![];
         for (i, field) in self.fields.iter().enumerate() {
-            let stats = field.visible(camera, &mut visible)?;
-            let start = indices.len() as u32;
-            indices.extend(visible.iter().map(|n| n + self.offsets[i]));
-            if indices.len() > start as usize {
+            let stats = field.visible(camera, &mut self.visible)?;
+            let start = self.indices.len() as u32;
+            self.indices
+                .extend(self.visible.iter().map(|n| n + self.offsets[i]));
+            if self.indices.len() > start as usize {
                 runs.push(Run {
                     texture: field.definition().texture,
-                    range: start..indices.len() as u32,
+                    range: start..self.indices.len() as u32,
                 });
             }
             culling.push(stats);
@@ -513,12 +533,26 @@ impl FoliageRenderer {
             ],
         };
         let target = &mut self.views[view];
+        if self.indices.len() > target.capacity {
+            // As with weather and particles, secondary views grow only to
+            // their visible instances, not the full primary-view budget.
+            let Some(device) = device else {
+                anyhow::bail!("foliage primary indices exceed source capacity");
+            };
+            let capacity = self
+                .indices
+                .len()
+                .next_power_of_two()
+                .min(self.stats.sources);
+            target.indices = Self::index_buffer(device, capacity);
+            target.capacity = capacity;
+        }
         queue.write_buffer(&target.uniform, 0, bytemuck::bytes_of(&uniform));
-        if !indices.is_empty() {
-            queue.write_buffer(&target.indices, 0, bytemuck::cast_slice(&indices));
+        if !self.indices.is_empty() {
+            queue.write_buffer(&target.indices, 0, bytemuck::cast_slice(&self.indices));
         }
         target.runs = runs;
-        Ok((indices.len(), culling))
+        Ok((self.indices.len(), culling))
     }
     pub fn render(&self, pass: &mut wgpu::RenderPass<'_>) {
         self.render_view(pass, 0);

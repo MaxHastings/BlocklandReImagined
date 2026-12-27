@@ -432,8 +432,10 @@ impl UiRenderer {
     /// Register (or replace) a host texture, e.g. a brick icon render target.
     /// DrawCmd::Image source rectangles for External keys use normalized UVs.
     pub fn set_external(&mut self, id: u64, view: wgpu::TextureView, size: (u32, u32)) {
+        let key = TexKey::External(id);
+        self.missing.remove(&key);
         self.textures.insert(
-            TexKey::External(id),
+            key,
             Tex {
                 view,
                 size,
@@ -441,6 +443,14 @@ impl UiRenderer {
             },
         );
     }
+    /// Release a host-owned texture when its session or logical resource
+    /// ends. Static pack textures are unaffected.
+    pub fn remove_external(&mut self, id: u64) {
+        let key = TexKey::External(id);
+        self.textures.remove(&key);
+        self.missing.remove(&key);
+    }
+
     /// Textures referenced by draw lists that could not be resolved.
     pub fn missing_textures(&self) -> impl Iterator<Item = &TexKey> {
         self.missing.iter()

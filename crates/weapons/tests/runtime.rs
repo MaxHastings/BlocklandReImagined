@@ -1133,9 +1133,27 @@ fn removed_projectiles_vanish_without_exploding(fx: &Fx) {
             1.0,
         )
         .unwrap();
+    w.light_fuse(id, 120);
+    assert_eq!(w.save().fuses, vec![(id, 120)]);
     assert!(w.remove_projectile(id));
     assert!(!w.remove_projectile(id));
     assert!(w.projectiles().next().is_none());
+    assert!(
+        w.save().fuses.is_empty(),
+        "removal retires the fuse before the next tick or save"
+    );
+    let id = w
+        .spawn(
+            &fx.explosive_projectile,
+            ActorId(1),
+            Vec3::ZERO,
+            Vec3::X,
+            1.0,
+        )
+        .unwrap();
+    w.light_fuse(id, 120);
+    w.remove_actor(ActorId(1));
+    assert!(w.save().fuses.is_empty());
 }
 /// Drives the trigger from `down(tick)` and returns the ticks that spawned a bullet.
 fn shot_ticks(w: &mut WeaponsWorld, ticks: usize, down: impl Fn(usize) -> bool) -> Vec<usize> {

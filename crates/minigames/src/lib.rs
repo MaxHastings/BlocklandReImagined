@@ -408,15 +408,19 @@ impl MinigamesWorld {
             if old.respawn_ms != settings.respawn_ms
                 && let LifeState::Dead { life, ready_at } = self.players[&p].life
             {
-                let died_at = ready_at - manual_respawn_ticks(old.respawn_ms);
-                let ready_at = died_at.saturating_add(manual_respawn_ticks(settings.respawn_ms));
-                self.players.get_mut(&p).expect("validated player").life =
-                    LifeState::Dead { life, ready_at };
-                out.push(Effect::RespawnDeadline {
-                    player: p,
-                    life,
-                    ready_at,
-                });
+                // A held initial spawn is already eligible when released;
+                // its early deadline need not represent a prior death.
+                if let Some(died_at) = ready_at.checked_sub(manual_respawn_ticks(old.respawn_ms)) {
+                    let ready_at =
+                        died_at.saturating_add(manual_respawn_ticks(settings.respawn_ms));
+                    self.players.get_mut(&p).expect("validated player").life =
+                        LifeState::Dead { life, ready_at };
+                    out.push(Effect::RespawnDeadline {
+                        player: p,
+                        life,
+                        ready_at,
+                    });
+                }
             }
             if old.use_spawn_bricks != settings.use_spawn_bricks {
                 self.spawn(p, SpawnReason::SpawnSettingChanged, out);

@@ -39,9 +39,8 @@ impl App {
             .as_ref()
             .and_then(|a| a.view.as_ref())
             .map_or(1.0, |v| v.time_scale);
-        if scale != self.audio_time_scale {
+        if scale != self.audio_time_scale && self.audio.set_time_scale(scale) {
             self.audio_time_scale = scale;
-            self.audio.set_time_scale(scale);
         }
         let game_elapsed = elapsed.mul_f32(scale);
         self.avatar.animation_time += game_elapsed.as_secs_f64().min(0.25);
@@ -913,6 +912,9 @@ impl App {
                 }
                 self.audio.sync_image_loops(&loops);
                 let mut engines = BTreeMap::new();
+                self.audio
+                    .engine_rpms
+                    .retain(|id, _| view.vehicles.contains_key(id));
                 let dt = game_elapsed.as_secs_f32();
                 for (id, info) in &view.vehicles {
                     let (Some(d), Some(frame)) = (

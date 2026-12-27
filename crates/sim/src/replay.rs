@@ -997,11 +997,11 @@ impl Recorder {
     /// state now is the first frame.
     pub fn start(s: &mut Session, secrets: Secrets, out: Box<dyn Write + Send>) -> Result<Self> {
         let tape = Tape::new(Mode::Recording);
-        s.set_tape(Some(tape.clone()));
         let mut digester = Digester::new(s);
         let mut out = FrameWriter::new(out);
         out.write(&digester.tick(s, true))?;
         out.flush()?;
+        s.set_tape(Some(tape.clone()));
         Ok(Self {
             live: Some(Live {
                 tape,

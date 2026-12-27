@@ -235,17 +235,9 @@ impl PackageSave {
             }),
             "Oversized world edits"
         );
-        // Saved values meet the same limits as values a script can commit.
-        for ns in save.store.namespaces.values() {
-            for value in ns
-                .global
-                .values()
-                .chain(ns.players.values().flat_map(|m| m.values()))
-            {
-                bri_package_runtime::state::check_value(value)
-                    .map_err(|e| anyhow::anyhow!("Package save is damaged: {e}"))?;
-            }
-        }
+        save.store
+            .validate_limits()
+            .context("Package save is damaged")?;
         Ok(save)
     }
 }

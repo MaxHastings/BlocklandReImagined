@@ -3638,6 +3638,10 @@ fn prepare_spawn(
         s.transform.position.iter().all(|x| x.abs() < 1e7),
         "spawn position outside native bounds"
     );
+    if d.is_actor() {
+        let (feet, yaw) = feet_and_yaw(&s.transform);
+        Player::validate_adoption(feet, yaw, &actor_tuning(d, s.scale))?;
+    }
     let (shape, offset) = body_shape(d, s.scale)?;
     let mut builder = if d.is_actor() {
         RigidBodyBuilder::kinematic_position_based()

@@ -159,6 +159,7 @@ impl App {
         self.foliage.clear();
         self.weather.clear();
         self.audio.clear();
+        self.addons.panel_textures.clear();
         self.fx.effects.clear();
         self.fx.weapon_frame_observation = None;
         self.fx.weapon_effects.reset(0);

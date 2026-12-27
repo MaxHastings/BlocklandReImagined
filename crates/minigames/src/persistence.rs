@@ -89,7 +89,7 @@ impl MinigamesWorld {
             || s.next_game == 0
             || s.next_life == 0
             || s.next_life > u64::MAX - MAX_PLAYERS as u64 * 3
-            || s.tick > u64::MAX - 36001
+            || s.tick > u64::MAX - manual_respawn_ticks(999_000)
         {
             return Err(Error::InvalidSnapshot);
         }
@@ -118,7 +118,6 @@ impl MinigamesWorld {
                 || p.name.chars().any(char::is_control)
                 || p.last_join.is_some_and(|t| t > s.tick)
                 || p.ignored_owners.len() > MAX_PLAYERS
-                || matches!(p.life, LifeState::Dead { ready_at, .. } if ready_at > s.tick.saturating_add(3601))
             {
                 return Err(Error::InvalidSnapshot);
             }
@@ -137,7 +136,11 @@ impl MinigamesWorld {
                 || g.color >= 10
                 || !colors.insert(g.color)
                 || (!g.is_server() && !creators.insert(g.owner))
-                || (g.is_server() && world.games.values().any(MiniGame::is_server))
+                || (g.is_server()
+                    && world
+                        .games
+                        .values()
+                        .any(|old| old.is_server() && (g.is_exclusive() || old.is_exclusive())))
                 || g.region.is_some_and(|r| !r.valid())
                 || g.paint_color.is_some_and(|c| c >= 64)
                 || g.round == 0
@@ -172,7 +175,7 @@ impl MinigamesWorld {
                 let ms = p
                     .game
                     .map_or(1000, |id| world.games[&id].settings.respawn_ms);
-                if ready_at < manual_respawn_ticks(ms) {
+                if ready_at > s.tick.saturating_add(manual_respawn_ticks(ms)) {
                     return Err(Error::InvalidSnapshot);
                 }
             }

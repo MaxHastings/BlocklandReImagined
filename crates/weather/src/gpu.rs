@@ -33,6 +33,8 @@ pub struct WeatherRenderer {
     /// The player's view first; others are made when first prepared.
     views: Vec<View>,
     max_instances: usize,
+    // One staging vector serves each view in turn.
+    data: Vec<Instance>,
 }
 impl WeatherRenderer {
     pub fn new(
@@ -181,6 +183,7 @@ impl WeatherRenderer {
             texture_scales,
             views: vec![view],
             max_instances,
+            data: Vec::new(),
         })
     }
     fn view(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, capacity: usize) -> View {
@@ -265,7 +268,8 @@ impl WeatherRenderer {
             view_projection.is_finite() && frame.instances.len() <= self.views[view].capacity,
             "Invalid weather render frame"
         );
-        let mut data = Vec::with_capacity(frame.instances.len());
+        self.data.clear();
+        self.data.reserve(frame.instances.len());
         for p in &frame.instances {
             ensure!(
                 (p.texture as usize) < self.texture_scales.len()
@@ -276,7 +280,7 @@ impl WeatherRenderer {
                     && p.color.iter().all(|v| v.is_finite()),
                 "Invalid weather instance"
             );
-            data.push(Instance {
+            self.data.push(Instance {
                 position: p.position.extend(p.texture as f32).to_array(),
                 right: p
                     .right
@@ -296,13 +300,13 @@ impl WeatherRenderer {
             0,
             bytemuck::cast_slice(&view_projection.to_cols_array()),
         );
-        if !data.is_empty() {
-            queue.write_buffer(&target.buffer, 0, bytemuck::cast_slice(&data));
+        if !self.data.is_empty() {
+            queue.write_buffer(&target.buffer, 0, bytemuck::cast_slice(&self.data));
         }
         target.stats = WeatherRenderStats {
-            instances: data.len(),
-            draw_calls: usize::from(!data.is_empty()),
-            upload_bytes: data.len() * 80 + 64,
+            instances: self.data.len(),
+            draw_calls: usize::from(!self.data.is_empty()),
+            upload_bytes: self.data.len() * 80 + 64,
         };
         Ok(target.stats)
     }

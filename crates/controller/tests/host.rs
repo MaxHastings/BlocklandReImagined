@@ -159,6 +159,28 @@ fn nan_bits_are_the_same_on_every_machine() {
 }
 
 #[test]
+fn wrong_export_types_are_refused_at_load() {
+    for wat in [
+        r#"(module (global (export "memory") i32 (i32.const 0)) (func (export "io") (result i32) i32.const 0) (func (export "step") (result i32) i32.const 0))"#,
+        r#"(module (memory (export "memory") 1) (func (export "io") (param i32) (result i32) local.get 0) (func (export "step") (result i32) i32.const 0))"#,
+        r#"(module (memory (export "memory") 1) (func (export "io") (result i32) i32.const 0) (func (export "step") (result f32) f32.const 0))"#,
+    ] {
+        assert!(compile(&source(wat)).is_err());
+    }
+}
+
+#[test]
+fn a_controller_cannot_wrap_the_sweep_counter_after_refusal() {
+    let mut probe = probe();
+    for _ in 0..MAX_SWEEPS {
+        assert!(probe.sweep(Vec3::X).is_ok());
+    }
+    for _ in 0..300 {
+        assert!(probe.sweep(Vec3::X).is_err(), "the cap remains exhausted");
+    }
+}
+
+#[test]
 fn sweeps_are_bounded() {
     let sweeps = |n: u32, length: f32| {
         format!(

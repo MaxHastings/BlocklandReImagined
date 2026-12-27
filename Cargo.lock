@@ -822,6 +822,7 @@ dependencies = [
  "bri-audio",
  "bri-console",
  "bri-content",
+ "bri-files",
  "bri-gltf",
  "bri-package",
  "bri-weapons",

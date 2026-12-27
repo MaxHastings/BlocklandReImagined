@@ -69,13 +69,24 @@ impl Session {
         let mut tuned = packages::archetype(&self.archetypes, &id, &def, &catalog)?;
         // The same module: keep the controller already bound to it.
         tuned.movement.controller = old.movement.controller.clone();
+        // Save each living player's health before replacing the table:
+        // the ordinary body transition otherwise sees the new maximum as
+        // both its old and new maximum.
+        let health: Vec<_> = self
+            .peers
+            .iter()
+            .filter(|(_, p)| p.player.state().archetype == index)
+            .map(|(owner, p)| (*owner, p.combat.health))
+            .collect();
+        let previous_max = old.max_health;
         self.archetypes.replace(index, tuned)?;
         if let Err(error) = self
             .fill_body_mount_points()
-            .and_then(|()| self.retune_players(index))
+            .and_then(|()| self.retune_players(index, &health, previous_max))
         {
             self.archetypes.replace(index, old)?;
-            self.retune_players(index)?;
+            self.fill_body_mount_points()?;
+            self.retune_players(index, &health, previous_max)?;
             return Err(error);
         }
         self.tuned.defs.insert(id, json);
@@ -86,15 +97,23 @@ impl Session {
     /// has them now: a player keeps the motor constants it spawned with
     /// ([`Self::set_player_archetype`]), so without this a tuned speed or
     /// size would wait for their next spawn.
-    fn retune_players(&mut self, index: ArchetypeId) -> Result<()> {
-        let players: Vec<OwnerId> = self
-            .peers
-            .iter()
-            .filter(|(_, p)| p.player.state().archetype == index)
-            .map(|(owner, _)| *owner)
-            .collect();
-        for owner in players {
+    fn retune_players(
+        &mut self,
+        index: ArchetypeId,
+        health: &[(OwnerId, f32)],
+        previous_max: f32,
+    ) -> Result<()> {
+        let max = self.archetypes.resolve(index).max_health;
+        for &(owner, previous_health) in health {
             self.set_player_archetype(owner, index)?;
+            let peer = self.peers.get_mut(&owner).context("Unknown connection")?;
+            if peer.combat.alive {
+                peer.combat.health = if previous_max == max {
+                    previous_health
+                } else {
+                    (previous_health / previous_max).clamp(0.0, 1.0) * max
+                };
+            }
         }
         Ok(())
     }

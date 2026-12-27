@@ -616,3 +616,152 @@ fn the_dialog_keeps_the_bodies_rules_an_add_on_set() {
         Error::UnknownContent
     );
 }
+
+#[test]
+fn addon_settings_capacity_rejection_does_not_publish_partial_changes() {
+    let (mut w, game, _, [red, _]) = red_blue();
+    w.set_addon_settings(
+        game,
+        (0..MAX_ADDON_SETTINGS)
+            .map(|i| SettingChange {
+                team: Some(red),
+                key: format!("rules:key{i}"),
+                value: Some(SettingValue::Int(1)),
+            })
+            .collect(),
+    )
+    .unwrap();
+    let before = w.game(game).unwrap().clone();
+    let game_change = SettingChange {
+        team: None,
+        key: "rules:game".into(),
+        value: Some(SettingValue::Int(2)),
+    };
+    let overflow = SettingChange {
+        team: Some(red),
+        key: "rules:new".into(),
+        value: Some(SettingValue::Int(3)),
+    };
+    assert_eq!(
+        w.set_addon_settings(game, vec![game_change.clone(), overflow.clone()]),
+        Err(Error::Capacity)
+    );
+    assert_eq!(w.game(game).unwrap(), &before);
+    w.set_addon_settings(
+        game,
+        vec![
+            game_change,
+            SettingChange {
+                team: Some(red),
+                key: "rules:key0".into(),
+                value: None,
+            },
+            overflow,
+        ],
+    )
+    .unwrap();
+    let after = w.game(game).unwrap();
+    assert_eq!(after.addon_settings["rules:game"], SettingValue::Int(2));
+    assert_eq!(
+        after.teams.get(red).unwrap().addon_settings["rules:new"],
+        SettingValue::Int(3)
+    );
+    assert_eq!(
+        after.teams.get(red).unwrap().addon_settings.len(),
+        MAX_ADDON_SETTINGS
+    );
+}
+
+#[test]
+fn held_join_and_long_respawn_roundtrip_and_reconfigure() {
+    let mut catalog = Catalog::minimal_vanilla();
+    catalog.limits.respawn_ms[1] = 999_000;
+    let mut w = MinigamesWorld::new(catalog.clone(), PolicyMode::Internet, true).unwrap();
+    let player = connect(&mut w, 1);
+    let settings = Settings {
+        hold_join_spawn: true,
+        ..Settings::default()
+    };
+    w.execute(Command::Create {
+        actor: player,
+        color: 0,
+        settings: settings.clone(),
+    })
+    .unwrap();
+    let game = w.player(player).unwrap().game.unwrap();
+    let held = w.player(player).unwrap().clone();
+    let mut w = MinigamesWorld::restore(&w.save().unwrap(), catalog.clone()).unwrap();
+    assert_eq!(w.player(player).unwrap(), &held);
+    w.host_configure(
+        game,
+        Settings {
+            respawn_ms: 999_000,
+            ..settings
+        },
+    )
+    .unwrap();
+    assert_eq!(w.player(player).unwrap().life, held.life);
+    w.hold_respawn(player, false).unwrap();
+    let mut w = MinigamesWorld::restore(&w.save().unwrap(), catalog.clone()).unwrap();
+    w.execute(Command::Respawn { actor: player }).unwrap();
+    let LifeState::Alive { life } = w.player(player).unwrap().life else {
+        panic!("respawn")
+    };
+    w.died(player, life, None).unwrap();
+    let dead = w.player(player).unwrap().clone();
+    assert_eq!(
+        dead.life,
+        LifeState::Dead {
+            life,
+            ready_at: w.tick() + manual_respawn_ticks(999_000)
+        }
+    );
+    let restored = MinigamesWorld::restore(&w.save().unwrap(), catalog).unwrap();
+    assert_eq!(restored.player(player).unwrap(), &dead);
+}
+
+#[test]
+fn shared_server_games_roundtrip_without_admitting_an_exclusive_game() {
+    let mut w = world();
+    let first = w.host_create_shared(0, Settings::default()).unwrap();
+    let claiming = w
+        .host_create_shared(
+            1,
+            Settings {
+                use_all_players_bricks: true,
+                ..Settings::default()
+            },
+        )
+        .unwrap();
+    w.set_claims_bricks(claiming, true).unwrap();
+    w.set_default_game(Some(first)).unwrap();
+    assert_eq!(
+        w.host_create(2, Settings::default()),
+        Err(Error::ServerGame)
+    );
+    let restored = MinigamesWorld::restore(&w.save().unwrap(), Catalog::minimal_vanilla()).unwrap();
+    assert_eq!(restored.games().count(), 2);
+    assert!(restored.game(first).unwrap().shared && restored.game(claiming).unwrap().shared);
+    assert_eq!(restored.default_game(), Some(first));
+    assert_eq!(restored.resource_game(SERVER.account), Some(claiming));
+
+    let mut exclusive = world();
+    exclusive.host_create(0, Settings::default()).unwrap();
+    assert_eq!(
+        exclusive.host_create_shared(1, Settings::default()),
+        Err(Error::ServerGame)
+    );
+    // An exclusive game cannot coexist with either shared game in snapshots.
+    let mut snapshot: serde_json::Value = serde_json::from_slice(&w.save().unwrap()).unwrap();
+    for index in [0, 1] {
+        snapshot["games"][index]["shared"] = serde_json::json!(false);
+        assert!(
+            MinigamesWorld::restore(
+                &serde_json::to_vec(&snapshot).unwrap(),
+                Catalog::minimal_vanilla()
+            )
+            .is_err()
+        );
+        snapshot["games"][index]["shared"] = serde_json::json!(true);
+    }
+}

@@ -128,7 +128,10 @@ pub(crate) fn from_bytes<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     Ok(value)
 }
 pub async fn write_frame(stream: &mut quinn::SendStream, bytes: &[u8]) -> Result<()> {
-    ensure!(bytes.len() <= MAX_FRAME, "Oversized frame");
+    ensure!(
+        !bytes.is_empty() && bytes.len() <= MAX_FRAME,
+        "Invalid frame length"
+    );
     stream
         .write_all(&(bytes.len() as u32).to_le_bytes())
         .await?;
@@ -171,6 +174,7 @@ async fn read_request_length(stream: &mut quinn::RecvStream) -> Result<(usize, b
 /// `expanded` bytes.
 fn request_body(bytes: Vec<u8>, compressed: bool, expanded: usize) -> Result<Vec<u8>> {
     if !compressed {
+        ensure!(bytes.len() <= expanded, "Request exceeds budget");
         return Ok(bytes);
     }
     let mut decoded = Vec::new();
@@ -188,29 +192,68 @@ pub struct Admission {
     pub budget: Arc<Semaphore>,
     pub cost: u32,
     pub expanded: usize,
+    /// Separate budget for compressed payload expansion. It is held through
+    /// dispatch along with the wire-body reservation.
+    pub expansion_budget: Arc<Semaphore>,
 }
-/// Reserve before allocating/reading the body. `admit` maps the declared
-/// length to the budget it draws on and the permits it reserves, or refuses
-/// it before a byte of the body is read. The caller retains the permit
-/// alongside the parsed command until dispatch or rejection has completed.
+/// The wire and expanded-body reservations travel with the parsed command.
+#[derive(Debug)]
+pub struct RequestPermit {
+    _wire: OwnedSemaphorePermit,
+    _expanded: Option<OwnedSemaphorePermit>,
+}
+
+/// The normal encoder declares one zstd frame's exact content size. Unknown
+/// sizes reserve the full permitted expansion; a declared size is also the
+/// decoder's hard cap, so a malicious header cannot undercharge extra bytes.
+fn expansion_bound(bytes: &[u8], limit: usize) -> Result<usize> {
+    let declared = zstd::zstd_safe::get_frame_content_size(bytes)
+        .map_err(|_| anyhow::anyhow!("Invalid compressed request"))?
+        .unwrap_or(limit as u64);
+    ensure!(
+        declared > 0 && declared <= limit as u64,
+        "Expanded request exceeds budget"
+    );
+    Ok(declared as usize)
+}
+
+/// Reserve before allocating/reading the wire body, and then reserve its
+/// expansion before decoding. Distinct budgets avoid partial-reservation
+/// deadlocks: compressed wire data never occupies the expansion budget.
 pub async fn read_budgeted_request<T: DeserializeOwned + Send + 'static>(
     stream: &mut quinn::RecvStream,
     admit: impl FnOnce(usize) -> Result<Admission>,
-) -> Result<(T, OwnedSemaphorePermit)> {
+) -> Result<(T, RequestPermit)> {
     let (length, compressed) = read_request_length(stream).await?;
     let Admission {
         budget,
         cost,
         expanded,
+        expansion_budget,
     } = admit(length)?;
-    let permit = budget.acquire_many_owned(cost).await?;
+    let wire = budget.acquire_many_owned(cost).await?;
     let bytes = read_body(stream, length).await?;
+    let (expanded, body) = if compressed {
+        let bound = expansion_bound(&bytes, expanded)?;
+        (
+            bound,
+            Some(expansion_budget.acquire_many_owned(bound as u32).await?),
+        )
+    } else {
+        (expanded, None)
+    };
+    let permit = RequestPermit {
+        _wire: wire,
+        _expanded: body,
+    };
     // A bulk request takes a while to expand and decode: off the runtime.
-    let request = tokio::task::spawn_blocking(move || {
-        from_bytes(&request_body(bytes, compressed, expanded)?)
+    // Keep the permits inside the blocking job even if its peer disconnects
+    // while decoding; cancellation must not make that memory unaccounted.
+    tokio::task::spawn_blocking(move || {
+        let request = from_bytes(&request_body(bytes, compressed, expanded)?)?;
+        Ok((request, permit))
     })
-    .await??;
-    Ok((request, permit))
+    .await?
 }
 /// Write a request no larger than `limit` on the wire. An administrator's
 /// bulk request (a `limit` above [`PLAYER_MAX_REQUEST`]) may expand to
@@ -244,9 +287,16 @@ pub fn frame_request<T: Serialize>(
         return Ok((bytes, word));
     }
     let packed = zstd::bulk::compress(&bytes, 1)?;
-    ensure!(packed.len() <= limit, "Oversized request");
-    let word = packed.len() as u32 | COMPRESSED;
-    Ok((packed, word))
+    if packed.len() < bytes.len() && packed.len() <= limit {
+        let word = packed.len() as u32 | COMPRESSED;
+        return Ok((packed, word));
+    }
+    // The framed protocol supports either representation. Incompressible
+    // but otherwise valid payloads must not be refused just because zstd
+    // added an envelope (or spend time decoding a larger body).
+    ensure!(bytes.len() <= limit, "Oversized request");
+    let word = bytes.len() as u32;
+    Ok((bytes, word))
 }
 pub async fn write_small_request<T: Serialize>(
     stream: &mut quinn::SendStream,
@@ -404,6 +454,48 @@ mod tests {
         let (small, word) = frame_request(&"hi", MAX_REQUEST, MAX_BULK_DECODED).unwrap();
         assert_eq!(word as usize, small.len());
     }
+    #[test]
+    fn incompressible_requests_fit_the_same_wire_limit_as_their_raw_body() {
+        let mut rng = 0xabc123u64;
+        let raw: Vec<u8> = (0..64 * 1024)
+            .map(|_| {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                rng as u8
+            })
+            .collect();
+        let payload = serde_bytes::ByteBuf::from(raw);
+        let encoded = encode_request(&payload, MAX_REQUEST).unwrap();
+        assert!(zstd::bulk::compress(&encoded, 1).unwrap().len() >= encoded.len());
+        let (body, word) = frame_request(&payload, encoded.len(), encoded.len()).unwrap();
+        assert_eq!(word as usize, encoded.len());
+        assert_eq!(body, encoded);
+        assert_eq!(from_bytes::<serde_bytes::ByteBuf>(&body).unwrap(), payload);
+        assert!(request_body(body, false, encoded.len() - 1).is_err());
+    }
+
+    #[test]
+    fn compressed_request_reservations_follow_the_expanded_body_not_the_wire_size() {
+        let text = "x".repeat(2 * 1024 * 1024);
+        let encoded = encode_request(&text, PLAYER_MAX_REQUEST).unwrap();
+        let (packed, word) = frame_request(&text, PLAYER_MAX_REQUEST, PLAYER_MAX_REQUEST).unwrap();
+        assert_ne!(word & COMPRESSED, 0);
+        assert!(packed.len() < MIN_REQUEST_COST);
+        assert_eq!(
+            expansion_bound(&packed, PLAYER_MAX_REQUEST).unwrap(),
+            encoded.len()
+        );
+        assert!(expansion_bound(&packed, MIN_REQUEST_COST).is_err());
+        let mut concatenated = packed.clone();
+        concatenated.extend_from_slice(&zstd::bulk::compress(b"extra", 1).unwrap());
+        let bound = expansion_bound(&concatenated, PLAYER_MAX_REQUEST).unwrap();
+        assert!(
+            request_body(concatenated, true, bound).is_err(),
+            "additional frames cannot expand beyond the reserved body"
+        );
+    }
+
     #[test]
     fn tagged_commands_round_trip_and_trailing_bytes_are_rejected() {
         use bri_sim::session::Command;
@@ -618,6 +710,7 @@ mod tests {
                     budget: task_budget,
                     cost: length as u32,
                     expanded: length,
+                    expansion_budget: Arc::new(Semaphore::new(length)),
                 })
             })
             .await;
@@ -634,6 +727,46 @@ mod tests {
         assert_eq!(budget.available_permits(), 0);
         drop(permit); // The server Event::Command owns this until dispatch.
         assert_eq!(budget.available_permits(), 4);
+        // A small compressed wire body cannot slip a large expanded body
+        // past the separate decoder/dispatch budget.
+        let text = "x".repeat(100_000);
+        let length = encode_request(&text, PLAYER_MAX_REQUEST)?.len();
+        let (packed, word) = frame_request(&text, PLAYER_MAX_REQUEST, PLAYER_MAX_REQUEST)?;
+        let wire = Arc::new(Semaphore::new(packed.len()));
+        let expansion = Arc::new(Semaphore::new(0));
+        send.write_all(&word.to_le_bytes()).await?;
+        send.write_all(&packed).await?;
+        let task_wire = wire.clone();
+        let task_expansion = expansion.clone();
+        let task = tokio::spawn(async move {
+            let result = read_budgeted_request::<String>(&mut receive, |n| {
+                Ok(Admission {
+                    budget: task_wire,
+                    cost: n as u32,
+                    expanded: PLAYER_MAX_REQUEST,
+                    expansion_budget: task_expansion,
+                })
+            })
+            .await;
+            (receive, result)
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while wire.available_permits() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        assert!(!task.is_finished());
+        assert_eq!(wire.available_permits(), 0);
+        expansion.add_permits(length);
+        let (mut receive, result) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), task).await??;
+        let (decoded, permit) = result?;
+        assert_eq!(decoded, text);
+        assert_eq!(expansion.available_permits(), 0);
+        drop(permit);
+        assert_eq!(expansion.available_permits(), length);
+        assert_eq!(wire.available_permits(), packed.len());
         // Only the oversized prefix is sent. Failure must be immediate without
         // waiting for its body or acquiring any of the now-zero body budget.
         let held = budget.clone().acquire_many_owned(4).await?;
@@ -646,6 +779,7 @@ mod tests {
                     budget: budget.clone(),
                     cost: length as u32,
                     expanded: length,
+                    expansion_budget: Arc::new(Semaphore::new(length)),
                 })
             }),
         )

@@ -58,6 +58,17 @@ impl Placed {
     /// How far `point` is from the bone's surface (0 on or inside it).
     pub fn gap(&self, point: Vec3) -> f32 {
         let axis = self.to - self.from;
+        let length = axis.length();
+        if self.ends == Ends::Flat && length > 0.0 {
+            // Match cast(): a finite cylinder has flat caps, not the
+            // hemispheres of the capsule used for a rounded bone.
+            let direction = axis / length;
+            let delta = point - self.from;
+            let axial = delta.dot(direction);
+            let beyond_cap = (-axial).max(axial - length).max(0.0);
+            let beyond_radius = ((delta - direction * axial).length() - self.radius).max(0.0);
+            return beyond_cap.hypot(beyond_radius);
+        }
         let along =
             ((point - self.from).dot(axis) / axis.length_squared().max(1e-12)).clamped(0.0, 1.0);
         ((point - (self.from + axis * along)).length() - self.radius).max(0.0)
@@ -181,6 +192,28 @@ mod tests {
             region: Region::Torso,
         }
     }
+    #[test]
+    fn flat_caps_and_rounded_ends_have_different_surface_distance() {
+        let rounded = Placed {
+            from: Vec3::ZERO,
+            to: Vec3::Y,
+            radius: 0.25,
+            ends: Ends::Round,
+            modifier: 1.0,
+            region: Region::Torso,
+        };
+        let flat = Placed {
+            ends: Ends::Flat,
+            ..rounded
+        };
+        assert_eq!(rounded.gap(Vec3::new(0.0, 1.125, 0.0)), 0.0);
+        assert_eq!(flat.gap(Vec3::new(0.0, 1.125, 0.0)), 0.125);
+        assert_eq!(flat.gap(Vec3::new(0.375, 0.5, 0.0)), 0.125);
+        let expected = 0.125_f32.hypot(0.125);
+        assert!((flat.gap(Vec3::new(0.375, 1.125, 0.0)) - expected).abs() < 1e-6);
+        assert_eq!(flat.gap(Vec3::new(0.0, 0.5, 0.0)), 0.0);
+    }
+
     #[test]
     fn a_posture_with_bones_of_its_own_is_hit_through_them_unsqueezed() {
         let (stand, crouch, prone) = ([bone("s")], [bone("c")], [bone("p")]);

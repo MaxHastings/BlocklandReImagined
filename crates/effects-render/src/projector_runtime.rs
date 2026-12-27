@@ -295,15 +295,24 @@ impl ProjectorRuntime {
             self.notes.push(format!("projector {id}: no picture named"));
             return;
         }
-        self.entries.insert(
-            id,
-            Entry {
-                spec,
-                placement,
-                live: false,
-            },
-        );
+        let replaced_live = self
+            .entries
+            .insert(
+                id,
+                Entry {
+                    spec,
+                    placement,
+                    live: false,
+                },
+            )
+            .is_some_and(|entry| entry.live);
         self.add(id);
+        // A ready replacement's Add replaces the renderer key directly.
+        // If the new picture/volume is not available, the old decal must
+        // not survive under an entry that no longer owns it.
+        if replaced_live && !self.entries[&id].live {
+            self.edits.push(DecalEdit::Remove { key: id });
+        }
     }
 
     /// The projector is gone.

@@ -517,6 +517,43 @@ fn full_command_queue_reports_and_drops() {
 }
 
 #[test]
+fn session_stop_survives_a_full_ordinary_command_queue() {
+    let mut rt = offline(|c| c.command_capacity = 16);
+    let old = rt.play("musicData_Test", Placement::Listener).unwrap();
+    seconds(&mut rt, 0.01);
+    for _ in 0..16 {
+        rt.set_listener(Listener::default()).unwrap();
+    }
+    assert!(matches!(
+        rt.play("UiSound", Placement::Listener),
+        Err(AudioError::QueueFull)
+    ));
+    rt.stop_all().unwrap();
+    // Another teardown coalesces only when no command can follow the first.
+    rt.stop_all().unwrap();
+    assert!(matches!(
+        rt.play("UiSound", Placement::Listener),
+        Err(AudioError::QueueFull)
+    ));
+    seconds(&mut rt, 0.1);
+    assert!(
+        rt.drain_events()
+            .contains(&AudioEvent::Stopped { handle: old })
+    );
+    assert_eq!(rt.stats().real_voices, 0);
+    assert_eq!(rt.stats().virtual_voices, 0);
+
+    // Queue capacity and ordering are unchanged for the next session.
+    let fresh = rt.play("musicData_Test", Placement::Listener).unwrap();
+    seconds(&mut rt, 0.05);
+    assert!(rt.drain_events().contains(&AudioEvent::Started {
+        handle: fresh,
+        real: true,
+    }));
+    assert_eq!(rt.stats().real_voices, 1);
+}
+
+#[test]
 fn streamed_music_loops_seamlessly() {
     let mut rt = offline(linear);
     rt.play("musicData_Test", Placement::World([0.0, 0.0, -1.0]))

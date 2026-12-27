@@ -1591,7 +1591,7 @@ impl WeaponsWorld {
                     "Explosion budget for this tick"
                 );
                 // Explicit explosions already run at the next weapon phase.
-                let p = self.projectiles.remove(&id).unwrap();
+                let p = self.take_projectile(id).unwrap();
                 self.explosions.push(p);
                 self.events.push(Event::Removed { projectile: id });
                 Ok(true)
@@ -1702,9 +1702,16 @@ impl WeaponsWorld {
             self.fuses.insert(projectile, fuse);
         }
     }
+    /// Remove the projectile from flight and retire its flight-only fuse.
+    /// Queued explosions keep their other attribution until the phase runs.
+    fn take_projectile(&mut self, id: u64) -> Option<Projectile> {
+        let projectile = self.projectiles.remove(&id)?;
+        self.fuses.remove(&id);
+        Some(projectile)
+    }
     /// Remove one live projectile without exploding it (`killObjects`).
     pub fn remove_projectile(&mut self, projectile: u64) -> bool {
-        let removed = self.projectiles.remove(&projectile).is_some();
+        let removed = self.take_projectile(projectile).is_some();
         if removed {
             self.events.push(Event::Removed { projectile });
         }
@@ -1722,8 +1729,7 @@ impl WeaponsWorld {
             .map(|p| p.id)
             .collect();
         for projectile in removed {
-            self.projectiles.remove(&projectile);
-            self.events.push(Event::Removed { projectile });
+            self.remove_projectile(projectile);
         }
     }
     pub fn set_frame(&mut self, id: ActorId, frame: Frame) -> Result<()> {
@@ -3559,12 +3565,9 @@ impl WeaponsWorld {
             if self.projectile_step(&mut p, q) {
                 self.projectiles.insert(id, p);
             } else {
+                self.fuses.remove(&id);
                 self.events.push(Event::Removed { projectile: id });
             }
-        }
-        if !self.fuses.is_empty() {
-            let live = &self.projectiles;
-            self.fuses.retain(|id, _| live.contains_key(id));
         }
         if !self.homed.is_empty() {
             let live = &self.projectiles;

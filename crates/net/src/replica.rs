@@ -154,11 +154,9 @@ fn validate_map_lights(rules: &[bri_sim::session::MapLightRule]) -> Result<()> {
 }
 fn validate_world_shapes(
     sets: &BTreeMap<String, Vec<bri_package_runtime::ops::WorldShape>>,
+    limit: usize,
 ) -> Result<()> {
-    ensure!(
-        sets.len() <= bri_sim::session::MAX_SHAPE_SETS,
-        "Too many world shape sets"
-    );
+    ensure!(sets.len() <= limit, "Too many world shape sets");
     for (key, shapes) in sets {
         bri_sim::session::check_world_shapes(key, shapes)?;
     }
@@ -184,9 +182,11 @@ fn validate_time_scale(scale: f32) -> Result<()> {
     Ok(())
 }
 fn validate_vehicles(vehicles: &[bri_sim::session::VehicleInfo]) -> Result<()> {
+    let mut ids = BTreeSet::new();
     ensure!(
         vehicles.len() <= 1024
             && vehicles.iter().all(|v| v.id > 0
+                && ids.insert(v.id)
                 && !v.definition.is_empty()
                 && v.definition.len() <= 128
                 && v.occupants.len() <= 16
@@ -297,6 +297,12 @@ impl Replica {
             checkpoint.world.bricks.len() <= bri_world::MAX_BRICKS
                 && !checkpoint.world.palette.is_empty()
                 && checkpoint.world.palette.len() <= 256
+                && checkpoint
+                    .world
+                    .palette
+                    .iter()
+                    .flatten()
+                    .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
                 && checkpoint.names.len() <= MAX_PARTICIPANTS
                 && checkpoint.loading.len() <= MAX_PARTICIPANTS
                 && checkpoint.chat.len() <= 100,
@@ -337,13 +343,19 @@ impl Replica {
         validate_targets(&checkpoint.targets)?;
         validate_map_lights(&checkpoint.map_lights)?;
         validate_map_movers(&checkpoint.map_movers)?;
-        validate_world_shapes(&checkpoint.world_shapes)?;
+        validate_world_shapes(&checkpoint.world_shapes, bri_sim::session::MAX_SHAPE_SETS)?;
         checkpoint.environment.validate()?;
         validate_weapon_settings(&checkpoint.weapon_settings)?;
         validate_entities(&checkpoint.entities)?;
         checkpoint.package_state.validate()?;
+        let vehicle_ids: BTreeSet<_> = checkpoint.vehicles.iter().map(|v| v.id).collect();
+        let mut poses = BTreeSet::new();
         for pose in &checkpoint.vehicle_poses {
             validate_vehicle_pose(pose)?;
+            ensure!(
+                vehicle_ids.contains(&pose.id) && poses.insert(pose.id),
+                "Invalid vehicle pose ownership"
+            );
         }
         checkpoint.weapons.validate(&checkpoint.names)?;
         ensure!(
@@ -464,10 +476,28 @@ impl Replica {
         validate_avatars(&avatars, names)?;
         let tools = merged(&self.tools, &delta.tools, names);
         validate_tools(&tools, names)?;
+        // The host's tuned bodies, into a copy of the table: kept only if
+        // every one fits.
+        let archetypes = match &delta.archetypes {
+            Some(tuned) => {
+                let mut table = (*self.archetypes).clone();
+                bri_sim::session::apply_tuned(&mut table, tuned.clone())?;
+                table.validate()?;
+                Some(std::sync::Arc::new(table))
+            }
+            None => None,
+        };
         let vitals = merged(&self.vitals, &delta.vitals, names);
-        validate_vitals(&vitals, names, &self.archetypes)?;
+        validate_vitals(
+            &vitals,
+            names,
+            archetypes.as_deref().unwrap_or(&self.archetypes),
+        )?;
         // Projectiles fly to this update's tick, then take its corrections.
-        let weapons = if delta.weapons.is_some() || !self.weapons.projectiles.is_empty() {
+        let weapons = if delta.names.is_some()
+            || delta.weapons.is_some()
+            || !self.weapons.projectiles.is_empty()
+        {
             let mut weapons = self.weapons.clone();
             weapons.images.retain(|id, _| names.contains_key(id));
             coast_projectiles(&mut weapons, &self.projectile_falls, delta.tick - self.tick);
@@ -500,24 +530,30 @@ impl Replica {
         if let Some(rules) = &delta.map_lights {
             validate_map_lights(rules)?;
         }
-        validate_world_shapes(&delta.world_shapes)?;
+        // A full replacement can remove every previous set and add the
+        // same number of new ones. Bound the *result*, not just additions.
+        let shape_limit = bri_sim::session::MAX_SHAPE_SETS;
+        validate_world_shapes(&delta.world_shapes, 2 * shape_limit)?;
+        let removed_shapes = delta
+            .world_shapes
+            .iter()
+            .filter(|(key, shapes)| shapes.is_empty() && self.world_shapes.contains_key(*key))
+            .count();
+        let added_shapes = delta
+            .world_shapes
+            .iter()
+            .filter(|(key, shapes)| !shapes.is_empty() && !self.world_shapes.contains_key(*key))
+            .count();
+        ensure!(
+            self.world_shapes.len() - removed_shapes + added_shapes <= shape_limit,
+            "Too many world shape sets"
+        );
         if let Some(environment) = &delta.environment {
             environment.validate()?;
         }
         if let Some(settings) = &delta.weapon_settings {
             validate_weapon_settings(settings)?;
         }
-        // The host's tuned bodies, into a copy of the table: kept only if
-        // every one fits.
-        let archetypes = match &delta.archetypes {
-            Some(tuned) => {
-                let mut table = (*self.archetypes).clone();
-                bri_sim::session::apply_tuned(&mut table, tuned.clone())?;
-                table.validate()?;
-                Some(std::sync::Arc::new(table))
-            }
-            None => None,
-        };
         let entities = match &delta.entities {
             Some(changes) => {
                 let mut entities = self.entities.clone();
@@ -568,6 +604,7 @@ impl Replica {
             self.names = names;
             self.poses.retain(|id, _| self.names.contains_key(id));
             self.history.retain(|id, _| self.names.contains_key(id));
+            self.orbs.retain(|id, _| self.names.contains_key(id));
         }
         self.avatars = avatars;
         self.tools = tools;
@@ -604,10 +641,6 @@ impl Replica {
                     self.world_shapes.insert(key, std::sync::Arc::new(shapes));
                 }
             }
-            ensure!(
-                self.world_shapes.len() <= bri_sim::session::MAX_SHAPE_SETS,
-                "Too many world shape sets"
-            );
         }
         if let Some(environment) = delta.environment {
             self.environment = environment;
@@ -668,6 +701,11 @@ impl Replica {
     }
     fn vehicle(&mut self, pose: bri_sim::session::VehiclePose, viewed: bool) -> Result<()> {
         validate_vehicle_pose(&pose)?;
+        // Reliable vehicle listings own existence. Late datagrams from
+        // removed vehicles must not recreate a ghost or retain state forever.
+        if !self.vehicles.contains_key(&pose.id) {
+            return Ok(());
+        }
         if self
             .vehicle_poses
             .get(&pose.id)

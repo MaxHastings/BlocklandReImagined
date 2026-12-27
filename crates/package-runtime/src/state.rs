@@ -7,7 +7,7 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, io::Read};
 
 pub const STORE_SCHEMA: u32 = 1;
 /// The most bytes one state value may hold.
@@ -28,7 +28,9 @@ pub fn stored_size(values: &BTreeMap<String, Value>) -> usize {
     if values.is_empty() {
         return 0;
     }
-    serde_json::to_vec(values).map_or(usize::MAX, |b| b.len()) + 96
+    serde_json::to_vec(values)
+        .map_or(usize::MAX, |b| b.len())
+        .saturating_add(96)
 }
 
 /// The durable key a player's package state is stored under.
@@ -50,7 +52,20 @@ impl PlayerKey {
         Self(format!("session:{owner}"))
     }
     pub fn durable(&self) -> bool {
-        self.0.starts_with("principal:")
+        self.0.strip_prefix("principal:").is_some_and(|hex| {
+            hex.len() == 64
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+    }
+    fn valid(&self) -> bool {
+        self.durable()
+            || self.0.strip_prefix("session:").is_some_and(|number| {
+                number
+                    .parse::<u64>()
+                    .is_ok_and(|owner| owner > 0 && number == owner.to_string())
+            })
     }
     /// A short name rules may file a player's saved data under
     /// (`player.uid`, a host data key or map key): `p` and 24 hex digits
@@ -58,7 +73,7 @@ impl PlayerKey {
     /// session, which a reconnect changes.
     pub fn uid(&self) -> String {
         match self.0.strip_prefix("principal:") {
-            Some(hex) => format!("p{}", &hex[..hex.len().min(24)]),
+            Some(hex) => format!("p{}", &hex[..hex.floor_char_boundary(hex.len().min(24))]),
             None => format!(
                 "s{}",
                 self.0
@@ -104,24 +119,30 @@ pub struct Store {
     pub namespaces: BTreeMap<String, Namespace>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct SavedStore {
     schema_version: u32,
     store: Store,
 }
 
+#[derive(Serialize)]
+struct SavedStoreRef<'a> {
+    schema_version: u32,
+    store: &'a Store,
+}
+
 impl Store {
     /// Every namespace's state as [`stored_size`] counts it.
     pub fn stored_size(&self) -> usize {
-        self.namespaces
-            .iter()
-            .map(|(id, ns)| {
-                id.len()
-                    + 64
-                    + stored_size(&ns.global)
-                    + ns.players.values().map(stored_size).sum::<usize>()
-            })
-            .sum()
+        self.namespaces.iter().fold(0usize, |total, (id, ns)| {
+            ns.players.values().fold(
+                total
+                    .saturating_add(id.len())
+                    .saturating_add(64)
+                    .saturating_add(stored_size(&ns.global)),
+                |sum, map| sum.saturating_add(stored_size(map)),
+            )
+        })
     }
     pub fn namespace(&self, package: &str) -> Option<&Namespace> {
         self.namespaces.get(package)
@@ -168,9 +189,9 @@ impl Store {
         out
     }
     pub fn encode(&self) -> Result<Vec<u8>> {
-        let bytes = serde_json::to_vec(&SavedStore {
+        let bytes = serde_json::to_vec(&SavedStoreRef {
             schema_version: STORE_SCHEMA,
-            store: self.clone(),
+            store: self,
         })?;
         ensure!(
             bytes.len() <= MAX_STORE_BYTES,
@@ -189,7 +210,23 @@ impl Store {
             saved.schema_version == STORE_SCHEMA,
             "Unsupported package state schema"
         );
-        for ns in saved.store.namespaces.values() {
+        saved.store.validate_limits()?;
+        Ok(saved.store)
+    }
+    /// Hard on-disk value and identity constraints shared by both save
+    /// formats. Per-map/total growth quotas are enforced when committing a
+    /// new value; loading older over-budget state is intentionally allowed
+    /// so the host can shrink it without losing existing progress.
+    pub fn validate_limits(&self) -> Result<()> {
+        for (package, ns) in &self.namespaces {
+            ensure!(
+                bri_package::id::namespace_problem(package).is_none(),
+                "Invalid saved package namespace"
+            );
+            ensure!(
+                ns.players.keys().all(PlayerKey::valid),
+                "Invalid saved player identity"
+            );
             for v in ns
                 .global
                 .values()
@@ -198,21 +235,62 @@ impl Store {
                 check_value(v)?;
             }
         }
-        Ok(saved.store)
+        Ok(())
     }
     /// Crash-safe write through a temporary file.
     pub fn save(&self, path: &std::path::Path) -> Result<()> {
         let bytes = self.encode()?;
-        let temp = path.with_extension("tmp");
-        std::fs::write(&temp, bytes)?;
-        std::fs::rename(&temp, path)?;
-        Ok(())
+        Ok(bri_files::replace(path, &bytes)?)
     }
     pub fn load(path: &std::path::Path) -> Result<Self> {
-        match std::fs::read(path) {
-            Ok(bytes) => Self::decode(&bytes),
+        match std::fs::File::open(path) {
+            Ok(file) => {
+                let mut bytes = Vec::new();
+                file.take(MAX_STORE_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                Self::decode(&bytes)
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e).context("Could not read package state"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn saved_identity_keys_are_canonical_and_uid_is_safe_for_arbitrary_input() {
+        let key = PlayerKey::principal(&[7; 32]);
+        assert!(key.valid() && key.durable());
+        assert!(PlayerKey::session(12).valid());
+        let malformed = PlayerKey(format!("principal:{}\u{e9}", "x".repeat(23)));
+        assert!(!malformed.valid() && !malformed.durable());
+        assert!(malformed.uid().starts_with('p'));
+        let mut store = Store::default();
+        store
+            .namespace_mut("probe")
+            .players
+            .insert(malformed, BTreeMap::new());
+        assert!(Store::decode(&store.encode().unwrap()).is_err());
+    }
+
+    #[test]
+    fn store_file_roundtrips_through_shared_atomic_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut store = Store::default();
+        store
+            .namespace_mut("probe")
+            .global
+            .insert("g".into(), serde_json::json!(1));
+        store.save(&path).unwrap();
+        assert_eq!(Store::load(&path).unwrap(), store);
+        store
+            .namespace_mut("probe")
+            .global
+            .insert("g".into(), serde_json::json!(2));
+        store.save(&path).unwrap();
+        assert_eq!(Store::load(&path).unwrap(), store);
     }
 }
