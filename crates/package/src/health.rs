@@ -341,9 +341,9 @@ pub(crate) fn import_problems(
     };
     let mut out = Vec::new();
     for dependency in list("dependencies") {
-        let addon = text(&dependency, "addon");
-        let package = text(&dependency, "package");
-        if text(&dependency, "status") == "missing" {
+        let addon = text(dependency, "addon");
+        let package = text(dependency, "package");
+        if text(dependency, "status") == "missing" {
             out.push(
                 Problem::new(
                     id,
@@ -351,7 +351,7 @@ pub(crate) fn import_problems(
                     addon,
                     "was not found when it was imported, so what it uses from it is missing",
                 )
-                .used_by(text(&dependency, "how")),
+                .used_by(text(dependency, "how")),
             );
         } else if !package.is_empty() && !on(&package) {
             out.push(Problem::new(
@@ -364,11 +364,11 @@ pub(crate) fn import_problems(
     }
     for port in list("ports") {
         if port.get("applied").and_then(|a| a.as_bool()) == Some(false) {
-            let reason = text(&port, "reason");
+            let reason = text(port, "reason");
             out.push(Problem::new(
                 id,
                 Kind::Rules,
-                text(&port, "port"),
+                text(port, "port"),
                 if reason.is_empty() {
                     "the game's rewrite of its scripts does not fit this copy, so its scripted behaviour does nothing".to_string()
                 } else {
@@ -392,17 +392,17 @@ pub(crate) fn import_problems(
         }
     }
     for asset in list("assets") {
-        if text(&asset, "status") == "failed" {
+        if text(asset, "status") == "failed" {
             out.push(Problem::new(
                 id,
                 Kind::Import,
-                text(&asset, "source"),
+                text(asset, "source"),
                 "did not convert, so it is missing in game",
             ));
         }
     }
     let unported: Vec<_> = list("needs_behaviour")
-        .into_iter()
+        .iter()
         .filter(|b| b["port"]["applied"].as_bool() != Some(true))
         .collect();
     if !unported.is_empty() {

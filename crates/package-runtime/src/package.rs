@@ -35,7 +35,7 @@ impl DataRows {
         };
         let mut offset = 0;
         for row in source.split_inclusive('\n') {
-            if out.count % Self::STRIDE == 0 {
+            if out.count.is_multiple_of(Self::STRIDE) {
                 out.starts.push(offset as u32);
             }
             offset += row.len();
