@@ -273,3 +273,85 @@ fn a_powered_off_vehicle_takes_no_throttle_but_still_steers_and_drives_again_whe
          {after_steering:?} -> {after_power_on:?}"
     );
 }
+
+/// The control operations carry the ownership the removal and movement rules
+/// do: a stranger may not freeze or flip a vehicle that belongs to someone
+/// else, while its rider and an administrator may.
+#[test]
+fn vehicle_control_respects_ownership() {
+    let f = Fixture::synthetic();
+    let car = f.vehicle(Vehicle::Car);
+    let mut world = World::new(
+        "VehicleControl".into(),
+        "test".into(),
+        vec![[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
+    );
+    // A spawn brick owned by a player who is not in this session: the car
+    // belongs to them, not to the map.
+    let mut brick = Brick::new(
+        ContentRef::Resolved(f.vehicle_spawn_brick().into()),
+        [0.0, 0.1, -12.0],
+        5,
+    );
+    brick.vehicle = Some(Box::new(VehicleSpawn {
+        vehicle: ContentRef::Resolved(car.into()),
+        recolor: true,
+        team: None,
+    }));
+    world.bricks.insert(1, brick);
+    world.next_brick_id = 2;
+    let mut s = Session::new(Simulation::new(world, f.bricks(), vec![ground()]).unwrap());
+    s.set_weapon_pack(f.weapons.clone()).unwrap();
+    s.set_vehicle_pack(f.vehicles(), Vec::new()).unwrap();
+    s.set_spawn_points(vec![Vec3::new(0.0, 0.05, 0.0)]).unwrap();
+    s.install_packages(power_catalog(), None).unwrap();
+    let stranger = s
+        .join("Stranger".into(), Vec3::new(0.0, 0.05, 0.0), false)
+        .unwrap();
+    let admin = s
+        .join("Admin".into(), Vec3::new(0.0, 0.05, 0.0), true)
+        .unwrap();
+    feed(&mut s, stranger, MoveInput::default(), 120);
+    let car = s.vehicle_infos()[0].id;
+    let mut sequence = 0;
+
+    // A stranger's command is refused: the car keeps its engine.
+    power(&mut s, stranger, &mut sequence, car, false);
+    assert!(
+        !s.vehicle_infos()[0].powered_off,
+        "a stranger must not control a vehicle that is not theirs"
+    );
+    // An administrator's command lands.
+    power(&mut s, admin, &mut sequence, car, false);
+    assert!(
+        s.vehicle_infos()[0].powered_off,
+        "an administrator controls any vehicle"
+    );
+
+    // The stranger walks to the car and rides it: a rider may control the
+    // vehicle they ride, engine off or not.
+    for i in 0..60 {
+        feed(
+            &mut s,
+            stranger,
+            MoveInput {
+                forward: 1.0,
+                jump: i % 3 == 0,
+                ..Default::default()
+            },
+            10,
+        );
+        if s.mounted(stranger).is_some() {
+            break;
+        }
+    }
+    assert!(
+        s.mounted(stranger).is_some(),
+        "the stranger reached the car"
+    );
+    power(&mut s, stranger, &mut sequence, car, true);
+    assert!(
+        !s.vehicle_infos()[0].powered_off,
+        "a rider controls the vehicle they ride"
+    );
+}
