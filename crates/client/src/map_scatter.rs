@@ -120,12 +120,20 @@ impl ClientScatter {
             }
             let transforms = choose(&layer.scene, eye);
             let needed = transforms.len().div_ceil(CHUNK);
-            while layer.chunks.len() < needed {
-                layer.chunks.push(GpuInstances::new(device, CHUNK)?);
+            for (n, part) in transforms.chunks(CHUNK).enumerate() {
+                // Like foliage's view buffers, grow to actual visible work.
+                // Keep high-water capacity, but sparse layers do not pay for
+                // a full 16K chunk they never draw.
+                let capacity = part.len().next_power_of_two().max(16).min(CHUNK);
+                if n == layer.chunks.len() {
+                    layer.chunks.push(GpuInstances::new(device, capacity)?);
+                } else if layer.chunks[n].capacity() < part.len() {
+                    layer.chunks[n] = GpuInstances::new(device, capacity)?;
+                }
+                layer.chunks[n].update(queue, part)?;
             }
-            for (n, chunk) in layer.chunks.iter_mut().enumerate() {
-                let part = transforms.get(n * CHUNK..).unwrap_or(&[]);
-                chunk.update(queue, &part[..part.len().min(CHUNK)])?;
+            for chunk in &mut layer.chunks[needed..] {
+                chunk.update(queue, &[])?;
             }
             layer.shown = needed;
             layer.chosen_at = Some(eye);
@@ -180,6 +188,48 @@ mod tests {
             modulate_2x,
             detail: 0,
         }
+    }
+
+    #[test]
+    fn sparse_gpu_chunks_grow_to_visible_placements_without_changing_the_draw_order() -> Result<()>
+    {
+        let instance = bri_render::offscreen::instance();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let renderer = SceneRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let mut placements = vec![at(0.0, [128, 32, 64, 255])];
+        for n in 0..33 {
+            placements.push(at(1000.0 + n as f32 * 0.1, [n as u8, 128, 255, 200]));
+        }
+        let scene = layer(placements, Some([0.5, 20.0]), Order::FarToNear, true);
+        let mut scatter = ClientScatter::default();
+        scatter.set_map(vec![scene]);
+        let check = |scatter: &ClientScatter, eye: Vec3, capacity| {
+            let expected = choose(&scatter.layers[0].scene, eye);
+            let draws = scatter.draws();
+            assert_eq!(draws.len(), 1);
+            assert_eq!(draws[0].1.transforms(), expected.as_slice());
+            assert_eq!(draws[0].1.capacity(), capacity);
+            draws[0].1.buffer().size()
+        };
+        scatter.upload(&renderer, &device, &queue, Vec3::ZERO)?;
+        let small = check(&scatter, Vec3::ZERO, 16);
+        let eye = Vec3::X * 1000.0;
+        scatter.upload(&renderer, &device, &queue, eye)?;
+        let grown = check(&scatter, eye, 64);
+        assert_eq!(grown, small * 4);
+        assert!(grown < (small / 16) * CHUNK as u64);
+        scatter.upload(&renderer, &device, &queue, Vec3::ZERO)?;
+        assert_eq!(
+            check(&scatter, Vec3::ZERO, 64),
+            grown,
+            "keep the high-water allocation"
+        );
+        scatter.gpu_stopped();
+        assert!(scatter.draws().is_empty());
+        scatter.upload(&renderer, &device, &queue, Vec3::ZERO)?;
+        assert_eq!(check(&scatter, Vec3::ZERO, 16), small);
+        Ok(())
     }
 
     #[test]

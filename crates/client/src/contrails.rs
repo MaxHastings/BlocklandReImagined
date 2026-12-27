@@ -36,6 +36,9 @@ pub struct Contrails {
     /// Each projectile definition's contrail and its texture.
     definitions: BTreeMap<String, (Contrail, SceneImage)>,
     tracks: BTreeMap<u64, Track>,
+    /// Textures belong to an immutable pack, shared by every active ribbon
+    /// using the same asset. Retire the last owner with its tail.
+    textures: BTreeMap<String, bri_render::scene::TextureCache>,
 }
 
 impl Contrails {
@@ -66,6 +69,7 @@ impl Contrails {
     }
     pub fn clear(&mut self) {
         self.tracks.clear();
+        self.textures.clear();
     }
     /// Note where the projectiles in view are; a projectile no longer there
     /// stops adding points and its ribbon runs out.
@@ -146,6 +150,13 @@ impl Contrails {
             build(track, contrail, &points, eye);
             true
         });
+        self.textures.retain(|texture, _| {
+            self.tracks.values().any(|track| {
+                definitions
+                    .get(&track.definition)
+                    .is_some_and(|(def, _)| &def.texture == texture)
+            })
+        });
     }
     /// Make this frame's ribbons known to the GPU: a new one uploads its
     /// mesh, a live one rewrites its vertices.
@@ -166,7 +177,8 @@ impl Contrails {
                 Some(gpu) => gpu.update_vertices(queue, &track.vertices, &[[0.0; 3]])?,
                 None => {
                     let data = mesh(image, contrail.additive, track.vertices.clone());
-                    track.gpu = Some(renderer.upload(device, queue, &data)?);
+                    let cache = self.textures.entry(contrail.texture.clone()).or_default();
+                    track.gpu = Some(renderer.upload_cached(device, queue, &data, cache)?);
                 }
             }
         }
@@ -179,6 +191,7 @@ impl Contrails {
             .filter_map(|t| t.gpu.as_ref())
     }
     pub fn gpu_stopped(&mut self) {
+        self.textures.clear();
         for track in self.tracks.values_mut() {
             track.gpu = None;
         }
@@ -336,6 +349,46 @@ mod tests {
             c.observe(&[projectile(1, Vec3::new(0.0, 0.0, z))]);
             c.advance(1.0 / 60.0, eye);
         }
+    }
+
+    #[test]
+    fn concurrent_ribbons_share_the_texture_and_reset_with_the_device() -> Result<()> {
+        let instance = bri_render::offscreen::instance();
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let renderer = SceneRenderer::new(&device, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let mut c = contrails();
+        let eye = Vec3::new(0.0, 5.0, 0.0);
+        for step in 0..8 {
+            let z = -(step as f32);
+            c.observe(&[
+                projectile(1, Vec3::new(0.0, 0.0, z)),
+                projectile(2, Vec3::new(1.0, 0.0, z)),
+            ]);
+            c.advance(1.0 / 30.0, eye);
+        }
+        let before = renderer.upload_counts();
+        c.upload(&renderer, &device, &queue)?;
+        assert_eq!(c.scenes().count(), 2);
+        let first = renderer.upload_counts();
+        assert_eq!(first.scenes - before.scenes, 2);
+        assert_eq!(first.textures - before.textures, 1);
+        c.gpu_stopped();
+        assert!(c.textures.is_empty());
+        c.upload(&renderer, &device, &queue)?;
+        let restarted = renderer.upload_counts();
+        assert_eq!(restarted.scenes - first.scenes, 2);
+        assert_eq!(restarted.textures - first.textures, 1);
+        c.observe(&[]);
+        for _ in 0..4 {
+            c.advance(0.25, eye);
+        }
+        assert_eq!(c.live_tracks(), 0);
+        assert!(
+            c.textures.is_empty(),
+            "the last trail owns the cached image's lifetime"
+        );
+        Ok(())
     }
 
     #[test]
