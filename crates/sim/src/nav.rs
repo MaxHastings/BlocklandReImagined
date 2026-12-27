@@ -4976,13 +4976,15 @@ mod effective_body_tests {
     use super::*;
     #[test]
     fn navigation_uses_scaled_geometry_once_and_keeps_scaled_fall_law() {
-        let mut raw = bri_motor::player::PlayerTuning::default();
-        raw.fall = Some(bri_motor::player::Fall {
-            threshold: 40.,
-            per_speed: 1.,
-            base: 0.,
-            max: None,
-        });
+        let raw = bri_motor::player::PlayerTuning {
+            fall: Some(bri_motor::player::Fall {
+                threshold: 40.,
+                per_speed: 1.,
+                base: 0.,
+                max: None,
+            }),
+            ..Default::default()
+        };
         for scale in [0.5_f32, 2.0] {
             let effective = raw.clone().scaled(scale);
             let body = Body::of_effective(&effective, scale);

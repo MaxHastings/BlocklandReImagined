@@ -4725,12 +4725,12 @@ fn check_required_prefix(
                 ),
             };
             ensure!(session.peers.contains_key(&player), "No such player");
-            if !planned.contains_key(&player) {
+            if let std::collections::btree_map::Entry::Vacant(slot) = planned.entry(player) {
                 let actor = session
                     .weapons
                     .actor(bri_weapons::ActorId(player))
                     .context("Unknown connection")?;
-                planned.insert(player, (actor.inventory.clone(), actor.selected));
+                slot.insert((actor.inventory.clone(), actor.selected));
             }
             let (slots, selected) = planned.get_mut(&player).expect("inserted");
             if give {

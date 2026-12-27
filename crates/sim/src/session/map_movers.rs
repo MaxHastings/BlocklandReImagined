@@ -424,7 +424,7 @@ impl Session {
         // A retry timestamp is useful only until its cooldown ends. Sweep
         // once per retry interval, so vanished bots do not leave permanent
         // (owner, door) keys and there is no full-map scan every tick.
-        if tick % BOT_DOOR_RETRY == 0 {
+        if tick.is_multiple_of(BOT_DOOR_RETRY) {
             self.map_movers
                 .asked
                 .retain(|_, at| tick.saturating_sub(*at) < BOT_DOOR_RETRY);
