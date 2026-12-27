@@ -170,31 +170,55 @@ impl MinigamesWorld {
             }
         }
         let g = self.games.get_mut(&game).expect("validated game");
-        let mut keys = BTreeSet::new();
+        // Apply on copies of the touched maps, then commit once: a refusal
+        // anywhere leaves the game untouched. A mid-loop Capacity refusal
+        // used to apply earlier changes with no effect emitted, stranding
+        // the game's settings apart from what clients are told.
+        let mut groups: BTreeMap<Option<TeamId>, Vec<SettingChange>> = BTreeMap::new();
         for c in changes {
-            let map = match c.team {
-                None => &mut g.addon_settings,
-                Some(t) => {
-                    &mut g
-                        .teams
-                        .list
-                        .iter_mut()
-                        .find(|team| team.id == t)
-                        .expect("validated team")
-                        .addon_settings
-                }
+            groups.entry(c.team).or_default().push(c);
+        }
+        let mut simulated: BTreeMap<Option<TeamId>, BTreeMap<String, SettingValue>> =
+            BTreeMap::new();
+        let mut keys = BTreeSet::new();
+        for (team, group) in &groups {
+            let mut map = match team {
+                None => g.addon_settings.clone(),
+                Some(t) => g
+                    .teams
+                    .list
+                    .iter()
+                    .find(|team| team.id == *t)
+                    .expect("validated team")
+                    .addon_settings
+                    .clone(),
             };
-            let changed = match c.value {
-                Some(v) => {
-                    if !map.contains_key(&c.key) && map.len() >= MAX_ADDON_SETTINGS {
-                        return Err(Error::Capacity);
+            for c in group.iter().cloned() {
+                let changed = match c.value {
+                    Some(v) => {
+                        if !map.contains_key(&c.key) && map.len() >= MAX_ADDON_SETTINGS {
+                            return Err(Error::Capacity);
+                        }
+                        map.insert(c.key.clone(), v.clone()) != Some(v)
                     }
-                    map.insert(c.key.clone(), v.clone()) != Some(v)
+                    None => map.remove(&c.key).is_some(),
+                };
+                if changed {
+                    keys.insert(c.key);
                 }
-                None => map.remove(&c.key).is_some(),
-            };
-            if changed {
-                keys.insert(c.key);
+            }
+            simulated.insert(*team, map);
+        }
+        for (team, map) in simulated {
+            match team {
+                None => g.addon_settings = map,
+                Some(t) => g
+                    .teams
+                    .list
+                    .iter_mut()
+                    .find(|team| team.id == t)
+                    .expect("validated team")
+                    .addon_settings = map,
             }
         }
         Ok(if keys.is_empty() {
