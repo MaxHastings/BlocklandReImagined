@@ -131,6 +131,53 @@ async fn a_host_without_the_voice_addon_relays_nothing() -> Result<()> {
     Ok(())
 }
 
+/// A voiceless host tells every player it is off — the first peer at once, a
+/// peer joining after the settled refresh cut engages too (a peer missing
+/// from the sent table is not "settled"), and the cut leaves no redundant
+/// re-announcements behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_voiceless_host_announces_off_and_keeps_it_announced() -> Result<()> {
+    let server = server::start(common::session(), options())?;
+    let mut first = connect(&server, "First").await?;
+    let link = first.voice_link();
+    // The first announcement lands: the control revision passes the default.
+    let end = Instant::now() + Duration::from_secs(2);
+    while link.control().revision == 0 && Instant::now() < end {
+        first.receive().await?;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        link.control().revision > 0,
+        "the host announced its voice state"
+    );
+    assert!(!link.control().metadata.enabled, "voice is off");
+    // The settled cut engages: nothing is announced twice while nothing
+    // changes.
+    let settled = link.control().revision;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        link.control().revision,
+        settled,
+        "the settled cut stops redundant announcements"
+    );
+    // A peer joining after the cut engages is told too: it never sits on the
+    // default "never heard" state while the host is running.
+    let mut second = connect(&server, "Second").await?;
+    let late = second.voice_link();
+    let end = Instant::now() + Duration::from_secs(2);
+    while late.control().revision == 0 && Instant::now() < end {
+        second.receive().await?;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        late.control().revision > 0,
+        "a peer joining after the cut is told voice is off"
+    );
+    assert!(!late.control().metadata.enabled);
+    server.stop().await?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn voice_reaches_only_the_players_within_range() -> Result<()> {
     let server = server::start(voice_session(), options())?;

@@ -1700,23 +1700,34 @@ impl VoiceRouting {
         })
     }
     fn refresh(&mut self, session: &mut Session, peers: VoicePeers<'_>, now: std::time::Instant) {
-        // With no voice policy running and every current connection already
-        // holding its voice state, there is nothing to refresh: the ticker
-        // wakes 120 times a second and rebuilding the context map would cost
-        // a voice_context call per peer for nobody. The first rebuild after
-        // voice switches off clears the sources and tells every peer it is
-        // off, so this cuts in once the state has settled.
-        if !session.voice_chat() && self.sources.is_empty() {
+        // With voice policy off and every current connection already holding
+        // exactly that state, there is nothing to refresh: the ticker wakes
+        // 120 times a second and rebuilding the context map would cost a
+        // voice_context call per peer for nobody. The check is per-peer and
+        // complete — a peer still holding enabled/mute/conversation state
+        // from when voice ran (including a stale source epoch) misses the
+        // cut, so the first rebuild after voice switches off still tells
+        // every peer it is off.
+        if !session.voice_chat() {
             self.sent.retain(|id, _| peers.contains_key(id));
+            let muted_now = session.voice_mute_set();
             let mut total = 0;
-            let mut covered = 0;
+            let mut settled = true;
             for (id, _) in peers.iter() {
                 total += 1;
-                if self.sent.contains_key(id) {
-                    covered += 1;
+                let conversation = session
+                    .connection_conversation(*id)
+                    .map(|(game, title)| crate::voice::Conversation { game, title });
+                if !self.sent.get(id).is_some_and(|sent| {
+                    !sent.metadata.enabled
+                        && sent.metadata.source_epoch == 0
+                        && sent.metadata.muted == *muted_now
+                        && sent.metadata.conversation == conversation
+                }) {
+                    settled = false;
                 }
             }
-            if covered == total && self.sent.len() == total {
+            if settled && self.sent.len() == total {
                 return;
             }
         }
