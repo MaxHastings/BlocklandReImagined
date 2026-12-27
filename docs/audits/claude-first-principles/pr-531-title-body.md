@@ -83,11 +83,22 @@ hardening/items/playground/duplicator; bri-net lib 126 + voice 6 + voice_policy
 15 + host_setup 2 + addon_map_change 5; bri-motor place_tests; bri-gltf 5;
 bri-render mirrors 12 + shadow_occluders 5; bri-emitters; bri-package/runtime
 clippy clean. `bri-client --check` exit 0 on the candidate (227 known
-fallbacks). Matched Golden Gate Bridge perf check on the final candidate:
-see `docs/progress/2026-12-27-audit-integration-decisions.md`.
+fallbacks).
+
+**Performance:** no frame-gain claim. The matched Golden Gate Bridge check on
+this candidate is blocked — the `perf_probe` diagnostic is stale against the
+current content model (its GPU map load needs the removed `map_bundle` role;
+its weapon load is base-only, so the default mini-game loadout's Add-On
+weapons are absent). Both are symptoms of the content pipeline re-wire. The
+Codex thread's recorded bridge baseline (candidate p95 3.703/4.515/7.179 ms,
+"not faster on whole frames") stands as the reference; this candidate's changes
+(voice refresh cut, kept-layers eviction, edit collision gate) are correctness
+and targeted-cost fixes, not measured frame wins. See FINDINGS.md "Performance
+phase status".
 
 Playtest candidate: `dist/BlocklandReImagined-v0.5.2-preview.1-windows`
-(staged by `tools/package_playtest.ps1`), launched by its `Launch-Playtest.cmd`.
+(staged by `tools/package_playtest.ps1`, previous imported Add-Ons retained for
+the private preview), launched by its `Launch.cmd`.
 ```
 
 ## Notes for Max
