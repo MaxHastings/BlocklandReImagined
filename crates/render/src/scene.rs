@@ -5606,7 +5606,10 @@ impl SceneRenderer {
         // layers are skipped while they still hold exactly this (a still
         // camera and nothing moving: the matrices are texel-snapped, so
         // they repeat bit for bit). A plane fitting its own cascades draws
-        // into the same layers, so after it nothing is known to be kept.
+        // into the same layers, so it evicts exactly the layers it will
+        // write — its own cascades' caster and occluder layers, and the map
+        // layers when it draws a map — and the player's kept layers above
+        // them (or the map layers a map-free plane leaves alone) survive.
         let (caster_signature, occluder_signature, map_signature) = if player {
             (
                 casters_signature(casters),
@@ -5614,7 +5617,11 @@ impl SceneRenderer {
                 casters_signature(map),
             )
         } else {
-            self.shadows.kept_layers.borrow_mut().clear();
+            let written = cascades.len() * (2 + usize::from(map_drawn));
+            self.shadows
+                .kept_layers
+                .borrow_mut()
+                .retain(|&layer, _| layer >= written);
             (0, 0, 0)
         };
         // Every map this frame draws: its layer, view, casters, bind group
