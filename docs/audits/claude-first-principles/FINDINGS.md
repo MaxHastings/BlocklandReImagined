@@ -278,9 +278,6 @@ with the exact location and the smallest correct fix. Full detail in each
   loop iteration; N bad Add-Ons cost N full re-reads at startup.
 - package-runtime #3 `script/interop.rs:234`: every cross-Add-On call clones
   the transaction, namespace and entity vars; borrow or Arc.
-- package-runtime #4 `client-sandbox/addon.rs:192`: client sounds are capped
-  per file only (~1 GiB retained per Add-On); give them the aggregate budget
-  textures have.
 - importers #4: nine independent TorqueScript readers with divergent
   hostile-input semantics; converge on `bri_convert::tscript`, keep all offline.
 - addon-ports #1 `slayer.rhai:2087`: `check_points`/`check_time` run during the
