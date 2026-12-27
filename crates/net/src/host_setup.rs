@@ -165,11 +165,28 @@ pub struct HostedAddOns {
     pub saves: Option<PathBuf>,
 }
 
+/// The file one save key's package state lives under. Percent-encode '%',
+/// ':' and '/' so every distinct key gets its own file: replacing ':' and
+/// '/' with '-' alone would let "a:b" and "a-b" share one state file.
+/// Encoding '%' too keeps the map injective ("a%3Ab" stays its own name).
+fn save_file_name(save_key: &str) -> String {
+    let mut name = String::with_capacity(save_key.len());
+    for ch in save_key.chars() {
+        match ch {
+            '%' => name.push_str("%25"),
+            ':' => name.push_str("%3A"),
+            '/' => name.push_str("%2F"),
+            _ => name.push(ch),
+        }
+    }
+    format!("{name}.save.json")
+}
+
 impl HostedAddOns {
     fn save_path(&self, save_key: &str) -> Option<PathBuf> {
         self.saves
             .as_ref()
-            .map(|dir| dir.join(format!("{}.save.json", save_key.replace([':', '/'], "-"))))
+            .map(|dir| dir.join(save_file_name(save_key)))
     }
 }
 
@@ -465,4 +482,30 @@ fn playable_with(
         })
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::save_file_name;
+
+    /// Distinct save keys get distinct files: the old ':'/'/' -> '-'
+    /// substitution let two different maps share one state file.
+    #[test]
+    fn distinct_save_keys_never_share_a_state_file() {
+        assert_ne!(
+            save_file_name("pkg:map/a-b"),
+            save_file_name("pkg:map/a:b"),
+            "a dash and a colon in a map id must not collide"
+        );
+        assert_ne!(
+            save_file_name("a%3Ab"),
+            save_file_name("a:b"),
+            "an encoded name must not collide with the key it encodes"
+        );
+        assert_eq!(save_file_name("City"), "City.save.json");
+        assert_eq!(
+            save_file_name("Deathmatch-City"),
+            "Deathmatch-City.save.json"
+        );
+    }
 }
