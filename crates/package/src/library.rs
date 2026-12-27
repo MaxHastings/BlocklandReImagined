@@ -326,10 +326,18 @@ pub fn follow_companions(root: &Path, set: &mut PackageSet) -> Vec<String> {
             .unwrap_or_default()
     };
     let mut owned: BTreeSet<String> = BTreeSet::new();
+    // Companion ordering edges must stay acyclic. A malformed A -> B -> A
+    // otherwise continually moves each previously visited entry behind the other.
+    let mut edges = BTreeMap::<String, BTreeSet<String>>::new();
     let mut i = 0;
     while i < set.packages.len() {
         let mut at = i + 1;
         for companion in named(set, i) {
+            let owner = &set.packages[i].id;
+            if !companion_edge(&mut edges, owner, &companion) {
+                eprintln!("Ignoring cyclic companion relation {owner} -> {companion}");
+                continue;
+            }
             owned.insert(companion.clone());
             if let Some(j) = set.packages.iter().position(|p| p.id == companion) {
                 // Listed already: it loads after the Add-On it depends on.
@@ -347,6 +355,10 @@ pub fn follow_companions(root: &Path, set: &mut PackageSet) -> Vec<String> {
             let Some(entry) = beside.entry(&set.packages[i].dir, &companion) else {
                 continue;
             };
+            if set.packages.len() >= MAX_PACKAGES {
+                eprintln!("Cannot enable companion {companion}: package limit reached");
+                continue;
+            }
             set.packages.insert(at, entry);
             turned_on.push(companion);
             at += 1;
@@ -359,11 +371,46 @@ pub fn follow_companions(root: &Path, set: &mut PackageSet) -> Vec<String> {
         .packages
         .iter()
         .filter(|p| p.role.is_none() && !owned.contains(&p.id))
-        .filter(|p| beside.owner(&p.dir, &p.id).is_some())
+        .filter(|p| {
+            beside
+                .owner(&p.dir, &p.id)
+                .is_some_and(|owner| !set.packages.iter().any(|entry| entry.id == owner))
+        })
         .map(|p| p.id.clone())
         .collect();
     set.packages.retain(|p| !orphans.contains(&p.id));
     turned_on
+}
+
+// Insert only relationships that can have a consistent load order.
+fn companion_edge(
+    edges: &mut BTreeMap<String, BTreeSet<String>>,
+    owner: &str,
+    child: &str,
+) -> bool {
+    if edges
+        .get(owner)
+        .is_some_and(|children| children.contains(child))
+    {
+        return true;
+    }
+    let mut stack = vec![child];
+    let mut seen = BTreeSet::new();
+    while let Some(at) = stack.pop() {
+        if at == owner {
+            return false;
+        }
+        if seen.insert(at)
+            && let Some(children) = edges.get(at)
+        {
+            stack.extend(children.iter().map(String::as_str));
+        }
+    }
+    edges
+        .entry(owner.to_owned())
+        .or_default()
+        .insert(child.to_owned());
+    true
 }
 
 /// The installed Add-Ons of each folder holding a listed one, each folder
@@ -1409,7 +1456,7 @@ pub fn package_info(dir: &Path) -> Option<PackageInfo> {
 
 pub(crate) fn read_info(path: &Path) -> Option<PackageInfo> {
     let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() {
+    if !meta.is_file() || bri_files::is_link(&meta) {
         return None;
     }
     if meta.len() > MAX_MANIFEST_BYTES {
@@ -1420,7 +1467,9 @@ pub(crate) fn read_info(path: &Path) -> Option<PackageInfo> {
         );
         return None;
     }
-    let info: PackageInfo = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let info: PackageInfo =
+        serde_json::from_slice(&bri_files::read_file_bounded(path, MAX_MANIFEST_BYTES).ok()?)
+            .ok()?;
     (id::namespace_problem(&info.id).is_none() && Version::parse(&info.version).is_ok())
         .then_some(info)
 }
@@ -1686,6 +1735,25 @@ mod tests {
     /// Add-On's rules right after it, whichever position it holds; one off
     /// keeps its rules off; a list turning rules on without their Add-On
     /// loses them; and turning one off in the game takes its rules with it.
+    #[test]
+    fn cyclic_companions_terminate_without_repeated_reordering() {
+        let r = root("cycle-companions");
+        imports_with_rules(&r.0, &["tool_alpha"]);
+        let rules = r.0.join("addons/tool_alpha-rules/package.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&rules).unwrap()).unwrap();
+        manifest["companions"] = json!(["tool_alpha", "tool_alpha-rules"]);
+        std::fs::write(&rules, manifest.to_string()).unwrap();
+        list(
+            &r.0,
+            json!([
+                {"id":"tool_alpha", "version":"1.0.0", "side":"shared", "dir":"addons/tool_alpha"}
+            ]),
+        );
+        let set = PackageSet::load_root(&r.0).unwrap();
+        assert_eq!(ids(&set), ["tool_alpha", "tool_alpha-rules"]);
+    }
+
     #[test]
     fn every_on_add_on_loads_its_companions_whatever_wrote_the_list() {
         let r = root("companions");

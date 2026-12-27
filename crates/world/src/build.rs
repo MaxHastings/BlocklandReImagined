@@ -153,22 +153,18 @@ pub fn decode(bytes: &[u8]) -> Result<SavedBuild> {
         let head = head(header)?;
         let body: FileBricks = rmp_serde::from_slice(&expand(body, MAX_BUILD_BYTES)?)?;
         let mut world = head.world;
-        for (id, brick) in body
+        let (bricks, unloaded) = body
             .bricks
-            .unpack(crate::MAX_BRICKS)
-            .map_err(anyhow::Error::msg)?
-        {
+            .unpack_pair(body.unloaded, crate::MAX_BRICKS)
+            .map_err(anyhow::Error::msg)?;
+        for (id, brick) in bricks {
             let brick = brick.context("Removal in a native build")?;
             ensure!(
                 world.bricks.insert(id, brick).is_none(),
                 "Repeated brick in a native build"
             );
         }
-        for (_, brick) in body
-            .unloaded
-            .unpack(crate::MAX_BRICKS)
-            .map_err(anyhow::Error::msg)?
-        {
+        for (_, brick) in unloaded {
             world
                 .unloaded
                 .push(brick.context("Removal in a native build")?);

@@ -67,6 +67,19 @@ impl ContentRef {
         Ok(())
     }
 }
+pub(crate) fn stored_text(s: &str) -> u64 {
+    let escaped = s
+        .bytes()
+        .filter(|b| *b < 0x20 || *b == b'"' || *b == b'\\')
+        .count();
+    (s.len() + 5 * escaped) as u64 + 2
+}
+pub(crate) fn stored_content(c: &ContentRef) -> u64 {
+    match c {
+        ContentRef::Resolved(id) => stored_text(id) + 40,
+        ContentRef::Unresolved(u) => stored_text(&u.namespace) + stored_text(&u.name) + 64,
+    }
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceRecord {
@@ -361,19 +374,8 @@ impl Brick {
     pub fn stored_bound(&self) -> u64 {
         // A JSON string: its bytes, five more for each escaped one
         // (`\u00XX`), and quotes. Fixed-size fields fit in the constants.
-        fn text(s: &str) -> u64 {
-            let escaped = s
-                .bytes()
-                .filter(|b| *b < 0x20 || *b == b'"' || *b == b'\\')
-                .count();
-            (s.len() + 5 * escaped) as u64 + 2
-        }
-        fn content(c: &ContentRef) -> u64 {
-            match c {
-                ContentRef::Resolved(id) => text(id) + 40,
-                ContentRef::Unresolved(u) => text(&u.namespace) + text(&u.name) + 64,
-            }
-        }
+        let text = stored_text;
+        let content = stored_content;
         let optional = |c: &Option<ContentRef>| c.as_ref().map_or(0, content);
         let mut bytes = 512
             + self.damage_attachment.as_ref().map_or(0, |_| 64)

@@ -82,19 +82,25 @@ impl PackageSet {
     /// Add-On's companions follow it ([`crate::library::follow_companions`]).
     pub fn load_root(root: &Path) -> Result<Self> {
         let path = root.join(PACKAGES_FILE);
-        if path.exists() {
+        if path.try_exists()? {
             let mut set = Self::load(&path)?;
             crate::library::follow_manifest_sides(root, &mut set);
             crate::library::follow_companions(root, &mut set);
+            set.validate().into_result()?;
             Ok(set)
         } else {
             let mut set = Self::base();
             set.packages.extend(crate::defaults::installed(root));
+            set.validate().into_result()?;
             Ok(set)
         }
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self> {
+        ensure!(
+            bytes.len() as u64 <= MAX_PACKAGES_BYTES,
+            "Package list exceeds byte limit"
+        );
         let set: Self = serde_json::from_slice(bytes).context("Decoding packages.json")?;
         set.validate().into_result()?;
         Ok(set)
@@ -105,11 +111,12 @@ impl PackageSet {
         let meta = std::fs::symlink_metadata(path)
             .with_context(|| format!("Missing package list {}", path.display()))?;
         ensure!(
-            meta.is_file() && meta.len() <= MAX_PACKAGES_BYTES,
+            !bri_files::is_link(&meta) && meta.is_file() && meta.len() <= MAX_PACKAGES_BYTES,
             "Package list must be a regular file of at most {MAX_PACKAGES_BYTES} bytes: {}",
             path.display()
         );
-        Self::parse(&std::fs::read(path)?).with_context(|| format!("Reading {}", path.display()))
+        Self::parse(&bri_files::read_file_bounded(path, MAX_PACKAGES_BYTES)?)
+            .with_context(|| format!("Reading {}", path.display()))
     }
 
     pub fn validate(&self) -> Diagnostics {
@@ -237,18 +244,7 @@ fn relative_dir(dir: &str) -> std::result::Result<(), String> {
 /// UE2 links animation sets to a mesh), each once, in the order read.
 pub fn animation_library_ids(dir: &Path, model: &str) -> Vec<String> {
     let mut libraries: Vec<String> = Vec::new();
-    let Ok(archetypes) = std::fs::read_dir(dir.join("assets/archetypes")) else {
-        return libraries;
-    };
-    let mut paths: Vec<_> = archetypes.flatten().map(|e| e.path()).collect();
-    paths.sort();
-    for path in paths {
-        let Some(json) = std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        else {
-            continue;
-        };
+    for json in archetype_metadata(dir) {
         if json["model"].as_str() != Some(model) {
             continue;
         }
@@ -276,16 +272,7 @@ pub fn animation_library_set(
         let Ok(dir) = package_dir(root, entry) else {
             continue;
         };
-        let Ok(archetypes) = std::fs::read_dir(dir.join("assets/archetypes")) else {
-            continue;
-        };
-        for path in archetypes.flatten().map(|e| e.path()) {
-            let Some(json) = std::fs::read(path)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-            else {
-                continue;
-            };
+        for json in archetype_metadata(&dir) {
             libraries.extend(
                 json["animation_libraries"]
                     .as_array()
@@ -296,6 +283,24 @@ pub fn animation_library_set(
         }
     }
     libraries
+}
+
+// One confined, bounded metadata reader for both client and host animation scans.
+fn archetype_metadata(dir: &Path) -> impl Iterator<Item = serde_json::Value> + '_ {
+    let mut paths = crate::path::inside(dir, "assets/archetypes")
+        .ok()
+        .and_then(|path| std::fs::read_dir(path).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths.into_iter().filter_map(move |name| {
+        let path = crate::path::inside(dir, &format!("assets/archetypes/{name}")).ok()?;
+        let bytes = bri_files::read_file_bounded(&path, crate::library::MAX_MANIFEST_BYTES).ok()?;
+        serde_json::from_slice(&bytes).ok()
+    })
 }
 
 /// Where the animation library `id` (`package:asset/file`) is: its package's
@@ -315,8 +320,11 @@ pub fn animation_library_file(
         .find(|p| p.id.eq_ignore_ascii_case(package))
         .with_context(|| format!("animation library {id}: package {package} is not enabled"))?;
     let dir = package_dir(root, entry)?.canonicalize()?;
-    let content: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.join("assets/content.json"))?)?;
+    let index = crate::path::inside(&dir, "assets/content.json").map_err(anyhow::Error::msg)?;
+    let content: serde_json::Value = serde_json::from_slice(&bri_files::read_file_bounded(
+        &index,
+        crate::library::MAX_MANIFEST_BYTES,
+    )?)?;
     let file = content["content"]
         .as_array()
         .into_iter()
@@ -361,6 +369,13 @@ mod tests {
                 "packages.id"
             ]
         );
+    }
+
+    #[test]
+    fn direct_parse_has_same_byte_bound_as_file_loading() {
+        let mut bytes = BASE_PACKAGES.as_bytes().to_vec();
+        bytes.resize(MAX_PACKAGES_BYTES as usize + 1, b' ');
+        assert!(PackageSet::parse(&bytes).is_err());
     }
 
     #[test]

@@ -20,7 +20,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -194,12 +194,20 @@ impl Listing {
             "Package has more than {MAX_PACKAGE_FILES} files"
         );
         let mut folded = BTreeSet::new();
+        let mut object_sizes = BTreeMap::new();
         let mut total = 0_u64;
         for (index, file) in self.files.iter().enumerate() {
             if let Some(problem) = path_problem(&file.path) {
                 bail!("{}: {problem}", file.path);
             }
             ensure!(is_hash(&file.sha256), "{}: invalid file hash", file.path);
+            ensure!(
+                object_sizes
+                    .insert(&file.sha256, file.size)
+                    .is_none_or(|size| size == file.size),
+                "{}: the same object has inconsistent sizes",
+                file.path
+            );
             ensure!(
                 file.size <= MAX_FILE_BYTES,
                 "{}: file exceeds {MAX_FILE_BYTES} bytes",
@@ -949,6 +957,17 @@ mod tests {
         let mut bomb = good.clone();
         bomb.files[0].size = MAX_FILE_BYTES + 1;
         assert!(bomb.validate(&package).is_err());
+        let mut conflicting = good.clone();
+        conflicting.files[1].sha256 = conflicting.files[0].sha256.clone();
+        conflicting.files[1].size = conflicting.files[0].size + 1;
+        assert!(
+            conflicting
+                .validate(&package)
+                .unwrap_err()
+                .to_string()
+                .contains("inconsistent sizes")
+        );
+
         let mut file_and_dir = good.clone();
         file_and_dir.files.push(entry("b.json/inner.json"));
         assert!(file_and_dir.validate(&package).is_err());
