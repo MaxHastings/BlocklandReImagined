@@ -74,3 +74,61 @@ fn world_checkpoint_wire_cost() -> Result<()> {
     );
     Ok(())
 }
+
+/// Actual authored source records: compare the previous clone-and-clear
+/// projection against the allocation-free bound / explicit public copy.
+#[test]
+#[ignore = "needs a converted world named by BRI_BENCH_WORLD"]
+fn authored_public_projection_matched_cost() -> Result<()> {
+    let path = std::env::var("BRI_BENCH_WORLD").context("Set BRI_BENCH_WORLD")?;
+    let world = bri_world::persistence::load(std::path::Path::new(&path))?;
+    let private = world
+        .bricks
+        .values()
+        .filter(|b| !b.source_records.is_empty())
+        .count();
+    assert!(private > 0, "benchmark must exercise actual source records");
+    for brick in world.bricks.values() {
+        let mut old = brick.clone();
+        old.source_records.clear();
+        assert_eq!(old, bri_net::protocol::public_brick(brick));
+        assert_eq!(old.stored_bound(), brick.public_stored_bound());
+    }
+    let mut old_times = Vec::new();
+    let mut new_times = Vec::new();
+    let run = |old: bool| {
+        let start = Instant::now();
+        let mut bound = 0;
+        for brick in world.bricks.values() {
+            let public = if old {
+                let mut b = brick.clone();
+                b.source_records.clear();
+                bound += b.stored_bound();
+                let mut b = brick.clone();
+                b.source_records.clear();
+                b
+            } else {
+                bound += brick.public_stored_bound();
+                bri_net::protocol::public_brick(brick)
+            };
+            std::hint::black_box(public);
+        }
+        (ms(start), bound)
+    };
+    for i in 0..7 {
+        let ((old_ms, old_bound), (new_ms, new_bound)) = if i % 2 == 0 {
+            (run(true), run(false))
+        } else {
+            let new = run(false);
+            (run(true), new)
+        };
+        assert_eq!(old_bound, new_bound);
+        old_times.push(old_ms);
+        new_times.push(new_ms);
+    }
+    eprintln!(
+        "authored public projection: {} bricks, {private} private-record bricks, old={old_times:?} new={new_times:?}",
+        world.bricks.len()
+    );
+    Ok(())
+}

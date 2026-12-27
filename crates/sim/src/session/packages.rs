@@ -148,18 +148,43 @@ pub struct NamespaceView {
 }
 impl PackageStateView {
     pub fn validate(&self) -> Result<()> {
-        ensure!(self.packages.len() <= 256, "Too many package namespaces");
-        for ns in self.packages.values() {
+        use bri_package_runtime::content::{MAX_STATE_KEYS, state_key_valid};
+        ensure!(
+            self.packages.len() <= bri_package::packages::MAX_PACKAGES,
+            "Too many package namespaces"
+        );
+        for (package, ns) in &self.packages {
             ensure!(
-                ns.players.len() <= MAX_PARTICIPANTS && ns.global.len() <= 256,
+                bri_package::id::namespace_problem(package).is_none(),
+                "Invalid package namespace"
+            );
+            ensure!(
+                ns.players.len() <= MAX_PARTICIPANTS && ns.global.len() <= MAX_STATE_KEYS,
                 "Oversized package state"
             );
-            for v in ns
-                .global
-                .values()
-                .chain(ns.players.values().flat_map(|m| m.values()))
-            {
-                bri_package_runtime::state::check_value(v)?;
+            // Every visible key came from the one behaviour schema. Different
+            // players may see different subsets, but their union and the
+            // global keys fit that schema together. Restored legacy states
+            // may exceed admission's current per-map byte growth quota.
+            let mut player_keys = BTreeSet::new();
+            for (key, value) in &ns.global {
+                ensure!(state_key_valid(key), "Invalid package state key");
+                state::check_value(value)?;
+            }
+            for values in ns.players.values() {
+                ensure!(
+                    values.len() <= MAX_STATE_KEYS,
+                    "Oversized package player state"
+                );
+                for (key, value) in values {
+                    ensure!(state_key_valid(key), "Invalid package state key");
+                    player_keys.insert(key);
+                    ensure!(
+                        ns.global.len() + player_keys.len() <= MAX_STATE_KEYS,
+                        "Oversized package state schema"
+                    );
+                    state::check_value(value)?;
+                }
             }
         }
         Ok(())
@@ -943,6 +968,7 @@ impl Session {
         }
         self.archetypes = archetypes;
         self.fill_body_mount_points()?;
+        self.body_poses.refresh_definitions(&self.archetypes)?;
         self.check_bot_bodies()?;
         let mut mg_catalog = self.minigames.catalog().clone();
         for (id, behaviour) in catalog.behaviours() {

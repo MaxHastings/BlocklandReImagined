@@ -1452,3 +1452,71 @@ fn authored_speech_uses_the_actor_and_rejects_unknown_or_looping_sources() {
         }
     )));
 }
+
+#[test]
+fn admitted_public_state_schema_is_accepted_by_the_replica_contract() {
+    use bri_package::packages::MAX_PACKAGES;
+    use bri_package_runtime::content::MAX_STATE_KEYS;
+    use bri_sim::session::{NamespaceView, PackageStateView};
+    let global = (0..257)
+        .map(|i| (format!("g{i}"), json!({"default":i, "visible":"everyone"})))
+        .collect::<serde_json::Map<_, _>>();
+    let player = (0..257)
+        .map(|i| (format!("p{i}"), json!({"default":i, "visible":"everyone"})))
+        .collect::<serde_json::Map<_, _>>();
+    let mut host = session(vec![Spec::server(
+        "manykeys",
+        &[],
+        json!({"state":{"global":global,"player":player}}),
+        "fn noop() {}",
+    )]);
+    let owner = host.join("P".into(), SPAWN, false).unwrap();
+    let public = host.package_state_for(owner);
+    assert_eq!(public.packages["manykeys"].global.len(), 257);
+    assert_eq!(public.packages["manykeys"].players[&owner].len(), 257);
+    assert_eq!(public.packages["manykeys"].global["g256"], json!(256));
+    public.validate().unwrap(); // exactly the receiver's checkpoint/delta gate
+
+    let mut namespaces = PackageStateView {
+        packages: (0..MAX_PACKAGES)
+            .map(|i| (format!("pkg{i}"), NamespaceView::default()))
+            .collect(),
+    };
+    namespaces.validate().unwrap();
+    namespaces
+        .packages
+        .insert("extra".into(), NamespaceView::default());
+    assert!(namespaces.validate().is_err());
+    namespaces.packages.remove("extra");
+    namespaces
+        .packages
+        .insert("../path".into(), NamespaceView::default());
+    namespaces.packages.remove("pkg0");
+    assert!(namespaces.validate().is_err());
+
+    let mut schema = PackageStateView::default();
+    let ns = schema.packages.entry("pkg".into()).or_default();
+    ns.global = (0..MAX_STATE_KEYS - 1)
+        .map(|i| (format!("g{i}"), json!(0)))
+        .collect();
+    ns.players.insert(1, [("p".into(), json!(0))].into());
+    ns.players.insert(2, [("p".into(), json!(1))].into());
+    schema.validate().unwrap(); // same declared player key across both owners
+    schema
+        .packages
+        .get_mut("pkg")
+        .unwrap()
+        .players
+        .get_mut(&2)
+        .unwrap()
+        .insert("another".into(), json!(0));
+    assert!(schema.validate().is_err());
+    let mut invalid = PackageStateView::default();
+    invalid
+        .packages
+        .entry("pkg".into())
+        .or_default()
+        .global
+        .insert("bad key".into(), json!(0));
+    assert!(invalid.validate().is_err());
+}

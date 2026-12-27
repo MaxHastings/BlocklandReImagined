@@ -21,6 +21,7 @@ fn player() -> Result<bri_sim::player::PlayerState> {
 #[test]
 fn an_imported_gltf_body_draws_untinted_holds_and_animates() -> Result<()> {
     let root = bri_client::testing::ScratchDir::new("gltf-body")?;
+    bri_net::testing::write_root(root.path(), &[bri_net::testing::MAP])?;
     let source = root.path().join("figure.glb");
     std::fs::write(&source, gltf::testing::character(true).glb)?;
     let mut opts = gltf::Options::new(&source, root.path().join("addons/figure"), Kind::Body);
@@ -29,10 +30,11 @@ fn an_imported_gltf_body_draws_untinted_holds_and_animates() -> Result<()> {
     ensure!(report.model == MODEL, "{}", report.model);
 
     let mut assets = bri_client::testing::avatar::assets()?;
-    let packages: PackageSet = serde_json::from_value(serde_json::json!({
-        "schema_version": 1,
-        "packages": [{ "id": "figure", "version": "1.0.0", "side": "shared", "dir": "addons/figure" }]
-    }))?;
+    let package_file = root.path().join("packages.json");
+    let mut list: serde_json::Value = serde_json::from_slice(&std::fs::read(&package_file)?)?;
+    list["packages"].as_array_mut().unwrap().push(serde_json::json!({ "id": "figure", "version": "1.0.0", "side": "shared", "dir": "addons/figure" }));
+    std::fs::write(&package_file, serde_json::to_vec(&list)?)?;
+    let packages = PackageSet::load_root(root.path())?;
     assets.load_bodies(root.path(), &packages);
     ensure!(assets.has_body(MODEL), "the imported body loaded");
 
@@ -145,15 +147,33 @@ fn an_imported_gltf_body_draws_untinted_holds_and_animates() -> Result<()> {
     // The host holds its shots to the same hand: it reads the body's hand
     // node from the package with the arm raised the same way, so they leave
     // the muzzle in its hand and not its eye.
-    let grips = bri_net::content_identity::package_body_grips(root.path(), &packages);
-    let hands = grips
-        .get(&(MODEL.to_owned(), false))
-        .context("the host found the body's hands")?;
-    let (node, grip) = hands
+    let host = bri_net::dedicated::load(
+        root.path(),
+        bri_world::World::new(
+            "Imported body".into(),
+            bri_net::testing::MAP.into(),
+            vec![[1.; 4]],
+        ),
+    )?;
+    let (archetype, _) = host
+        .session
+        .archetypes()
         .iter()
-        .find(|(name, _)| !name.contains('#'))
-        .context("a right hand node")?;
-    let held = glam::Mat4::from_cols_array(grip).w_axis.truncate();
+        .find(|(_, a)| a.look.model == MODEL)
+        .context("the actual imported body")?;
+    let body = host.session.body_pose_asset_info(archetype)?;
+    let node = body
+        .definition
+        .sockets
+        .hand(0)
+        .and_then(|h| h.node)
+        .context("a right hand node")?
+        .to_ascii_lowercase();
+    let grip = body
+        .hand_frames
+        .get(&node)
+        .context("the authoritative actual archetype hand")?;
+    let held = grip.w_axis.truncate();
     ensure!(
         held.distance(raised) < 0.05,
         "the host holds at the client's raised right hand ({node}): {held}, drawn {raised}"

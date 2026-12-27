@@ -121,9 +121,13 @@ fn parse_value(raw: &str) -> Value {
 }
 
 /// Net `{` minus `}` outside string literals.
-fn brace_delta(line: &str) -> i32 {
+pub(crate) fn brace_delta(line: &str) -> i32 {
     let (mut d, mut in_str, mut esc) = (0, false, false);
-    for ch in line.chars() {
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if !in_str && !esc && ch == '/' && chars.peek() == Some(&'/') {
+            break;
+        }
         if esc {
             esc = false;
             continue;

@@ -87,9 +87,9 @@ pub fn merge_movement(
     newer: (u64, Vec<MoveInput>),
 ) -> (u64, Vec<MoveInput>) {
     let ((old_newest, old), (newest, new)) = (older, newer);
-    let old_first = (old_newest + 1).saturating_sub(old.len() as u64);
-    let new_first = (newest + 1).saturating_sub(new.len() as u64);
-    if newest <= old_newest || new_first > old_newest + 1 {
+    let old_first = old_newest.saturating_sub(old.len().saturating_sub(1) as u64);
+    let new_first = newest.saturating_sub(new.len().saturating_sub(1) as u64);
+    if newest <= old_newest || new_first > old_newest.saturating_add(1) {
         return (newest, new);
     }
     let keep = (new_first.saturating_sub(old_first) as usize).min(old.len());
@@ -831,17 +831,7 @@ fn chunk_storage(
 }
 
 pub fn public_brick(brick: &Brick) -> Brick {
-    let mut brick = brick.clone();
-    brick.source_records.clear();
-    brick
-}
-/// [`Brick::stored_bound`] of [`public_brick`], without the copy.
-fn public_size(brick: &Brick) -> u64 {
-    if brick.source_records.is_empty() {
-        brick.stored_bound()
-    } else {
-        public_brick(brick).stored_bound()
-    }
+    brick.public_clone()
 }
 /// The replicated view of a world's bricks: an O(1) snapshot of the
 /// persistent map, copying only the bricks that carry private source records.
@@ -1064,10 +1054,7 @@ impl WorldTransfer {
     /// the head and the bricks around the receiver go out while the rest
     /// of a large world is still encoding.
     pub fn encode_each(mut self, mut emit: impl FnMut(Vec<u8>)) -> anyhow::Result<()> {
-        let mut order: Vec<(BrickId, &Brick)> =
-            self.bricks.iter().map(|(id, b)| (*id, b)).collect();
-        let mut near = order.len();
-        if let Some(focus) = self.focus {
+        let (order, near): (Vec<(BrickId, &Brick)>, usize) = if let Some(focus) = self.focus {
             // Nearest neighbourhood first, each neighbourhood's bricks in id
             // order: builds stay together, so chunks compress as well as in
             // plain id order.
@@ -1079,22 +1066,30 @@ impl WorldTransfer {
             };
             // (distance ring, neighbourhood key)
             type Cell = (u32, [i32; 3]);
-            let mut keyed: Vec<(Cell, BrickId, &Brick)> =
-                order.iter().map(|(id, b)| (cell(b), *id, *b)).collect();
+            let mut keyed: Vec<(Cell, BrickId, &Brick)> = self
+                .bricks
+                .iter()
+                .map(|(id, b)| (cell(b), *id, b))
+                .collect();
             keyed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
             // Every neighbourhood reaching within NEAR_RADIUS.
             let rings = (NEAR_RADIUS / NEAR_CELL) as u32 + 1;
-            near = keyed
+            let near = keyed
                 .partition_point(|(key, _, _)| key.0 <= rings)
                 .min(NEAR_MOST);
-            order = keyed.into_iter().map(|(_, id, b)| (id, b)).collect();
-        }
+            (keyed.into_iter().map(|(_, id, b)| (id, b)).collect(), near)
+        } else {
+            (
+                self.bricks.iter().map(|(id, b)| (*id, b)).collect(),
+                self.bricks.len(),
+            )
+        };
         // Chunk sizes first, so the head can say how many chunks follow.
         let mut sizes = Vec::new();
         let (mut count, mut bytes) = (0, 0);
         let mut near_chunks = 0;
         for (i, (_, brick)) in order.iter().enumerate() {
-            let size = public_size(brick);
+            let size = brick.public_stored_bound();
             if count > 0 && (count == WORLD_CHUNK || bytes + size > WORLD_CHUNK_BYTES) {
                 sizes.push(count);
                 (count, bytes) = (0, 0);
@@ -1566,7 +1561,10 @@ impl EntityDelta {
             }
             if olds().all(|old| {
                 old.is_some_and(|old| {
-                    old.kind == e.kind && old.model == e.model && old.label == e.label
+                    old.kind == e.kind
+                        && old.model == e.model
+                        && old.label == e.label
+                        && old.scale == e.scale
                 })
             }) {
                 delta.moved.push((*id, e.position, e.yaw));
@@ -1732,6 +1730,31 @@ pub enum Message {
     PackagesDiffer(Vec<bri_package::environment::Mismatch>),
 }
 
+#[cfg(test)]
+mod public_projection_tests {
+    use super::*;
+    #[test]
+    fn public_projection_and_bound_equal_clone_then_clear() {
+        let mut brick = Brick::new(
+            bri_world::ContentRef::Resolved("test:brick/a".into()),
+            [1.0, 2.0, 3.0],
+            1,
+        );
+        brick.source_records.push(bri_world::SourceRecord {
+            line: 1,
+            text: "private\nsource".into(),
+            diagnostic: Some("quoted".into()),
+        });
+        brick.color = 3;
+        brick.name = Some("a named brick".into());
+        let mut expected = brick.clone();
+        expected.source_records.clear();
+        assert_eq!(public_brick(&brick), expected);
+        assert_eq!(brick.public_stored_bound(), expected.stored_bound());
+        assert!(brick.stored_bound() > brick.public_stored_bound());
+        assert_eq!(brick.source_records.len(), 1);
+    }
+}
 #[cfg(test)]
 mod driver_input_tests {
     use super::*;

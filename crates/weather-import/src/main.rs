@@ -5,38 +5,24 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{Cursor, Read},
+    io::Cursor,
     path::{Path, PathBuf},
 };
 const LIMIT: u64 = 64 << 20;
 fn read(path: &Path) -> Result<Vec<u8>> {
-    let f = fs::File::open(path)?;
-    ensure!(
-        f.metadata()?.is_file() && f.metadata()?.len() <= LIMIT,
-        "Oversized weather source"
-    );
-    let mut b = Vec::new();
-    f.take(LIMIT + 1).read_to_end(&mut b)?;
-    ensure!(
-        b.len() as u64 <= LIMIT,
-        "Weather source exceeded read bound"
-    );
-    Ok(b)
+    Ok(bri_files::read_file_bounded(path, LIMIT)?)
 }
 fn source(root: &Path, name: &str) -> Result<Vec<u8>> {
-    ensure!(
-        !name.contains(['\\', ':'])
-            && name
-                .split('/')
-                .all(|s| !s.is_empty() && s != "." && s != ".."),
-        "Unsafe source name"
-    );
+    if let Some(problem) = bri_package::path::problem(name) {
+        anyhow::bail!("Unsafe source name: {problem}");
+    }
     let mut parts = name.split('/');
     if parts.next().unwrap().eq_ignore_ascii_case("add-ons") {
         let package = parts.next().context("Missing source package")?;
         let member = parts.collect::<Vec<_>>().join("/");
         let wanted = format!("{package}.zip");
-        let paths: Vec<_> = fs::read_dir(root.join("Add-Ons"))?
+        let addons = bri_package::path::inside(root, "Add-Ons").map_err(anyhow::Error::msg)?;
+        let paths: Vec<_> = fs::read_dir(&addons)?
             .collect::<std::io::Result<Vec<_>>>()?
             .into_iter()
             .filter(|p| {
@@ -49,7 +35,12 @@ fn source(root: &Path, name: &str) -> Result<Vec<u8>> {
             paths.len() == 1,
             "Missing/ambiguous source archive {package}"
         );
-        let path = paths[0].path().canonicalize()?;
+        let path = paths[0].path();
+        ensure!(
+            !bri_files::is_link(&fs::symlink_metadata(&path)?),
+            "Linked source archive"
+        );
+        let path = path.canonicalize()?;
         ensure!(path.starts_with(root), "Archive alias escaped source root");
         let mut zip = zip::ZipArchive::new(fs::File::open(path)?)?;
         ensure!(zip.len() <= 65536, "ZIP entry budget exceeded");
@@ -61,10 +52,7 @@ fn source(root: &Path, name: &str) -> Result<Vec<u8>> {
         ensure!(names.len() == 1, "Missing/ambiguous source member {member}");
         let file = zip.by_name(&names[0])?;
         ensure!(file.size() <= LIMIT, "Oversized ZIP member");
-        let mut data = Vec::new();
-        file.take(LIMIT + 1).read_to_end(&mut data)?;
-        ensure!(data.len() as u64 <= LIMIT, "ZIP member read bound exceeded");
-        Ok(data)
+        Ok(bri_files::read_bounded(file, LIMIT)?)
     } else {
         let mut current = root.to_path_buf();
         for part in name.split('/') {
@@ -75,6 +63,10 @@ fn source(root: &Path, name: &str) -> Result<Vec<u8>> {
                 .collect();
             ensure!(paths.len() == 1, "Missing/ambiguous source {name}");
             current = paths[0].path();
+            ensure!(
+                !bri_files::is_link(&fs::symlink_metadata(&current)?),
+                "Linked source resource"
+            );
         }
         let path = current.canonicalize()?;
         ensure!(path.starts_with(root), "Resource alias escaped source root");
@@ -104,7 +96,8 @@ fn declaration(script: &str, name: &str) -> Result<BTreeMap<String, String>> {
         r"(?is)datablock\s+PrecipitationData\s*\(\s*{}\s*\)\s*\{{([^{{}}]*)\}}\s*;",
         regex::escape(name)
     ))?;
-    let matches: Vec<_> = regex.captures_iter(script).collect();
+    let masked = bri_content::text::strip_torque_comments(script)?;
+    let matches: Vec<_> = regex.captures_iter(&masked).collect();
     ensure!(
         matches.len() == 1,
         "Missing/ambiguous precipitation datatype {name}"
@@ -231,6 +224,20 @@ fn image_resource(
     files.insert(filename, native);
     Ok(())
 }
+fn check_position(value: &Value, position: [f32; 3]) -> Result<()> {
+    let transform: [f32; 16] = serde_json::from_value(value.clone())
+        .context("Weather transform requires exactly 16 numbers")?;
+    ensure!(
+        transform.iter().all(|v| v.is_finite()),
+        "Nonfinite weather transform"
+    );
+    ensure!(
+        (0..3).all(|i| (transform[12 + i] - position[i]).abs() < 0.001),
+        "Weather transform coordinate mismatch"
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let a: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     ensure!(
@@ -239,19 +246,16 @@ fn main() -> Result<()> {
     );
     let root = a[0].canonicalize()?;
     let maps = a[2].canonicalize()?;
-    ensure!(!a[3].exists(), "Weather output must be fresh");
-    let parent = a[3]
-        .parent()
-        .context("Missing output parent")?
-        .canonicalize()?;
-    let normalized = |path: &Path| path.to_string_lossy().replace('\\', "/").to_lowercase();
-    let source_name = normalized(&root);
-    let output_parent = normalized(&parent);
+    let output = bri_package::path::fresh_destination(&a[3], &[&root, &maps, &a[1]])
+        .map_err(anyhow::Error::msg)?;
     ensure!(
-        output_parent != source_name && !output_parent.starts_with(&(source_name + "/")),
-        "Refusing original-install output"
+        output.parent().is_some_and(Path::is_dir),
+        "Output parent must exist"
     );
-    let output = parent.join(a[3].file_name().context("Output basename missing")?);
+    let map_file = |rel: &str| -> Result<PathBuf> {
+        ensure!(!rel.contains('/'), "Unsafe native weather filename {rel}");
+        bri_package::path::inside(&maps, rel).map_err(anyhow::Error::msg)
+    };
     let mut manifest=WeatherManifest {schema_version:1,legacy_tick_seconds:0.032,definitions:Vec::new(),placements:Vec::new(),textures:BTreeMap::new(),sources:Vec::new(),assumptions:vec!["Motion fields retain original distance-per-tick values. Conversion uses corroborating OpenMBU GameBase 32ms tick; exact closed v20 engine remains comparison reference.".into(),"SnowA2x2 atlas is an explicit texture-evidence adaptation, kept in weather-import/atlas-adaptations.json; modern family default4 would cut flake silhouettes.".into(),"HeavyRain4x4 drop atlas /2x2 splash atlas, followCamera=true and animated splashes follow corroborating later-family defaults plus actual source image cell structure.".into(),"Sky windEffectPrecipitation controls use_wind; reference_wind_velocity negates native-converted source wind and divides by .032. Runtime requires host-supplied environment; no hardcoded global wind.".into(),"Weather sound playback is host/audio-owned. Neither authored precipitation datatype declares soundProfile.".into()]};
     let mut files = BTreeMap::new();
     let core = read(&a[1])?;
@@ -366,7 +370,7 @@ fn main() -> Result<()> {
         });
         original_datatypes.insert(name.to_owned(), f);
     }
-    let bundle_bytes = read(&maps.join("bundle.json"))?;
+    let bundle_bytes = read(&map_file("bundle.json")?)?;
     let bundle: Value = serde_json::from_slice(&bundle_bytes)?;
     ensure!(
         bundle["schema_version"] == 1,
@@ -388,7 +392,7 @@ fn main() -> Result<()> {
     {
         let id = map["id"].as_str().context("Missing native map ID")?;
         let filename = map["file"].as_str().context("Missing native scene")?;
-        let bytes = safe_file(&maps, filename, LIMIT)?;
+        let bytes = read(&map_file(filename)?)?;
         let scene: Value = serde_json::from_slice(&bytes)?;
         ensure!(
             scene["schema_version"] == 1 && scene["id"] == id,
@@ -411,8 +415,9 @@ fn main() -> Result<()> {
         );
         let original_path = &id[4..];
         let mission = source(&root, original_path)?;
+        let masked = bri_content::text::strip_torque_comments(std::str::from_utf8(&mission)?)?;
         let source_nodes: Vec<_> = original_node
-            .captures_iter(std::str::from_utf8(&mission)?)
+            .captures_iter(&masked)
             .map(|c| fields(&c[1]))
             .collect::<Result<_>>()?;
         ensure!(
@@ -424,9 +429,7 @@ fn main() -> Result<()> {
             .find(|n| n["kind"] == "sky")
             .context("Weather map sky missing")?;
         let sky: BTreeMap<String, String> = serde_json::from_value(sky["properties"].clone())?;
-        let sky_sources: Vec<_> = sky_regex
-            .captures_iter(std::str::from_utf8(&mission)?)
-            .collect();
+        let sky_sources: Vec<_> = sky_regex.captures_iter(&masked).collect();
         ensure!(sky_sources.len() == 1, "Missing/ambiguous original sky");
         let sky_source = fields(&sky_sources[0][1])?;
         for key in ["windvelocity", "windeffectprecipitation"] {
@@ -462,20 +465,7 @@ fn main() -> Result<()> {
                 "Invalid authored integer numDrops"
             );
             let position = vector(&properties, "position", [0.; 3])?;
-            let transform = node["transform"]
-                .as_array()
-                .context("Missing native weather transform")?;
-            for i in 0..3 {
-                ensure!(
-                    (transform[12 + i]
-                        .as_f64()
-                        .context("Invalid transform component")? as f32
-                        - position[i])
-                        .abs()
-                        < 0.001,
-                    "Weather transform coordinate mismatch"
-                );
-            }
+            check_position(&node["transform"], position)?;
             manifest.placements.push(Placement {
                 id: format!("{id}#weather-{index}"),
                 map_id: id.into(),
@@ -526,15 +516,16 @@ fn main() -> Result<()> {
     manifest.validate()?;
     fs::create_dir(&output)?;
     for (file, bytes) in files {
-        fs::write(output.join(file), bytes)?;
+        let destination = bri_package::path::inside(&output, &file).map_err(anyhow::Error::msg)?;
+        bri_files::create_new(&destination, &bytes)?;
     }
-    fs::write(
-        output.join("weather.json"),
-        serde_json::to_vec_pretty(&manifest)?,
+    bri_files::create_new(
+        &output.join("weather.json"),
+        &serde_json::to_vec_pretty(&manifest)?,
     )?;
-    fs::write(
-        output.join("datatype-fields.json"),
-        serde_json::to_vec_pretty(&original_datatypes)?,
+    bri_files::create_new(
+        &output.join("datatype-fields.json"),
+        &serde_json::to_vec_pretty(&original_datatypes)?,
     )?;
     WeatherPack::load(&output)?;
     println!(
@@ -549,6 +540,16 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn commented_declarations_do_not_ambiguate_and_short_transforms_fail() {
+        let f=declaration("// datablock PrecipitationData(SnowA) { dropSize=100; };\ndatablock PrecipitationData(SnowA) { /* dropSize=99; */ dropSize=0.25; };","SnowA").unwrap();
+        assert_eq!(number(&f, "dropsize", 0.0).unwrap(), 0.25);
+        assert!(declaration("/*é", "SnowA").is_err());
+        assert!(check_position(&json!([1, 2, 3]), [0.0; 3]).is_err());
+        assert!(check_position(&json!(vec![1e100; 16]), [0.0; 3]).is_err());
+        assert!(check_position(&json!(vec![0.0; 16]), [0.0; 3]).is_ok());
+    }
+
     #[test]
     fn authored_types_reject_nonliteral_or_duplicate_fields() {
         let f=declaration("datablock PrecipitationData(SnowA) { dropSize = 0.25; useTrueBillboards = 1; splashMS = 250; };","SnowA").unwrap();

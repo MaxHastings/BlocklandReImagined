@@ -58,12 +58,29 @@ pub(crate) fn server_frame_bound(frame: &[u8]) -> Result<usize> {
     expansion_bound(frame, MAX_DECODED)
 }
 pub(crate) fn expand_server_frame(frame: &[u8], bound: usize) -> Result<Vec<u8>> {
+    expand_server_frame_with_window(frame, bound, 27)
+}
+
+/// The join challenge and loading conversation never carry a world.
+/// Their own decoded bound is applied before reading any payload.
+pub(crate) fn decode_control<T: DeserializeOwned>(frame: &[u8], limit: usize) -> Result<T> {
+    let bound = expansion_bound(frame, limit)?;
+    // Legacy streaming encoders may advertise their standard 2 MiB window
+    // even for a small message. Keep that compatibility, not a 128 MiB window.
+    from_bytes(&expand_server_frame_with_window(
+        frame,
+        bound,
+        limit.next_power_of_two().ilog2().max(21),
+    )?)
+}
+
+fn expand_server_frame_with_window(frame: &[u8], bound: usize, window_log: u32) -> Result<Vec<u8>> {
     ensure!(
         frame.len() <= MAX_FRAME && bound <= MAX_DECODED,
         "Oversized compressed frame"
     );
     let mut decoder = zstd::stream::read::Decoder::new(frame)?;
-    decoder.window_log_max(27)?;
+    decoder.window_log_max(window_log)?;
     let decoded = bri_files::read_bounded(&mut decoder, bound as u64)
         .context("Expanded frame exceeds budget")?;
     Ok(decoded)

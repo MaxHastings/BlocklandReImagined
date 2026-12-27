@@ -24,3 +24,74 @@ pub fn decode_windows_1252(bytes: &[u8]) -> String {
         })
         .collect()
 }
+
+/// Mask Torque line/block comments without changing source byte offsets or
+/// line numbers. Quoted strings (including tagged strings) remain literal.
+/// An unfinished block comment is an explicit source error, never a panic.
+pub fn strip_torque_comments(source: &str) -> anyhow::Result<String> {
+    let bytes = source.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    let mut quote = 0;
+    while i < bytes.len() {
+        if quote != 0 {
+            if bytes[i] == b'\\' {
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            if bytes[i] == quote {
+                quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(bytes[i], b'"' | b'\'') {
+            quote = bytes[i];
+            i += 1;
+            continue;
+        }
+        if bytes.get(i..i + 2) == Some(b"//") {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                out[i] = b' ';
+                i += 1;
+            }
+            continue;
+        }
+        if bytes.get(i..i + 2) == Some(b"/*") {
+            let start = i;
+            i += 2;
+            while i + 1 < bytes.len() && &bytes[i..i + 2] != b"*/" {
+                i += 1;
+            }
+            anyhow::ensure!(
+                i + 1 < bytes.len(),
+                "Unterminated block comment at byte {start}"
+            );
+            i += 2;
+            for b in &mut out[start..i] {
+                if *b != b'\n' {
+                    *b = b' ';
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    Ok(String::from_utf8(out)?)
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::*;
+    #[test]
+    fn comments_preserve_utf8_offsets_and_quoted_markers() {
+        let source = "datablock X() { url = \"https://example/*x*/\"; }; // é\n/* ö\n*/";
+        let masked = strip_torque_comments(source).unwrap();
+        assert_eq!(masked.len(), source.len());
+        assert_eq!(masked.matches('\n').count(), source.matches('\n').count());
+        assert!(masked.contains("https://example/*x*/"));
+        assert!(!masked.contains('é'));
+        assert!(!masked.contains('ö'));
+        assert!(strip_torque_comments("/*é").is_err());
+    }
+}

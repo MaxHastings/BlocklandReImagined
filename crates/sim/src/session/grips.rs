@@ -247,10 +247,18 @@ impl Session {
                 pivot: Vec3::from(socket.offset),
             });
         };
-        let hands = self.grips.hands.get(&(
-            archetype.look.model.to_ascii_lowercase(),
-            archetype.sockets.preserve_hand_pose,
-        ))?;
+        // Native rigs belong to the actual archetype, not merely the mesh
+        // shared by other bodies. A missing native node is not permission to
+        // borrow another archetype's hand. The explicit legacy/stock map is
+        // only for hosts or fixtures without registered native body inputs.
+        let hands = if self.body_poses.has_binding(&archetype.look.model) {
+            self.body_poses.hand_frames(&archetype.id)?
+        } else {
+            self.grips.hands.get(&(
+                archetype.look.model.to_ascii_lowercase(),
+                archetype.sockets.preserve_hand_pose,
+            ))?
+        };
         let node = pose_key(node, both);
         let hand_node = hands.get(&node).or_else(|| {
             both.then(|| hands.get(&node[..node.len() - "#both".len()]))
@@ -372,5 +380,76 @@ mod tests {
             1e-5
         ));
         assert!(shape_grips(&rig, &[]).contains_key("mount0#both"));
+    }
+    #[test]
+    fn shared_model_archetypes_keep_distinct_authored_grips() -> Result<()> {
+        use crate::session::{AnimationAsset, AnimationAssets, BodyPoseBinding, BodyPoseBindings};
+        let mut rig = bri_content::testing::avatar::rig();
+        let both = rig.sequences.get_mut("armreadyboth").unwrap();
+        let arm = both
+            .nodes
+            .iter_mut()
+            .find(|t| t.node == "RightArm")
+            .unwrap();
+        *arm.rotations.last_mut().unwrap() = Quat::from_rotation_x(0.7).to_array();
+        let mut s = Session::new(Simulation::new(
+            bri_world::World::new("Grip authority".into(), "fixture".into(), vec![[1.; 4]]),
+            crate::testing::definitions(),
+            vec![],
+        )?);
+        let mut a = s.archetypes.resolve(Default::default()).clone();
+        a.id = "test:archetype/arm-a".into();
+        a.sockets.preserve_hand_pose = true;
+        let mut b = a.clone();
+        b.id = "test:archetype/arm-b".into();
+        b.look
+            .animations
+            .insert(Role::AimRight.name().into(), "armreadyboth".into());
+        let a_id = s.archetypes.add(a.clone())?;
+        let b_id = s.archetypes.add(b.clone())?;
+        let expected_a = body_grips(&rig, &a.sockets, &a.look.animations, false);
+        let expected_b = body_grips(&rig, &b.sockets, &b.look.animations, false);
+        let node = a.sockets.hand(0).unwrap().node.unwrap();
+        let key = pose_key(&node, false);
+        let a_hand = Mat4::from_cols_array(&expected_a[&key]);
+        let b_hand = Mat4::from_cols_array(&expected_b[&key]);
+        assert!(!a_hand.abs_diff_eq(b_hand, 1e-3));
+        s.set_body_grips_policy(&a.look.model, true, expected_b)?;
+        let bytes = serde_json::to_vec(&rig)?;
+        s.set_body_pose_assets(
+            AnimationAssets {
+                assets: vec![AnimationAsset {
+                    resource: a.look.model.clone(),
+                    digest: bri_package::environment::hash_bytes(&bytes),
+                    rig: true,
+                    library_clips: vec![],
+                    bytes,
+                }],
+                images: Default::default(),
+            },
+            BodyPoseBindings {
+                reference_resource: None,
+                bodies: vec![BodyPoseBinding {
+                    model: a.look.model.clone(),
+                    resource: a.look.model.clone(),
+                    fitted: false,
+                }],
+            },
+        )?;
+        let a_offset = Mat4::from_translation(Vec3::from(a.sockets.hand(0).unwrap().offset));
+        let b_offset = Mat4::from_translation(Vec3::from(b.sockets.hand(0).unwrap().offset));
+        assert!(
+            s.grip(s.archetypes.resolve(a_id), 0, false)
+                .unwrap()
+                .hand
+                .abs_diff_eq(a_hand * a_offset, 1e-5)
+        );
+        assert!(
+            s.grip(s.archetypes.resolve(b_id), 0, false)
+                .unwrap()
+                .hand
+                .abs_diff_eq(b_hand * b_offset, 1e-5)
+        );
+        Ok(())
     }
 }

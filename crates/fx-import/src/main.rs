@@ -7,34 +7,22 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read,
     path::{Path, PathBuf},
 };
 const LIMIT: u64 = 32 << 20;
 fn read_file(path: &Path) -> Result<Vec<u8>> {
-    let f = fs::File::open(path)?;
-    ensure!(
-        f.metadata()?.is_file() && f.metadata()?.len() <= LIMIT,
-        "Oversized input"
-    );
-    let mut b = Vec::new();
-    f.take(LIMIT + 1).read_to_end(&mut b)?;
-    ensure!(b.len() as u64 <= LIMIT, "Growing input exceeds bound");
-    Ok(b)
+    Ok(bri_files::read_file_bounded(path, LIMIT)?)
 }
 fn resource(root: &Path, path: &str) -> Result<Vec<u8>> {
-    ensure!(
-        !path.contains(['\\', ':'])
-            && path
-                .split('/')
-                .all(|s| !s.is_empty() && s != "." && s != ".."),
-        "Unsafe source path"
-    );
+    if let Some(problem) = bri_package::path::problem(path) {
+        anyhow::bail!("Unsafe source path: {problem}");
+    }
     let (base, rest) = path.split_once('/').context("Invalid resource")?;
     if base.eq_ignore_ascii_case("Add-Ons") {
         let (package, member) = rest.split_once('/').context("Invalid archive source")?;
         let wanted = format!("{package}.zip");
-        let matches: Vec<_> = fs::read_dir(root.join("Add-Ons"))?
+        let addons = bri_package::path::inside(root, "Add-Ons").map_err(anyhow::Error::msg)?;
+        let matches: Vec<_> = fs::read_dir(&addons)?
             .collect::<std::io::Result<Vec<_>>>()?
             .into_iter()
             .filter(|e| {
@@ -47,7 +35,12 @@ fn resource(root: &Path, path: &str) -> Result<Vec<u8>> {
             matches.len() == 1,
             "Missing/ambiguous stock archive {package}"
         );
-        let path = matches[0].path().canonicalize()?;
+        let path = matches[0].path();
+        ensure!(
+            !bri_files::is_link(&fs::symlink_metadata(&path)?),
+            "Linked source archive"
+        );
+        let path = path.canonicalize()?;
         ensure!(path.starts_with(root), "Archive escapes source root");
         let mut zip = zip::ZipArchive::new(fs::File::open(path)?)?;
         ensure!(zip.len() <= 65536, "Archive entry budget exceeded");
@@ -59,10 +52,7 @@ fn resource(root: &Path, path: &str) -> Result<Vec<u8>> {
         ensure!(names.len() == 1, "Missing/ambiguous member {member}");
         let file = zip.by_name(&names[0])?;
         ensure!(file.size() <= LIMIT, "Oversized archive member");
-        let mut bytes = Vec::new();
-        file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-        ensure!(bytes.len() as u64 <= LIMIT, "Archive member exceeds bound");
-        Ok(bytes)
+        Ok(bri_files::read_bounded(file, LIMIT)?)
     } else {
         let mut p = root.to_path_buf();
         for part in path.split('/') {
@@ -73,6 +63,10 @@ fn resource(root: &Path, path: &str) -> Result<Vec<u8>> {
                 .collect();
             ensure!(matches.len() == 1, "Missing/ambiguous source {path}");
             p = matches[0].path();
+            ensure!(
+                !bri_files::is_link(&fs::symlink_metadata(&p)?),
+                "Linked source resource"
+            );
         }
         let p = p.canonicalize()?;
         ensure!(p.starts_with(root), "Source alias escapes root");
@@ -86,56 +80,6 @@ struct Decl {
     source: String,
     fields: BTreeMap<String, String>,
 }
-fn strip_comments(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = b.to_vec();
-    let mut i = 0;
-    let mut quote = 0;
-    while i < b.len() {
-        if quote != 0 {
-            if b[i] == b'\\' {
-                i += 2;
-                continue;
-            }
-            if b[i] == quote {
-                quote = 0;
-            }
-            i += 1;
-            continue;
-        }
-        if b[i] == b'"' || b[i] == b'\'' {
-            quote = b[i];
-            i += 1;
-            continue;
-        }
-        if b.get(i..i + 2) == Some(b"//") {
-            while i < b.len() && b[i] != b'\n' {
-                out[i] = b' ';
-                i += 1;
-            }
-            continue;
-        }
-        if b.get(i..i + 2) == Some(b"/*") {
-            out[i] = b' ';
-            out[i + 1] = b' ';
-            i += 2;
-            while i + 1 < b.len() && &b[i..i + 2] != b"*/" {
-                if b[i] != b'\n' {
-                    out[i] = b' ';
-                }
-                i += 1;
-            }
-            if i + 1 < b.len() {
-                out[i] = b' ';
-                out[i + 1] = b' ';
-                i += 2;
-            }
-            continue;
-        }
-        i += 1;
-    }
-    String::from_utf8(out).expect("comment replacement preserves UTF8")
-}
 fn declarations(
     s: &str,
     source: &str,
@@ -146,7 +90,8 @@ fn declarations(
         r"(?is)\bdatablock\s+(\w+)\s*\(\s*(\w+)\s*(?::\s*(\w+)\s*)?\)\s*\{([^{}]*)\}\s*;",
     )?;
     let field = Regex::new(r"(?m)(\w+(?:\s*\[\s*\d+\s*\])?)\s*=\s*([^;]*);")?;
-    for c in declaration.captures_iter(&strip_comments(s)) {
+    let masked = bri_content::text::strip_torque_comments(s)?;
+    for c in declaration.captures_iter(&masked) {
         let name = c[2].to_lowercase();
         let mut fields = if let Some(parent) = c.get(3) {
             entries
@@ -216,24 +161,22 @@ fn main() -> Result<()> {
     );
     let original = args[0].canonicalize()?;
     let previous = args[1].canonicalize()?;
-    ensure!(!args[3].exists(), "Output must be fresh");
-    let parent = args[3]
-        .parent()
-        .context("Missing output parent")?
-        .canonicalize()?;
+    let output = bri_package::path::fresh_destination(&args[3], &[&original, &previous, &args[2]])
+        .map_err(anyhow::Error::msg)?;
     ensure!(
-        !parent.starts_with(&original)
-            && !original
-                .starts_with(parent.join(args[3].file_name().context("Output filename missing")?)),
-        "Refusing original-install output"
+        output.parent().is_some_and(Path::is_dir),
+        "Output parent must exist"
     );
-    let output = parent.join(args[3].file_name().unwrap());
-    let report: Value = serde_json::from_slice(&read_file(&previous.join("report.json"))?)?;
+    let previous_file = |rel: &str| -> Result<PathBuf> {
+        bri_package::path::inside(&previous, rel).map_err(anyhow::Error::msg)
+    };
+    let report: Value = serde_json::from_slice(&read_file(&previous_file("report.json")?)?)?;
     ensure!(
         report["errors"].as_array().is_some_and(Vec::is_empty),
         "Prior conversion has unresolved errors"
     );
-    let mut library: Library = serde_json::from_slice(&read_file(&previous.join("effects.json"))?)?;
+    let mut library: Library =
+        serde_json::from_slice(&read_file(&previous_file("effects.json")?)?)?;
     library.validate()?;
     let mut manifest = Manifest {
         schema_version: 1,
@@ -244,7 +187,7 @@ fn main() -> Result<()> {
         composites: Vec::new(),
         unresolved: Vec::new(),
     };
-    let mut images = Vec::new();
+    let mut images: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for t in report["texture_bindings"]
         .as_array()
         .context("No texture provenance")?
@@ -263,7 +206,7 @@ fn main() -> Result<()> {
             .context("Unknown texture binding")?;
         ensure!(!file.contains(['/', '\\', ':']), "Unsafe texture output");
         ensure!(
-            bytes == read_file(&previous.join(file))?,
+            bytes == read_file(&previous_file(file)?)?,
             "Previous native texture differs from primary source"
         );
         manifest.textures.insert(
@@ -275,7 +218,11 @@ fn main() -> Result<()> {
                 height: t["height"].as_u64().context("Missing height")?.try_into()?,
             },
         );
-        images.push((file.clone(), bytes));
+        if let Some(existing) = images.get(file) {
+            ensure!(existing == &bytes, "conflicting texture output {file}");
+        } else {
+            images.insert(file.clone(), bytes);
+        }
     }
     let mut entries = BTreeMap::new();
     let mut source_proof = Vec::new();
@@ -301,9 +248,9 @@ fn main() -> Result<()> {
         )?;
         source_proof.push(s.clone());
     }
-    let recovered: Value = serde_json::from_slice(&read_file(
-        &previous.join("provenance/effective-declarations.json"),
-    )?)?;
+    let recovered: Value = serde_json::from_slice(&read_file(&previous_file(
+        "provenance/effective-declarations.json",
+    )?)?)?;
     for d in recovered
         .as_array()
         .context("Missing recovered effect declarations")?
@@ -434,16 +381,17 @@ fn main() -> Result<()> {
     manifest.library_sha256 = digest(&bytes);
     fs::create_dir(&output)?;
     for (file, bytes) in images {
-        fs::write(output.join(file), bytes)?;
+        let destination = bri_package::path::inside(&output, &file).map_err(anyhow::Error::msg)?;
+        bri_files::create_new(&destination, &bytes)?;
     }
-    fs::write(output.join("effects.json"), bytes)?;
-    fs::write(
-        output.join("manifest.json"),
-        serde_json::to_vec_pretty(&manifest)?,
+    bri_files::create_new(&output.join("effects.json"), &bytes)?;
+    bri_files::create_new(
+        &output.join("manifest.json"),
+        &serde_json::to_vec_pretty(&manifest)?,
     )?;
-    fs::write(
-        output.join("source-proof.json"),
-        serde_json::to_vec_pretty(
+    bri_files::create_new(
+        &output.join("source-proof.json"),
+        &serde_json::to_vec_pretty(
             &json!({"primary_root":original,"previous_pack":previous,"sources":source_proof,"texture_bindings":report["texture_bindings"],"prior_conversion_diagnostics":report["diagnostics"],"prior_script_diagnostics":report["script_diagnostics"]}),
         )?,
     )?;
@@ -469,5 +417,6 @@ mod tests {
         assert_eq!(entries["child"].fields["emitter"], "Good");
         assert_eq!(entries["base"].fields["url"], "https://example");
         assert!(unresolved.is_empty());
+        assert!(declarations("/*é", "bad", &mut entries, &mut unresolved).is_err());
     }
 }

@@ -82,10 +82,12 @@ impl Session {
         self.archetypes.replace(index, tuned)?;
         if let Err(error) = self
             .fill_body_mount_points()
+            .and_then(|()| self.body_poses.refresh_definitions(&self.archetypes))
             .and_then(|()| self.retune_players(index, &health, previous_max))
         {
             self.archetypes.replace(index, old)?;
             self.fill_body_mount_points()?;
+            self.body_poses.refresh_definitions(&self.archetypes)?;
             self.retune_players(index, &health, previous_max)?;
             return Err(error);
         }

@@ -1274,6 +1274,11 @@ mod tests {
         let (_, long) = merge_movement(batch(40, 1), batch(80, 41));
         assert_eq!(long.len(), MAX_MOVEMENT_BATCH);
         assert_eq!(long.last(), Some(&input(0.08)));
+        let (_, input_tail) = merge_movement(
+            (u64::MAX - 1, vec![input(0.1)]),
+            (u64::MAX, vec![input(0.2)]),
+        );
+        assert_eq!(input_tail, [input(0.1), input(0.2)]);
     }
 
     #[test]
@@ -1330,6 +1335,14 @@ mod tests {
         next.apply(&mut joiner).unwrap();
         assert_eq!(client, host);
         assert_eq!(joiner, host);
+        // A scale-only change is public state, not a pose-only packet.
+        let mut larger = zombie(3, 9.5);
+        larger.scale = 2.0;
+        let delta = EntityDelta::between(&mut host, vec![larger.clone()]).unwrap();
+        assert!(delta.moved.is_empty());
+        assert_eq!(delta.changed, [larger]);
+        delta.apply(&mut client).unwrap();
+        assert_eq!(client, host);
     }
 
     #[test]

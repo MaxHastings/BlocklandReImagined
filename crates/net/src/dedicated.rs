@@ -236,7 +236,6 @@ fn load_packages_in(
     rig.validate()?;
     let body_mounts = bri_sim::session::shape_mount_points(&rig.shape);
     let body_grips = bri_sim::session::shape_grips(&rig, &[]);
-    let package_body_grips = content_identity::package_body_grips(content_root, packages);
     let image_barrels =
         content_identity::image_barrels(&item_presentation_dir, &weapons, &weapon_extras);
     let (animation_assets, body_pose_bindings) = content_identity::body_pose_assets(
@@ -259,7 +258,6 @@ fn load_packages_in(
             avatar_catalog: avatar,
             body_mounts,
             body_grips,
-            package_body_grips,
             image_barrels,
             vehicle_pack,
             bot_kinds,

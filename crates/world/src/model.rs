@@ -372,6 +372,20 @@ impl Brick {
     /// allocation-free, so admission can charge it on every mutation; see
     /// [`MAX_STORED_BYTES`].
     pub fn stored_bound(&self) -> u64 {
+        self.public_stored_bound()
+            + self
+                .source_records
+                .iter()
+                .map(|record| {
+                    64 + stored_text(&record.text)
+                        + record.diagnostic.as_deref().map_or(0, stored_text)
+                })
+                .sum::<u64>()
+    }
+
+    /// Exact same admission bound as a brick with its host-private source
+    /// records removed, without allocating or traversing those records.
+    pub fn public_stored_bound(&self) -> u64 {
         // A JSON string: its bytes, five more for each escaped one
         // (`\u00XX`), and quotes. Fixed-size fields fit in the constants.
         let text = stored_text;
@@ -420,10 +434,39 @@ impl Brick {
                     };
             }
         }
-        for record in &self.source_records {
-            bytes += 64 + text(&record.text) + record.diagnostic.as_deref().map_or(0, text);
-        }
         bytes
+    }
+
+    /// The explicitly public copy of a brick. The opaque imported source
+    /// records stay host-side and are not cloned only to be thrown away.
+    pub fn public_clone(&self) -> Self {
+        Self {
+            definition: self.definition.clone(),
+            position: self.position,
+            quarter_turns: self.quarter_turns,
+            base_plate: self.base_plate,
+            owner: self.owner,
+            color: self.color,
+            print: self.print.clone(),
+            color_effect: self.color_effect,
+            shape_effect: self.shape_effect,
+            raycast: self.raycast,
+            colliding: self.colliding,
+            visible: self.visible,
+            damage_hidden: self.damage_hidden,
+            damage_section: self.damage_section.clone(),
+            damage_attachment: self.damage_attachment.clone(),
+            name: self.name.clone(),
+            light: self.light.clone(),
+            emitter: self.emitter.clone(),
+            item_spawn: self.item_spawn.clone(),
+            sound: self.sound.clone(),
+            vehicle: self.vehicle.clone(),
+            events: self.events.clone(),
+            rule_region: self.rule_region.clone(),
+            source_records: Vec::new(),
+            look: self.look.clone(),
+        }
     }
     pub fn validate(&self, palette_len: usize) -> Result<()> {
         ensure!(

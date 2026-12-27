@@ -42,6 +42,9 @@ pub struct BodyPoseAssetInfo {
     pub eye: Option<usize>,
     pub roles: RoleClips,
     pub fits: BodyFits,
+    /// Authoritative hand aim frames from this actual archetype's sockets
+    /// and animation roles, also used by the gameplay muzzle lookup.
+    pub hand_frames: BTreeMap<String, glam::Mat4>,
 }
 
 pub(super) struct NativePoseRig {
@@ -91,13 +94,26 @@ impl BodyPoseInputs {
             bindings,
             resolved: BTreeMap::new(),
         };
+        prepared.refresh_definitions(archetypes)?;
+        Ok(prepared)
+    }
+    /// Refresh once at the actual archetype-table change, never on a shot.
+    /// Keep unchanged receipts/frames and publish only after preparation.
+    pub(super) fn refresh_definitions(&mut self, archetypes: &Archetypes) -> Result<()> {
+        let mut resolved = BTreeMap::new();
         for (_, definition) in archetypes.iter() {
-            if prepared.bindings.contains_key(&definition.look.model) {
-                let info = prepared.resolve(definition)?;
-                prepared.resolved.insert(definition.id.clone(), info);
+            if self.bindings.contains_key(&definition.look.model) {
+                resolved.insert(definition.id.clone(), self.info(definition)?);
             }
         }
-        Ok(prepared)
+        self.resolved = resolved;
+        Ok(())
+    }
+    pub(super) fn has_binding(&self, model: &str) -> bool {
+        self.bindings.contains_key(model)
+    }
+    pub(super) fn hand_frames(&self, archetype: &str) -> Option<&BTreeMap<String, glam::Mat4>> {
+        self.resolved.get(archetype).map(|info| &info.hand_frames)
     }
     // Legacy metadata replacement keeps only still-bound resources. Removing the
     // explicit reference leaves it absent, without choosing another native rig.
@@ -171,6 +187,15 @@ impl BodyPoseInputs {
             eye,
             roles,
             fits,
+            hand_frames: super::grips::body_grips(
+                rig,
+                &definition.sockets,
+                &definition.look.animations,
+                binding.fitted,
+            )
+            .into_iter()
+            .map(|(name, frame)| (name, glam::Mat4::from_cols_array(&frame)))
+            .collect(),
         }))
     }
     pub(super) fn info(&self, definition: &Archetype) -> Result<Arc<BodyPoseAssetInfo>> {

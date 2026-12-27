@@ -693,7 +693,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bri-content",
+ "bri-files",
  "bri-fx-runtime",
+ "bri-package",
  "regex",
  "serde_json",
  "zip",
@@ -990,6 +992,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bri-console",
+ "bri-files",
+ "bri-package",
  "bri-ui",
  "image",
  "serde",
@@ -1088,6 +1092,9 @@ name = "bri-weather-import"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bri-content",
+ "bri-files",
+ "bri-package",
  "bri-weather",
  "image",
  "regex",
