@@ -176,7 +176,15 @@ pub fn decode_all(
         container_frames: frames,
         ..Default::default()
     };
-    let mut samples: Vec<f32> = Vec::with_capacity(frames.unwrap_or(0) as usize);
+    // The container's declared frame count is untrusted host data and
+    // `Vec::with_capacity` cannot fail softly: a crafted count aborts the
+    // process. Pre-allocate only up to the per-clip decoded bound (the 8 MiB
+    // an Add-On sound may carry); a larger legitimate clip grows the Vec, and
+    // the bank's resident budget rejects what it cannot hold.
+    let hint = (frames
+        .unwrap_or(0)
+        .min(crate::bank::MAX_DECODED_CLIP_BYTES as u64 / 4)) as usize;
+    let mut samples: Vec<f32> = Vec::with_capacity(hint);
     let mut chunk: Vec<f32> = Vec::new();
     let mut spec: Option<(u32, u16)> = None;
     loop {
