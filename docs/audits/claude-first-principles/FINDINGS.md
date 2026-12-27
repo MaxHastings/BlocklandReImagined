@@ -399,6 +399,20 @@ claim is made. Population note: the report's population (8 bots, 8 players, 2
 vehicles) is counted at mini-game creation before the remaining spawn bricks
 populate; the run's bot warnings show ids up to 16 active.
 
+**Reproduction on the current branch** (`artifacts/perf/bridge-repro-2026-12-27.json`,
+release probe): the world and simulation reproduce the baseline exactly — 44,465
+bricks, pixel-identical rendered output (the `pixels_differing` values match to
+the digit), identical replication (pose bytes 149,875.9/s/peer, checkpoint
+316,464 bytes), one-brick chunk upload 1.5404 ms (baseline 1.5403), server tick
+p95 4.05 ms / 3 over budget (baseline 4.43 / 5). So the probe re-wire and this
+branch's changes did not alter the measurement semantics. The GPU frame times
+(spawn_eye p95 51.18 ms vs 1.11) and load (total 125.5 s vs 42.1 s) are far
+slower, but that is machine contention, not a code regression — pixels and server
+tick match, and Maxwell was actively using the machine (GPU-heavy desktop work,
+MSIAfterburner). Per AGENTS.md, benchmarks while Maxwell is active distort
+performance, so this run grounds the code reproduction but **not** a matched
+before/after perf claim; a matched GPU/load measurement needs an idle machine.
+
 ## Coverage
 
 `ledger.tsv` marks all 1,054 shipping files `reviewed`; per-file read depth
