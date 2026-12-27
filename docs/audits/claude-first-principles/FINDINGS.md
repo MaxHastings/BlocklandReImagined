@@ -188,14 +188,18 @@ with the exact location and the smallest correct fix. Full detail in each
   context map every 120 Hz wake even with voice off; early-out before building.
 - net #6 `server.rs:2326`: commands from a replaced generation drop with no
   `Reply`, stalling `Client::command`; trace client-side wait semantics, then
-  answer or drop explicitly. — **Fixed** (`c6f86a817`): a command whose
-  generation no longer matches (the connection was replaced by a resume) now gets
-  a `Rejection::message("connection replaced")` reply on the current peer's
-  connection instead of being silently dropped. Traced the wait semantics: the
-  old client's connection closes on replacement so it bails on `Closed`, and the
-  resumed client is a new connection — so the stall is narrow, but answering is
-  strictly correct and never worse than the silent drop. Net tests pass, clippy
-  clean.
+  answer or drop explicitly. — **Retained the silent discard; reverted the
+  attempted fix** (`c6f86a817` reverted by `54d669bde`). Traced the wait
+  semantics: on resume the stale connection is closed (`server.rs:2370`), so the
+  old client's `receive()` bails on `Incoming::Closed` (`client.rs:1200`) — the
+  waiter ends on closure, not on the full stall budget. Routing the old
+  connection's `request.sequence` to the new peer's connection is unsafe: a
+  resumed client is a new `Client` whose sequence restarts at 0
+  (`client.rs:1076`), so a stale reply can collide with an unrelated new command
+  of the same sequence and be mistaken for its answer (`ensure!(reply ==
+  sequence)`). The silent discard is correct here because the waiter is already
+  terminated by closure; no safe reply target exists without a per-connection
+  sequence space. Left as-is.
 - vehicles-weapons #2 `weapons/runtime.rs:2391`: `burn_fuse` clones the whole
   `Image` per tick per cooking actor; borrow, clone only `Cook`.
 - vehicles-weapons #3 `runtime.rs:3583`: every drop runs 2-5 world queries per
