@@ -1127,6 +1127,17 @@ fn environment_changes_go_to_the_host_live_once_they_settle() {
     // Opening sends nothing, however long the window sits.
     ui.update(1000);
     assert!(sent(&ui).is_empty());
+    // Another admin changed a field while our window was open. A live
+    // editor that hasn't edited anything must never send the old value back.
+    let mut remote = Settings::default();
+    remote.direct_light = Some([0.8; 3]);
+    ui.apply(UiUpdate::Environment(view(remote)));
+    ui.update(1000);
+    assert!(
+        sent(&ui).is_empty(),
+        "a remote change is not a local request"
+    );
+    assert_eq!(ui.core.environment.settings().direct_light, Some([0.8; 3]));
     // A slider's steps: nothing until the rows settle, then one request
     // with the last value.
     for azimuth in [100.0, 150.0, 200.0] {
@@ -1181,6 +1192,18 @@ fn environment_changes_go_to_the_host_live_once_they_settle() {
     ui.update(300);
     assert!(sent(&ui).is_empty());
     click(&mut ui, ScreenId::AdminEnvironment, "EnvTabAdvanced");
+    click(&mut ui, ScreenId::AdminEnvironment, "Env_AmbientLight");
+    assert_eq!(ui.top_id(), ScreenId::AdminColorPicker);
+    let mut remote = ui.core.environment.settings();
+    remote.ambient_light = Some([0.7; 3]);
+    ui.apply(UiUpdate::Environment(view(remote)));
+    click(&mut ui, ScreenId::AdminColorPicker, "EnvPickCancel");
+    ui.update(300);
+    assert!(
+        sent(&ui).is_empty(),
+        "untouched Cancel must not revert a remote edit"
+    );
+    assert_eq!(ui.core.environment.settings().ambient_light, Some([0.7; 3]));
     click(&mut ui, ScreenId::AdminEnvironment, "Env_ShadowColor");
     assert_eq!(ui.top_id(), ScreenId::AdminColorPicker);
     click(&mut ui, ScreenId::AdminColorPicker, "EnvPick0");
@@ -1192,7 +1215,9 @@ fn environment_changes_go_to_the_host_live_once_they_settle() {
     // Cancel sends the colour from before back.
     let id = request(&ui);
     ui.apply(UiUpdate::ActionResult { id, result: Ok(()) });
-    ui.apply(UiUpdate::Environment(view(live[0].clone())));
+    let mut remote = live[0].clone();
+    remote.ambient_light = Some([0.65; 3]);
+    ui.apply(UiUpdate::Environment(view(remote)));
     click(&mut ui, ScreenId::AdminColorPicker, "EnvPickCancel");
     assert_eq!(ui.top_id(), ScreenId::AdminEnvironment);
     ui.update(300);
@@ -1200,6 +1225,7 @@ fn environment_changes_go_to_the_host_live_once_they_settle() {
     assert_eq!(back.len(), 1, "Cancel reverts the host");
     assert_ne!(back[0].shadow_color, Some(picked));
     assert_eq!(back[0].shadow_color, None);
+    assert_eq!(back[0].ambient_light, Some([0.65; 3]));
 }
 
 /// Live apply with a day cycle on: the settled change carries the cycle,

@@ -13,7 +13,7 @@
 //!
 //! The Simple tab's Looks are made of these: a time of day, a weather, or
 //! both.
-use crate::api::IconRef;
+use crate::api::{IconRef, RequestId};
 use bri_console::Clamp;
 use bri_content::atmosphere::{self, Authored, DayCycle, Settings, SunFlare, Vignette};
 use serde::{Deserialize, Serialize};
@@ -426,12 +426,33 @@ const SKY_KEYS: [&str; 13] = [
     "day_cycle",
 ];
 
+/// The last local change dispatched to the host. While a response is in
+/// flight, a user may change a field back to its previous server value;
+/// that is still a newer edit, not an untouched field.
+#[derive(Debug, Clone)]
+struct Submitted {
+    request: RequestId,
+    settings: Settings,
+    keys: Vec<&'static str>,
+}
+
+fn same_host_setting(a: &Settings, b: &Settings, key: &str) -> bool {
+    if key == "day_cycle"
+        && let (Some(a), Some(b)) = (a.day_cycle, b.day_cycle)
+    {
+        // The host supplies the actual anchor tick when it starts a cycle.
+        return (a.length_seconds, a.time, a.paused) == (b.length_seconds, b.time, b.paused);
+    }
+    a.same(b, key)
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct EnvironmentModel {
     /// The host's environment, once in a game.
     pub view: Option<EnvironmentView>,
     /// The Environment window's unsaved change, while it is open.
     pub draft: Option<Settings>,
+    submitted: Option<Submitted>,
     /// The colour the picker is editing.
     pub picking: Option<ColorField>,
     /// The picture picker open, if any.
@@ -445,6 +466,7 @@ impl EnvironmentModel {
     /// Start editing from what the host has now.
     pub fn begin(&mut self) {
         self.revision += 1;
+        self.submitted = None;
         self.draft = Some(
             self.view
                 .as_ref()
@@ -454,14 +476,46 @@ impl EnvironmentModel {
         self.picking = None;
         self.choosing = None;
     }
-    /// Put the rows back as they were (a colour picker cancelled).
-    pub fn restore_draft(&mut self, draft: Option<Settings>) {
-        self.revision += 1;
-        self.draft = draft;
+    /// Cancel a changed colour, without undoing other rows (which may have
+    /// received new authoritative values since the picker was opened).
+    pub fn restore_color(&mut self, field: ColorField, saved: Option<&Settings>) {
+        if let Some(draft) = &mut self.draft {
+            self.revision += 1;
+            draft.take(saved.unwrap_or(&Settings::default()), field.key());
+        }
+    }
+    /// Record only the changed keys of an actually queued request.
+    pub fn mark_submitted(&mut self, request: RequestId, settings: &Settings) {
+        let previous = self
+            .view
+            .as_ref()
+            .map(|v| &v.settings)
+            .cloned()
+            .unwrap_or_default();
+        let keys = atmosphere::KEYS
+            .into_iter()
+            .filter(|key| !settings.same(&previous, key))
+            .collect();
+        self.submitted = Some(Submitted {
+            request,
+            settings: settings.clone(),
+            keys,
+        });
+    }
+    /// A failure/abandon no longer needs to protect an in-flight revert.
+    pub fn reject_submission(&mut self, request: RequestId) {
+        if self
+            .submitted
+            .as_ref()
+            .is_some_and(|s| s.request == request)
+        {
+            self.submitted = None;
+        }
     }
     pub fn end(&mut self) {
         self.revision += 1;
         self.draft = None;
+        self.submitted = None;
         self.picking = None;
         self.choosing = None;
     }
@@ -566,6 +620,26 @@ impl EnvironmentModel {
     }
     pub fn apply(&mut self, view: EnvironmentView) {
         self.revision += 1;
+        // Rebase untouched rows onto the new host state. An open but idle
+        // live editor must never turn a remote update into a local edit.
+        // A field changed back while our previous edit is in flight still
+        // belongs to that newer local intent, even if it equals the old host.
+        let previous = self
+            .view
+            .as_ref()
+            .map(|v| &v.settings)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(draft) = &mut self.draft {
+            for key in atmosphere::KEYS {
+                let newer = self.submitted.as_ref().is_some_and(|sent| {
+                    sent.keys.contains(&key) && !draft.same(&sent.settings, key)
+                });
+                if !newer && draft.same(&previous, key) {
+                    draft.take(&view.settings, key);
+                }
+            }
+        }
         // The host stamps a cycle it is given with its own tick. Once it
         // runs the draft's cycle, the draft takes that stamp: the window
         // then shows the change as applied, and a later Apply keeps the
@@ -575,6 +649,16 @@ impl EnvironmentModel {
             && (d.length_seconds, d.time, d.paused) == (host.length_seconds, host.time, host.paused)
         {
             d.anchor_tick = host.anchor_tick;
+        }
+        // EnvironmentView carries authoritative values, not a request id.
+        // Matching our edited keys is the state acknowledgement; unrelated
+        // admin changes must not block it. Request errors clear by id.
+        if self.submitted.as_ref().is_some_and(|sent| {
+            sent.keys
+                .iter()
+                .all(|key| same_host_setting(&sent.settings, &view.settings, key))
+        }) {
+            self.submitted = None;
         }
         self.view = Some(view);
     }
@@ -1225,6 +1309,60 @@ mod tests {
         m.set_choice(ChoiceKind::Water, Some(NO_WATER.into()));
         assert!(!m.row_active(ChoiceKind::Water));
         m.draft.as_ref().unwrap().validate().unwrap();
+    }
+
+    #[test]
+    fn an_idle_live_editor_adopts_remote_changes_without_sending_them_back() {
+        let mut m = model();
+        let mut remote = view();
+        remote.settings.fog_distance = Some(123.0);
+        m.apply(remote.clone());
+        assert_eq!(m.settings(), remote.settings);
+        assert!(!m.changed());
+    }
+
+    #[test]
+    fn untouched_fields_rebase_while_pending_local_edits_stay() {
+        let mut m = model();
+        m.set_color(ColorField::FogColor, [0.1, 0.2, 0.3, 1.0]);
+        let mut remote = view();
+        remote.settings.ambient_light = Some([0.4; 3]);
+        m.apply(remote);
+        assert_eq!(m.settings().fog_color, Some([0.1, 0.2, 0.3]));
+        assert_eq!(m.settings().ambient_light, Some([0.4; 3]));
+        assert!(m.changed());
+    }
+
+    #[test]
+    fn reverting_a_field_while_its_previous_request_is_in_flight_is_a_new_edit() {
+        let mut m = model();
+        let saved = m.settings();
+        m.set_color(ColorField::FogColor, [0.1, 0.2, 0.3, 1.0]);
+        let sent = m.settings();
+        m.mark_submitted(7, &sent);
+        m.restore_color(ColorField::FogColor, Some(&saved));
+        let mut host = view();
+        host.settings = sent;
+        host.settings.ambient_light = Some([0.4; 3]);
+        m.apply(host);
+        assert_eq!(m.settings().fog_color, saved.fog_color);
+        assert_eq!(m.settings().ambient_light, Some([0.4; 3]));
+        assert!(m.changed());
+        assert!(m.submitted.is_none());
+    }
+
+    #[test]
+    fn cancelling_a_color_preview_preserves_unrelated_host_updates() {
+        let mut m = model();
+        let saved = m.settings();
+        m.set_color(ColorField::FogColor, [0.1, 0.2, 0.3, 1.0]);
+        let mut host = view();
+        host.settings.ambient_light = Some([0.5; 3]);
+        m.apply(host);
+        m.restore_color(ColorField::FogColor, Some(&saved));
+        assert_eq!(m.settings().ambient_light, Some([0.5; 3]));
+        assert_eq!(m.settings().fog_color, saved.fog_color);
+        assert!(!m.changed());
     }
 
     #[test]

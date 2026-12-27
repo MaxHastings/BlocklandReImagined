@@ -612,6 +612,9 @@ impl Core {
             return None;
         }
         let id = self.request_pending(UiAction::Admin(action.clone()), Pending::Other);
+        if let crate::models::admin::AdminAction::SetEnvironment { settings } = &action {
+            self.environment.mark_submitted(id, settings);
+        }
         self.admin.pending.insert(id, action);
         self.admin.status = "Waiting for host...".into();
         Some(id)
@@ -698,6 +701,7 @@ impl Core {
     /// Stop waiting for `id`: the player backed out of the screen that
     /// asked. Its answer, if one still comes, is dropped.
     pub fn abandon(&mut self, id: RequestId) {
+        self.environment.reject_submission(id);
         self.pending.remove(&id);
         self.admin.pending.remove(&id);
         self.deadlines.remove(&id);
@@ -2128,6 +2132,9 @@ impl Ui {
                     return;
                 }
                 let kind = c.pending.remove(&id);
+                if result.is_err() {
+                    c.environment.reject_submission(id);
+                }
                 let mut handled = c.admin.result(id, &result);
                 // An acknowledgement is not the correlated list/state. Keep
                 // its deadline while Admin still awaits that second reply.
