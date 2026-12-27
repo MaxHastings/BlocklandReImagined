@@ -513,7 +513,7 @@ impl Library {
         ensure!(root.is_dir(), "Missing content root {}", root.display());
         let enabled = PackageSet::load_root(root)?;
         let disabled_path = root.join(DISABLED_FILE);
-        let disabled = if disabled_path.exists() {
+        let disabled = if disabled_path.try_exists()? {
             let mut disabled = PackageSet::load(&disabled_path)?;
             follow_manifest_sides(root, &mut disabled);
             // A companion its Add-On's list turned on is on, not off.
@@ -656,6 +656,14 @@ impl Library {
         &self.root
     }
 
+    /// A mutable library path must be owned by the canonical content root,
+    /// not merely appear beneath it lexically. Refuse intermediate junctions
+    /// and symlinks before deleting, renaming or creating any parents.
+    fn owned_path(&self, relative: &str) -> Result<PathBuf> {
+        let root = self.root.canonicalize()?;
+        crate::path::inside(&root, relative).map_err(anyhow::Error::msg)
+    }
+
     /// A fresh directory under [`IMPORT_DIR`] for importing `name`: its
     /// lower-case, `_`-joined name, numbered if taken. Content-root relative.
     pub fn import_dir(&self, name: &str) -> String {
@@ -676,15 +684,19 @@ impl Library {
     /// whatever an earlier, interrupted conversion left there is deleted.
     pub fn staging_dir(&self, name: &str) -> Result<String> {
         let dir = format!("{STAGING_DIR}/{}", folder_stem(name));
-        for d in [dir.clone(), format!("{dir}-rules")] {
-            let path = self.root.join(d);
-            if path.exists() {
+        let paths = [
+            self.owned_path(&dir)?,
+            self.owned_path(&format!("{dir}-rules"))?,
+        ];
+        for path in paths {
+            if path.try_exists()? {
                 std::fs::remove_dir_all(&path)
                     .with_context(|| format!("Removing {}", path.display()))?;
             }
         }
-        std::fs::create_dir_all(self.root.join(STAGING_DIR))
-            .with_context(|| format!("Creating {}", self.root.join(STAGING_DIR).display()))?;
+        let staging = self.owned_path(STAGING_DIR)?;
+        std::fs::create_dir_all(&staging)
+            .with_context(|| format!("Creating {}", staging.display()))?;
         Ok(dir)
     }
 
@@ -720,6 +732,7 @@ impl Library {
                     .any(|p| p.is_empty() || p == ".." || p == "."),
             "`{id}` was not converted by this game, so it is not removed"
         );
+        self.owned_path(&dir)?;
         Ok(dir)
     }
 
@@ -1046,9 +1059,20 @@ impl Library {
     /// lists drop it at their next change. What else was turned off.
     pub fn uninstall(&mut self, id: &str) -> Result<Vec<String>> {
         let dir = self.conversion_dir(id)?;
+        let rules = self.owned_path(&format!("{dir}-rules"))?;
+        let main = self.owned_path(&dir)?;
+        // A neighbor with the conventional suffix is not necessarily this
+        // conversion's companion. Its manifest must agree before any state
+        // or directory is changed.
+        if rules.try_exists()? {
+            ensure!(
+                read_info(&rules.join(MANIFEST_FILE))
+                    .is_some_and(|info| { info.id == format!("{id}-rules") && !info.bundled() }),
+                "The neighboring rules folder is not owned by {id}"
+            );
+        }
         let also = self.turn_off_with_rules(id, &dir)?;
-        for dir in [format!("{dir}-rules"), dir] {
-            let path = self.root.join(&dir);
+        for path in [rules, main] {
             if path.is_dir() {
                 std::fs::remove_dir_all(&path)
                     .with_context(|| format!("Removing {}", path.display()))?;
@@ -1116,10 +1140,13 @@ impl Library {
             staged.starts_with(&format!("{STAGING_DIR}/")) && !staged.contains(".."),
             "`{staged}` is not a staged conversion"
         );
+        let paths = [
+            self.owned_path(staged)?,
+            self.owned_path(&format!("{staged}-rules"))?,
+        ];
         let result = self.install_staged_inner(name, staged, replaces);
-        for dir in [staged.to_string(), format!("{staged}-rules")] {
-            let path = self.root.join(dir);
-            if path.exists() {
+        for path in paths {
+            if path.try_exists()? {
                 let _ = std::fs::remove_dir_all(path);
             }
         }
@@ -1133,7 +1160,7 @@ impl Library {
         staged: &str,
         replaces: Option<&str>,
     ) -> Result<(String, String)> {
-        let id = read_info(&self.root.join(staged).join(MANIFEST_FILE))
+        let id = read_info(&self.owned_path(staged)?.join(MANIFEST_FILE))
             .context("the conversion has no readable package.json")?
             .id;
         let old = replaces.filter(|old| self.get(old).is_some());
@@ -1174,9 +1201,17 @@ impl Library {
             (dir.to_string(), format!("{staged}.old")),
             (format!("{dir}-rules"), format!("{staged}.old-rules")),
         ];
-        for (_, to) in &aside {
-            let path = self.root.join(to);
-            if path.exists() {
+        // Preflight every affected path before clearing an old staging
+        // slot. A linked rules folder must not partially replace the main.
+        let old_paths = aside
+            .iter()
+            .map(|(from, to)| {
+                self.owned_path(from)?;
+                self.owned_path(to)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for path in old_paths {
+            if path.try_exists()? {
                 std::fs::remove_dir_all(&path)
                     .with_context(|| format!("Removing {}", path.display()))?;
             }
@@ -1191,7 +1226,7 @@ impl Library {
             return Err(error);
         }
         for (_, to) in &moved_aside {
-            let path = self.root.join(to);
+            let path = self.owned_path(to)?;
             std::fs::remove_dir_all(&path)
                 .with_context(|| format!("Removing {}", path.display()))?;
         }
@@ -1201,11 +1236,20 @@ impl Library {
     /// Rename each existing `from` to `to`, all or none: what was moved.
     fn move_all(&self, moves: &[(String, String)]) -> Result<Vec<(String, String)>> {
         let mut done = vec![];
+        // Preflight all source/target pairs before the first rename; even
+        // the optional rules path must not redirect outside this root.
+        let mut planned = Vec::new();
         for (from, to) in moves {
-            let (source, target) = (self.root.join(from), self.root.join(to));
-            if !source.exists() {
-                continue;
+            let (source, target) = (self.owned_path(from)?, self.owned_path(to)?);
+            if source.try_exists()? {
+                ensure!(
+                    source.is_dir() && !target.try_exists()?,
+                    "Invalid conversion move {from} -> {to}"
+                );
+                planned.push((from, to, source, target));
             }
+        }
+        for (from, to, source, target) in planned {
             let moved = match target.parent() {
                 Some(parent) => std::fs::create_dir_all(parent),
                 None => Ok(()),
@@ -1224,7 +1268,14 @@ impl Library {
 
     fn undo(&self, moved: &[(String, String)]) {
         for (from, to) in moved.iter().rev() {
-            if let Err(error) = std::fs::rename(self.root.join(to), self.root.join(from)) {
+            let restored = (|| -> Result<()> {
+                let source = self.owned_path(to)?;
+                let target = self.owned_path(from)?;
+                ensure!(!target.try_exists()?, "Rollback target is no longer free");
+                std::fs::rename(source, target)?;
+                Ok(())
+            })();
+            if let Err(error) = restored {
                 // Nothing more can be done here; the copy is still at `to`.
                 eprintln!("Could not move {to} back to {from}: {error}");
             }
@@ -1735,6 +1786,31 @@ mod tests {
     /// Add-On's rules right after it, whichever position it holds; one off
     /// keeps its rules off; a list turning rules on without their Add-On
     /// loses them; and turning one off in the game takes its rules with it.
+    #[cfg(windows)]
+    #[test]
+    fn staging_junction_cannot_remove_an_outside_directory() {
+        let r = root("staging-junction");
+        let external = root("staging-outside");
+        let victim = external.0.join("gun");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("keep"), "untouched").unwrap();
+        let link = r.0.join(STAGING_DIR);
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&external.0)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let library = Library::scan(&r.0).unwrap();
+        assert!(library.staging_dir("gun").is_err());
+        assert_eq!(
+            std::fs::read_to_string(victim.join("keep")).unwrap(),
+            "untouched"
+        );
+        std::fs::remove_dir(&link).unwrap();
+    }
+
     #[test]
     fn cyclic_companions_terminate_without_repeated_reordering() {
         let r = root("cycle-companions");
