@@ -95,69 +95,16 @@ fn next_pack(root: &Path) -> Result<PathBuf, String> {
 /// and coverage destinations may replace ordinary generated files, but never
 /// the original or recovered input tree (including a linked alias).
 fn destination(path: &Path, protected: &[PathBuf]) -> Result<PathBuf, String> {
-    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
-    let mut current = absolute.as_path();
-    let mut missing = Vec::new();
-    let mut resolved = loop {
-        match std::fs::symlink_metadata(current) {
-            Ok(meta) => {
-                if bri_files::is_link(&meta) {
-                    return Err(format!("linked output: {}", current.display()));
-                }
-                for ancestor in current.ancestors().skip(1) {
-                    let meta = std::fs::symlink_metadata(ancestor)
-                        .map_err(|e| format!("{}: {e}", ancestor.display()))?;
-                    if bri_files::is_link(&meta) {
-                        return Err(format!("linked output parent: {}", ancestor.display()));
-                    }
-                }
-                break current
-                    .canonicalize()
-                    .map_err(|e| format!("{}: {e}", current.display()))?;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let name = current
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| "invalid output name".to_string())?;
-                missing.push(name);
-                current = current
-                    .parent()
-                    .ok_or_else(|| "output has no parent".to_string())?;
-            }
-            Err(e) => return Err(format!("{}: {e}", current.display())),
-        }
-    };
-    for name in missing.into_iter().rev() {
-        resolved = bri_package::path::inside(&resolved, name)?;
-    }
-    let compare = |p: &Path| {
-        #[cfg(windows)]
-        {
-            PathBuf::from(p.to_string_lossy().to_lowercase())
-        }
-        #[cfg(not(windows))]
-        {
-            p.to_path_buf()
-        }
-    };
-    if protected
-        .iter()
-        .any(|p| compare(&resolved).starts_with(compare(p)))
-    {
-        return Err(format!(
-            "refusing output inside read-only input: {}",
-            resolved.display()
-        ));
-    }
-    Ok(resolved)
+    let roots: Vec<&Path> = protected.iter().map(PathBuf::as_path).collect();
+    bri_package::path::protected_destination(path, &roots)
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    bri_files::replace(path, bytes).map_err(|e| e.to_string())
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    bri_files::create_new(path, bytes).map_err(|e| e.to_string())
 }
 
 fn run() -> Result<(), String> {
@@ -184,10 +131,8 @@ fn run() -> Result<(), String> {
         (None, Some(root)) => next_pack(root)?,
         _ => unreachable!(),
     };
-    let out = destination(&out, &protected)?;
-    if std::fs::symlink_metadata(&out).is_ok() {
-        return Err(format!("{} already exists", out.display()));
-    }
+    let roots: Vec<&Path> = protected.iter().map(PathBuf::as_path).collect();
+    let out = bri_package::path::fresh_destination(&out, &roots)?;
     if let Some(ev) = &args.evidence {
         destination(ev, &protected)?;
     }
@@ -210,16 +155,10 @@ fn run() -> Result<(), String> {
     let conv = convert::convert(&opts)?;
 
     // Stage into a temporary sibling, then rename, so a failed run leaves nothing half-written.
-    let tmp = destination(
+    let tmp = bri_package::path::fresh_destination(
         &out.with_file_name(format!(".{pack_id}.partial")),
-        &protected,
+        &roots,
     )?;
-    if std::fs::symlink_metadata(&tmp).is_ok() {
-        return Err(format!(
-            "{} exists from an interrupted run; remove it first",
-            tmp.display()
-        ));
-    }
     let parent = tmp
         .parent()
         .ok_or_else(|| "stage parent missing".to_string())?;
@@ -227,16 +166,16 @@ fn run() -> Result<(), String> {
     std::fs::create_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     for c in &conv.clips {
         let path = bri_package::path::inside(&tmp, &c.file)?;
-        write(&path, &c.bytes)?;
+        write_new(&path, &c.bytes)?;
     }
     let json = |v: &dyn erased::Json| v.to_pretty();
-    write(&tmp.join("manifest.json"), json(&conv.manifest).as_bytes())?;
-    write(
+    write_new(&tmp.join("manifest.json"), json(&conv.manifest).as_bytes())?;
+    write_new(
         &tmp.join("inventory.json"),
         json(&conv.inventory).as_bytes(),
     )?;
-    write(&tmp.join("coverage.md"), conv.coverage_markdown.as_bytes())?;
-    write(
+    write_new(&tmp.join("coverage.md"), conv.coverage_markdown.as_bytes())?;
+    write_new(
         &tmp.join("README.md"),
         pack_readme(&conv.manifest).as_bytes(),
     )?;
@@ -370,6 +309,23 @@ mod erased {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+    #[test]
+    fn replacing_generated_evidence_preserves_hardlinked_source() {
+        let dir = std::env::temp_dir().join(format!("bri-audio-hardlink-{}", std::process::id()));
+        let source = dir.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        let original = source.join("original");
+        let evidence = dir.join("coverage.md");
+        std::fs::write(&original, b"original bytes").unwrap();
+        std::fs::hard_link(&original, &evidence).unwrap();
+        let output = destination(&evidence, &[source.canonicalize().unwrap()]).unwrap();
+        write(&output, b"generated report").unwrap();
+        assert_eq!(std::fs::read(&original).unwrap(), b"original bytes");
+        assert_eq!(std::fs::read(&evidence).unwrap(), b"generated report");
+        assert!(write_new(&evidence, b"forbidden overwrite").is_err());
+        assert_eq!(std::fs::read(&evidence).unwrap(), b"generated report");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     #[test]
     fn output_is_refused_under_inputs_before_creation() {
         let input =

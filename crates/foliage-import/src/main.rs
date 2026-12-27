@@ -50,39 +50,13 @@ fn source_image(root: &Path, rel: &str) -> Result<PathBuf> {
 }
 
 fn fresh_output(out: &Path, sources: &[&Path]) -> Result<PathBuf> {
-    let absolute = std::path::absolute(out)?;
-    let raw_parent = absolute.parent().context("output parent")?;
-    for ancestor in raw_parent.ancestors() {
-        ensure!(
-            !bri_files::is_link(&std::fs::symlink_metadata(ancestor)?),
-            "linked output parent {}",
-            ancestor.display()
-        );
-    }
-    let parent = raw_parent.canonicalize()?;
-    let name = absolute
-        .file_name()
-        .and_then(|n| n.to_str())
-        .context("output name")?;
-    let out = bri_package::path::inside(&parent, name).map_err(anyhow::Error::msg)?;
-    let compare = |p: &Path| {
-        #[cfg(windows)]
-        {
-            PathBuf::from(p.to_string_lossy().to_lowercase())
-        }
-        #[cfg(not(windows))]
-        {
-            p.to_path_buf()
-        }
-    };
-    for source in sources {
-        ensure!(
-            !compare(&out).starts_with(compare(source)),
-            "output must stay outside source roots"
-        );
-    }
-    ensure!(!out.exists(), "output exists");
-    Ok(out)
+    let destination =
+        bri_package::path::fresh_destination(out, sources).map_err(anyhow::Error::msg)?;
+    ensure!(
+        destination.parent().is_some_and(Path::is_dir),
+        "output parent must exist"
+    );
+    Ok(destination)
 }
 
 fn main() -> Result<()> {

@@ -719,6 +719,16 @@ const CORE_ROOTS: [&str; 17] = [
 /// `setSprayCanColor` swaps a translucent palette colour's can to this shape.
 /// No datablock names it literally, so it is imported explicitly.
 pub const EXTRA_MODELS: [&str; 1] = ["base/data/shapes/transspraycan.dts"];
+/// A loose asset is optional, but an unsafe or unreadable path is an error.
+fn loose_asset(root: &Path, path: &str, limit: u64) -> Result<Option<Vec<u8>>> {
+    let path = path.replace('\\', "/");
+    let file = bri_package::path::inside(root, &path).map_err(anyhow::Error::msg)?;
+    match bri_files::read_file_bounded(&file, limit) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading source asset {path}")),
+    }
+}
 /// `core` is the recovered `allGameScripts.cs`; `core_damage_types` the
 /// recovered `DamageTypes.cs` holding `initDefaultDamageTypes`.
 pub fn convert(root: &Path, core: &Path, core_damage_types: &Path, out: &Path) -> Result<Pack> {
@@ -887,10 +897,10 @@ pub fn convert(root: &Path, core: &Path, core_damage_types: &Path, out: &Path) -
         .map(|i| (i.icon.clone(), i.name.clone()))
         .collect();
     for path in paths {
-        let data = assets
-            .get(&path.to_ascii_lowercase())
-            .map(|(_, v)| v.clone())
-            .or_else(|| std::fs::read(root.join(&path)).ok());
+        let data = match assets.get(&path.to_ascii_lowercase()) {
+            Some((_, bytes)) => Some(bytes.clone()),
+            None => loose_asset(root, &path, 32 * 1024 * 1024)?,
+        };
         let Some(data) = data else {
             pack.diagnostics.push(format!("Missing model {path}"));
             continue;
@@ -928,8 +938,14 @@ pub fn convert(root: &Path, core: &Path, core_damage_types: &Path, out: &Path) -
                 found = true;
                 break;
             }
-            if let Ok(bytes) = std::fs::read(root.join(&path)) {
-                ensure!(bytes.len() <= 32 * 1024 * 1024, "Texture byte budget");
+            if let Some(bytes) = loose_asset(root, &path, 32 * 1024 * 1024)? {
+                imported_bytes = imported_bytes
+                    .checked_add(bytes.len())
+                    .context("Import size overflow")?;
+                ensure!(
+                    imported_bytes <= 256 * 1024 * 1024,
+                    "Aggregate asset byte budget"
+                );
                 assets.insert(path.to_ascii_lowercase(), (path, bytes));
                 found = true;
                 break;
@@ -1093,6 +1109,27 @@ fn guards(f: &bri_convert::tscript::Function) -> (f32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn loose_asset_requires_portable_path_and_bounds_actual_bytes() {
+        let tmp = std::env::temp_dir().join(format!("bri-loose-resource-{}", std::process::id()));
+        let source = tmp.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(tmp.join("outside.bin"), b"outside").unwrap();
+        std::fs::write(source.join("inside.bin"), b"bytes").unwrap();
+        let source = source.canonicalize().unwrap();
+        assert_eq!(
+            loose_asset(&source, "inside.bin", 5).unwrap().unwrap(),
+            b"bytes"
+        );
+        assert!(loose_asset(&source, "inside.bin", 4).is_err());
+        assert!(loose_asset(&source, "../outside.bin", 32).is_err());
+        assert!(loose_asset(&source, "..\\outside.bin", 32).is_err());
+        assert!(loose_asset(&source, "C:/outside.bin", 32).is_err());
+        assert!(loose_asset(&source, "inside.bin:stream", 32).is_err());
+        assert!(loose_asset(&source, "missing.bin", 5).unwrap().is_none());
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
     /// Made-up scripts in the shapes the sports balls use: a shared helper
     /// with a default and guards, called with and without a sound, and a
     /// direct `serverPlay3D`. A sound only some hits play stays out.

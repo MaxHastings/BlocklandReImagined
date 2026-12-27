@@ -285,7 +285,7 @@ pub(super) fn write(
     } = converted;
     let out = &opts.out;
     let put = |rel: &str, bytes: &[u8], report: &mut Report| -> Result<()> {
-        let path = out.join(rel);
+        let path = bri_package::path::inside(out, rel).map_err(anyhow::Error::msg)?;
         std::fs::create_dir_all(path.parent().context("output path")?)?;
         std::fs::write(path, bytes)?;
         report.files.push(rel.into());

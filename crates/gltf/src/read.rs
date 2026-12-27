@@ -179,6 +179,58 @@ impl Document {
         Ok(packed.chunks_exact(row))
     }
 
+    /// The count and component width of a supported accessor.
+    pub fn accessor_layout(&self, index: usize) -> Result<(usize, usize)> {
+        let accessor = array(&self.json, "accessors")
+            .get(index)
+            .with_context(|| format!("accessor {index} does not exist"))?;
+        let count = usize::try_from(
+            accessor["count"]
+                .as_u64()
+                .context("accessor without count")?,
+        )?;
+        ensure!(count <= 1 << 24, "accessor {index} is too large");
+        let width = match accessor["type"].as_str() {
+            Some("SCALAR") => 1,
+            Some("VEC2") => 2,
+            Some("VEC3") => 3,
+            Some("VEC4") => 4,
+            Some("MAT4") => 16,
+            other => bail!("accessor {index} has unsupported type {other:?}"),
+        };
+        Ok((count, width))
+    }
+
+    /// Bind a typed glTF attribute to the semantic consumer before allocation.
+    fn check_layout(&self, index: usize, widths: &[usize], count: Option<usize>) -> Result<()> {
+        let (rows, width) = self.accessor_layout(index)?;
+        ensure!(
+            widths.contains(&width) && count.is_none_or(|expected| expected == rows),
+            "accessor {index} layout does not match its attribute (got {rows}x{width})"
+        );
+        Ok(())
+    }
+
+    pub fn floats_attribute(
+        &self,
+        index: usize,
+        widths: &[usize],
+        count: Option<usize>,
+    ) -> Result<Vec<Vec<f32>>> {
+        self.check_layout(index, widths, count)?;
+        self.floats(index)
+    }
+
+    pub fn uints_attribute(
+        &self,
+        index: usize,
+        widths: &[usize],
+        count: Option<usize>,
+    ) -> Result<Vec<Vec<u32>>> {
+        self.check_layout(index, widths, count)?;
+        self.uints(index)
+    }
+
     /// Accessor `index` as rows of floats (normalized integers scaled to
     /// 0..1 or -1..1, plain integers as their values).
     pub fn floats(&self, index: usize) -> Result<Vec<Vec<f32>>> {
@@ -227,20 +279,7 @@ impl Document {
         let accessor = array(&self.json, "accessors")
             .get(index)
             .with_context(|| format!("accessor {index} does not exist"))?;
-        let count = usize::try_from(
-            accessor["count"]
-                .as_u64()
-                .context("accessor without count")?,
-        )?;
-        ensure!(count <= 1 << 24, "accessor {index} is too large");
-        let width = match accessor["type"].as_str() {
-            Some("SCALAR") => 1,
-            Some("VEC2") => 2,
-            Some("VEC3") => 3,
-            Some("VEC4") => 4,
-            Some("MAT4") => 16,
-            other => bail!("accessor {index} has unsupported type {other:?}"),
-        };
+        let (count, width) = self.accessor_layout(index)?;
         let kind = accessor["componentType"].as_u64().unwrap_or(0);
         let size = component_size(kind)
             .with_context(|| format!("accessor {index} has unknown componentType {kind}"))?;
@@ -427,6 +466,11 @@ fn resource(uri: &str, folder: Option<&Path>, limit: u64) -> Result<Vec<u8>> {
             && name.split('/').all(|part| part != ".."),
         "{uri} is outside the model's folder"
     );
+    let folder = if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
+    };
     let root = folder.canonicalize()?;
     let path = root
         .join(&name)

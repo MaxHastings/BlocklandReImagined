@@ -30,6 +30,52 @@ fn near(a: Vec3, b: Vec3) -> bool {
     a.distance(b) < 1e-3
 }
 
+#[test]
+fn malformed_primitive_attributes_fail_as_errors_before_indexing() {
+    for bad_width in [true, false] {
+        let mut g = super::testing::Gltf::new();
+        let pos = g.floats(&[0., 0., 0., 1., 0., 0., 0., 1., 0.], 3);
+        let normal = if bad_width {
+            g.floats(&[0., 0., 0.], 1)
+        } else {
+            g.floats(&[0., 0., 1.], 3)
+        };
+        let mesh = g.mesh(
+            "bad",
+            vec![json!({"attributes":{"POSITION": pos,"NORMAL": normal}})],
+        );
+        g.node(json!({"name":"body","mesh":mesh}), None);
+        let opts = Options::new("bad.glb", "out", Kind::Prop);
+        let error = convert_glb(&g.glb(), &opts)
+            .err()
+            .expect("bad attribute must be rejected");
+        assert!(
+            format!("{error:#}").contains("layout does not match"),
+            "{error:#}"
+        );
+    }
+}
+
+#[test]
+fn nonmonotonic_animation_keys_fail_before_sampling() {
+    let mut g = super::testing::Gltf::new();
+    let pos = g.floats(&[0., 0., 0., 1., 0., 0., 0., 1., 0.], 3);
+    let mesh = g.mesh("body", vec![json!({"attributes":{"POSITION": pos}})]);
+    let node = g.node(json!({"name":"body","mesh":mesh}), None);
+    g.animation(
+        "bad",
+        &[(node, "translation", "LINEAR", &[0., 2., 1.], &[0.; 9])],
+    );
+    let opts = Options::new("bad.glb", "out", Kind::Prop);
+    let error = convert_glb(&g.glb(), &opts)
+        .err()
+        .expect("unsorted keys must be rejected");
+    assert!(
+        format!("{error:#}").contains("strictly increasing"),
+        "{error:#}"
+    );
+}
+
 /// Where the figure's vertex `p` (model space, bind pose, skinned to
 /// `bone` alone) is with the bones' local rotations `pose`, the way a glTF
 /// viewer draws it, in the native frame: the reference the import must

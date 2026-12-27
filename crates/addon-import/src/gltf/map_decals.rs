@@ -81,6 +81,17 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((word(16), word(20)))
 }
 
+/// A picture is a portable relative asset name, never a linked outside file.
+fn picture_bytes(folder: &Path, file: &str) -> Result<Vec<u8>> {
+    let folder = if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
+    };
+    let path = bri_package::path::inside(folder, file).map_err(anyhow::Error::msg)?;
+    Ok(bri_files::read_file_bounded(&path, 256 << 20)?)
+}
+
 /// The decals the glTF's `bri_projector` nodes make, each with the file name of its picture (read from `folder`).
 fn node_decals(
     doc: &Document,
@@ -122,11 +133,10 @@ fn node_decals(
                 && !p.picture.contains(['/', '\\']),
             "`{name}`'s bri_projector needs a picture file name, a reach and a width above 0 and a field of view below 180"
         );
-        let file = folder.map(|f| f.join(&p.picture)).with_context(|| {
-            format!("`{name}`'s bri_projector has no folder to find its picture in")
-        })?;
-        let bytes = std::fs::read(&file)
-            .with_context(|| format!("`{name}`'s bri_projector picture {}", file.display()))?;
+        let folder =
+            folder.with_context(|| format!("`{name}`'s bri_projector has no picture folder"))?;
+        let bytes = picture_bytes(folder, &p.picture)
+            .with_context(|| format!("`{name}`'s bri_projector picture {}", p.picture))?;
         let size = png_size(&bytes).with_context(|| {
             format!(
                 "`{name}`'s bri_projector picture {} is not a PNG",
@@ -214,7 +224,7 @@ pub(super) fn decals(
         if copied.contains_key(picture) {
             continue;
         }
-        let bytes = std::fs::read(opts.input.parent().unwrap_or(Path::new(".")).join(picture))
+        let bytes = picture_bytes(opts.input.parent().unwrap_or(Path::new(".")), picture)
             .with_context(|| format!("Reading decal picture {picture}"))?;
         let name = format!("{id}_decal_{picture}");
         put(&format!("map/{name}"), &bytes, report)?;
@@ -230,7 +240,7 @@ pub(super) fn decals(
         let name = match copied.get(&picture.file) {
             Some(name) => name.clone(),
             None => {
-                let bytes = std::fs::read(dir.join(&picture.file))
+                let bytes = picture_bytes(dir, &picture.file)
                     .with_context(|| format!("Reading decal picture {}", picture.file))?;
                 ensure!(
                     bytes.starts_with(b"\x89PNG"),

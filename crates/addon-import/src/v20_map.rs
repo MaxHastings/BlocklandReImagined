@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct Options {
     /// `Map_Name.zip`, or its folder.
     pub input: PathBuf,
@@ -52,10 +53,15 @@ fn mirror(from: &Path, to: &Path) -> Result<()> {
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let (path, target) = (entry.path(), to.join(entry.file_name()));
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
+        let meta = std::fs::symlink_metadata(&path)?;
+        ensure!(
+            !bri_files::is_link(&meta),
+            "linked source member {}",
+            path.display()
+        );
+        if meta.is_dir() {
             mirror(&path, &target)?;
-        } else if kind.is_file() && std::fs::hard_link(&path, &target).is_err() {
+        } else if meta.is_file() && std::fs::hard_link(&path, &target).is_err() {
             std::fs::copy(&path, &target).with_context(|| format!("copying {}", path.display()))?;
         }
     }
@@ -122,11 +128,15 @@ pub fn import(opts: &Options) -> Result<Imported> {
 }
 
 pub(crate) fn import_with_installed(opts: &Options, installed: Option<&Path>) -> Result<Imported> {
-    ensure!(
-        !opts.out.exists(),
-        "{} already exists; give a new folder",
-        opts.out.display()
-    );
+    let sources = std::iter::once(opts.input.as_path())
+        .chain(opts.v20.as_deref())
+        .collect::<Vec<_>>();
+    let opts = Options {
+        out: bri_package::path::fresh_destination(&opts.out, &sources)
+            .map_err(anyhow::Error::msg)?,
+        ..opts.clone()
+    };
+    let opts = &opts;
     let input = opts
         .input
         .canonicalize()

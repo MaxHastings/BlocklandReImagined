@@ -449,6 +449,23 @@ pub fn import(opts: &Options) -> Result<Report> {
         opts.fps.is_finite() && (1.0..=120.0).contains(&opts.fps),
         "--fps is 1 to 120"
     );
+    let sources: Vec<&Path> = std::iter::once(opts.input.as_path())
+        .chain(opts.sky.as_deref())
+        .chain(opts.terrain.as_deref())
+        .chain(opts.scatter.iter().map(PathBuf::as_path))
+        .chain(opts.backdrop.as_deref())
+        .chain(opts.regions.as_deref())
+        .chain(opts.mapdata.as_deref())
+        .chain(opts.projector_pictures.as_deref())
+        .chain(opts.lighting.as_deref())
+        .collect();
+    let out = bri_package::path::protected_destination(&opts.out, &sources)
+        .map_err(anyhow::Error::msg)?;
+    let opts = Options {
+        out,
+        ..opts.clone()
+    };
+    let opts = &opts;
     if opts.out.exists() {
         ensure!(
             std::fs::read_dir(&opts.out)?.next().is_none(),
@@ -496,7 +513,7 @@ fn write(opts: &Options, id: &str, converted: Converted) -> Result<Report> {
     } = converted;
     let out = &opts.out;
     let put = |rel: &str, bytes: &[u8], report: &mut Report| -> Result<()> {
-        let path = out.join(rel);
+        let path = bri_package::path::inside(out, rel).map_err(anyhow::Error::msg)?;
         std::fs::create_dir_all(path.parent().context("output path")?)?;
         std::fs::write(path, bytes)?;
         report.files.push(rel.into());
@@ -706,6 +723,14 @@ pub fn convert(
         seen[n] = true;
         order.push(n);
         stack.extend(nodes[n].children.iter().rev());
+    }
+    // A root may be shared by another scene beneath a different parent.
+    // The current scene owns only its reachable hierarchy. Never reference
+    // an absent parent's native index or inherit its transform.
+    for &root in &roots {
+        if nodes[root].parent.is_some_and(|p| !seen[p]) {
+            nodes[root].parent = None;
+        }
     }
     // A map keeps every light and collision mesh as a node; nothing poses a
     // map's nodes, so it may hold far more than a body or an item.
@@ -918,16 +943,15 @@ pub fn convert(
             .as_ref()
             .filter(|l| l.has_terrain(&names[k]));
         // Baked light for this node's vertices, counted across its primitives.
-        let node_vertices: usize = array(gmesh, "primitives")
+        let node_vertices = array(gmesh, "primitives")
             .iter()
             .filter_map(|p| p["attributes"]["POSITION"].as_u64())
-            .map(|a| {
-                array(json, "accessors")
-                    .get(a as usize)
-                    .and_then(|a| a["count"].as_u64())
-                    .unwrap_or(0) as usize
-            })
-            .sum();
+            .try_fold(0usize, |total, accessor| -> Result<usize> {
+                let (count, _) = doc.accessor_layout(usize::try_from(accessor)?)?;
+                total
+                    .checked_add(count)
+                    .context("node vertex count overflow")
+            })?;
         let vertex_lights =
             vertex_lights::read(&json["nodes"][n]["extras"], own_scale, node_vertices)
                 .with_context(|| format!("`{}`'s bri_vertex_lights", names[k]))?;
@@ -958,24 +982,26 @@ pub fn convert(
                 continue;
             }
             let attr = &p["attributes"];
-            let positions = doc.floats(
+            let positions = doc.floats_attribute(
                 attr["POSITION"]
                     .as_u64()
                     .with_context(|| format!("`{}` primitive {pi} has no positions", names[k]))?
                     as usize,
+                &[3],
+                None,
             )?;
             let count = positions.len();
             let normals = attr["NORMAL"]
                 .as_u64()
-                .map(|a| doc.floats(a as usize))
+                .map(|a| doc.floats_attribute(a as usize, &[3], Some(count)))
                 .transpose()?;
             let uv = attr["TEXCOORD_0"]
                 .as_u64()
-                .map(|a| doc.floats(a as usize))
+                .map(|a| doc.floats_attribute(a as usize, &[2], Some(count)))
                 .transpose()?;
             let uv1 = attr["TEXCOORD_1"]
                 .as_u64()
-                .map(|a| doc.floats(a as usize))
+                .map(|a| doc.floats_attribute(a as usize, &[2], Some(count)))
                 .transpose()?;
             // A layer-blended surface (a terrain) is lit by its vertex colours: they are its baked light and are kept.
             let mapped = world_lighting.is_some_and(|l| l.maps(pi));
@@ -989,7 +1015,7 @@ pub fn convert(
             let colors = attr["COLOR_0"]
                 .as_u64()
                 .filter(|_| layered && terrain_lighting.is_none())
-                .map(|a| doc.floats(a as usize))
+                .map(|a| doc.floats_attribute(a as usize, &[3, 4], Some(count)))
                 .transpose()?;
             if attr.get("COLOR_0").is_some() && !layered && warned.insert("color") {
                 report.warnings.push(
@@ -1003,13 +1029,21 @@ pub fn convert(
                 ));
             }
             let indices: Vec<u32> = match p["indices"].as_u64() {
-                Some(a) => doc.uints(a as usize)?.into_iter().map(|r| r[0]).collect(),
+                Some(a) => doc
+                    .uints_attribute(a as usize, &[1], None)?
+                    .into_iter()
+                    .map(|r| r[0])
+                    .collect(),
                 None => (0..count as u32).collect(),
             };
             ensure!(
                 indices.iter().all(|i| (*i as usize) < count),
                 "`{}` primitive {pi} has an index past its vertices",
                 names[k]
+            );
+            ensure!(
+                mode != 4 || indices.len().is_multiple_of(3),
+                "primitive {pi} has an incomplete triangle list"
             );
             let triangles: Vec<[u32; 3]> = match mode {
                 4 => indices
@@ -1176,19 +1210,21 @@ pub fn convert(
                 }
             }
             if skinned {
-                let joint_rows =
-                    doc.uints(attr["JOINTS_0"].as_u64().unwrap_or(u64::MAX) as usize)?;
-                let weight_rows = doc.floats(
+                let joint_rows = doc.uints_attribute(
+                    attr["JOINTS_0"]
+                        .as_u64()
+                        .context("JOINTS_0 is not an accessor")? as usize,
+                    &[4],
+                    Some(count),
+                )?;
+                let weight_rows = doc.floats_attribute(
                     attr["WEIGHTS_0"]
                         .as_u64()
                         .with_context(|| format!("`{}` has joints but no weights", names[k]))?
                         as usize,
+                    &[4],
+                    Some(count),
                 )?;
-                ensure!(
-                    joint_rows.len() == count && weight_rows.len() == count,
-                    "`{}` joints and weights do not match its vertices",
-                    names[k]
-                );
                 if attr.get("JOINTS_1").is_some() {
                     dropped_weights += count;
                 }
@@ -1295,7 +1331,7 @@ pub fn convert(
         if let Some(skin_out) = &mut mesh.skin {
             let ibm = match skin.and_then(|s| s["inverseBindMatrices"].as_u64()) {
                 Some(a) => doc
-                    .floats(a as usize)?
+                    .floats_attribute(a as usize, &[16], Some(joints.len()))?
                     .into_iter()
                     .map(|m| Mat4::from_cols_slice(&m))
                     .collect(),
@@ -2079,24 +2115,39 @@ fn sample_clip(
             .get(c["sampler"].as_u64().unwrap_or(u64::MAX) as usize)
             .with_context(|| format!("`{source}` names a missing sampler"))?;
         let times: Vec<f32> = doc
-            .floats(sampler["input"].as_u64().context("sampler without input")? as usize)?
+            .floats_attribute(
+                sampler["input"].as_u64().context("sampler without input")? as usize,
+                &[1],
+                None,
+            )?
             .into_iter()
             .map(|r| r[0])
             .collect();
-        let values = doc.floats(
-            sampler["output"]
-                .as_u64()
-                .context("sampler without output")? as usize,
-        )?;
+        ensure!(
+            !times.is_empty() && times[0] >= 0.0 && times.windows(2).all(|w| w[0] < w[1]),
+            "`{source}` sampler times must be nonnegative and strictly increasing"
+        );
         let interpolation = sampler["interpolation"]
             .as_str()
             .unwrap_or("LINEAR")
             .to_string();
-        let per = if interpolation == "CUBICSPLINE" { 3 } else { 1 };
         ensure!(
-            !times.is_empty() && values.len() == times.len() * per,
-            "`{source}` has a sampler whose times and values do not match"
+            matches!(interpolation.as_str(), "LINEAR" | "STEP" | "CUBICSPLINE"),
+            "`{source}` has unsupported animation interpolation"
         );
+        let per = if interpolation == "CUBICSPLINE" { 3 } else { 1 };
+        let values = doc.floats_attribute(
+            sampler["output"]
+                .as_u64()
+                .context("sampler without output")? as usize,
+            &[if path == "rotation" { 4 } else { 3 }],
+            Some(
+                times
+                    .len()
+                    .checked_mul(per)
+                    .context("sampler row count overflow")?,
+            ),
+        )?;
         channels.push(Channel {
             node,
             path,
@@ -2114,6 +2165,11 @@ fn sample_clip(
         .map(|c| *c.times.last().unwrap())
         .fold(f32::MIN, f32::max);
     let duration = (end - start).max(0.0);
+    let intervals = (duration * opts.fps).round();
+    ensure!(
+        intervals.is_finite() && intervals <= 100_000.0,
+        "`{source}` is too long"
+    );
     let found = role(source);
     let lower = safe_name(source);
     let (name, play) = match found {
@@ -2130,9 +2186,9 @@ fn sample_clip(
     let frames = if duration <= 1e-4 {
         1
     } else if looping {
-        ((duration * opts.fps).round() as usize).max(1)
+        (intervals as usize).max(1)
     } else {
-        ((duration * opts.fps).round() as usize).max(1) + 1
+        (intervals as usize).max(1) + 1
     };
     ensure!(frames <= 100_000, "`{source}` is too long");
     let time = |i: usize| {
@@ -2147,6 +2203,14 @@ fn sample_clip(
     // Each animated node's local transform at every frame, rest where a
     // path is not animated.
     let animated: BTreeSet<usize> = channels.iter().map(|c| c.node).collect();
+    let track_bytes = frames
+        .checked_mul(animated.len())
+        .and_then(|n| n.checked_mul(3 * 4 + 4 * 4 + 3 * 4))
+        .context("animation sample budget overflow")?;
+    ensure!(
+        track_bytes <= 256 << 20,
+        "animation materialized sample budget exceeded"
+    );
     let mut tracks = Vec::new();
     let mut root_drift = None;
     for node in animated {
