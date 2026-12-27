@@ -1460,17 +1460,25 @@ anything):
 | `place_voxel` | no generated world runs, it has no such material, the spot is outside it or taken, the brick limit is reached, or no world-edit share is left |
 | copy work: `copy_build`, `copy_box`, `cut_copy`, `paint_copy`, `load_copy`, `plant_copy` and the other copy, ghost, fill and super-cut operations | the command did not come from the player the copy is for (an administrator may also cancel or drop anyone's); `load_copy` also when its tool is not an item of this server. What the copy work then finds (nothing to copy, no room) is told to the player and the Add-On as it happens, so `require` cannot foresee it |
 
-The checks all look at the world as it is before the call; two required
-operations that compete for the same last slot or share are not told apart,
-so the second is caught as described next. Every other operation is not
-checked: it is carried out, and a failure there is caught the same way. If one cannot be done, the call takes no
-effect: its state changes are dropped, none of its operations run, and a
-command's player hears why ("P's tools are full"); the host log gets an
-`op.required` report. A required operation that still fails as it is
-carried out drops the call's state changes too (operations already done
-stay done, so put required ones first). Operations you do not `require`
-behave as before: a failure is an `op.failed` warning and the rest of the
-call stands, which is right for a message to a player who just left.
+A single required operation at the head of the operation list is checked
+against the live world. For a group through the last required operation,
+the engine can reserve ordered inventory transfers: non-equipping
+`give_item` and `take_item` from an unmounted slot. It checks the whole
+prefix against the planned slots, including any unrequired transfers in
+that prefix, so competing requests for one slot fail before anything runs.
+Other multi-operation prefixes are refused up front; put required
+operations first and separate unrelated world changes into their own calls.
+
+If a preflight check fails, the call takes no effect: its state changes
+are dropped, none of its operations run, and the player hears why. The
+host log gets an `op.required` report. A required operation outside an
+inventory batch can still fail when carried out (for example a spawned
+body does not fit); the remaining operations stop, queued Add-On events
+are not sent, and state changes are rolled back where subsequent
+callbacks did not change them. Arbitrary world changes cannot be undone.
+Operations after the last required one that you do not `require` behave
+as before: a failure is an `op.failed` warning and the rest of the call
+stands.
 Each distinct refusal is also printed once to the console, as `<package>: <operation> refused: <why>`, so a rule that asks for something the engine will not do is not silent.
 Read `player(p).tools` first when you want to tell the player before
 they pay.

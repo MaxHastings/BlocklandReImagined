@@ -1051,3 +1051,49 @@ fn calibration_measures_the_gpu_quickly() {
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
+
+/// A successful init and camera callback have already changed the host's
+/// live handle table. Their pending requests must reach the adapter once.
+#[test]
+fn init_and_camera_physics_requests_reach_the_ordinary_frame_once() {
+    use bri_client_sandbox::bodies::PhysicsCommand;
+    let wat = r#"(module
+      (import "bri" "rigid_create" (func $create (param i32) (result i32)))
+      (import "bri" "rigid_remove" (func $remove (param i32)))
+      (memory (export "memory") 1)
+      (global $body (mut i32) (i32.const 0))
+      (global $removed (mut i32) (i32.const 0))
+      (func (export "init")
+        (f32.store (i32.const 0) (f32.const 1))
+        (f32.store (i32.const 4) (f32.const 1))
+        (f32.store (i32.const 52) (f32.const 1))
+        (f32.store (i32.const 80) (f32.const 1))
+        (global.set $body (call $create (i32.const 0))))
+      (func (export "camera_frame") (param f32 f32)
+        (if (i32.eqz (global.get $removed))
+          (then
+            (call $remove (global.get $body))
+            (global.set $removed (i32.const 1)))))
+      (func (export "frame") (param f32 f32)))"#;
+    let dir = make(wat, &["physics.local", "camera.control"], &[]);
+    let mut addon = start(&load(dir.path()), budgets()).unwrap();
+    addon.camera_frame(0.0, 0.016, [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
+    let first = addon.frame(frame(0.0)).unwrap();
+    assert!(matches!(first.physics.as_slice(),
+        [PhysicsCommand::Create { body: a, .. }, PhysicsCommand::Remove { body: b }] if a == b));
+    addon.camera_frame(1.0, 0.016, [0.0; 3], [0.0, 0.0, -1.0]).unwrap();
+    assert!(addon.frame(frame(1.0)).unwrap().physics.is_empty());
+}
+
+#[test]
+fn oversized_sound_is_rejected_by_shared_bounded_reader() {
+    use bri_client_sandbox::addon::MAX_SOUND_BYTES;
+    let dir = make(r#"(module (memory (export "memory") 1))"#, &["audio"], &[]);
+    let manifest = dir.path().join("package.json");
+    let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    value["client"]["sounds"] = serde_json::json!(["client/big.wav"]);
+    std::fs::write(&manifest, value.to_string()).unwrap();
+    let file = std::fs::File::create(dir.path().join("client/big.wav")).unwrap();
+    file.set_len(MAX_SOUND_BYTES as u64 + 1).unwrap();
+    assert!(load_error(dir.path()).contains(&"client.too_large".into()));
+}

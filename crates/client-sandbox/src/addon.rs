@@ -142,6 +142,7 @@ impl AddOnCode {
                 )
                 .at(at("shaders")),
             );
+            return Err(problems);
         }
         if !client.shaders.is_empty() && !capabilities.contains(&Capability::RenderShader) {
             problems.push(
@@ -191,28 +192,24 @@ impl AddOnCode {
         }
         let mut sound_files = Vec::new();
         for sound in &client.sounds {
-            match check_path(dir, sound) {
-                Err(mut e) => problems.append(&mut e),
-                Ok(path) => {
-                    let lower = sound.to_ascii_lowercase();
-                    let bytes = std::fs::read(&path).unwrap_or_default();
-                    if !(lower.ends_with(".wav") || lower.ends_with(".ogg")) {
-                        problems.push(
-                            Diagnostic::error("client.sound", "sounds are .wav or .ogg files")
-                                .at(format!("{}/{sound}", json.id)),
-                        );
-                    } else if bytes.is_empty() || bytes.len() > MAX_SOUND_BYTES {
-                        problems.push(
-                            Diagnostic::error(
-                                "client.sound",
-                                format!("a sound file is 1 byte to {MAX_SOUND_BYTES} bytes"),
-                            )
-                            .at(format!("{}/{sound}", json.id)),
-                        );
-                    } else {
-                        sound_files.push((sound.clone(), bytes));
-                    }
-                }
+            let lower = sound.to_ascii_lowercase();
+            if !(lower.ends_with(".wav") || lower.ends_with(".ogg")) {
+                problems.push(
+                    Diagnostic::error("client.sound", "sounds are .wav or .ogg files")
+                        .at(format!("{}/{sound}", json.id)),
+                );
+                continue;
+            }
+            match read(dir, sound, MAX_SOUND_BYTES) {
+                Ok(bytes) if !bytes.is_empty() => sound_files.push((sound.clone(), bytes)),
+                Ok(_) => problems.push(
+                    Diagnostic::error(
+                        "client.sound",
+                        format!("a sound file is 1 byte to {MAX_SOUND_BYTES} bytes"),
+                    )
+                    .at(format!("{}/{sound}", json.id)),
+                ),
+                Err(mut errors) => problems.append(&mut errors),
             }
         }
         for c in &capabilities {
@@ -320,20 +317,14 @@ fn check_path(dir: &Path, relative: &str) -> Result<std::path::PathBuf, Vec<Diag
 
 fn read(dir: &Path, relative: &str, limit: usize) -> Result<Vec<u8>, Vec<Diagnostic>> {
     let path = check_path(dir, relative)?;
-    let size = std::fs::metadata(&path)
-        .map_err(|e| vec![Diagnostic::error("client.missing", e.to_string()).at(relative)])?
-        .len();
-    if size > limit as u64 {
-        return Err(vec![
-            Diagnostic::error(
-                "client.too_large",
-                format!("`{relative}` is {size} bytes; the limit is {limit}"),
-            )
-            .at(relative),
-        ]);
-    }
-    std::fs::read(&path)
-        .map_err(|e| vec![Diagnostic::error("client.read", e.to_string()).at(relative)])
+    bri_files::read_file_bounded(&path, limit as u64).map_err(|e| {
+        let code = if e.kind() == std::io::ErrorKind::InvalidData {
+            "client.too_large"
+        } else {
+            "client.read"
+        };
+        vec![Diagnostic::error(code, e.to_string()).at(relative)]
+    })
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

@@ -3318,12 +3318,18 @@ impl WeaponsWorld {
         }
         removed
     }
+    /// Check the same event admission used by take_item. Non-held item
+    /// transfers don't enqueue image events, so a reserved batch can reuse it.
+    pub fn check_command_event_budget(&self) -> Result<()> {
+        ensure!(self.events.len() < 8192, "Command event budget");
+        Ok(())
+    }
     /// Take one `item` out of an actor's tools (`%obj.tool[%slot] = 0`):
     /// the selected slot if it holds one, else the first that does. A held
     /// item is put away first. The slot it came from, or `None` when they
     /// carry none.
     pub fn take_item(&mut self, id: ActorId, item: &str) -> Result<Option<usize>> {
-        ensure!(self.events.len() < 8192, "Command event budget");
+        self.check_command_event_budget()?;
         let a = self.actors.get(&id).context("Unknown actor")?;
         let holds = |slot: usize| a.inventory.get(slot).and_then(Option::as_deref) == Some(item);
         let Some(slot) = a

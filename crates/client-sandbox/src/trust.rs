@@ -16,6 +16,7 @@ use std::path::Path;
 
 pub const TRUST_FILE: &str = "addon-trust.json";
 pub const TRUST_SCHEMA: u32 = 1;
+const MAX_TRUST_BYTES: u64 = 16 * 1024 * 1024;
 
 /// What the player granted one Add-On on one server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -157,7 +158,7 @@ pub enum TrustDecision {
 impl TrustStore {
     pub fn load(dir: &Path) -> anyhow::Result<Self> {
         let path = dir.join(TRUST_FILE);
-        match std::fs::read(&path) {
+        match bri_files::read_file_bounded(&path, MAX_TRUST_BYTES) {
             Ok(bytes) => {
                 let store: Self = serde_json::from_slice(&bytes)?;
                 anyhow::ensure!(
@@ -175,9 +176,9 @@ impl TrustStore {
 
     pub fn save(&self, dir: &Path) -> anyhow::Result<()> {
         std::fs::create_dir_all(dir)?;
-        let temp = dir.join(format!("{TRUST_FILE}.{}.tmp", std::process::id()));
-        std::fs::write(&temp, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(&temp, dir.join(TRUST_FILE))?;
+        let bytes = serde_json::to_vec_pretty(self)?;
+        anyhow::ensure!(bytes.len() as u64 <= MAX_TRUST_BYTES, "Add-On trust store is too large");
+        bri_files::replace(&dir.join(TRUST_FILE), &bytes)?;
         Ok(())
     }
 

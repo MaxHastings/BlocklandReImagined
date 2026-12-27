@@ -48,6 +48,12 @@ fn cmd_shoot(p) { fire("kit:projectile/round", 30.0, 5.0, 30.0, 0.0, -60.0, 0.0,
 fn cmd_toss(p, item, x, z) { drop_item(item, x, 0.2, z); }
 fn cmd_bag(p, x, z) { drop_item("kit:weapon/ammo", x, 0.2, z, 0.0, 0.0, 0.0, #{ rounds: 25 }); }
 fn cmd_renew(p, id, seconds) { require(renew_drop(id, seconds)); }
+fn cmd_place_missing_mover(p) {
+    place_item("kit:weapon/gun", 4.0, 0.2, 4.0, 0.0, 1.0, 0.0, "missing", 30);
+}
+fn cmd_require_missing_mover(p) {
+    require(place_item("kit:weapon/gun", 4.0, 0.2, 4.0, 0.0, 1.0, 0.0, "missing", 30));
+}
 fn cmd_grab(p, id) { pick_up(p, id); }
 fn cmd_take(p, item) { take_item(p, item); }
 fn cmd_give(p, item) { give_item(p, item, true); }
@@ -68,6 +74,16 @@ fn cmd_buy(p, item) {
     add_player(p, "bits", -5);
     require(give_item(p, item, false));
     set("sales", get("sales") + 1);
+}
+fn cmd_buy_pair(p) {
+    add_player(p, "bits", -5);
+    require(give_item(p, "kit:weapon/gun", false));
+    require(give_item(p, "kit:weapon/mine", false));
+    set("sales", get("sales") + 1);
+}
+fn cmd_trade(p) {
+    require(take_item(p, "kit:weapon/gun"));
+    require(give_item(p, "kit:weapon/ammo", false));
 }
 // Buying back: paid only if there was an item to take.
 fn cmd_sell(p, item) {
@@ -102,11 +118,15 @@ fn behaviour() -> Value {
             command("toss", &["string", "float", "float"]),
             command("bag", &["float", "float"]),
             command("renew", &["int", "int"]),
+            command("place_missing_mover", &[]),
+            command("require_missing_mover", &[]),
             command("grab", &["int"]),
             command("take", &["string"]),
             command("give", &["string"]),
             command("facts", &[]),
             command("buy", &["string"]),
+            command("buy_pair", &[]),
+            command("trade", &[]),
             command("sell", &["string"]),
             command("fill", &[]),
             command("bits", &[]),
@@ -723,4 +743,65 @@ fn a_use_only_item_is_left_by_walking_and_taken_by_a_rules_pick_up() {
     g.steps(2);
     assert!(g.drops("kit:weapon/crate").is_empty(), "the rule took it");
     assert!(g.diagnostics().is_empty(), "{:?}", g.diagnostics());
+}
+
+#[test]
+fn required_inventory_operations_reserve_shared_slots_before_charging() {
+    let mut g = Game::new();
+    let a = g.join(Vec3::new(0.0, 0.05, 0.0));
+    g.steps(2);
+    for n in 1..=8 {
+        if g.s.tool_inventories()[&a]
+            .slots
+            .iter()
+            .filter(|slot| slot.is_none())
+            .count()
+            <= 1
+        {
+            break;
+        }
+        g.s.give_item(a, &format!("kit:weapon/f{n}")).unwrap();
+    }
+    let before = g.s.tool_inventories()[&a].slots.clone();
+    assert_eq!(before.iter().filter(|slot| slot.is_none()).count(), 1);
+    let refusal = g.run(a, "buy_pair", vec![]).unwrap_err();
+    assert!(
+        refusal.to_string().contains("tools are full"),
+        "{refusal:#}"
+    );
+    assert_eq!(g.s.tool_inventories()[&a].slots, before);
+    g.run(a, "bits", vec![]).unwrap();
+    assert_eq!(g.value("bits"), json!(10));
+    assert_eq!(g.value("sales"), json!(0));
+
+    let filler = before
+        .iter()
+        .flatten()
+        .find(|item| item.starts_with("kit:weapon/f"))
+        .unwrap()
+        .clone();
+    g.run(a, "take", vec![text(&filler)]).unwrap();
+    g.run(a, "buy_pair", vec![]).unwrap();
+    assert!(g.holds(a, "kit:weapon/gun") && g.holds(a, "kit:weapon/mine"));
+    g.run(a, "bits", vec![]).unwrap();
+    assert_eq!(g.value("bits"), json!(5));
+    assert_eq!(g.value("sales"), json!(1));
+
+    // A full inventory may sell an unmounted item then take a replacement:
+    // reservation follows the actual ordered slot mutations.
+    assert!(g.s.tool_inventories()[&a].slots.iter().all(Option::is_some));
+    g.run(a, "trade", vec![]).unwrap();
+    assert!(!g.holds(a, "kit:weapon/gun") && g.holds(a, "kit:weapon/ammo"));
+}
+
+#[test]
+fn placing_on_an_unknown_mover_never_publishes_a_loose_drop() {
+    let mut g = Game::new();
+    let a = g.join(Vec3::new(0.0, 0.05, 0.0));
+    g.steps(2);
+    let before = g.s.weapon_view().drops.len();
+    assert!(g.run(a, "require_missing_mover", vec![]).unwrap_err().to_string().contains("No map mover"));
+    assert_eq!(g.s.weapon_view().drops.len(), before);
+    g.run(a, "place_missing_mover", vec![]).unwrap();
+    assert_eq!(g.s.weapon_view().drops.len(), before);
 }

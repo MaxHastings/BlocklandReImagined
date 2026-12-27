@@ -870,8 +870,9 @@ fn number(value: &Dynamic) -> Fallible<f64> {
 }
 fn float(value: &Dynamic) -> Fallible<f32> {
     let v = number(value)?;
-    if v.is_finite() {
-        Ok(v as f32)
+    let narrowed = v as f32;
+    if narrowed.is_finite() {
+        Ok(narrowed)
     } else {
         fail("number is not finite")
     }
@@ -887,9 +888,9 @@ fn id(value: &Dynamic) -> Fallible<u64> {
 fn push(op: Op) -> Fallible<INT> {
     with(|i| {
         permit_write(i)?;
-        if i.ops.len() >= MAX_OPS_PER_CALL {
+        if i.ops.len() + interop::transaction_ops() >= MAX_OPS_PER_CALL {
             return fail(format!(
-                "more than {MAX_OPS_PER_CALL} operations in one call"
+                "more than {MAX_OPS_PER_CALL} operations in one call chain"
             ));
         }
         i.ops.push(op);
@@ -1888,10 +1889,11 @@ fn register_api(engine: &mut Engine) {
                     i.written.insert(e, vars);
                 }
                 let v = to_json(&value)?;
-                i.written
-                    .get_mut(&e)
-                    .expect("inserted above")
-                    .insert(key.into(), v);
+                let vars = i.written.get_mut(&e).expect("inserted above");
+                if !vars.contains_key(key) && vars.len() >= ops::MAX_SPAWN_VARS {
+                    return fail(format!("an entity holds at most {} variables", ops::MAX_SPAWN_VARS));
+                }
+                vars.insert(key.into(), v);
                 Ok(())
             })
         },
@@ -5106,6 +5108,16 @@ thread_local! {
     static OFFSET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Preserve a completed script's actual work across host operation commits,
+/// which may synchronously run another script. The outer caller charges this
+/// completed call when it regains control.
+pub struct OperationCharge(u64);
+impl Drop for OperationCharge {
+    fn drop(&mut self) {
+        OPERATIONS.with(|o| o.set(self.0));
+    }
+}
+
 /// Compiled scripts for every package with behaviour.
 pub struct Runtime {
     engine: Engine,
@@ -5506,6 +5518,10 @@ impl Runtime {
     /// succeeded or not: what the engine charges to the caller's share.
     pub fn last_operations(&self) -> u64 {
         OPERATIONS.with(std::cell::Cell::get)
+    }
+    #[must_use]
+    pub fn preserve_operation_charge(&self) -> OperationCharge {
+        OperationCharge(self.last_operations())
     }
     /// Run one function. On error nothing of the call is kept.
     pub fn call(&self, package: &str, call: Call<'_>) -> Result<Outcome, Diagnostic> {

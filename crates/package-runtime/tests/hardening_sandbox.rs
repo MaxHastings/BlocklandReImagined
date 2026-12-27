@@ -1560,3 +1560,33 @@ fn colours() {
         ]
     );
 }
+
+#[test]
+fn entity_variable_growth_is_bounded_across_successful_callbacks() {
+    let (_, rt) = runtime(
+        "fn add(key) { entity_set(42, key, 1); }",
+        json!([]),
+    );
+    let mut vars = BTreeMap::from([(42, BTreeMap::new())]);
+    for n in 0..ops::MAX_SPAWN_VARS {
+        let mut c = call("add", Budget::Think);
+        c.args.push(Dynamic::from(format!("key_{n}")));
+        c.entity_vars = Arc::new(vars);
+        vars = rt.call("probe", c).unwrap().entity_vars;
+    }
+    let mut c = call("add", Budget::Think);
+    c.args.push(Dynamic::from("another"));
+    c.entity_vars = Arc::new(vars.clone());
+    assert!(rt.call("probe", c).unwrap_err().message.contains("at most"));
+    // Existing entries remain writable at the limit.
+    let mut c = call("add", Budget::Think);
+    c.args.push(Dynamic::from("key_0"));
+    c.entity_vars = Arc::new(vars);
+    assert_eq!(rt.call("probe", c).unwrap().entity_vars[&42].len(), ops::MAX_SPAWN_VARS);
+}
+
+#[test]
+fn repeated_provides_cannot_amplify_one_file_into_owned_copies() {
+    let spec = script_pkg("main.rhai").provide("script", "alias", "main.rhai", "fn f() { }");
+    assert!(load_err(&[spec]).contains(&"package.file.duplicate".to_string()));
+}

@@ -353,7 +353,7 @@ impl Sandbox {
             camera_frame,
             stopped: None,
             gpu_strikes: 0,
-            init_log: Vec::new(),
+            pending_frame: true,
             _ticker: self.ticker.clone(),
         };
         if let Ok(init) = addon
@@ -363,8 +363,8 @@ impl Sandbox {
             init.call(&mut addon.store, ())
                 .map_err(|e| stopped(&mut addon.store, e))?;
         }
-        // What start and init logged arrives with the first frame.
-        addon.init_log = std::mem::take(&mut addon.store.data_mut().frame.log);
+        // Start/init output remains pending for the first ordinary frame.
+        // This includes physics commands whose handles are already live.
         Ok(addon)
     }
 }
@@ -744,7 +744,9 @@ pub struct AddOn {
     camera_frame: Option<TypedFunc<(f32, f32), ()>>,
     stopped: Option<Stopped>,
     gpu_strikes: u32,
-    init_log: Vec<String>,
+    /// Start/init and pre-render camera output must be delivered once by
+    /// the ordinary frame, under the same output budgets.
+    pending_frame: bool,
     _ticker: Arc<Ticker>,
 }
 
@@ -757,10 +759,9 @@ impl AddOn {
         let budgets = self.store.data().budgets.clone();
         {
             let state = self.store.data_mut();
-            state.frame = Frame {
-                log: std::mem::take(&mut self.init_log),
-                ..Frame::default()
-            };
+            if !self.pending_frame {
+                state.frame = Frame::default();
+            }
             state.focused = input.focused;
             state.controls = input.controls;
             let (eye, forward) = (input.eye, input.forward);
@@ -790,6 +791,7 @@ impl AddOn {
                 return Err(self.stop(reason));
             }
         }
+        self.pending_frame = false;
         Ok(&self.store.data().frame)
     }
 
@@ -828,6 +830,10 @@ impl AddOn {
         let budgets = self.store.data().budgets.clone();
         {
             let state = self.store.data_mut();
+            if !self.pending_frame {
+                state.frame = Frame::default();
+                self.pending_frame = true;
+            }
             state.shot = None;
             state.camera = [eye[0], eye[1], eye[2], forward[0], forward[1], forward[2]];
         }
@@ -839,9 +845,8 @@ impl AddOn {
             let reason = stopped(&mut self.store, e);
             return Err(self.stop(reason));
         }
-        // Lines it logged arrive with the next frame.
-        let log = std::mem::take(&mut self.store.data_mut().frame.log);
-        self.init_log.extend(log);
+        // All queued output belongs to the pending ordinary frame, not
+        // just the log. Never discard a live body creation/removal.
         Ok(self.store.data_mut().shot.take())
     }
 

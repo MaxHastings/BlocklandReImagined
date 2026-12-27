@@ -85,13 +85,17 @@ impl Package {
     fn read(dir: &Path, entry: &PackageEntry) -> Result<Self, Rejected<Self>> {
         let manifest_bytes = bri_package::path::inside(dir, MANIFEST_FILE)
             .map_err(std::io::Error::other)
-            .and_then(std::fs::read)
+            .and_then(|path| bri_files::read_file_bounded(&path, bri_package::library::MAX_MANIFEST_BYTES))
             .map_err(|e| {
                 (
                     None,
                     vec![
                         Diagnostic::error(
-                            "package.manifest_missing",
+                            if e.kind() == std::io::ErrorKind::InvalidData {
+                                "manifest.too_large"
+                            } else {
+                                "package.manifest_missing"
+                            },
                             format!("cannot read {MANIFEST_FILE}: {e}"),
                         )
                         .at(location(&entry.id, MANIFEST_FILE))
@@ -118,6 +122,7 @@ impl Package {
         }
         let mut assets = Vec::new();
         let mut total = manifest_bytes.len();
+        let mut files = BTreeSet::new();
         for provide in &manifest.provides {
             // Unknown kinds were reported with the manifest.
             let Some(kind) = Kind::parse(&provide.kind) else {
@@ -164,29 +169,28 @@ impl Package {
                     );
                 }
             }
-            let bytes = match std::fs::read(&path) {
+            // An alias must not amplify one physical file into unbounded owned
+            // copies. Package paths have portable names across platforms.
+            if !files.insert(provide.file.to_ascii_lowercase()) {
+                out.push(Diagnostic::error(
+                    "package.file.duplicate",
+                    format!("{} is provided more than once", provide.file),
+                ).at(at));
+                continue;
+            }
+            let limit = kind.max_bytes().min(MAX_PACKAGE_BYTES.saturating_sub(total));
+            let bytes = match bri_files::read_file_bounded(&path, limit as u64) {
                 Ok(bytes) => bytes,
                 Err(e) => {
-                    out.push(
-                        Diagnostic::error(
-                            "package.file.missing",
-                            format!("cannot read `{}`: {e}", provide.file),
-                        )
-                        .at(at),
-                    );
+                    let code = if e.kind() == std::io::ErrorKind::InvalidData {
+                        if limit < kind.max_bytes() { "package.too_large" }
+                        else { "package.file.too_large" }
+                    } else { "package.file.missing" };
+                    out.push(Diagnostic::error(code,
+                        format!("cannot read `{}`: {e}", provide.file)).at(at));
                     continue;
                 }
             };
-            if bytes.len() > kind.max_bytes() {
-                out.push(
-                    Diagnostic::error(
-                        "package.file.too_large",
-                        format!("{} bytes; the limit is {}", bytes.len(), kind.max_bytes()),
-                    )
-                    .at(at),
-                );
-                continue;
-            }
             total += bytes.len();
             assets.push(Asset {
                 id: provide.id.clone(),
@@ -194,12 +198,6 @@ impl Package {
                 file: provide.file.clone(),
                 bytes,
             });
-        }
-        if total > MAX_PACKAGE_BYTES {
-            out.push(
-                Diagnostic::error("package.too_large", format!("{total} bytes of files is over the package limit of {MAX_PACKAGE_BYTES} bytes"))
-                    .at(location(&id, "")),
-            );
         }
         let mut package = Self {
             dir: dir.to_path_buf(),
@@ -506,14 +504,8 @@ impl Package {
         let mut changed = Vec::new();
         for (file, loaded) in self.script_sources() {
             let path = bri_package::path::inside(&self.dir, file)?;
-            let bytes = std::fs::read(&path).map_err(|e| format!("cannot read {file}: {e}"))?;
-            if bytes.len() > Kind::Script.max_bytes() {
-                return Err(format!(
-                    "{file} is {} bytes; the limit is {}",
-                    bytes.len(),
-                    Kind::Script.max_bytes()
-                ));
-            }
+            let bytes = bri_files::read_file_bounded(&path, Kind::Script.max_bytes() as u64)
+                .map_err(|e| format!("cannot read {file}: {e}"))?;
             let source = String::from_utf8(bytes).map_err(|_| format!("{file} is not UTF-8"))?;
             if source != loaded {
                 changed.push((file.to_string(), source));
