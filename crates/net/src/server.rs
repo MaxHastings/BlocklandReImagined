@@ -2466,6 +2466,16 @@ async fn run(
                             None=>recorder.map_change_failed(&mut session,admin,"This host cannot change maps"),
                         }
                     }
+                } else if let Some(peer)=peers.get(&owner){
+                    // A command in flight when the connection was replaced by a
+                    // resume (`generation` no longer matches) would otherwise drop
+                    // with no reply, and the client's `command` helper waits the
+                    // full stall budget. Answer it on the current connection so the
+                    // caller gets an immediate rejection instead of a silent stall.
+                    match codec::encode(&Message::Reply{sequence:request.sequence,result:Err(bri_sim::session::Rejection::message("connection replaced"))}) {
+                        Ok(bytes)=>{traffic.add(Kind::Reply,bytes.len(),1);peer.send(Frame::Ready(Arc::new(bytes)))},
+                        Err(_)=>peer.send_message(Kind::Reply,&Message::Reply{sequence:request.sequence,result:Err(bri_sim::session::Rejection::message("connection replaced"))}),
+                    }
                 }
             },
             Event::Voice{owner,generation,sequence,source_epoch,payload,received}=>{if voice_routing.accepts_source(&session,owner,source_epoch)&&received.elapsed()<=std::time::Duration::from_millis(100)&&session.voice_chat()&&(VoicePeers {peers:&peers,lobbies:&lobbies}).get(&owner).is_some_and(|p|p.generation==generation){relay_voice(&voice_routing,&session,VoicePeers {peers:&peers,lobbies:&lobbies},&traffic,owner,sequence,&payload);}},
