@@ -192,6 +192,11 @@ with the exact location and the smallest correct fix. Full detail in each
 - fx #3 `audio/decode.rs:179` *(likely)*: decode trusts the container's frame
   count and checks the resident budget after decoding; crafted packs can abort
   the client at join; bound rows before allocating.
+  — **Fixed** (`2b052233d`): the `with_capacity` hint is clamped to the 8 MiB
+  per-clip decoded bound instead of the untrusted declared frame count, so a
+  crafted count cannot abort the process; legitimate larger clips grow the Vec.
+  The WAV path already validated sizes (the abort vector was narrower than
+  "likely" stated); the clamp bounds the hint defensively. Audio tests pass.
 - fx #4 `weather/simulation.rs:594`: per frame per view, a string-key texture
   lookup per drop, a fresh ~2 MB Vec and a double-distance sort; resolve per
   `System` once.
@@ -261,11 +266,28 @@ with the exact location and the smallest correct fix. Full detail in each
   fly-through intro on the previous round's clock; a time-ended round can
   fly→end→reset loop. Gate on `running(g.id)` or clear `clock`/`told` in
   `start_fly_through`. Rhai change: verify with a sim run and a playtest.
+  — **Fixed** (`09a6c3931`): `on_tick` runs the victory checks only when
+  `running(g.id)`; the 51 slayer session tests pass with the gate.
 - addon-ports #2 `ctf.rhai:371`: a flag carried by a player who disappears stays
   `carried` forever; reclaim carrier-less flags in `on_tick`.
+  — **Fixed** (`1d78a69a5`): `on_tick` sends a `carried` flag whose carrier is
+  gone home; regression test `a_carrier_who_disappears_sends_their_flag_home`
+  fails without the fix and passes with it.
 - tooling #3 `gate.py:994`: the bare `passed/<sha>` receipt is keyed by nothing
   while `PASSED_TREES` is keyed by toolchain+content; a content change lets a
   commit reuse a stale pass. Delete the bare fast path.
+  — **Fixed** (`c6105ec7f`): the bare `passed/<sha>` check and write are gone;
+  only the keyed `PASSED_TREES` record reuses a pass; the 58 gate tests pass.
+- package-runtime #4 `client-sandbox/addon.rs:192`: client sounds are capped
+  per file only (~1 GiB retained per Add-On); give them the aggregate budget
+  textures have. — **Deferred with evidence**: the raw bytes already share the
+  `MAX_PACKAGE_BYTES` (2 GiB) `remaining` budget via `read_budgeted`, and each
+  decoded clip is bounded by `MAX_DECODED_CLIP_BYTES` (8 MiB) in the audio
+  bank, so retention is bounded but loose, not unbounded. A tighter aggregate
+  sound budget risks rejecting legitimate Add-Ons (a music-heavy pack can hold
+  many minutes of audio); it needs a measured bound against the shipped packs'
+  actual sound load, not a guessed number, so it stays a polish item rather than
+  a pre-handoff change.
 - tooling #4: the Add-On `side` rule is restated in three packaging scripts and
   falls through to `'shared'` for kinds the engine rejects; share the one rule.
 
