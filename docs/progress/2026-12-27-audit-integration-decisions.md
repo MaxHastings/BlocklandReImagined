@@ -121,16 +121,50 @@ A fresh reviewer challenged the combined result
 
 `cargo check --workspace` (after merge and after each batch), scoped clippy and
 tests per touched crate as listed above; `cargo test --package bri-net --test
-host_setup --test addon_map_change`; chaos `bot_racing` 17 passed. Playtest
-profile build of `bri-client` in progress at the time of writing.
+host_setup --test addon_map_change`; chaos `bot_racing` 17 passed. After the
+review response: bri-sim lib 578, vehicle_power 3, hardening_session 44, items
+11, playground 19, advanced_duplicator 21; bri-net lib 126, voice 6,
+voice_policy 15; bri-motor place_tests 2; bri-gltf 5; bri-render mirrors 12 +
+shadow_occluders 5; bri-package/bri-package-runtime clippy clean. Playtest
+profile builds of `bri-client` (twice: after the review response and after the
+render/sim fixes) and the four companion executables; `bri-client --check`
+exit 0 on both (227 known fallbacks).
+
+## Fixed after the re-review (same branch)
+
+- **Render kept-layers cache (render #1, high) — `401cf0207`.** A fitting
+  plane now evicts exactly the sun layers it writes (its cascades' caster and
+  occluder layers, plus the map layers when it draws a map) instead of clearing
+  the whole cache; the player's kept layers above them survive. Verified by
+  reading every target a plane pushes (lamp/cube/tile and far-page blocks are
+  player-only) and by the mirrors + shadow-occluder suites. The test gap: a
+  fixture whose plane fits fewer cascades than the player cannot be forced by
+  the current harness — recorded, not a behaviour gap.
+- **sim-core #1 (`Simulation::edit`) — `5a4cd0228`.** The reviewer's "gate like
+  `mutate`" proposal was checked against the collider derivation before being
+  applied: a collider derives only from pose, definition shape and `colliding`
+  (`brick_shape`/`brick_collider`), and `Edit` changes `colliding` and nothing
+  else they read (`rule_region` shapes bounds/regions; `flush_chunks` rebuilds
+  from `brick_shape`). The gate is therefore safe and a paint/name/event edit
+  costs no chunk rebuild or physics pass. (An earlier attempt was reverted when
+  `rule_region` first looked collider-relevant; the derivation check settled
+  it.) Sim lib 578 + hardening/items/playground/duplicator pass.
+- **Deferred with reasons (FINDINGS.md updated):** render vertex re-upload
+  (dirty flags touch every posed-scene caller), quota per-owner counters (~12
+  mutation sites plus save/load; a missed decrement drifts a quota silently),
+  `Catalog::only` sharing (several heavy fields, one mutable site,
+  cross-crate type change). Each needs its own verified run, not a pre-handoff
+  refactor.
 
 ## Next
 
-1. Matched perf verification on the final candidate (perf_probe, bridge scene).
-2. Remaining follow-ups from `docs/audits/claude-first-principles/FINDINGS.md`
-   (render kept-layers/vertex-upload, quota counters, catalog clone on map
-   load, the medium list) and the Codex lenses' open residuals.
-3. Content pipeline re-wire (maps as Add-Ons) — its own verified v20 run.
-4. Fresh adversarial re-review of the combined candidate.
-5. Playable candidate handoff with launch steps and checklist; human playtest
-   gate remains Maxwell's.
+1. Matched perf verification on the final candidate (perf_probe, bridge scene)
+   — in progress at the time of writing.
+2. Playable candidate handoff: stage `tools/package_playtest.ps1` with the
+   stamped preview version, launch via the staged `Launch-Playtest.cmd`, hand
+   Maxwell the launch steps and a compact checklist; human playtest gate
+   remains his.
+3. Remaining follow-ups from `docs/audits/claude-first-principles/FINDINGS.md`
+   (the deferred items above and the medium list) and the Codex lenses' open
+   residuals.
+4. Content pipeline re-wire (maps as Add-Ons) — its own verified v20 run.
