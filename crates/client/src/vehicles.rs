@@ -79,10 +79,6 @@ pub struct VehicleAssets {
     /// Each vehicle's lamp lens glow `[headlamp, taillamp]`, 0 to 1, from the
     /// lamps' levels this frame (the next upload ramps its lenses with them).
     lens_levels: BTreeMap<u64, [f32; 2]>,
-    /// The console log's last line per lamped vehicle: switch, brake,
-    /// reverse and jump held as bits, then the lens glow it produced.
-    /// A new line goes out only when one of them changes.
-    lamp_log: BTreeMap<u64, [f32; 6]>,
     lamp_clock: Option<std::time::Instant>,
 }
 struct BoundLamp {
@@ -727,7 +723,6 @@ impl VehicleAssets {
             lamps,
             lamp_levels: BTreeMap::new(),
             lens_levels: BTreeMap::new(),
-            lamp_log: BTreeMap::new(),
             lamp_clock: None,
         })
     }
@@ -848,40 +843,8 @@ impl VehicleAssets {
                     cone,
                 });
             }
-            // Console diagnostics (one line per change): the switch and the
-            // driver inputs that drive each lamp of this vehicle, then the
-            // lens glow they produced. Quiet while steady; it is how a
-            // vehicle's lamps are traced when they misbehave in play.
-            let glow = self.lens_levels.get(id).copied().unwrap_or([0.; 2]);
-            let state = [
-                f32::from(info.lights),
-                f32::from(frame.driver_braking),
-                f32::from(frame.driver_reversing),
-                f32::from(frame.driver_jump_held),
-                glow[0],
-                glow[1],
-            ];
-            let changed = self.lamp_log.get(id).is_none_or(|prev| {
-                (0..4).any(|i| prev[i] != state[i])
-                    || (prev[4] - state[4]).abs() > 0.02
-                    || (prev[5] - state[5]).abs() > 0.02
-            });
-            if changed {
-                self.lamp_log.insert(*id, state);
-                bri_console::echo(format!(
-                    "lamps {}: switch={} brake={} reverse={} jump={} lens [head {:.2} tail {:.2}]",
-                    info.definition,
-                    info.lights,
-                    frame.driver_braking,
-                    frame.driver_reversing,
-                    frame.driver_jump_held,
-                    glow[0],
-                    glow[1]
-                ));
-            }
         }
         self.lamp_levels.retain(|key, _| seen.contains(key));
-        self.lamp_log.retain(|id, _| infos.contains_key(id));
         out
     }
     pub fn driver_present(&self, info: &VehicleInfo) -> bool {
