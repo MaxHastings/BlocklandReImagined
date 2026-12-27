@@ -1,12 +1,13 @@
 """Offline literal registration compiler. Never executes Torque or modifies inputs."""
 import hashlib,json,re,sys,zipfile
 from pathlib import Path
+from boundary import require, read_file, read_member, destination, SCRIPT_LIMIT, ARCHIVE_ENTRIES, TOTAL_SCRIPT_LIMIT
 
 def sha(b):return hashlib.sha256(b).hexdigest()
 def strings(s):
     q=re.findall(r'"([^"\\]*(?:\\.[^"\\]*)*)"',s)
     rest=re.sub(r'"([^"\\]*(?:\\.[^"\\]*)*)"','',s).strip()
-    assert re.fullmatch(r'(?:\s*TAB\s*)*',rest),repr(s)
+    require(re.fullmatch(r'(?:\s*TAB\s*)*',rest),f'nonliteral registration argument: {s!r}')
     return q
 
 def splitargs(s):return re.split(r',(?=(?:[^"\n]*"[^"\n]*")*[^"\n]*$)',s.replace('\r','').replace('\n',' '))
@@ -24,26 +25,35 @@ def spec(s):
     raise ValueError(s)
 
 def main():
-    root,core,out=map(Path,sys.argv[1:]);root=root.resolve();out=out.resolve()
-    assert not out.exists() and not out.is_relative_to(root),'fresh output outside source required'
-    out.parent.mkdir(parents=True,exist_ok=True)
-    scripts=[('recovered/core/allGameScripts-Vanilla.cs',core.read_bytes(),'recovered_core')]
+    root,core,out=map(Path,sys.argv[1:]);root=root.resolve(strict=True);core=core.resolve(strict=True)
+    out=destination(out,[root,core])
+    require(not out.exists(),'fresh output outside source required')
+    core_bytes=read_file(core,SCRIPT_LIMIT)
+    total_bytes=len(core_bytes)
+    scripts=[('recovered/core/allGameScripts-Vanilla.cs',core_bytes,'recovered_core')]
     packages=[]
     for archive in sorted((root/'Add-Ons').glob('*.zip')):
-        assert archive.resolve().is_relative_to(root)
-        with zipfile.ZipFile(archive) as z:
-            assert len(z.namelist())<=65536
-            for n in z.namelist():
+        archive_path=archive.resolve(strict=True)
+        require(archive_path.is_relative_to(root),f'archive outside source: {archive}')
+        with zipfile.ZipFile(archive_path) as z:
+            entries=z.infolist()
+            require(len(entries)<=ARCHIVE_ENTRIES,f'too many archive members: {archive}')
+            seen=set()
+            for info in entries:
+                n=info.filename
                 if not n.lower().endswith('.cs'):continue
-                assert z.getinfo(n).file_size<=8<<20
-                b=z.read(n)
+                require(n not in seen,f'duplicate script member: {archive}:{n}')
+                seen.add(n)
+                b=read_member(z,info)
+                total_bytes+=len(b)
+                require(total_bytes<=TOTAL_SCRIPT_LIMIT,'aggregate script byte budget exceeded')
                 if re.search(rb'register(?:Input|Output)Event\s*\(',b,re.I):
                     scripts.append((f'Add-Ons/{archive.stem}/{n}',b,'primary_addon'))
                     packages.append(archive.stem)
     catalog=dict(schema_version=1,inputs=[],outputs=[],sources=[],scope={'packages_with_registrations':sorted(set(packages)),'scanned_packages':sorted(p.stem for p in (root/'Add-Ons').glob('*.zip')),'note':'Core plus registration-bearing packages in designated 79-package reference. Tutorial input is map-specific; registration dispatch does not establish its host binding.'})
     proof={}
     for path,b,kind in scripts:
-        assert len(b)<=8<<20
+        require(len(b)<=SCRIPT_LIMIT,f'oversized script: {path}')
         text=b.decode('utf-8-sig');digest=sha(b);proof[digest+'.source']=b
         catalog['sources'].append(dict(path=path,sha256=digest,bytes=len(b),copy_file=digest+'.source',kind=kind))
         # Quoted literal calls only, including multiline stock addon registrations.
@@ -54,11 +64,13 @@ def main():
                 d['targets']=[v.split() for v in strings(args[2])];catalog['inputs'].append(d)
             else:
                 params=strings(args[2]);d.update(params=[spec(x) for x in params if x],append_client=len(args)<4 or int(args[3])!=0);catalog['outputs'].append(d)
-    assert len(catalog['inputs'])==16
+    require(len(catalog['inputs'])==16,'expected 16 stock input registrations')
     for key in ['inputs','outputs']:
-        assert len({d['id'] for d in catalog[key]})==len(catalog[key]);catalog[key].sort(key=lambda d:d['id'])
+        require(len({d['id'] for d in catalog[key]})==len(catalog[key]),f'duplicate {key} registration');catalog[key].sort(key=lambda d:d['id'])
+    out.parent.mkdir(parents=True,exist_ok=True)
     out.mkdir()
-    for name,b in proof.items():(out/name).write_bytes(b)
-    (out/'catalog.json').write_text(json.dumps(catalog,indent=2)+'\n',encoding='utf-8')
+    for name,b in proof.items():
+        with (out/name).open('xb') as f:f.write(b)
+    with (out/'catalog.json').open('x',encoding='utf-8') as f:f.write(json.dumps(catalog,indent=2)+'\n')
     print(json.dumps({'inputs':len(catalog['inputs']),'outputs':len(catalog['outputs']),'sources':len(catalog['sources']),'packages':sorted(set(packages))},indent=2))
 if __name__=='__main__':main()
