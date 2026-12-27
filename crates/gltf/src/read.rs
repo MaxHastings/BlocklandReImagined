@@ -229,11 +229,25 @@ impl Document {
         let size = component_size(kind)
             .with_context(|| format!("accessor {index} has unknown componentType {kind}"))?;
         let normalized = accessor["normalized"].as_bool().unwrap_or(false);
-        let mut rows = vec![vec![0.0; width]; count];
+        let mut rows: Vec<Vec<f32>>;
         if let Some(view) = accessor["bufferView"].as_u64() {
             let (bytes, stride) = self.view(view as usize)?;
             let offset = accessor["byteOffset"].as_u64().unwrap_or(0) as usize;
             let stride = stride.unwrap_or(size * width);
+            // Check the whole range fits the view before allocating decoded
+            // rows: a crafted count over a tiny buffer would otherwise spike
+            // memory before the per-row check refuses it (the same rule
+            // `packed_rows` follows).
+            let row_bytes = stride.max(size * width);
+            let end = count
+                .checked_mul(row_bytes)
+                .and_then(|n| n.checked_add(offset))
+                .context("accessor {index} overflows its buffer view")?;
+            ensure!(
+                end <= bytes.len(),
+                "accessor {index} runs past its buffer view"
+            );
+            rows = vec![vec![0.0; width]; count];
             for (i, row) in rows.iter_mut().enumerate() {
                 for (j, value) in row.iter_mut().enumerate() {
                     let at = offset + i * stride + j * size;
@@ -243,6 +257,8 @@ impl Document {
                     *value = convert(component(kind, raw), normalized);
                 }
             }
+        } else {
+            rows = vec![vec![0.0; width]; count];
         }
         if let Some(sparse) = accessor.get("sparse") {
             let n = sparse["count"].as_u64().unwrap_or(0) as usize;
@@ -427,5 +443,19 @@ mod tests {
             br#"{"asset":{"version":"2.0"},"extensionsRequired":["KHR_draco_mesh_compression"]}"#;
         let err = Document::from_bytes(json, None).err().unwrap().to_string();
         assert!(err.contains("Draco"), "{err}");
+    }
+
+    /// A crafted accessor over a tiny buffer is refused before any decoded
+    /// row is allocated: the range check answers instead of a gigabyte spike.
+    #[test]
+    fn a_crafted_accessor_is_refused_before_it_allocates() {
+        let json = br#"{"asset":{"version":"2.0"},
+            "buffers":[{"uri":"data:application/octet-stream;base64,AAAAAA==","byteLength":4}],
+            "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":4}],
+            "accessors":[{"bufferView":0,"byteOffset":0,"count":16777216,
+                          "type":"VEC3","componentType":5126}]}"#;
+        let doc = Document::from_bytes(json, None).unwrap();
+        let err = doc.floats(0).err().unwrap().to_string();
+        assert!(err.contains("past its buffer view"), "{err}");
     }
 }
