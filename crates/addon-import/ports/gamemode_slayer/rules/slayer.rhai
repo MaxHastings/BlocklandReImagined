@@ -2084,6 +2084,13 @@ fn on_tick() {
             set_round(g.id, r);
             continue;
         }
+        // The victory checks need the round actually running: during the
+        // fly-through intro (`r.flying`) the previous round's stale clock
+        // would end the round before it began (and re-fire its time
+        // announcements), looping fly/end/reset while nobody plays.
+        if !running(g.id) {
+            continue;
+        }
         check_points(g);
         r = check_time(g, r);
         set_round(g.id, r);
