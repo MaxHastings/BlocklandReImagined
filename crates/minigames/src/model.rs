@@ -347,6 +347,14 @@ pub struct PlayerState {
     /// Clicking does not respawn them ([`MinigamesWorld::hold_respawn`]).
     #[serde(default)]
     pub respawn_held: bool,
+    /// The joined member is waiting for their first body, not recovering
+    /// from a death. Eligibility is immediate once the hold is lifted.
+    /// Old snapshots lack this distinction and retain historical timer rules.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub initial_spawn_pending: bool,
+}
+fn is_no(value: &bool) -> bool {
+    !*value
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MiniGame {

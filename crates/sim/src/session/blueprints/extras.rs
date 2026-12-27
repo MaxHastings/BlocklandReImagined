@@ -105,7 +105,12 @@ impl Session {
             && self.tool_catalog.validate_edit(brick, &edit).is_ok()
             && self
                 .item_spawners
-                .validate_edit(self.simulation.state(), id, &edit)
+                .validate_edit(
+                    self.simulation.state(),
+                    &self.simulation.definitions,
+                    id,
+                    &edit,
+                )
                 .is_ok()
         {
             *properties = wanted;

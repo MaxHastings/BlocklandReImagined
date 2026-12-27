@@ -765,3 +765,126 @@ fn shared_server_games_roundtrip_without_admitting_an_exclusive_game() {
         snapshot["games"][index]["shared"] = serde_json::json!(true);
     }
 }
+
+#[test]
+fn reconfiguring_game_body_preserves_team_body_priority() {
+    let mut catalog = Catalog::minimal_vanilla();
+    let red_body = "v20.player.playernojet";
+    let new_game_body = "v20.player.playerlightarmor";
+    catalog
+        .player_types
+        .extend([red_body.into(), new_game_body.into()]);
+    let mut w = MinigamesWorld::new(catalog, PolicyMode::Internet, true).unwrap();
+    let a = connect(&mut w, 1);
+    let b = connect(&mut w, 2);
+    w.execute(Command::Create {
+        actor: a,
+        color: 0,
+        settings: Settings::default(),
+    })
+    .unwrap();
+    let game = w.player(a).unwrap().game.unwrap();
+    w.execute(Command::Join { actor: b, game }).unwrap();
+    let mut red = spec("Red", 0);
+    red.player_type = Some(red_body.into());
+    let (ids, _) = w
+        .set_teams(game, vec![red, spec("Blue", 3)], false, false)
+        .unwrap();
+    w.assign_team(a, Some(ids[0])).unwrap();
+    w.assign_team(b, Some(ids[1])).unwrap();
+    // Actual session's prior Spawn receipt establishes team body.
+    assert!(w.execute(Command::ForceRespawn { target: a }).unwrap().iter().any(|e| matches!(e, Effect::Spawn { equipment: Some(eq), ..} if eq.player_type == red_body)));
+    let effects = w
+        .host_configure(
+            game,
+            Settings {
+                player_type: new_game_body.into(),
+                ..Settings::default()
+            },
+        )
+        .unwrap();
+    assert!(effects.iter().any(|e| matches!(e, Effect::ApplyEquipment { player, equipment, change_player_type: false, .. } if *player == a && equipment.player_type == red_body)));
+    assert!(effects.iter().any(|e| matches!(e, Effect::ApplyEquipment { player, equipment, change_player_type: true, .. } if *player == b && equipment.player_type == new_game_body)));
+    for (player, expected) in [(a, red_body), (b, new_game_body)] {
+        assert!(w.execute(Command::ForceRespawn { target: player }).unwrap().iter().any(|e| matches!(e, Effect::Spawn { equipment: Some(eq), ..} if eq.player_type == expected)));
+    }
+}
+
+#[test]
+fn initial_spawn_phase_survives_snapshot_and_retune_without_delaying_a_joiner() {
+    let catalog = Catalog::minimal_vanilla();
+    let mut w = MinigamesWorld::new(catalog.clone(), PolicyMode::Internet, true).unwrap();
+    for _ in 0..600 {
+        w.step().unwrap();
+    }
+    let player = connect(&mut w, 1);
+    let settings = Settings {
+        hold_join_spawn: true,
+        ..Settings::default()
+    };
+    w.execute(Command::Create {
+        actor: player,
+        color: 0,
+        settings: settings.clone(),
+    })
+    .unwrap();
+    let game = w.player(player).unwrap().game.unwrap();
+    let initial = w.player(player).unwrap().life;
+    assert!(w.player(player).unwrap().initial_spawn_pending);
+    let bytes = w.save().unwrap();
+    // Current snapshots preserve phase even after the hold is lifted.
+    let mut w = MinigamesWorld::restore(&bytes, catalog.clone()).unwrap();
+    w.host_configure(
+        game,
+        Settings {
+            respawn_ms: 5000,
+            ..settings.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(w.player(player).unwrap().life, initial);
+    w.hold_respawn(player, false).unwrap();
+    let mut w = MinigamesWorld::restore(&w.save().unwrap(), catalog.clone()).unwrap();
+    assert!(w.player(player).unwrap().initial_spawn_pending);
+    assert!(w.execute(Command::Respawn { actor: player }).is_ok());
+    assert!(!w.player(player).unwrap().initial_spawn_pending);
+    // A real held death is different: normal respawn retuning still applies.
+    let LifeState::Alive { life } = w.player(player).unwrap().life else {
+        panic!("spawned")
+    };
+    w.hold_respawn(player, true).unwrap();
+    let death_tick = w.tick();
+    w.died(player, life, None).unwrap();
+    w.host_configure(
+        game,
+        Settings {
+            respawn_ms: 8000,
+            ..settings
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        w.player(player).unwrap().life,
+        LifeState::Dead {
+            life,
+            ready_at: death_tick + manual_respawn_ticks(8000)
+        }
+    );
+    let mut w = MinigamesWorld::restore(&w.save().unwrap(), catalog.clone()).unwrap();
+    assert!(!w.player(player).unwrap().initial_spawn_pending);
+    w.hold_respawn(player, false).unwrap();
+    assert_eq!(
+        w.execute(Command::Respawn { actor: player }).unwrap_err(),
+        Error::RespawnNotReady
+    );
+    // Older version-2 snapshots did not store initial phase. They remain
+    // loadable without fabricating a distinction from arbitrary timestamps.
+    let mut old: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    old["players"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("initial_spawn_pending");
+    let older = MinigamesWorld::restore(&serde_json::to_vec(&old).unwrap(), catalog).unwrap();
+    assert!(!older.player(player).unwrap().initial_spawn_pending);
+    assert_eq!(older.player(player).unwrap().life, initial);
+}

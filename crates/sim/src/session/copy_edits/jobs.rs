@@ -458,7 +458,7 @@ impl CopyWork for WrenchWork {
             let edit = Edit::Properties(wrench_properties(&next));
             if s.tool_catalog.validate_edit(brick, &edit).is_err()
                 || s.item_spawners
-                    .validate_edit(s.simulation.state(), id, &edit)
+                    .validate_edit(s.simulation.state(), &s.simulation.definitions, id, &edit)
                     .is_err()
             {
                 self.refused += 1;

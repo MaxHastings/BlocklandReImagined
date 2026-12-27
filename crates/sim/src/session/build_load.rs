@@ -136,6 +136,7 @@ impl Session {
         )?;
         self.item_spawners.validate_append(
             self.simulation.state(),
+            &self.simulation.definitions,
             build.world.bricks.values().chain(&build.world.unloaded),
         )?;
         // Query the existing named-target index; no scan/copy of the live

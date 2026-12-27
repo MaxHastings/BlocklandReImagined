@@ -171,6 +171,12 @@ impl MinigamesWorld {
             {
                 return Err(Error::InvalidSnapshot);
             }
+            if p.initial_spawn_pending
+                && (p.game.is_none()
+                    || !matches!(p.life, LifeState::Dead { ready_at, .. } if ready_at <= s.tick))
+            {
+                return Err(Error::InvalidSnapshot);
+            }
             if let LifeState::Dead { ready_at, .. } = p.life {
                 let ms = p
                     .game

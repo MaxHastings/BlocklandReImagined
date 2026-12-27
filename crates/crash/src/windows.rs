@@ -269,14 +269,16 @@ unsafe extern "system" fn on_native_crash(info: *const EXCEPTION_POINTERS) -> i3
     if let Some(state) = crate::STATE.get() {
         let _guard = state.writing.lock().unwrap_or_else(|e| e.into_inner());
         let stamp = crate::timestamp(SystemTime::now());
-        let dump = crate::unique(&state.directory, &format!("crash-{stamp}"), "dmp");
+        let Ok((report, mut file)) = crate::create_crash_report(&state.directory, &stamp) else {
+            return EXCEPTION_CONTINUE_SEARCH;
+        };
+        let dump = report.with_extension("dmp");
         // SAFETY: `info` is the exception record the OS passed this filter.
         let code = unsafe { info.as_ref() }
             .and_then(|i| unsafe { i.ExceptionRecord.as_ref() })
             .map(|r| (r.ExceptionCode as u32, r.ExceptionAddress as usize));
         let written = self::dump(&dump, info);
-        let report = dump.with_extension("txt");
-        if let Ok(mut file) = File::create(&report) {
+        {
             let _ = writeln!(
                 file,
                 "{} {} crashed (native exception)",
