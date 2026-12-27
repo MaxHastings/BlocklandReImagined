@@ -611,6 +611,16 @@ impl OwnerRecord {
     }
 }
 impl World {
+    /// All bricks retained by this world, including content unavailable here.
+    pub fn brick_count(&self) -> usize {
+        self.bricks.len() + self.unloaded.len()
+    }
+    /// Whether an append fits the native world limit, including unloaded bricks.
+    pub fn can_append_bricks(&self, count: usize) -> bool {
+        self.brick_count()
+            .checked_add(count)
+            .is_some_and(|n| n <= MAX_BRICKS)
+    }
     /// The owner number a principal built with in this world.
     pub fn owner_of(&self, principal: &str) -> Option<OwnerId> {
         self.owners
@@ -671,7 +681,7 @@ impl World {
             "Invalid world palette"
         );
         ensure!(
-            self.bricks.len() + self.unloaded.len() <= MAX_BRICKS && !self.bricks.contains_key(&0),
+            self.can_append_bricks(0) && !self.bricks.contains_key(&0),
             "Invalid brick IDs/count"
         );
         ensure!(

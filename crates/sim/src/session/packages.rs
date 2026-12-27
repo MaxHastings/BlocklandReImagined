@@ -1231,7 +1231,7 @@ impl Session {
                 });
             }
             ensure!(
-                self.simulation.state().bricks.len() + bricks.len() <= MAX_BRICKS,
+                self.simulation.state().can_append_bricks(bricks.len()),
                 "The generated world reached the brick limit"
             );
             if bricks.is_empty() {
@@ -2350,7 +2350,7 @@ impl Session {
         );
         self.package_check_edit_share(package, "used")?;
         ensure!(
-            self.simulation.state().bricks.len() < bri_world::MAX_BRICKS,
+            self.simulation.state().can_append_bricks(1),
             "Brick limit reached"
         );
         ensure!(

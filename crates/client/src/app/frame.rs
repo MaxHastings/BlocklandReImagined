@@ -52,11 +52,14 @@ impl App {
         self.end_session_on_fault(polled);
         // The server's settings decide some weapon fields: play the pack
         // they make, and the authored one outside a game.
-        let values = self.net.attempt.as_ref().and_then(|a| a.view.as_ref());
-        let values = values
-            .map(|v| v.weapon_settings.clone())
-            .unwrap_or_default();
-        match self.content.weapons.apply_settings(&values) {
+        let empty = BTreeMap::new();
+        let values = self
+            .net
+            .attempt
+            .as_ref()
+            .and_then(|a| a.view.as_ref())
+            .map_or(&empty, |v| &v.weapon_settings);
+        match self.content.weapons.apply_settings(values) {
             Ok(false) => {}
             // Items a setting shows or hides: the lists offer what the
             // server does.

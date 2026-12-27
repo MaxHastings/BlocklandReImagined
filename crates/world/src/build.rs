@@ -3,7 +3,7 @@
 use crate::{Brick, BrickId, OwnerId, OwnerRecord, World};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, io::Read};
 
 /// A saved build file, as large as a world checkpoint: a million bricks. A
 /// build travels to the host packed and compressed, far smaller than this.
@@ -63,7 +63,6 @@ pub fn encode(build: &SavedBuild) -> Result<Vec<u8>> {
 }
 /// Decompress at most `limit` bytes.
 fn expand(bytes: &[u8], limit: u64) -> Result<Vec<u8>> {
-    use std::io::Read;
     let mut out = Vec::new();
     let mut decoder = zstd::stream::read::Decoder::new(bytes)?;
     decoder.window_log_max(27)?;
@@ -93,7 +92,35 @@ fn head(bytes: &[u8]) -> Result<FileHead> {
             && head.bricks <= crate::MAX_BRICKS as u64,
         "Invalid native build header"
     );
+    validate_metadata(head.schema_version, &head.minigame)?;
     Ok(head)
+}
+/// Read at most the native build's accepted storage size plus one byte,
+/// so callers can distinguish an unreadable file from an invalid build.
+pub fn read_bytes(input: impl Read) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input.take(MAX_BUILD_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Read just the packed header; old JSON builds still need the whole file.
+pub fn read_header(mut input: impl Read) -> Result<(World, u64)> {
+    let prefix = MAGIC.len() + 4;
+    let mut bytes = Vec::new();
+    (&mut input).take(prefix as u64).read_to_end(&mut bytes)?;
+    if bytes.len() == prefix && bytes.starts_with(MAGIC) {
+        let length = u32::from_le_bytes(bytes[MAGIC.len()..].try_into()?) as u64;
+        ensure!(
+            length + prefix as u64 <= MAX_BUILD_BYTES,
+            "Invalid native build header length"
+        );
+        input.take(length).read_to_end(&mut bytes)?;
+    } else {
+        input
+            .take(MAX_BUILD_BYTES + 1 - bytes.len() as u64)
+            .read_to_end(&mut bytes)?;
+    }
+    decode_header(&bytes)
 }
 /// A saved build without its bricks, and how many bricks it holds: what a
 /// save list shows, without reading every brick.
@@ -178,6 +205,20 @@ pub const BUILD_SCHEMA: u32 = 2;
 /// Most bytes a build's mini-game takes, as JSON.
 pub const MAX_MINIGAME_BYTES: usize = 1 << 20;
 
+fn validate_metadata(schema_version: u32, minigame: &Option<serde_json::Value>) -> Result<()> {
+    ensure!(
+        schema_version == BUILD_SCHEMA,
+        "Unsupported native build schema"
+    );
+    if let Some(minigame) = minigame {
+        ensure!(
+            serde_json::to_vec(minigame)?.len() <= MAX_MINIGAME_BYTES,
+            "A build's mini-game is at most {MAX_MINIGAME_BYTES} bytes"
+        );
+    }
+    Ok(())
+}
+
 /// A saved build. Brick owners are the world's owner numbers, and the
 /// world's owner table says which player (principal) each one is, so loading
 /// the build on any server gives each builder's bricks back to that player.
@@ -203,16 +244,7 @@ impl SavedBuild {
         }
     }
     pub fn validate(&self) -> Result<()> {
-        ensure!(
-            self.schema_version == BUILD_SCHEMA,
-            "Unsupported native build schema"
-        );
-        if let Some(minigame) = &self.minigame {
-            ensure!(
-                serde_json::to_vec(minigame)?.len() <= MAX_MINIGAME_BYTES,
-                "A build's mini-game is at most {MAX_MINIGAME_BYTES} bytes"
-            );
-        }
+        validate_metadata(self.schema_version, &self.minigame)?;
         self.world.validate()
     }
     pub fn capture(world: &World, events: bool, ownership: bool) -> Result<Self> {
@@ -294,11 +326,7 @@ impl LoadPlan {
             "The colorset changed while loading"
         );
         ensure!(
-            target
-                .bricks
-                .len()
-                .checked_add(bricks.len())
-                .is_some_and(|n| n <= crate::MAX_BRICKS),
+            target.can_append_bricks(bricks.len()),
             "Loaded build exceeds world brick limit"
         );
         let next_id = target
@@ -427,11 +455,7 @@ impl LoadMapping {
         );
         let count = build.world.bricks.len() + build.world.unloaded.len();
         ensure!(
-            target
-                .bricks
-                .len()
-                .checked_add(count)
-                .is_some_and(|n| n <= crate::MAX_BRICKS),
+            target.can_append_bricks(count),
             "Loaded build exceeds world brick limit"
         );
         ensure!(count > 0, "Build contains no bricks");
@@ -579,6 +603,47 @@ mod minigame_tests {
         );
         world.next_brick_id = 2;
         SavedBuild::new(world)
+    }
+
+    #[test]
+    fn streaming_header_does_not_consume_bricks_and_retains_json_compatibility() -> Result<()> {
+        let saved = build();
+        let bytes = encode(&saved)?;
+        let (header, _) = parts(&bytes)?.unwrap();
+        let boundary = MAGIC.len() + 4 + header.len();
+        let mut reader = std::io::Cursor::new(&bytes);
+        let info = read_header(&mut reader)?;
+        assert_eq!(reader.position() as usize, boundary);
+        assert_eq!(info, decode_header(&bytes)?);
+        assert_eq!(info, read_header(serde_json::to_vec(&saved)?.as_slice())?);
+        assert!(read_header(&bytes[..boundary - 1]).is_err());
+        assert!(decode(&bytes[..boundary]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_packed_metadata_is_rejected_before_loading_bricks() -> Result<()> {
+        let bytes = encode(&build())?;
+        let (header, body) = parts(&bytes)?.unwrap();
+        for (schema, minigame) in [
+            (BUILD_SCHEMA + 1, None),
+            (
+                BUILD_SCHEMA,
+                Some(serde_json::Value::String("x".repeat(MAX_MINIGAME_BYTES))),
+            ),
+        ] {
+            let mut head = super::head(header)?;
+            head.schema_version = schema;
+            head.minigame = minigame;
+            let compressed = zstd::bulk::compress(&rmp_serde::to_vec_named(&head)?, 3)?;
+            let mut file = MAGIC.to_vec();
+            file.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
+            file.extend_from_slice(&compressed);
+            file.extend_from_slice(body);
+            assert!(read_header(file.as_slice()).is_err());
+            assert!(decode(&file).is_err());
+        }
+        Ok(())
     }
 
     #[test]

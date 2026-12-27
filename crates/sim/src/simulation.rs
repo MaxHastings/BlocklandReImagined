@@ -1389,7 +1389,7 @@ impl Simulation {
         Ok(ids)
     }
     pub fn plant(&mut self, builder: &Builder<'_>, brick: Brick) -> Result<BrickId> {
-        if self.state().bricks.len() >= bri_world::MAX_BRICKS {
+        if !self.state().can_append_bricks(1) {
             return Err(PlantFailure::Limit.into());
         }
         let definition = self.definitions.get(&brick)?;
@@ -1548,7 +1548,7 @@ impl Simulation {
             administrator: true,
             ..Default::default()
         };
-        if self.state().bricks.len() >= bri_world::MAX_BRICKS {
+        if !self.state().can_append_bricks(1) {
             return Err(PlantFailure::Limit.into());
         }
         let definition = self.definitions.get(&brick)?;
@@ -1572,7 +1572,7 @@ impl Simulation {
     /// collisions are refreshed once for them all.
     pub fn insert_pieces(&mut self, bricks: Vec<Brick>) -> Result<Vec<BrickId>> {
         ensure!(
-            self.state().bricks.len() + bricks.len() <= bri_world::MAX_BRICKS,
+            self.state().can_append_bricks(bricks.len()),
             "Too many split pieces"
         );
         for brick in &bricks {
@@ -1599,7 +1599,7 @@ impl Simulation {
         };
         let mut ids = Vec::with_capacity(bricks.len());
         for brick in bricks {
-            if self.state().bricks.len() >= bri_world::MAX_BRICKS {
+            if !self.state().can_append_bricks(1) {
                 return Err(PlantFailure::Limit.into());
             }
             let bounds = Bounds::new(&brick, &self.definitions.get(&brick)?.mesh)?;
@@ -1648,7 +1648,7 @@ impl Simulation {
         }
     }
     fn plant_one(&mut self, actor: &Actor, brick: Brick, free: bool) -> Result<BrickId> {
-        if self.state().bricks.len() >= bri_world::MAX_BRICKS {
+        if !self.state().can_append_bricks(1) {
             return Err(PlantFailure::Limit.into());
         }
         let definition = self.definitions.get(&brick)?;
@@ -1755,7 +1755,7 @@ impl Simulation {
         needs_support: bool,
     ) -> Result<Vec<BrickId>> {
         ensure!(!bricks.is_empty(), "Nothing to plant");
-        if self.state().bricks.len() + bricks.len() > bri_world::MAX_BRICKS {
+        if !self.state().can_append_bricks(bricks.len()) {
             return Err(PlantFailure::Limit.into());
         }
         let mut preflight = GroupSupport::default();

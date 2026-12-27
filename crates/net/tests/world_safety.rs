@@ -253,6 +253,32 @@ fn replicated(client: &Client) -> std::collections::BTreeMap<u64, [f32; 3]> {
         .collect()
 }
 
+/// A temporarily unwritable recovery directory must not make the host
+/// forget the last change until somebody happens to build again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn recovery_retries_an_unchanged_world_after_a_failed_write() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let parent = dir.path().join("blocked");
+    std::fs::write(&parent, b"not a directory")?;
+    let slot = parent.join("recovery.build");
+    let host = server::start(common::session(), common::options())?;
+    host.keep_recovery(recovery::Recovery {
+        path: slot.clone(),
+        every: Duration::from_millis(100),
+    })?;
+    let mut builder = join(host.address, &host.certificate, "Builder").await?;
+    let id = plant(&mut builder, -47.0).await?;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    ensure!(!slot.exists(), "the blocked directory was writable");
+    std::fs::remove_file(&parent)?;
+    std::fs::create_dir(&parent)?;
+    let kept = slot_with(&slot, 1, Duration::from_secs(10)).await?;
+    ensure!(kept.bricks.contains_key(&id), "the original edit was lost");
+    builder.close();
+    host.stop().await?;
+    Ok(())
+}
+
 /// A builder's bricks reach the slot while the host runs; the builder's
 /// connection vanishing costs the world nothing; a host started from the
 /// slot gives the same bricks to the next joiner.

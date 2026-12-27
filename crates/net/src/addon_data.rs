@@ -128,9 +128,7 @@ fn write(dir: &Path, package: &str, data: &Data) {
                 _ => return Ok(()),
             }
         }
-        let partial = path.with_extension("json.partial");
-        std::fs::write(&partial, serde_json::to_vec_pretty(data)?)?;
-        std::fs::rename(&partial, &path)?;
+        bri_files::replace(&path, &serde_json::to_vec_pretty(data)?)?;
         Ok(())
     })();
     if let Err(error) = result {

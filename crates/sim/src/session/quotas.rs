@@ -74,13 +74,18 @@ impl Session {
         properties: &mut bri_world::authority::WrenchProperties,
     ) {
         let owner = brick.owner;
+        let had_light = brick.light.is_some();
         let had_emitter = brick.emitter.as_ref().is_some_and(|e| e.asset.is_some());
-        let adds = usize::from(properties.light.is_some() && brick.light.is_none())
+        let adds = usize::from(properties.light.is_some() && !had_light)
             + usize::from(properties.emitter.is_some() && !had_emitter);
         if adds > 0 {
+            // A wrench edit replaces the whole set of properties atomically:
+            // slots removed by this edit are available to its additions.
+            let removed = usize::from(had_light && properties.light.is_none())
+                + usize::from(had_emitter && properties.emitter.is_none());
             let free = self
                 .quota(Quota::Environment)
-                .saturating_sub(self.environment_used(owner));
+                .saturating_sub(self.environment_used(owner).saturating_sub(removed));
             if free < adds && brick.light.is_none() {
                 properties.light = None;
             }

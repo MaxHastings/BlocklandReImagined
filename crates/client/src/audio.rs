@@ -2520,6 +2520,11 @@ impl ClientAudio {
         }
         self.acoustic_voices
             .retain(|_, voice| voice.remaining.is_none_or(|remaining| remaining > 0.0));
+        let track_world_loops = !self.image_loops.is_empty()
+            || !self.engines.is_empty()
+            || !self.positional.is_empty()
+            || !self.music.is_empty();
+        let mut ended_loops = Vec::new();
         for event in self.runtime.drain_events() {
             let ended = match event {
                 AudioEvent::Stopped { handle }
@@ -2531,6 +2536,9 @@ impl ClientAudio {
                 self.acoustic_voices.remove(&handle);
                 self.held.retain(|_, v| v.handle != handle);
                 self.speech.retain(|_, speech| speech.handle != handle);
+                if track_world_loops {
+                    ended_loops.push(handle);
+                }
                 self.attached
                     .retain(|_, sound| sound.handle != Some(handle));
                 for handles in self.rule_sounds.values_mut() {
@@ -2538,6 +2546,21 @@ impl ClientAudio {
                 }
                 self.rule_sounds.retain(|_, handles| !handles.is_empty());
             }
+        }
+        if !ended_loops.is_empty() {
+            // A queued start can be rejected by the mixer, and even a
+            // looping voice can end when the virtual voice budget fills.
+            // World-owned loops are reconciled by their next sync, unlike
+            // cue-owned sounds. Virtualized voices keep their actual handle.
+            // Scan each owner map only once per batch of terminal events.
+            ended_loops.sort_unstable();
+            let still_live = |handle| ended_loops.binary_search(&handle).is_err();
+            self.image_loops.retain(|_, (_, voice)| still_live(*voice));
+            self.engines.retain(|_, (_, voice)| still_live(*voice));
+            self.positional.retain(|_, voice| still_live(voice.handle));
+            let music_before = self.music.len();
+            self.music.retain(|_, voice| still_live(voice.handle));
+            self.music_dirty |= self.music.len() != music_before;
         }
     }
     /// Authored dialogue is active only while its actual audio handle lives.
@@ -2637,6 +2660,131 @@ mod tests {
                 .contains_key(crate::testing::audio::MUSIC_SOUND)
         );
         assert_eq!(audio.stats().started, before);
+        Ok(())
+    }
+
+    #[test]
+    fn world_owned_loops_replace_ended_handles_without_a_world_change() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let sound = crate::testing::audio::MUSIC_SOUND.to_string();
+        let images = BTreeMap::from([((1, 0), (sound.clone(), [0.; 3]))]);
+        let engines = BTreeMap::from([(
+            7,
+            EngineLoop {
+                sound: sound.clone(),
+                position: [0.; 3],
+                volume: 1.0,
+                pitch: 1.0,
+            },
+        )]);
+        let sources = [PositionalSource {
+            key: 1,
+            sound: sound.clone(),
+            position: [0.; 3],
+            volume: 1.0,
+            pitch: 1.0,
+            reference_distance: 5.0,
+            max_distance: 40.0,
+        }];
+        let mut brick =
+            bri_world::Brick::new(bri_world::ContentRef::Resolved("brick".into()), [0.; 3], 1);
+        brick.sound = Some(bri_world::ContentRef::Resolved(sound));
+        let bricks: bri_world::Bricks = [(1u64, brick)].into_iter().collect();
+        let frames = BTreeMap::new();
+        let sync = |audio: &mut ClientAudio| {
+            audio.sync_image_loops(&images);
+            audio.sync_engines(&engines);
+            audio.sync_positional_sources(&sources);
+            let changed = audio.music_bricks.update(&bricks);
+            audio.sync_music_frames(&bricks, &frames, |_| false, changed);
+        };
+        let handles = |audio: &ClientAudio| {
+            [
+                audio.image_loops[&(1, 0)].1,
+                audio.engines[&7].1,
+                audio.positional[&1].handle,
+                audio.music[&1].handle,
+            ]
+        };
+        sync(&mut audio);
+        let original = handles(&audio);
+        audio.tick(0.05, Listener::default());
+        sync(&mut audio);
+        assert_eq!(
+            handles(&audio),
+            original,
+            "ordinary sync does not restart loops"
+        );
+
+        for handle in original {
+            audio.runtime.stop(handle)?;
+        }
+        audio.tick(0.1, Listener::default());
+        assert!(audio.image_loops.is_empty());
+        assert!(audio.engines.is_empty());
+        assert!(audio.positional.is_empty());
+        assert!(audio.music.is_empty());
+        sync(&mut audio);
+        let replacement = handles(&audio);
+        for (old, new) in original.into_iter().zip(replacement) {
+            assert_ne!(old, new, "unchanged sources may replace terminal handles");
+        }
+        audio.tick(0.05, Listener::default());
+        sync(&mut audio);
+        assert_eq!(handles(&audio), replacement);
+        Ok(())
+    }
+
+    #[test]
+    fn mixer_rejection_is_retried_but_virtual_loops_keep_their_handles() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let bank = audio.runtime.bank().clone();
+        let mut config = RuntimeConfig::default();
+        config.engine.voices.max_real_voices = 1;
+        config.engine.voices.max_mixed_voices = 1;
+        config.engine.voices.max_virtual_voices = 1;
+        audio.runtime = AudioRuntime::new(bank, config, OutputKind::Offline)?;
+
+        // The fixture music asset really loops; using the short interface
+        // note would exercise one-shot culling instead. Equal-score loopers
+        // cannot evict the existing real voice.
+        let sound = crate::testing::audio::MUSIC_SOUND.to_string();
+        let first = audio.runtime.play(&sound, Placement::Listener)?;
+        audio.tick(0.05, Listener::default());
+        let loops = BTreeMap::from([((1, 0), (sound.clone(), [1000.; 3]))]);
+        audio.sync_image_loops(&loops);
+        let virtual_handle = audio.image_loops[&(1, 0)].1;
+        audio.tick(0.05, Listener::default());
+        assert_eq!(audio.image_loops[&(1, 0)].1, virtual_handle);
+        assert_eq!(audio.stats().virtual_voices, 1);
+
+        let engines = BTreeMap::from([(
+            7,
+            EngineLoop {
+                sound: sound.clone(),
+                position: [1000.; 3],
+                volume: 1.0,
+                pitch: 1.0,
+            },
+        )]);
+        audio.sync_engines(&engines);
+        let rejected = audio.engines[&7].1;
+        audio.tick(0.05, Listener::default());
+        assert!(
+            audio.engines.is_empty(),
+            "the full mixer rejected this start"
+        );
+        assert_eq!(audio.image_loops[&(1, 0)].1, virtual_handle);
+        audio.runtime.stop(first)?;
+        audio.tick(0.1, Listener::default());
+        audio.sync_engines(&engines);
+        let retried = audio.engines[&7].1;
+        assert_ne!(retried, rejected);
+        audio.tick(0.05, Listener::default());
+        assert_eq!(audio.engines[&7].1, retried);
+        assert_eq!(audio.image_loops[&(1, 0)].1, virtual_handle);
         Ok(())
     }
 

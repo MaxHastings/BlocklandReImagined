@@ -294,6 +294,7 @@ impl FillWork {
                 continue;
             };
             if s.simulation.state().bricks.len() >= limit
+                || !s.simulation.state().can_append_bricks(1)
                 || self.ids.len() >= MAX_COPY_BRICKS as usize
             {
                 self.limit_reached = true;

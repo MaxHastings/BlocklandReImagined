@@ -11,7 +11,10 @@
 use anyhow::Result;
 use bri_sim::session::Session;
 use std::{
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
+    task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 
@@ -42,7 +45,7 @@ pub fn write(path: &Path, snapshot: Snapshot) -> Result<()> {
     let (world, minigame) = snapshot;
     let mut build = bri_world::build::SavedBuild::capture(&world, true, true)?;
     build.minigame = minigame;
-    build.validate()?;
+    // Encoding validates the final snapshot, including its mini-game.
     bri_files::replace(path, &bri_world::build::encode(&build)?)?;
     Ok(())
 }
@@ -74,10 +77,10 @@ impl Schedule {
     pub(crate) fn take(&mut self, now: Instant, snapshot: Snapshot) -> Option<Snapshot> {
         self.next = now + self.every;
         let fingerprint = (snapshot.0.revision, snapshot.1.clone());
-        (fingerprint != self.kept).then(|| {
-            self.kept = fingerprint;
-            snapshot
-        })
+        (fingerprint != self.kept).then_some(snapshot)
+    }
+    fn written(&mut self, fingerprint: Fingerprint) {
+        self.kept = fingerprint;
     }
 }
 
@@ -89,7 +92,7 @@ const STALE_STAGING: Duration = Duration::from_secs(600);
 pub(crate) struct Keeper {
     path: PathBuf,
     schedule: Schedule,
-    writing: Option<tokio::task::JoinHandle<()>>,
+    writing: Option<tokio::task::JoinHandle<Result<Fingerprint>>>,
 }
 impl Keeper {
     pub(crate) fn new(recovery: Recovery, session: &Session) -> Self {
@@ -104,15 +107,32 @@ impl Keeper {
     /// Called each tick: on schedule, hands a changed snapshot to a
     /// blocking thread to encode and write. Taking it copies no brick.
     pub(crate) fn tick(&mut self, now: Instant, session: &Session) {
-        if !self.schedule.due(now) || self.writing.as_ref().is_some_and(|w| !w.is_finished()) {
+        if !self.schedule.due(now) {
             return;
+        }
+        if let Some(writing) = &mut self.writing {
+            // Never mark a snapshot as kept until its atomic write succeeds.
+            // If the disk was temporarily unavailable, the same revision
+            // will be eligible again at the next scheduled look.
+            if !writing.is_finished() {
+                return;
+            }
+            match Pin::new(writing).poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Pending => return,
+                Poll::Ready(Ok(Ok(fingerprint))) => self.schedule.written(fingerprint),
+                Poll::Ready(Ok(Err(error))) => {
+                    eprintln!("Could not keep the recovery snapshot: {error:#}")
+                }
+                Poll::Ready(Err(error)) => eprintln!("Recovery writer stopped: {error:#}"),
+            }
+            self.writing = None;
         }
         if let Some(snapshot) = self.schedule.take(now, session.recovery_snapshot()) {
             let path = self.path.clone();
+            let fingerprint = (snapshot.0.revision, snapshot.1.clone());
             self.writing = Some(tokio::task::spawn_blocking(move || {
-                if let Err(error) = write(&path, snapshot) {
-                    eprintln!("Could not keep the recovery snapshot: {error:#}");
-                }
+                write(&path, snapshot)?;
+                Ok(fingerprint)
             }));
         }
     }
@@ -133,7 +153,11 @@ impl Keeper {
     }
     async fn finish_with(mut self, last: Option<std::thread::Result<Snapshot>>) -> Option<PathBuf> {
         if let Some(writing) = self.writing.take() {
-            let _ = writing.await;
+            match writing.await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => eprintln!("Could not keep the recovery snapshot: {error:#}"),
+                Err(error) => eprintln!("Recovery writer stopped: {error:#}"),
+            }
         }
         let Some(last) = last else {
             match std::fs::remove_file(&self.path) {
@@ -186,13 +210,19 @@ mod tests {
         assert!(!schedule.due(at + Duration::from_secs(30)));
         let at = at + every;
         assert!(schedule.take(at, (world(6), None)).is_some());
-        // The same world again writes nothing.
+        // A failed write never updates the kept revision. The same world
+        // can be retried even though nobody happened to build again.
+        let at = at + every;
+        assert!(schedule.take(at, (world(6), None)).is_some());
+        schedule.written((6, None));
+        // After success the same world writes nothing.
         let at = at + every;
         assert!(schedule.take(at, (world(6), None)).is_none());
         // A mini-game change alone (teams, settings) is kept too.
         let at = at + every;
         let game = Some(serde_json::json!({"teams":[{"name":"Red"}]}));
         assert!(schedule.take(at, (world(6), game.clone())).is_some());
+        schedule.written((6, game.clone()));
         assert!(schedule.take(at + every, (world(6), game)).is_none());
     }
 }

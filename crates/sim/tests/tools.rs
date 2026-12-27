@@ -2103,6 +2103,39 @@ fn a_full_environment_quota_leaves_a_new_light_and_emitter_off(f: &Fixture) {
 }
 }
 
+on_both! {
+fn a_wrench_edit_can_exchange_environment_slots_at_the_quota(f: &Fixture) {
+    let (mut s, owner, id) = setup(f);
+    let mut settings = bri_admin::ServerSettings::default();
+    settings.per_player.environment = 20;
+    s.set_server_settings(settings).unwrap();
+    for i in 0..10u64 {
+        for _ in 0..120 {
+            s.step().unwrap();
+        }
+        let other = plant(&mut s, owner, 10 + i, [-4.5 + i as f32, 0.1, -5.25]);
+        let mut p = properties();
+        if i == 9 {
+            p.emitter = None;
+        }
+        s.edit_brick(owner, other, Edit::Properties(p)).unwrap();
+    }
+    aim(&mut s, owner, 30, [0.5, 0.1, -3.25]);
+    for (index, emitter) in [false, true, false].into_iter().enumerate() {
+        let mut p = properties();
+        if emitter { p.light = None; } else { p.emitter = None; }
+        let seq = 31 + 2 * index as u64;
+        inspect(&mut s, owner, seq, InspectMode::Wrench);
+        tool(&mut s, owner, seq + 1, ToolAction::SetWrench {
+            brick: id, properties: p, bot: None,
+        }).unwrap();
+        let brick = &s.simulation().state().bricks[&id];
+        assert_eq!(brick.light.is_some(), !emitter);
+        assert_eq!(brick.emitter.as_ref().is_some_and(|e| e.asset.is_some()), emitter);
+    }
+}
+}
+
 /// The sounds and effects of one brick-breaking hit, in order: v20's hammer
 /// plays `hammerHitSound`, the Destructo Wand its explosion's `wandHitSound`,
 /// and each `killBrick` one brick death (the client's break sound).
