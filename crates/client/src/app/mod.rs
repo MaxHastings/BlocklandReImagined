@@ -2170,17 +2170,10 @@ impl PlatformApp for App {
         self.fx.debris_models.clear();
         self.fx.fade_models.clear();
         self.addons.package_models.clear();
-        if let Some(lines) = &mut self.gpu.hidden_lines {
-            lines.clear();
-        }
+        // The line/shape buffers above are already None; only their upload
+        // marks reset here (gpu_ready and clear_gameplay clear live buffers).
         self.gpu.hidden_uploaded = None;
-        if let Some(lines) = &mut self.gpu.selection_lines {
-            lines.clear();
-        }
         self.gpu.selection_uploaded = None;
-        if let Some(shapes) = &mut self.world_shapes {
-            shapes.clear();
-        }
         self.shapes_uploaded = None;
         self.gpu.depth = None;
     }
