@@ -21,6 +21,16 @@ Coverage notation: **I** means the actual file was enumerated and source-read by
 - **Scenery/render lifecycle** (app/scenery.rs 85–282 and app/render.rs 2246–2360; render/scene.rs 4890–5020, 5176–5269): outer scenery state publishes `drawn=wanted` before weather/rain/scene application; failed asset admission logs warning but same selection is suppressed, even after corrected inner transactional weather state. Deliberate asynchronous admission and previous renderer reuse for material/scene pipelines reduce loading hitches; no broad changes. If revisiting scenery, separate rejected resource/input revision from applied state and retry only on changed asset admissions to avoid per-frame retries/log flood. Render pipeline compile omission/fallback is deliberately transitional; installed scene reuse versus graphics option recompile (except AA sample count) preserves performance.
 - **Matched workload**: `client/src/bin/perf_probe.rs` 1–114 and 435–504 drives real saved-map content with 16 bots/8 humans/4 vehicles, deterministic movement, reports p50/p95/p99 GPU/server/client/replication metrics. It does not exercise full foliage/weather/audio/UI host lifecycle. Isolate pure foliage placement Arc + GPU buffer/scratch improvements and compare same real Bedroom foliage fixture/camera, draw/cull counts, upload bytes and rendered readback; weather staging compare same seed/time/views and rendered bytes; item upload compare dirty key/completed-icon output. Never attribute unrelated aggregate benchmark changes to these isolated optimizations.
 
+- **Measured avatar candidate and reload ownership** (app/frame.rs 1291–1700, app/render.rs 1053–1200, app/avatars.rs 1–145, avatar.rs 1138–1190, 1280–1364, 2087–2163, 3080–3432, 6208–6285, avatar_mesh.rs full shipping, items.rs 270–306, vehicles.rs 193–243): avatars own independent layouts per owner and actual rendering uses model-space geometry, so rigid parts with unchanged exact node/transform can reuse their already computed positions/normals; skin path and final corner/batch writes unchanged. Candidate implementation uses bitwise matrix keys, commits transform only after successful write. Added synthetic exact-parity test and authored 16-owner/180-pose, five alternating write timing benchmark with precomputed inputs, weighted cached vertices and reference recomputation. Candidate remains conditional on measured benefit; optimized App baseline avatar-mesh scope already small. Separate correctness fixes: catalog replacement `app/addons.rs` explicitly invalidates HUD data even if package version identical (`hud_regions.rs` fingerprint otherwise id/version); retire previous GPU external keys and clear per-layout blend/clock/report state. Avatar asset replacement clears prior model/texture/mount ownership, since renderer `TextureCache` keys label/size/sRGB/cutoff, not content signature (`scene.rs` 1530–1558, 4380–4400). Same-name/dimensions can otherwise preserve previous pixels. Regression asserts cache retirement on catalog replacement and body cache removal on actual package reload. Pending validation.
+
+- **Input, draw/view and resource ownership continuation** (ui/view.rs 1754–1770, 2407–2480, 2560–2730, 2920–3035; ui/ui.rs 1086–1168, 2732–2968, 2971–3060, 3185–3240; render/reflection.rs 939–1190, 1302–1408; shadow.rs 1413–1450, 1548–1568, 1627–1695; environment_probe.rs 376–490; scene.rs 4155–4193, 4970–5004; water_scene.rs 409–528; timing.rs 84–188; client/app/render.rs 978–1090, 2428–2470 and app/gpu.rs resource declarations): UI releases gameplay command only after the last equivalent physical button/key lifts, includes distinct overlapping jet inputs, preserves desired crouch toggles while held, and resets focus/modal drags deliberately. Hit traversal respects visibility, clipping and reverse child order; popup presses consume the hit underneath. Possible pointer/popup ownership asymmetry when main content loses focus vs dialogs is not proven on a shipping content popup path, so no change. Reflection targets release on changed settings/size, otherwise high-water view resources are bounded and reused. Shadow fit flags clear per frame, probes recapture all faces after large movement and otherwise budget periodic face redraw. Repeated water evicts outgoing copies across all groups before new admission; exact hash mask keys and per-immutable-scene texture ownership make its cache valid, with checked aggregate peak costs. GPU timer is bounded asynchronous four-slot readback; multiple ready slots overwrite `latest` in slot order, not necessarily newest submission, so report measured readings as sampled/diagnostic distributions rather than a complete frame sequence. No additional source edits during compile.
+- **Terrain and sky visibility** (terrain_scene.rs 136–230, 283–350; sky_visibility.rs 653–749, 802–870; scene.rs 1719–1850): terrain enumerates horizontal tile copies from all relevant eyes and deduplicates the union; nonrepeat/holed tile policy preserves map collision/visual semantics. Dynamic instance buffers grow to actual union and `GpuInstances` suppresses unchanged upload; repeated CPU selection/scans are a candidate only if real profiling identifies them. Sky visibility fits lattice origins and a sorted geometry key, completes pending rebuild even during building edits to avoid starvation, abandons only when eye jumps out of reach, publishes partial first fill but thereafter completed replacement, and keeps bounded scheduled directions. This is intentional visual approximation, not a stale-rule loophole.
+
+## Additional R/P loop: audio physical device and capture ownership
+- R/P audio device.rs 1–end (source before hot-swap correction): dedicated output worker opens CPAL, retains engine and queue across device reopen, retries every two seconds without output, closes old stream before new, callback uses preallocated mix buffer and try-lock, and joins only on host drop. **Verified defect**: engine mono/stereo count taken from first device, but reopening preserves it and maps only same-index channels; stereo→mono silently loses right channel and mono→stereo plays left ear only. Approved fix routes stereo to mono with average, duplicates mono to two front channels, leaves higher surround channels silent, preserving exact existing matching-layout output. Added seven pure exact-copy routing regression cases. Actual OS hardware swap remains untested; no device settings touched.
+- R audio/spatial.rs 1–212: preserve native Y-up coordinates, authored Torque linear/inverse falloff, bounded gain table/interpolated outputs, equal-power pan and validated listener pose; no changes to material/physical presentation. Extreme non-normalized malformed vectors can overflow intermediates, not demonstrated game path; do not add arbitrary clamps to ordinary authored distances.
+- R/P audio/voice_device.rs 1–195, 335–390, 431–521; audio/voice.rs 140–203, 354–458, 474–570, 613–741, selected tests 825–980; client/voice.rs 339–438, 577–711, 834–861: separate capture/output stream ownership means no gameplay mixer lock; fixed five-frame outgoing ring/100 ms age, capture scope tied to actual timestamp and partial-sample reset, source epoch carried in each encoded frame, current transmit and route revision checked before sending/hearing, local mute immediately purges existing buffered mixer state, session change drops transport/chat and activity. PTT focus gate and voice-activity background mode are deliberate settings, mute and cooldown distinct from activity meter. Voice stream recreation takes channel count from each device so the gameplay output re-open mismatch is not inherited here. Speaker capacity, spatial attenuation/limiter and individual fading tail are justified; no changes to capture/voice policies.
+
 ## Remaining limits
 This is a breadth-first source inventory and prioritized semantic audit, not a certification that all 254k lines have been manually interpreted. Remaining areas include deeper render shader/lighting/pass paths, UI screen workflows, audio mixer voice/streaming details, fx-runtime and compatibility emitter internals outside the ranges above, and remaining client feature paths. Most library compatibility emitter implementations have no direct current client call path. Measurements and actual matched visual/player regression verification belong to integrated local validation; this worker did not run builds. Inventory line counts represent discovery baseline, before this pass's edits.
 
@@ -34,7 +44,7 @@ This is a breadth-first source inventory and prioritized semantic audit, not a c
 | src/bank.rs | 643 | Loading a native audio pack into playable, shareable assets. | 0 | I |
 | src/command.rs | 159 | Game-facing typed values exchanged with the mixer. | 0 | T |
 | src/decode.rs | 491 | Clip decoding (WAV PCM and Ogg Vorbis) through Symphonia. Decoding happens on the loading thread for preloaded clips. Streaming clips keep their original c | 0 | I |
-| src/device.rs | 256 | Real output through cpal (feature `cpal-output`). A dedicated thread owns the cpal stream so the runtime handle stays `Send` on every platform. The mixer e | 0 | I |
+| src/device.rs | 256 | Real output through cpal (feature `cpal-output`). A dedicated thread owns the cpal stream so the runtime handle stays `Send` on every platform. The mixer e | 0 | F |
 | src/engine.rs | 1380 | The mixer. Runs wherever the output adapter calls `render` (device callback thread, or inline for null/offline output). It performs no file I/O, no lookups | 0 | T |
 | src/error.rs | 80 | Declarations: AudioError, fmt | 0 | I |
 | src/lib.rs | 40 | Blockland ReImagined native audio runtime. * [`schema`] – versioned native audio pack (`content/base/audio-pack-NNN/manifest.json`). * [`SoundBank`] – load | 0 | I |
@@ -42,11 +52,11 @@ This is a breadth-first source inventory and prioritized semantic audit, not a c
 | src/reverb.rs | 249 | Room reverb for sound effects: a small bank of feedback delays and allpasses (a Schroeder reverb) that the engine feeds with the effects mix and adds back, | 0 | I |
 | src/runtime.rs | 552 | Game-facing runtime handle and output adapters. Threading: [`AudioRuntime`] lives on the game/client thread and is `Send`. Commands travel to the mixer thr | 1 | T |
 | src/schema.rs | 418 | Versioned native audio pack schema (`manifest.json`). The pack is produced offline by `bri-audio-import`; the runtime only reads this schema and the origin | 0 | I |
-| src/spatial.rs | 404 | Coordinate conventions, distance attenuation, gain curve and panning. Coordinates are native world coordinates: right-handed, **Y up**, in original Torque  | 0 | I |
+| src/spatial.rs | 404 | Coordinate conventions, distance attenuation, gain curve and panning. Coordinates are native world coordinates: right-handed, **Y up**, in original Torque  | 0 | T |
 | src/voice/effects.rs | 258 | Bounded mono voice processing. Packages select parameters off the audio path; this owns only native signal processing, never radio/channel policy. | 0 | I |
 | src/voice/jitter.rs | 146 | Bounded 20 ms packet playout. Reorder before decoding: Opus state follows playout order, including FEC from the following packet and bounded PLC. | 0 | I |
-| src/voice.rs | 1227 | Proximity voice chat: everything between the microphone, the wire and the speakers that needs no hardware. * [`Codec`]: Opus wideband mono, 20 ms frames at | 5 | I |
-| src/voice_device.rs | 542 | The microphone and speaker streams of the voice chat (feature `cpal-output`). Like the game's own output ([`crate::device`]) the cpal streams live on a ded | 0 | I |
+| src/voice.rs | 1227 | Proximity voice chat: everything between the microphone, the wire and the speakers that needs no hardware. * [`Codec`]: Opus wideband mono, 20 ms frames at | 5 | T |
+| src/voice_device.rs | 542 | The microphone and speaker streams of the voice chat (feature `cpal-output`). Like the game's own output ([`crate::device`]) the cpal streams live on a ded | 0 | T |
 | src/wav.rs | 44 | Minimal WAV writer for offline evidence renders (never plays audio). | 1 | I |
 
 ### client: 155 files, 135,918 physical lines
@@ -61,18 +71,18 @@ This is a breadth-first source inventory and prioritized semantic audit, not a c
 | src/addon_physics.rs | 3134 | Add-On bodies (`physics.local`): rigid bodies and joints an Add-On's client code asks for, simulated on this player's PC only. Each running Add-On gets its | 114 | I |
 | src/admin_ui.rs | 1079 | Typed administration boundary. Connection identity and permissions remain host-owned. | 15 | I |
 | src/app/actions.rs | 1385 | Dispatching UI actions after each input event. | 0 | I |
-| src/app/addons.rs | 1700 | Add-On packages: enabling, applying and their HUD. | 10 | I |
-| src/app/avatars.rs | 146 | Avatar animation inputs. | 0 | I |
+| src/app/addons.rs | 1700 | Add-On packages: enabling, applying and their HUD. | 10 | T |
+| src/app/avatars.rs | 146 | Avatar animation inputs. | 0 | T |
 | src/app/building.rs | 186 | Building tools and their dialogs. | 4 | I |
 | src/app/frame.rs | 2812 | The per-frame update, in its fixed order (see docs/architecture/client-app-split.md). | 18 | T |
 | src/app/fx.rs | 736 | Weapon, actor and world effects fed by the session's cues. | 1 | I |
-| src/app/gpu.rs | 97 | Everything uploaded to the graphics card, and the renderers that draw it. | 0 | I |
+| src/app/gpu.rs | 97 | Everything uploaded to the graphics card, and the renderers that draw it. | 0 | T |
 | src/app/hud.rs | 352 | Combat presentation: hugs, hidden bodies, hit feedback. | 0 | I |
 | src/app/lighting.rs | 1216 | Isolated modern source lighting and compatibility light-volume preparation. | 10 | I |
 | src/app/load.rs | 483 | Building the App: content, audio and every system's start state. | 0 | I |
 | src/app/lobby.rs | 13 | Finding games: LAN hosts and queries, the update check and the firewall fix. | 0 | I |
 | src/app/mod.rs | 2488 | UI → native application → asynchronous authoritative server integration. | 2 | I |
-| src/app/mounts.rs | 470 | Seats and riders: driven-vehicle prediction and mount poses. | 1 | I |
+| src/app/mounts.rs | 470 | Seats and riders: driven-vehicle prediction and mount poses. | 1 | T |
 | src/app/net_events.rs | 1879 | Draining the network worker's events each frame. | 2 | T |
 | src/app/perf.rs | 166 | Lag and frame performance sampling. | 0 | I |
 | src/app/probes.rs | 403 | Read-only views of the game for tests, tools and the console. | 0 | I |
@@ -85,8 +95,8 @@ This is a breadth-first source inventory and prioritized semantic audit, not a c
 | src/app/tune.rs | 260 | `/tune`: the host's Tune window over a body ([`crate::tune`]). | 0 | I |
 | src/app/view.rs | 779 | The camera: whose eyes, which mode, where it looks. | 0 | I |
 | src/audio.rs | 4951 | Client audio adapter. Tests construct Null; only the explicit executable --run path selects Device. Sound failures remain diagnostic, never gameplay failur | 45 | T |
-| src/avatar.rs | 8117 | Native avatar resources, outfit binding and live player pose rendering. | 45 | I |
-| src/avatar_mesh.rs | 346 | Rebuilding a posed avatar's vertices each frame without rebuilding its mesh. `SceneData::append_shape` resolves visibility, materials, colours and triangle | 3 | I |
+| src/avatar.rs | 8117 | Native avatar resources, outfit binding and live player pose rendering. | 45 | T |
+| src/avatar_mesh.rs | 346 | Rebuilding a posed avatar's vertices each frame without rebuilding its mesh. `SceneData::append_shape` resolves visibility, materials, colours and triangle | 3 | F |
 | src/beams.rs | 260 | Package beams (`beam` in rules: tracers, lasers, bolts): a thin unlit box stretched between two points, in the beam's colour, fading out over its life. One | 2 | I |
 | src/bin/brick_load_bench.rs | 814 | Headless brick-load benchmark: how fast a save reaches a server and its players. No window, no input. For each workload it measures 1. the host's Load Bric | 2 | I |
 | src/bin/debris_probe.rs | 697 | Headless knocked-out-brick debris probe. Loads a real map and saved build, then replays the client's per-frame debris work (query mirror sync, hidden-brick | 0 | I |
@@ -144,11 +154,11 @@ This is a breadth-first source inventory and prioritized semantic audit, not a c
 | src/gpu_build.rs | 96 | GPU objects whose pipelines take seconds to compile, built on a worker thread so the window shows the menu and keeps responding meanwhile. Shader compilati | 2 | I |
 | src/graphics.rs | 263 | Player graphics options. Each reads v20's own option pref where v20 had one, so the authored Graphics options drive the modern renderer. Brick shadows are  | 3 | I |
 | src/hidden_outlines.rs | 242 | The box outlines v20 draws round non-rendering bricks while a building tool is out (`showBricks`, `fxDTSBrick::renderObject`), in their paint colour, and r | 2 | I |
-| src/hud_regions.rs | 771 | HUD regions Add-Ons claim (`bri_content::hud`): which claim wins each region for this viewer this frame, its elements resolved from the game's values and t | 8 | I |
+| src/hud_regions.rs | 771 | HUD regions Add-Ons claim (`bri_content::hud`): which claim wins each region for this viewer this frame, its elements resolved from the game's values and t | 8 | T |
 | src/item_icon_render.rs | 1562 | Item icons drawn from the item's own model, on each player's machine. An Add-On item may ask for its icon to be rendered rather than shipped: `<icon>.rende | 16 | I |
 | src/item_skins.rs | 802 | Item skins (`looks.json`, [`ItemSkin`]): an Add-On's shader drawn over every copy of one of its items, so the item looks the same in a hand, dropped, on a  | 5 | I |
 | src/item_ui.rs | 524 | Immutable native item names/icons for the HUD. No gameplay authority. | 6 | T |
-| src/items.rs | 4127 | Native item presentation only. Gameplay identity/state stays in the host. The offline assembler owns legacy fields; this module reads typed native data. | 67 | I |
+| src/items.rs | 4127 | Native item presentation only. Gameplay identity/state stays in the host. The offline assembler owns legacy fields; this module reads typed native data. | 67 | T |
 | src/lib.rs | 104 | Native application boundary. No Torque readers or desktop automation. | 0 | I |
 | src/local_physics.rs | 865 | What every client-only physics world shares: the solid world round its moving bodies, and the players, vehicles and shots this client draws pushing them on | 4 | I |
 | src/main.rs | 375 | Declarations: default_state_directory, default_content_directory, main, game | 0 | I |
@@ -176,7 +186,7 @@ This is a breadth-first source inventory and prioritized semantic audit, not a c
 | src/recovery.rs | 274 | The crash-recovery snapshot of the game this player hosts (`bri_net::recovery`): one file in the client's state folder, never in the saves Load Bricks list | 4 | I |
 | src/rule_regions.rs | 273 | Creator outlines derived from replicated brick state, never gameplay truth. | 14 | I |
 | src/save_host.rs | 188 | Host a saved build headlessly, as the game does: Load Bricks reads it, a fresh host session on its map loads it to the end, and the joined player's client  | 0 | I |
-| src/save_picture.rs | 297 | A save's picture for Load Bricks' preview. v20 wrote a HUD-less screenshot beside each save (`saves/<Map>/<name>.jpg` next to `<name>.bls`, `saveBricks`),  | 0 | I |
+| src/save_picture.rs | 297 | A save's picture for Load Bricks' preview. v20 wrote a HUD-less screenshot beside each save (`saves/<Map>/<name>.jpg` next to `<name>.bls`, `saveBricks`),  | 0 | T |
 | src/saves.rs | 913 | Local user saves. Original converted saves are read-only templates; a user save of the same name shadows the template without modifying native content. | 4 | I |
 | src/servers.rs | 237 | Servers a player joined or starred, shown in the Join Server list next to LAN games (`servers.json` in the client state folder). | 12 | I |
 | src/settings.rs | 401 | Versioned client preferences, atomically replaced after a successful write. | 30 | I |
@@ -196,9 +206,9 @@ This is a breadth-first source inventory and prioritized semantic audit, not a c
 | src/vehicle_camera.rs | 960 | v20's third-person camera for a vehicle's riders. In third person a mounted player asks its mount for the camera (`Player::getCameraTransform` 0x5ab7d0 han | 30 | I |
 | src/vehicles/body/tests.rs | 514 | Declarations: frame, clip, composed_body_parts_and_grips_follow_the_same_pose_and_shared_models_keep_their_parts, damage_parts_split_their_objects_into_par | 21 | I |
 | src/vehicles/body.rs | 471 | One composed pose for authored body channels, geometry and grip nodes. | 0 | I |
-| src/vehicles.rs | 4271 | Vehicle presentation: native vehicle models drawn as GPU instances at interpolated authoritative transforms, with wheels, steering, suspension and turrets, | 51 | I |
+| src/vehicles.rs | 4271 | Vehicle presentation: native vehicle models drawn as GPU instances at interpolated authoritative transforms, with wheels, steering, suspension and turrets, | 51 | T |
 | src/views.rs | 172 | Every view of the world drawn this frame besides the player's own: the mirrors' and portals' planes and the environment probe's faces. They all see the sam | 0 | I |
-| src/voice.rs | 1345 | Proximity voice chat in the client: opens the microphone and speakers while a game session lasts, sends the player's voice to the host and plays the voices | 3 | I |
+| src/voice.rs | 1345 | Proximity voice chat in the client: opens the microphone and speakers while a game session lasts, sends the player's voice to the host and plays the voices | 3 | T |
 | src/voice_icons.rs | 132 | The voice indicator's two pictures (`bri_ui::api::VoiceIndicator`): a white microphone and a red no-entry sign, both with transparent backgrounds. They shi | 1 | I |
 | src/weapon_debris.rs | 1533 | Bounded, deterministic native weapon-shell presentation. The host provides the original animated image's shell-eject transform and a collision sweep. This  | 19 | I |
 | src/weapon_effects.rs | 1725 | Cosmetic weapon projection. Native definitions and authoritative views only. Call reset on session replacement (with the checkpoint cue cursor), then sync, | 1 | T |
@@ -287,7 +297,7 @@ This is a breadth-first source inventory and prioritized semantic audit, not a c
 | src/dynamic_sprites.wgsl | 77 | Declarations: Globals, Batch, VertexOut, vs_main | 0 | I |
 | src/environment_choices.rs | 881 | The skies the Environment window offers over a map's own (`bri_content::atmosphere::Settings::sky`): Steam's Sky Add-Ons from the environment pack (each wi | 36 | I |
 | src/environment_planes.rs | 321 | The ground and water the Environment window lays over a flat map's plate (v21's `groundPlane` and `WaterPlane`): flat quads over the whole plate, textured  | 1 | I |
-| src/environment_probe.rs | 565 | A reflection probe: the world drawn into a small cube around one point, as engines light shiny objects since the 2000s, so bare metal (`MaterialKind::Metal | 0 | I |
+| src/environment_probe.rs | 565 | A reflection probe: the world drawn into a small cube around one point, as engines light shiny objects since the 2000s, so bare metal (`MaterialKind::Metal | 0 | T |
 | src/environment_scene.rs | 427 | Camera-relative sky geometry. Orientation follows the classic sky face order; authored Sky object translation/rotation does not rotate the backdrop. | 1 | I |
 | src/far_tiles.rs | 1167 | The virtualized far sun shadow: a world-anchored grid of cells, each resident cell holding one page - a tile of the shadow map's far layer packed by [`crat | 0 | I |
 | src/fog.wgsl | 56 | Declarations: fog_height, fog_max, fog_density, fog_rising | 0 | I |
@@ -309,28 +319,28 @@ This is a breadth-first source inventory and prioritized semantic audit, not a c
 | src/pool.rs | 271 | Shared geometry for static world chunks. Chunks live in a few large vertex and index buffers ("blocks") instead of a buffer pair each, so the world pass bi | 7 | T |
 | src/projected_textures.rs | 581 | Projected textures: a picture projected onto whatever geometry the depth buffer already holds, inside a volume, the way a flashlight, a decal or a blob sha | 0 | I |
 | src/projected_textures.wgsl | 99 | Declarations: Globals, Projection, vs_main, world_at | 0 | I |
-| src/reflection.rs | 1923 | Planar mirrors: each frame the world is drawn again from the view a mirror reflects, into a texture its surface then shows, as engines have drawn flat mirr | 1 | I |
+| src/reflection.rs | 1923 | Planar mirrors: each frame the world is drawn again from the view a mirror reflects, into a texture its surface then shows, as engines have drawn flat mirr | 1 | T |
 | src/scene.rs | 7579 | Persistent world-space rendering on the caller's device. The caller owns the swapchain/offscreen attachment, encoder and submission, so UI passes can follo | 9 | T |
 | src/scene_loader.rs | 1987 | Loader for already converted native bundles. This module cannot read Torque assets and never searches the original installation for missing resources. | 8 | I |
-| src/shadow.rs | 2619 | Cascaded sun shadow maps. v20 drew per-shape projected shadows from players, vehicles and items (quality from `setShadowResolution`), never from bricks, an | 2 | I |
+| src/shadow.rs | 2619 | Cascaded sun shadow maps. v20 drew per-shape projected shadows from players, vehicles and items (quality from `setShadowResolution`), never from bricks, an | 2 | T |
 | src/shadow.wgsl | 59 | Declarations: Caster, VertexOut, beyond_caster | 0 | I |
 | src/shape_material.rs | 153 | The one place an imported shape material's blend, cutout and sidedness become a render material. Every loader of shapes (map static models, held items, ava | 3 | I |
 | src/shape_scene.rs | 214 | Posed native models share the map renderer without depending on legacy readers. | 1 | I |
 | src/sky_links.wgsl | 75 | Declarations: Axis, DIMS, VertexOut, record | 0 | I |
-| src/sky_visibility.rs | 905 | How much of the sky each place around the eye can see: a world-space voxel field built from the geometry, independent of the sun, Shadow Quality and the vi | 2 | I |
+| src/sky_visibility.rs | 905 | How much of the sky each place around the eye can see: a world-space voxel field built from the geometry, independent of the sun, Shadow Quality and the vi | 2 | T |
 | src/sky_visibility.wgsl | 85 | Declarations: Gather, Resolve, DIMS, voxel | 0 | I |
 | src/sun_shadows.wgsl | 693 | Declarations: CascadeCoord, cascade_coord, inside_map, ShadowCoord | 0 | I |
 | src/surface_projections.rs | 700 | Projected surfaces: a picture projected onto given triangles by redrawing them. The caller supplies the receiving geometry (the same triangles the scene dr | 0 | I |
 | src/surface_projections.wgsl | 103 | Declarations: Globals, Batch, VertexOut, vs_main | 0 | I |
-| src/terrain_scene.rs | 607 | Camera-following native terrain. Each terrain block is cut into square tiles. Every distinct tile mesh is built once from the shared `TerrainField` and upl | 9 | I |
+| src/terrain_scene.rs | 607 | Camera-following native terrain. Each terrain block is cut into square tiles. Every distinct tile mesh is built once from the shared `TerrainField` and upl | 9 | T |
 | src/testing.rs | 36 | A made-up native map bundle for tests that have no converted maps: `bri_content::testing::map_bundle`'s lit rooms, their lamps baked into the lightmaps wit | 0 | I |
 | src/textured.rs | 289 | Declarations: TextureVertex, TextureImage, Draw | 0 | I |
 | src/textured.wgsl | 17 | Declarations: VertexOut | 0 | I |
-| src/timing.rs | 179 | GPU time per stretch of a frame's command encoder, from timestamps written by empty compute passes (which need only `TIMESTAMP_QUERY`, not timestamps insid | 0 | I |
+| src/timing.rs | 179 | GPU time per stretch of a frame's command encoder, from timestamps written by empty compute passes (which need only `TIMESTAMP_QUERY`, not timestamps insid | 0 | T |
 | src/upscale.rs | 200 | Render Scale: the world drawn at fewer pixels than the window, then stretched over it with bilinear filtering before the interface draws at the window's ow | 1 | I |
 | src/vignette.rs | 149 | A full-screen vignette over the world (v21's Environment "Vignette"): the colour weighs in toward the screen's edges, blended over the frame or multiplied  | 0 | I |
 | src/vignette.wgsl | 33 | Declarations: Vignette, VertexOut, vs_main, vignette_weight | 0 | I |
-| src/water_scene.rs | 669 | Native water meshes and depth masks; wave/texture motion stays on the GPU. | 9 | I |
+| src/water_scene.rs | 669 | Native water meshes and depth masks; wave/texture motion stays on the GPU. | 9 | T |
 | src/world/classic.wgsl | 37 | Declarations: terrain_light, decomposed_lightmap, shaded_bake, painted_light | 0 | I |
 | src/world/common.wgsl | 1491 | Declarations: Camera, PointLight, PointLights, light_cell | 0 | I |
 | src/world/dynamic.wgsl | 101 | Declarations: glint_falloff, baked_texel, water_light_on, terrain_surface_light | 0 | I |

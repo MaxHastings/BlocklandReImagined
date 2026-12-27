@@ -159,7 +159,7 @@ Native Rust recreation of v20-style building and social multiplayer: authoritati
 | `crates/convert/src/tscript.rs` | 692 | 92 | I — inventory only; manual audit pending |
 | `crates/convert/src/tutorial.rs` | 73 | 1 | I — inventory only; manual audit pending |
 | `crates/convert/src/water.rs` | 352 | 25 | I — inventory only; manual audit pending |
-| `crates/files/src/lib.rs` | 281 | 17 | P — common replace/create-new private durability and stale-stage cleanup inspected; remainder pending. |
+| `crates/files/src/lib.rs` | 281 | 17 | R - shared atomic replacement and uncertainty contract; keep |
 | `crates/foliage-import/src/main.rs` | 129 | 6 | I — inventory only; manual audit pending |
 | `crates/fx-import/src/main.rs` | 473 | 32 | I — inventory only; manual audit pending |
 | `crates/gltf/src/bin/bri-compile-model.rs` | 12 | 0 | I — inventory only; manual audit pending |
@@ -169,47 +169,47 @@ Native Rust recreation of v20-style building and social multiplayer: authoritati
 | `crates/gltf/src/testing.rs` | 565 | 8 | I — inventory only; manual audit pending |
 | `crates/gltf/src/write.rs` | 264 | 21 | I — inventory only; manual audit pending |
 | `crates/net/src/addon_data.rs` | 339 | 29 | R — Latest-value queue, separate disk admission/retry, in-flight Arc, failure/shutdown semantics; changed and tests pending. |
-| `crates/net/src/address_code.rs` | 148 | 10 | R — Public/port eligibility now symmetric; pure codec tests; no external connection. |
-| `crates/net/src/admin_store.rs` | 186 | 11 | R — Bounded read, quarantine malformed owner-state, atomic private replace before publication; preserve; distinguish temporary I/O failure from malformed bytes in follow-up. |
+| `crates/net/src/address_code.rs` | 148 | 10 | R - public address/port admission; invalid address forms rejected |
+| `crates/net/src/admin_store.rs` | 186 | 11 | R - durable store body and tests; I/O versus malformed recovery corrected |
 | `crates/net/src/allocator.rs` | 55 | 1 | R — Allocator startup, measured frame-time/retained-memory tradeoff; preserve until matched measurement. |
-| `crates/net/src/backlog.rs` | 165 | 9 | R — Bounded update journal, explicit map reset floor, latest change merge, preserve. |
+| `crates/net/src/backlog.rs` | 165 | 9 | R - reconnect retention, fallback and byte ownership; charge historical deep copies |
 | `crates/net/src/bin/bot_scenario_probe.rs` | 315 | 11 | I — inventory only; manual audit pending |
 | `crates/net/src/bin/bri-replay.rs` | 323 | 31 | I — inventory only; manual audit pending |
-| `crates/net/src/bin/bri-server.rs` | 242 | 23 | I — inventory only; manual audit pending |
+| `crates/net/src/bin/bri-server.rs` | 242 | 23 | R - validate before mutating state; shared timed/signal shutdown |
 | `crates/net/src/bin/build_load_probe.rs` | 152 | 2 | I — inventory only; manual audit pending |
 | `crates/net/src/bin/network_probe.rs` | 137 | 1 | I — inventory only; manual audit pending |
-| `crates/net/src/client.rs` | 1783 | 100 | I — inventory only; manual audit pending |
+| `crates/net/src/client.rs` | 1783 | 100 | P - join/fetch/arrival/open, partial-world/replica/map transition, command entry |
 | `crates/net/src/client/control_tests.rs` | 330 | 6 | I — inventory only; manual audit pending |
 | `crates/net/src/codec.rs` | 799 | 22 | R — Wire read/encode, compressed size admission, stop-cancellation ownership, cap and compression fallback; direct QUIC tests. |
 | `crates/net/src/codes.rs` | 284 | 12 | P — provider config, rendezvous connection/auth and host setup inspected; remainder pending. |
-| `crates/net/src/content_identity.rs` | 2401 | 112 | I — inventory only; manual audit pending |
-| `crates/net/src/dedicated.rs` | 635 | 17 | I — inventory only; manual audit pending |
+| `crates/net/src/content_identity.rs` | 2401 | 112 | R - shipping body read: asset providers, contained reads, material/catalog identity/merge, runtime bindings, item physics and animation |
+| `crates/net/src/dedicated.rs` | 635 | 17 | P - config/startup, server options, recovery/final-save and reporting |
 | `crates/net/src/discovery.rs` | 239 | 12 | R — Bounded antireflection query, listing admission/port/max-player/cert validation; corrected malformed/truncated listing handling. |
-| `crates/net/src/host_setup.rs` | 468 | 33 | I — inventory only; manual audit pending |
+| `crates/net/src/host_setup.rs` | 468 | 33 | R - host startup/save read authority and persistence limits |
 | `crates/net/src/impair.rs` | 425 | 23 | I — inventory only; manual audit pending |
-| `crates/net/src/invite.rs` | 292 | 21 | P — address-code parsing integration and tests inspected; full parser pending. |
-| `crates/net/src/lag.rs` | 121 | 2 | R — Connection packet-count threshold, intentional preference and reset semantics. |
+| `crates/net/src/invite.rs` | 292 | 21 | R - address selection and invitation validation; IPv6-only resolution corrected |
+| `crates/net/src/lag.rs` | 121 | 2 | R - deliberate simulated transport delay/loss controls |
 | `crates/net/src/lib.rs` | 34 | 0 | I — module inventory only. |
-| `crates/net/src/map_content.rs` | 431 | 9 | I — inventory only; manual audit pending |
+| `crates/net/src/map_content.rs` | 431 | 9 | R - canonical map setup and legacy identity compatibility |
 | `crates/net/src/natpmp.rs` | 306 | 19 | R — Loopback mapping lifecycle and granted lease; validate nonzero grant, renew at half granted lease, preserve requested lease. |
-| `crates/net/src/packages.rs` | 577 | 50 | I — inventory only; manual audit pending |
+| `crates/net/src/packages.rs` | 577 | 50 | R - offer/list/cache and streaming; bound cumulative retries and new materialization |
 | `crates/net/src/protocol.rs` | 1729 | 35 | I — inventory only; manual audit pending |
 | `crates/net/src/reach.rs` | 482 | 40 | R — inspected report/verdict, masking and open/forward selection; corrected public verdict description and grant-specific renewal. |
-| `crates/net/src/recovery.rs` | 228 | 16 | R — Host schedule and completed write acknowledgement; previous PR pass plus re-read of recovery source and its tests. |
-| `crates/net/src/replay.rs` | 385 | 16 | P — recipe/header and recorded state examined, recorder I/O/read and replays pending. |
+| `crates/net/src/recovery.rs` | 228 | 16 | R - single-slot keeper and final-save handoff |
+| `crates/net/src/replay.rs` | 385 | 16 | R - recording creation/open/host recipe/retention; bounded transactional setup corrected |
 | `crates/net/src/replica.rs` | 802 | 59 | P — prior read of checkpoint and delta validation, roster merge, cue recovery, weapon corrections; full lifecycle pending. |
 | `crates/net/src/server.rs` | 2963 | 271 | P — inspected connection/handshake/bulk read, ticket, router renewal, package view, join/resume/disconnect, and relevant tests; remaining server paths pending. |
-| `crates/net/src/stream.rs` | 1349 | 68 | I — inventory only; manual audit pending |
+| `crates/net/src/stream.rs` | 1349 | 68 | R - shipping interval+weapon stream; join corrections and intentional rate gates traced |
 | `crates/net/src/stun.rs` | 174 | 8 | R — Transaction, magic cookie and declared attribute/padding boundaries; corrected parser, no real STUN calls. |
 | `crates/net/src/testing/items.rs` | 475 | 24 | I — inventory only; manual audit pending |
 | `crates/net/src/testing/mod.rs` | 319 | 4 | I — inventory only; manual audit pending |
 | `crates/net/src/testing/vehicles.rs` | 301 | 13 | I — inventory only; manual audit pending |
-| `crates/net/src/tick_clock.rs` | 44 | 0 | R — 120Hz fractional clock + 8-step cap; genuine spiral prevention, preserve. |
+| `crates/net/src/tick_clock.rs` | 44 | 0 | R - bounded catchup and dropped accounting |
 | `crates/net/src/timer_resolution.rs` | 35 | 0 | R — Windows scoped 1ms request paired by RAII, preserve. |
-| `crates/net/src/traffic.rs` | 99 | 1 | R — Relaxed monotone traffic counters and sampled difference, preserve. |
+| `crates/net/src/traffic.rs` | 99 | 1 | R - monotonic per-link counters and sampling |
 | `crates/net/src/upnp.rs` | 177 | 6 | R — Mapping lease and RAII removal; reject nonroutable addresses, permanent lease no polling. |
-| `crates/net/src/voice.rs` | 656 | 31 | I — inventory only; manual audit pending |
-| `crates/net/src/wire.rs` | 202 | 9 | R — Packed brick/change/upload restore, bounded total, exact data; no change. |
+| `crates/net/src/voice.rs` | 656 | 31 | R - shipping body read: codec, scoped routing, control reader lifecycle, send and inbox expiry |
+| `crates/net/src/wire.rs` | 202 | 9 | R - packed world/update/upload bounds, dictionary expansion and combined halves |
 | `crates/package-runtime/src/bin/bri-addon-check.rs` | 113 | 16 | I — inventory only; manual audit pending |
 | `crates/package-runtime/src/bot_objectives.rs` | 639 | 69 | I — inventory only; manual audit pending |
 | `crates/package-runtime/src/check.rs` | 1020 | 136 | I — inventory only; manual audit pending |
@@ -248,7 +248,7 @@ Native Rust recreation of v20-style building and social multiplayer: authoritati
 | `crates/package-runtime/src/script/physics.rs` | 392 | 38 | I — inventory only; manual audit pending |
 | `crates/package-runtime/src/script/view.rs` | 196 | 25 | I — inventory only; manual audit pending |
 | `crates/package-runtime/src/script/volumes.rs` | 44 | 0 | I — inventory only; manual audit pending |
-| `crates/package-runtime/src/state.rs` | 218 | 11 | R — actual namespace/persist/decode/saved state paths inspected; identify unbounded read and malformed player key follow-up before changing. |
+| `crates/package-runtime/src/state.rs` | 218 | 11 | R - runtime/persistence value and identity limits; canonical key + bounded atomic save |
 | `crates/package-runtime/src/timing.rs` | 561 | 46 | I — inventory only; manual audit pending |
 | `crates/package/src/addon.rs` | 168 | 4 | I — inventory only; manual audit pending |
 | `crates/package/src/capability.rs` | 109 | 4 | I — inventory only; manual audit pending |
@@ -266,7 +266,7 @@ Native Rust recreation of v20-style building and social multiplayer: authoritati
 | `crates/package/src/packages.rs` | 410 | 26 | I — inventory only; manual audit pending |
 | `crates/package/src/path.rs` | 124 | 15 | I — inventory only; manual audit pending |
 | `crates/package/src/setting.rs` | 730 | 76 | I — inventory only; manual audit pending |
-| `crates/package/src/sync.rs` | 1054 | 67 | I — inventory only; manual audit pending |
+| `crates/package/src/sync.rs` | 1054 | 67 | P - listing validation, cache install/missing/prune, repeated object size conflicts |
 | `crates/package/src/testing.rs` | 159 | 7 | I — inventory only; manual audit pending |
 | `crates/rendezvous/src/bin/bri-rendezvous.rs` | 80 | 4 | I — inventory only; manual audit pending |
 | `crates/rendezvous/src/lib.rs` | 8 | 0 | I — inventory only; manual audit pending |
@@ -297,25 +297,25 @@ Native Rust recreation of v20-style building and social multiplayer: authoritati
 | `crates/weapons-import/src/main.rs` | 34 | 2 | I — inventory only; manual audit pending |
 | `crates/weapons-import/src/stock.rs` | 349 | 32 | I — inventory only; manual audit pending |
 | `crates/weather-import/src/main.rs` | 560 | 14 | I — inventory only; manual audit pending |
-| `packages/brick_treasure_chest/treasure.rhai` | 234 | 49 | I — inventory only; manual audit pending |
-| `packages/playground/playground-fizzer/server/fizzer.rhai` | 14 | 5 | I — inventory only; manual audit pending |
-| `packages/playground/playground-stomper/server/stomper.rhai` | 19 | 9 | I — inventory only; manual audit pending |
-| `packages/rule-workshop-toys/main.rhai` | 16 | 8 | I — inventory only; manual audit pending |
-| `packages/samples/sample-co-located/server/main.rhai` | 1 | 0 | I — inventory only; manual audit pending |
+| `packages/brick_treasure_chest/treasure.rhai` | 234 | 49 | R - standing chest and found/removed lifecycle; intentional |
+| `packages/playground/playground-fizzer/server/fizzer.rhai` | 14 | 5 | R - bot ability delegates host rules; intentional |
+| `packages/playground/playground-stomper/server/stomper.rhai` | 19 | 9 | R - contact gameplay material/speed constraints intentional |
+| `packages/rule-workshop-toys/main.rhai` | 16 | 8 | R - event output package state; intentional |
+| `packages/samples/sample-co-located/server/main.rhai` | 1 | 0 | R - join notification; intentional |
 | `packages/samples/sample-commando-look/client/main.wat` | 190 | 11 | I — inventory only; manual audit pending |
 | `packages/samples/sample-commando-look/client/sights.wgsl` | 58 | 9 | I — inventory only; manual audit pending |
 | `packages/samples/sample-commando/commando.rhai` | 115 | 17 | I — inventory only; manual audit pending |
 | `packages/samples/sample-dive/controller/dive.wat` | 56 | 3 | I — inventory only; manual audit pending |
-| `packages/samples/sample-dive/dive.rhai` | 7 | 0 | I — inventory only; manual audit pending |
+| `packages/samples/sample-dive/dive.rhai` | 7 | 0 | R - shared body command; intentional |
 | `packages/samples/sample-overhead-camera/client/main.wat` | 50 | 4 | I — inventory only; manual audit pending |
-| `packages/samples/sample-radio/radio.rhai` | 22 | 7 | I — inventory only; manual audit pending |
-| `packages/samples/sample-rp-bank/bank.rhai` | 64 | 6 | I — inventory only; manual audit pending |
-| `packages/samples/sample-rp-inventory/inventory.rhai` | 141 | 43 | I — inventory only; manual audit pending |
-| `packages/samples/sample-survival-points/points.rhai` | 55 | 6 | I — inventory only; manual audit pending |
+| `packages/samples/sample-radio/radio.rhai` | 22 | 7 | R - channel and host voice filters; intentional |
+| `packages/samples/sample-rp-bank/bank.rhai` | 64 | 6 | R - balances and transactional host Add-On API; intentional |
+| `packages/samples/sample-rp-inventory/inventory.rhai` | 141 | 43 | R - stale-row guard and host economy rollback; trace host validation for proof |
+| `packages/samples/sample-survival-points/points.rhai` | 55 | 6 | R - host points rules and cooldown/admin boundary; intentional |
 | `packages/samples/sample-trooper/controller/air_steer.wat` | 69 | 9 | I — inventory only; manual audit pending |
-| `packages/samples/sample-trooper/trooper.rhai` | 8 | 0 | I — inventory only; manual audit pending |
+| `packages/samples/sample-trooper/trooper.rhai` | 8 | 0 | R - shared body command; intentional |
 | `packages/samples/sample-wall-kick/controller/wall_kick.wat` | 88 | 15 | I — inventory only; manual audit pending |
-| `packages/samples/sample-wall-kick/wall-kick.rhai` | 7 | 0 | I — inventory only; manual audit pending |
+| `packages/samples/sample-wall-kick/wall-kick.rhai` | 7 | 0 | R - shared body command; intentional |
 | `packages/samples/sample-wire-lite/wire.rhai` | 254 | 69 | I — inventory only; manual audit pending |
 | `packages/samples/spinning-cube/client/cube.wgsl` | 46 | 3 | I — inventory only; manual audit pending |
 | `packages/samples/spinning-cube/client/main.wat` | 110 | 2 | I — inventory only; manual audit pending |
@@ -326,14 +326,14 @@ Native Rust recreation of v20-style building and social multiplayer: authoritati
 | `packages/showcase/gravity-gun/content/client/spark.wgsl` | 89 | 10 | I — inventory only; manual audit pending |
 | `packages/showcase/gravity-gun/server/gravity.rhai` | 176 | 35 | I — inventory only; manual audit pending |
 | `packages/showcase/ragdoll/content/client/main.wat` | 681 | 45 | I — inventory only; manual audit pending |
-| `packages/showcase/ragdoll/server/rules.rhai` | 1 | 0 | I — inventory only; manual audit pending |
+| `packages/showcase/ragdoll/server/rules.rhai` | 1 | 0 | R - no hooks by design |
 | `packages/showcase/steel-ball/content/client/main.wat` | 121 | 17 | I — inventory only; manual audit pending |
-| `packages/showcase/steel-ball/server/steel.rhai` | 20 | 1 | I — inventory only; manual audit pending |
-| `packages/stresslab/stresslab-creeper/creeper.rhai` | 90 | 24 | I — inventory only; manual audit pending |
-| `packages/stresslab/stresslab-economy/economy.rhai` | 74 | 13 | I — inventory only; manual audit pending |
-| `packages/stresslab/stresslab-world/strata.rhai` | 40 | 12 | I — inventory only; manual audit pending |
-| `packages/vehicle-light-watcher/main.rhai` | 5 | 0 | I — inventory only; manual audit pending |
-| `packages/voice_chat/voice.rhai` | 20 | 16 | I — inventory only; manual audit pending |
+| `packages/showcase/steel-ball/server/steel.rhai` | 20 | 1 | R - owner-specific clear operation; intentional |
+| `packages/stresslab/stresslab-creeper/creeper.rhai` | 90 | 24 | R - bounded spawn and fuse rules; intentional |
+| `packages/stresslab/stresslab-economy/economy.rhai` | 74 | 13 | R - aim/host removal and ore accounting; intentional |
+| `packages/stresslab/stresslab-world/strata.rhai` | 40 | 12 | R - deterministic chunk material order; intentional |
+| `packages/vehicle-light-watcher/main.rhai` | 5 | 0 | R - sample diagnostics; bounded by host state quota |
+| `packages/voice_chat/voice.rhai` | 20 | 16 | R - authoritative recipient filters; intentional |
 | `tools/Launch-Playtest.cmd` | 4 | 0 | I — inventory only; manual audit pending |
 | `tools/Launch-Playtest.ps1` | 28 | 4 | I — inventory only; manual audit pending |
 | `tools/addon_bundle.py` | 938 | 243 | I — inventory only; manual audit pending |
@@ -431,3 +431,21 @@ Combined initial corrected checkpoint compiled on Windows and passed 907 client 
 - `packages/voice_chat/voice.rhai`, `samples/sample-radio/radio.rhai`: speaker/target loading, team and game rules define intentional voice eligibility; no removal. Actual map-change mute retention fixed in simulation lane.
 - `packages/samples/sample-rp-bank/bank.rhai`, `sample-rp-inventory/inventory.rhai`, `sample-survival-points/points.rhai`: server state owns balances/purchases and rejects unaffordable transactions; selected item identity and stale row guard rely on validated host panel event, cross-addon rollback contract. Non-trivial branch semantics deliberately maintained.
 - `packages/stresslab/stresslab-creeper/creeper.rhai`, `stresslab-economy/economy.rhai`, `stresslab-world/strata.rhai`: demo rules match bounded spawn selection, deterministic material ordering, server aim/mining/economy responsibility. Real host admission/rollback remains authority, avoid bespoke validation per demo. These source reads are not end-to-end execution evidence.
+### Phase 2: measured performance, not speculative tuning
+
+- Matched authored-pack image rotation benchmark (optimized cargo playtest profile, 60 images / 494 definitions, seven alternating old/new rounds): ActorEffects median 2.4831 ms -> 0.1129 ms; item presentation rotation and eyeRotation 5.4900 ms -> 0.0914 ms. All corrected image-map serialized bytes and per-field degree bits match. Cloning identical inputs is excluded from timed sections. One borrowed index per pass replaces one complete name map per image/field. These are startup-stage costs, not FPS gains.
+- Actual normal App offscreen host, DX12 RTX 4070 SUPER, 2560x1440, Golden Gate Bridge native save + sixteen bot spawn bricks: 44,481/44,481 bricks placed, 16/16 bots joined; 90 frames each of spawn, overview, inside. Test passed. Dev build and concurrent CPU compile mean not a release frame-rate baseline. p95 whole frames 37.04 / 44.40 / 39.76 ms; GPU p95 8.75 / 16.08 / 14.07 ms. World pass GPU mean 6.04 / 14.02 / 12.23 ms, avatars CPU mean 5.78 / 5.85 / 5.22 ms (mesh subset 2.33 / 2.67 / 2.42), network mean 0.91 / 0.97 / 0.85. These measurements steer attention toward avatar and shader costs rather than unmeasured network micro-optimizations. Three screenshots and JSON recorded locally. Stock generated content warned about known/unadapted Add-Ons, one Tank item checksum mismatch and partial/stalled bot wander paths; this is integrated load/render evidence, not bot gameplay quality or compatibility certification. No user state or actual content modified; no native interactive playtest opened.
+### Reconnected desktop: optimized workload
+
+Quiet Windows optimized Cargo playtest profile, RTX 4070 SUPER (Dx12), 2560x1440, same native Golden Gate Bridge save plus 16 spawners, 44,481/44,481 bricks placed, 16/16 bots joined. 180 frames each spawn/overview/inside, no window opened, user voluntarily stopped Qwen and GPU allocations returned to normal. Whole offscreen frame p95 4.00/4.74/7.20 ms; GPU p95 1.31/2.05/4.68 ms. Avatar meshes mean 0.21/0.29/0.34 ms; network mean 0.07–0.08 ms; GPU world pass mean 0.62/1.35/2.83 ms. This is optimized actual integrated evidence; the prior debug-profile dev performance was not representative. Report/screenshot files in local Temp, not a live player input replay (camera/bot fixture only). Baseline executable preserved locally for direct matched repeat. No model process stopped by the audit itself.
+
+Additional source review: `net/src/client.rs` join/fetch/arrival/open, partial-world/replica/map transition and command entry sections (P); `net/src/backlog.rs`, `lag.rs`, `tick_clock.rs`, `traffic.rs`, `wire.rs`, `packages.rs` complete shipping bodies read; `package/src/sync.rs` listing validation and cache install/missing/prune (P). Intentional retry, clock catching-up, reliable/pose distinction, cache verification and full-world fallback preserved. Found two data-dependent resource escapes: count-only reconnect backlog retained unbounded-by-size old event-heavy brick versions (now charged shared stored_bound, evict before clone under an existing decoded-frame budget), and object-download budget did not count cumulative repair retry or duplicate materialized destinations (now bound both actual download total and package copies; validate conflicting hash sizes). Test-focused fixtures pending compile. Compact spectator vehicle view intentionally omits tire solver state; regular full pose and checkpoint wheel columns now validated consistently before publishing.
+
+### Continuing shared-boundary review and fresh second opinion
+
+- Dedicated shutdown previously removed its most recent periodic snapshot before the entry point attempted the final named save. Retain that slot until the final save actually commits; on restart a complete or previous viable snapshot is still available. Final-save naming collisions retry without overwriting. Host save read now distinguishes missing from permission/oversize/corruption errors rather than silently treating all as a clean start, and package state uses the same writer/reader size limit. Dedicated config is bounded and create-new avoids concurrent overwrite.
+- Independent reviewer traced intake -> compressed admission -> dictionary expansion -> authority. A small guest upload used to expand before admin rejection; now it receives the usual denied reply before expansion (does not disconnect). All packed dictionaries validate identifiers and charge the existing shared world byte budget per reference before cloning; loaded/unloaded halves reserve their combined count and byte bound before either expands. This protects file loading and server uploads, not just the reported network symptom.
+- Re-review corrected the installation budget to count validated *new* installs, not already installed cached offers. Warm cache remains playable.
+- Read complete shipping body of `net/src/content_identity.rs` (through item presentation binding), including actual native manifest/identity hash and body/asset provider paths: shared byte reader replaces duplicate local implementation; remaining total applies before reading each catalog or geometry asset; assets and archetype paths cannot redirect outside their package. Deliberate authored image/provider selection, imported aliases, missing animation diagnostics and compatibility fallback maintained. `net/src/voice.rs` read complete shipping body, verified fixed-size payload, route revision, close lifecycle and expiry; no changes on this pass absent reproduced concern.
+- Current additional changes are not yet a certified combined candidate; local tests to follow.
+
