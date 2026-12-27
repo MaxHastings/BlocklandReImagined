@@ -3407,4 +3407,32 @@ mod place_tests {
             .y;
         assert_eq!(standing_half, player.tuning.stand_height * 0.5);
     }
+    /// A rule's prone rider keeps the prone collider in a seat: the seat
+    /// releases ordinary crouch only, never the prone posture.
+    #[test]
+    fn a_prone_rider_keeps_the_prone_collider_in_a_seat() {
+        let mut physics = PhysicsWorld::new();
+        let tuning = PlayerTuning {
+            prone: Some(Prone {
+                height: 0.5,
+                eye: 0.4,
+                seconds: 0.0,
+                forward: 1.0,
+                backward: 0.5,
+                sideways: 0.5,
+            }),
+            ..Default::default()
+        };
+        let mut player = Player::spawn(&mut physics, 1, Vec3::ZERO, tuning).unwrap();
+        assert!(player.set_prone(&mut physics, true));
+        player.place(&mut physics, Vec3::ZERO, 0.0, Vec3::ZERO);
+        assert!(player.state.crouched, "the seat holds the prone posture");
+        let half = physics.colliders[player.collider]
+            .shape()
+            .as_cuboid()
+            .unwrap()
+            .half_extents
+            .y;
+        assert_eq!(half, 0.25, "the seat must hold the prone box, not stand up");
+    }
 }

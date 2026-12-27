@@ -555,9 +555,26 @@ mod tests {
         let json = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,AQAAAg=="}],"bufferViews":[{"buffer":0,"byteLength":4}],"accessors":[{"bufferView":0,"count":1,"componentType":5125,"type":"SCALAR"},{"bufferView":0,"count":16777216,"componentType":5126,"type":"MAT4"},{"bufferView":0,"byteOffset":18446744073709551615,"count":1,"componentType":5125,"type":"SCALAR"}]}"#;
         let doc = Document::from_bytes(json, None).unwrap();
         assert_eq!(doc.uints(0).unwrap(), vec![vec![33_554_433]]);
-        assert!(doc.floats(1).is_err());
+        // The huge count is refused by the decoded-byte budget, which runs
+        // before any row materialization: the message pins that ordering.
+        let budget = doc.floats(1).err().unwrap().to_string();
+        assert!(
+            budget.contains("decoded byte budget"),
+            "the crafted accessor must fail the budget, not a later stage: {budget}"
+        );
         assert!(doc.uints(2).is_err());
         assert!(doc.uints(1).is_err());
+    }
+
+    /// A sparse accessor with no base buffer still has its index and value
+    /// ranges validated before any row is materialized: an index view the
+    /// sparse range runs past is refused, not read.
+    #[test]
+    fn sparse_ranges_are_checked_before_materializing() {
+        let json = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":1,"uri":"data:application/octet-stream;base64,AA=="}],"bufferViews":[{"buffer":0,"byteLength":1},{"buffer":0,"byteLength":1}],"accessors":[{"count":1,"componentType":5126,"type":"SCALAR","sparse":{"count":1,"indices":{"bufferView":1,"componentType":5125,"byteOffset":0},"values":{"bufferView":1,"componentType":5126,"byteOffset":0}}}]}"#;
+        let doc = Document::from_bytes(json, None).unwrap();
+        let err = doc.floats(0).err().unwrap().to_string();
+        assert!(err.contains("sparse indices"), "{err}");
     }
 
     #[test]

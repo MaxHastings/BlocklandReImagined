@@ -386,10 +386,12 @@ impl Session {
     /// Whether `package` (asked by `caller`) may control `vehicle`'s power,
     /// spin or stereo: one it spawned, a track brick's build of its own kind,
     /// or one its caller rides, owns, administers or the owner's build trust
-    /// reaches. A public map vehicle (owner 0) belongs to everyone, as
-    /// [`Session::may_move`] treats it. A hook-driven call without a caller
-    /// reaches nothing else: a package must not freeze or flip a stranger's
-    /// vehicle from a tick hook.
+    /// reaches. A public map vehicle (owner 0) belongs to everyone, in the
+    /// spirit of [`Session::may_move`]'s vehicle rule — though that rule also
+    /// weighs minigame damage decisions and spawn-brick owner mapping this
+    /// gate does not. A hook-driven call without a caller reaches nothing
+    /// else: a package must not freeze or flip a stranger's vehicle from a
+    /// tick hook.
     fn check_vehicle_control(
         &self,
         package: &str,
