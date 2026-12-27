@@ -12,18 +12,40 @@ reports record actual reads.
 Deviation: `AGENTS.md` asks for GPT-6.3 Astra subagents; that model is not
 available in this deployment, so reviewers ran on the default subagent model.
 
+## Reconciliation on PR #531 (merge `e44d17244`)
+
+This branch's work was merged onto `codex/first-principles-audit` (the actual
+PR #531 head), which had independently fixed overlapping classes and carried
+39 commits plus a checkpointed continuation of interrupted work. Resolutions:
+
+- **gltf accessors**: the branch's generic decoded-byte-budget + sparse-validating
+  implementation subsumes the audit's range check and its test class
+  (`bad_ranges_fail_before_allocation`); the branch's version is canonical, the
+  audit's duplicate retired.
+- **`set_addon_settings` atomicity**: both threads implemented the same
+  copy-then-commit fix; the branch's committed version is canonical.
+- **rider collider on mount**: the branch's prone-posture-following fix wins —
+  a rule's prone rider stays prone while riding; the audit's forced stand-up
+  would drop that rule. The audit's resize regression test is kept and passes
+  under the merged semantics.
+- **voice mutes across map change**: the audit's carry survives (deduplicated
+  to one pair); the branch's mute+reconnect test covers the audit's test.
+- Everything else in the fixed table below is unchanged by the merge, and the
+  whole merged tree passes the workspace check and the cross-thread tests
+  listed in the merge commit.
+
 ## Fixed in this branch
 
 | Commit | Finding (slice #) | Change |
 |---|---|---|
 | `bdff3c12b` | — | BRIEF pointed reviewers away from this very branch; now points at it |
 | `aad1117c5` | motor-physics-world #2 | `Edit::Properties` applied light/emitter/item_spawn/sound/vehicle at BUILD trust; any world-affecting change now needs FULL (test: `world_affecting_property_changes_need_full_trust`) |
-| `b0b6de6fe` | sim-session-1 #1 | `adopt()` never carried `voice_muted`/`voice_muted_principals`; a map change silently lifted every mute (test: `a_map_change_keeps_admin_voice_mutes`) |
+| `b0b6de6fe` | sim-session-1 #1 | `adopt()` never carried `voice_muted`/`voice_muted_principals`; a map change silently lifted every mute. Carry kept after the merge (deduplicated); the branch's `voice_moderation_survives_map_change_and_reconnect` covers it |
 | `c8b3325e0` | sim-session-2 #2 | `set_volumes` now forgets remembered `on_volume` membership; indexes belonged to the replaced list (test: `replacing_volumes_forgets_the_remembered_membership`) |
 | `974443986` | vehicles-weapons #1 | Seatless Skis definitions paniced the host (`v.seats[0]` every tick); `Pack::validate` refuses them (test: `a_seatless_ski_definition_is_refused_at_load`) |
 | `ca29e4186` | sim-core #6 | The Admin command branch rolled the rate window but reset only 2 of 6 counters; one `Peer::roll_window` now serves every path |
-| `6c399a7fd` | motor-physics-world #3 | `Player::place` forced `crouched=false` without resizing; a crouch-then-mount rider kept a crouch-height collider (test: `a_crouched_rider_stands_into_a_standing_collider`) |
-| `b60c04199` | fx-audio-env #2 | glTF accessors allocated rows before bounds checks; crafted counts over tiny buffers spiked ~1.5 GB before refusal (test: `a_crafted_accessor_is_refused_before_it_allocates`) |
+| `6c399a7fd` | motor-physics-world #3 | `Player::place` forced `crouched=false` without resizing; a crouch-then-mount rider kept a crouch-height collider. Merged into the branch's prone-following version; the audit's resize test is kept |
+| `b60c04199` | fx-audio-env #2 | glTF accessors allocated rows before bounds checks; crafted counts over tiny buffers spiked ~1.5 GB before refusal. Superseded after the merge by the branch's decoded-budget + sparse-validation implementation |
 | `9594068bb` | ui-core #1 | `reset_session` never cleared `trust_invites`; a dead server's offers survived into the next session (test: `a_dead_servers_trust_invites_do_not_survive_the_session`) |
 | `aa08d919b` | client-core-3 #1 | Unconditional lamp console trace on the render path (~25 lines per headlight ramp); deleted with its `lamp_log` state |
 | `2fbba25ef` | net #5 | Add-On state files replaced `:`/`/` with `-`, so `a:b` and `a-b` shared one file; percent-encoded injectively (test: `distinct_save_keys_never_share_a_state_file`) |
@@ -32,7 +54,7 @@ available in this deployment, so reviewers ran on the default subagent model.
 | `452d71bc8` | client-app #1 | Leaving first person during a screen flash returned before applying the clear; the overlay stayed flashed for the session |
 | `27c84d1e5` | client-app #12 | Shipped casing debug `eprintln` block and its `casings_told` state deleted |
 | `71bcb0990` | client-app #2 | `host()` decided "is the Tutorial" with `map.contains("map_tutorial")`; now the tested `bri_sim::tutorial::is_map`, so a foreign id containing the substring is no longer forced single-player |
-| `470348962` | events-minigames-runtime #5 | `set_addon_settings` could fail `Capacity` mid-loop after applying earlier changes with no effect emitted; now copy-then-commit, atomic |
+| `470348962` | events-minigames-runtime #5 | `set_addon_settings` could fail `Capacity` mid-loop after applying earlier changes with no effect emitted. Duplicate retired after the merge; the branch's committed atomic version is canonical |
 | `9b7081e97` | tooling #1/#2 (partial) | The pipeline-disagreement failure now names the known 2026-12-15 re-wire instead of a bare set mismatch |
 | `bc0048ea1` | client-app #11 | `gpu_stopped`'s buffer-clear blocks ran after the buffers were set `None`; dead code deleted |
 
