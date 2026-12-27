@@ -53,39 +53,58 @@ fn from_source(r: Mat3) -> [f32; 3] {
     })
 }
 
-/// Whether the image's literal field (with inheritance) is an
-/// `eulerToMatrix(...)` call.
-pub fn is_euler_to_matrix(pack: &Pack, image: &str, field: &str) -> bool {
-    let by_name: BTreeMap<String, &Definition> = pack
-        .definitions
-        .iter()
-        .map(|d| (d.name.to_ascii_lowercase(), d))
-        .collect();
-    let mut at = by_name.get(&image.to_ascii_lowercase()).copied();
-    for _ in 0..16 {
-        let Some(d) = at else { return false };
-        if let Some(v) = d.fields.get(&field.to_ascii_lowercase()) {
-            return v.to_ascii_lowercase().contains("eulertomatrix");
-        }
-        at = d
-            .parent
-            .as_ref()
-            .and_then(|p| by_name.get(&p.to_ascii_lowercase()).copied());
-    }
-    false
+/// A borrowed name index for one pack's image-rotation inheritance.
+/// Build it once when correcting a set of images, so each lookup only
+/// follows that image's ancestors rather than indexing the whole pack.
+pub struct RotationLookup<'a> {
+    by_name: BTreeMap<String, &'a Definition>,
 }
 
-/// Correct every image whose `rotation` is an `eulerToMatrix` call.
+impl<'a> RotationLookup<'a> {
+    pub fn new(pack: &'a Pack) -> Self {
+        Self::from_definitions(&pack.definitions)
+    }
+
+    fn from_definitions(definitions: &'a [Definition]) -> Self {
+        Self {
+            by_name: definitions
+                .iter()
+                .map(|d| (d.name.to_ascii_lowercase(), d))
+                .collect(),
+        }
+    }
+
+    /// Whether the image's literal field (with inheritance) is an
+    /// eulerToMatrix call.
+    pub fn is_euler_to_matrix(&self, image: &str, field: &str) -> bool {
+        let mut at = self.by_name.get(&image.to_ascii_lowercase()).copied();
+        let field = field.to_ascii_lowercase();
+        for _ in 0..16 {
+            let Some(d) = at else { return false };
+            if let Some(v) = d.fields.get(&field) {
+                return v.to_ascii_lowercase().contains("eulertomatrix");
+            }
+            at = d
+                .parent
+                .as_ref()
+                .and_then(|p| self.by_name.get(&p.to_ascii_lowercase()).copied());
+        }
+        false
+    }
+}
+
+/// Whether one image's literal field (with inheritance) is an
+/// eulerToMatrix call.
+pub fn is_euler_to_matrix(pack: &Pack, image: &str, field: &str) -> bool {
+    RotationLookup::new(pack).is_euler_to_matrix(image, field)
+}
+
+/// Correct every image whose rotation is an eulerToMatrix call.
 pub fn correct_image_rotations(pack: &mut Pack) {
-    let fixes: Vec<(String, [f32; 3])> = pack
-        .images
-        .iter()
-        .filter(|(_, i)| is_euler_to_matrix(pack, &i.name, "rotation"))
-        .map(|(id, i)| (id.clone(), euler_to_matrix(i.source_rotation_degrees)))
-        .collect();
-    for (id, degrees) in fixes {
-        if let Some(image) = pack.images.get_mut(&id) {
-            image.source_rotation_degrees = degrees;
+    let lookup = RotationLookup::from_definitions(&pack.definitions);
+    for image in pack.images.values_mut() {
+        if lookup.is_euler_to_matrix(&image.name, "rotation") {
+            image.source_rotation_degrees = euler_to_matrix(image.source_rotation_degrees);
         }
     }
 }
@@ -105,6 +124,178 @@ pub fn native(degrees: [f32; 3]) -> Quat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The pre-index implementation, retained only for the matched benchmark.
+    fn old_check(pack: &Pack, image: &str, field: &str) -> bool {
+        let by_name: BTreeMap<String, &Definition> = pack
+            .definitions
+            .iter()
+            .map(|d| (d.name.to_ascii_lowercase(), d))
+            .collect();
+        let mut at = by_name.get(&image.to_ascii_lowercase()).copied();
+        for _ in 0..16 {
+            let Some(d) = at else { return false };
+            if let Some(v) = d.fields.get(&field.to_ascii_lowercase()) {
+                return v.to_ascii_lowercase().contains("eulertomatrix");
+            }
+            at = d
+                .parent
+                .as_ref()
+                .and_then(|p| by_name.get(&p.to_ascii_lowercase()).copied());
+        }
+        false
+    }
+    fn old_correct(pack: &mut Pack) {
+        let fixes: Vec<_> = pack
+            .images
+            .iter()
+            .filter(|(_, i)| old_check(pack, &i.name, "rotation"))
+            .map(|(id, i)| (id.clone(), euler_to_matrix(i.source_rotation_degrees)))
+            .collect();
+        for (id, degrees) in fixes {
+            if let Some(image) = pack.images.get_mut(&id) {
+                image.source_rotation_degrees = degrees;
+            }
+        }
+    }
+
+    #[test]
+    fn shared_rotation_lookup_preserves_inheritance_case_and_overrides() {
+        let make = |name: &str, parent: Option<&str>, fields: &[(&str, &str)]| Definition {
+            name: name.into(),
+            class: "ShapeBaseImageData".into(),
+            parent: parent.map(str::to_owned),
+            source: crate::Evidence {
+                path: "fixture".into(),
+                sha256: String::new(),
+                line: 1,
+            },
+            fields: fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        };
+        let pack = Pack {
+            definitions: vec![
+                make(
+                    "Parent",
+                    None,
+                    &[
+                        ("rotation", "eulerToMatrix(1 2 3)"),
+                        ("eyerotation", "1 0 0 90"),
+                    ],
+                ),
+                make(
+                    "Child",
+                    Some("PARENT"),
+                    &[("eyerotation", "EULERTOMATRIX(1 2 3)")],
+                ),
+                make("Literal", Some("parent"), &[("rotation", "1 0 0 90")]),
+            ],
+            ..Pack::default()
+        };
+        let lookup = RotationLookup::new(&pack);
+        assert!(lookup.is_euler_to_matrix("CHILD", "Rotation"));
+        assert!(lookup.is_euler_to_matrix("child", "eyeRotation"));
+        assert!(!lookup.is_euler_to_matrix("Literal", "rotation"));
+        assert!(!lookup.is_euler_to_matrix("parent", "eyeRotation"));
+        assert!(!lookup.is_euler_to_matrix("NoSuchImage", "rotation"));
+    }
+
+    /// Real merged pack, same inputs and only the correction work timed.
+    #[test]
+    #[ignore = "requires converted v20 and enabled Add-On content"]
+    fn authored_image_rotation_index_benchmark() {
+        use std::time::Instant;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
+        let pack = crate::testing::content(&root);
+        assert!(!pack.images.is_empty() && !pack.definitions.is_empty());
+        let mut old = Vec::new();
+        let mut new = Vec::new();
+        let mut old_both = Vec::new();
+        let mut new_both = Vec::new();
+        // This mirrors the item presentation call site: one rotation plus
+        // one eyeRotation test and conversion per original image.
+        let both = |optimized: bool| {
+            let lookup = optimized.then(|| RotationLookup::new(&pack));
+            pack.images
+                .values()
+                .map(|image| {
+                    let check = |field| match &lookup {
+                        Some(index) => index.is_euler_to_matrix(&image.name, field),
+                        None => old_check(&pack, &image.name, field),
+                    };
+                    let turn = |field, degrees| {
+                        let corrected = if check(field) {
+                            euler_to_matrix(degrees)
+                        } else {
+                            degrees
+                        };
+                        corrected.map(f32::to_bits)
+                    };
+                    [
+                        turn("rotation", image.source_rotation_degrees),
+                        turn("eyeRotation", image.eye_rotation),
+                    ]
+                })
+                .collect::<Vec<_>>()
+        };
+        for round in 0..7 {
+            let mut baseline = pack.clone();
+            let mut candidate = pack.clone();
+            let mut results = [Vec::new(), Vec::new()];
+            for optimized in [round % 2 != 0, round % 2 == 0] {
+                let start = Instant::now();
+                if optimized {
+                    correct_image_rotations(&mut candidate);
+                    new.push(start.elapsed());
+                } else {
+                    old_correct(&mut baseline);
+                    old.push(start.elapsed());
+                }
+                let start = Instant::now();
+                results[optimized as usize] = both(optimized);
+                if optimized {
+                    new_both.push(start.elapsed());
+                } else {
+                    old_both.push(start.elapsed());
+                }
+            }
+            assert_eq!(results[0], results[1], "both presentation fields");
+            assert_eq!(
+                serde_json::to_vec(&baseline.images).unwrap(),
+                serde_json::to_vec(&candidate.images).unwrap(),
+                "full image map"
+            );
+            for (id, before) in &baseline.images {
+                assert_eq!(
+                    before.source_rotation_degrees.map(f32::to_bits),
+                    candidate.images[id]
+                        .source_rotation_degrees
+                        .map(f32::to_bits)
+                );
+            }
+        }
+        let report = |label,
+                      baseline: &mut Vec<std::time::Duration>,
+                      candidate: &mut Vec<std::time::Duration>| {
+            println!("{label}: baseline {baseline:?}; candidate {candidate:?}");
+            baseline.sort_unstable();
+            candidate.sort_unstable();
+            println!("{label}: median {:?} -> {:?}", baseline[3], candidate[3]);
+        };
+        println!(
+            "authored pack: {} images, {} definitions",
+            pack.images.len(),
+            pack.definitions.len()
+        );
+        report("ActorEffects rotation correction", &mut old, &mut new);
+        report(
+            "Item presentation rotation and eyeRotation",
+            &mut old_both,
+            &mut new_both,
+        );
+    }
+
     /// The client's composition of pack degrees ([`native`] before its
     /// basis change).
     fn pack_rotation(d: [f32; 3]) -> Quat {
