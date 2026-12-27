@@ -1,0 +1,265 @@
+{
+  "client": {
+    "building_query_full_ms": 55.6331,
+    "building_query_one_brick_ms": 0.0279,
+    "collision_mirror_full_ms": 70.28479999999999,
+    "collision_mirror_one_brick_ms": 0.1514,
+    "largest_chunk_bricks": 1483,
+    "map_batches": 12,
+    "map_images": 7,
+    "map_triangles": 24,
+    "one_brick_chunk_bricks": 1483,
+    "one_brick_chunk_vertex_bytes": 2285280,
+    "one_brick_full_rebuild_reference_ms": 146.3701,
+    "one_brick_rebuild_ms": 19.092100000000002,
+    "unchanged_replica_diff_ms": 5.1351,
+    "world_batches": 329,
+    "world_chunks": 162,
+    "world_mesh_build": {
+      "max_ms": 160.0315,
+      "mean_ms": 156.7587,
+      "p50_ms": 155.94389999999999,
+      "p95_ms": 160.0315,
+      "p99_ms": 160.0315,
+      "samples": 3
+    },
+    "world_triangles": 453076,
+    "world_vertex_bytes": 65240640
+  },
+  "gpu": {
+    "adapter": "NVIDIA GeForce RTX 4070 SUPER (Vulkan)",
+    "frames": {
+      "near": {
+        "max_ms": 0.6281,
+        "mean_ms": 0.3938747058823529,
+        "p50_ms": 0.3807,
+        "p95_ms": 0.49549999999999994,
+        "p99_ms": 0.5588000000000001,
+        "pixels_differing_from_whole_world": 8.951822916666667e-6,
+        "samples": 170
+      },
+      "overview": {
+        "max_ms": 0.7663,
+        "mean_ms": 0.45603647058823515,
+        "p50_ms": 0.4461,
+        "p95_ms": 0.5463,
+        "p99_ms": 0.6371,
+        "pixels_differing_from_whole_world": 8.138020833333334e-7,
+        "samples": 170
+      },
+      "spawn_eye": {
+        "max_ms": 7.689,
+        "mean_ms": 1.0050758823529413,
+        "p50_ms": 0.7444,
+        "p95_ms": 1.11,
+        "p99_ms": 7.6547,
+        "pixels_differing_from_whole_world": 0.00003228081597222222,
+        "samples": 170
+      }
+    },
+    "one_brick_chunk_upload_ms": 1.5403,
+    "quality_variants": {
+      "msaa4": {
+        "near": {
+          "max_ms": 29.866699999999998,
+          "mean_ms": 27.59706,
+          "p50_ms": 27.7778,
+          "p95_ms": 29.8641,
+          "p99_ms": 29.866699999999998,
+          "samples": 30
+        },
+        "overview": {
+          "max_ms": 16.5003,
+          "mean_ms": 14.32137666666667,
+          "p50_ms": 14.1837,
+          "p95_ms": 15.059,
+          "p99_ms": 16.5003,
+          "samples": 30
+        },
+        "spawn_eye": {
+          "max_ms": 34.2713,
+          "mean_ms": 32.89941333333333,
+          "p50_ms": 33.006800000000005,
+          "p95_ms": 34.2523,
+          "p99_ms": 34.2713,
+          "samples": 30
+        }
+      },
+      "msaa4-shadows-best": {
+        "near": {
+          "max_ms": 27.3839,
+          "mean_ms": 25.799433333333333,
+          "p50_ms": 25.6618,
+          "p95_ms": 27.2737,
+          "p99_ms": 27.3839,
+          "samples": 30,
+          "shadow_casters_only": {
+            "max_ms": 0.5861,
+            "mean_ms": 0.29575500000000005,
+            "p50_ms": 0.2679,
+            "p95_ms": 0.4143,
+            "p99_ms": 0.5861,
+            "samples": 20
+          }
+        },
+        "overview": {
+          "max_ms": 15.888599999999999,
+          "mean_ms": 15.144173333333335,
+          "p50_ms": 15.1439,
+          "p95_ms": 15.3333,
+          "p99_ms": 15.888599999999999,
+          "samples": 30,
+          "shadow_casters_only": {
+            "max_ms": 0.4497,
+            "mean_ms": 0.29352500000000004,
+            "p50_ms": 0.2788,
+            "p95_ms": 0.4299,
+            "p99_ms": 0.4497,
+            "samples": 20
+          }
+        },
+        "spawn_eye": {
+          "max_ms": 33.8182,
+          "mean_ms": 32.359140000000004,
+          "p50_ms": 32.2634,
+          "p95_ms": 33.493900000000004,
+          "p99_ms": 33.8182,
+          "samples": 30,
+          "shadow_casters_only": {
+            "max_ms": 0.6139,
+            "mean_ms": 0.27205500000000005,
+            "p50_ms": 0.2364,
+            "p95_ms": 0.4973,
+            "p99_ms": 0.6139,
+            "samples": 20
+          }
+        }
+      },
+      "msaa4-shadows-low": {
+        "near": {
+          "max_ms": 27.7419,
+          "mean_ms": 26.966769999999997,
+          "p50_ms": 26.9882,
+          "p95_ms": 27.6724,
+          "p99_ms": 27.7419,
+          "samples": 30,
+          "shadow_casters_only": {
+            "max_ms": 0.549,
+            "mean_ms": 0.28010499999999994,
+            "p50_ms": 0.2664,
+            "p95_ms": 0.30210000000000004,
+            "p99_ms": 0.549,
+            "samples": 20
+          }
+        },
+        "overview": {
+          "max_ms": 14.2004,
+          "mean_ms": 13.525706666666668,
+          "p50_ms": 13.5207,
+          "p95_ms": 13.9508,
+          "p99_ms": 14.2004,
+          "samples": 30,
+          "shadow_casters_only": {
+            "max_ms": 0.7150000000000001,
+            "mean_ms": 0.314995,
+            "p50_ms": 0.28009999999999996,
+            "p95_ms": 0.5383,
+            "p99_ms": 0.7150000000000001,
+            "samples": 20
+          }
+        },
+        "spawn_eye": {
+          "max_ms": 35.198899999999995,
+          "mean_ms": 31.52686,
+          "p50_ms": 31.2794,
+          "p95_ms": 32.544999999999995,
+          "p99_ms": 35.198899999999995,
+          "samples": 30,
+          "shadow_casters_only": {
+            "max_ms": 0.5242,
+            "mean_ms": 0.32049500000000003,
+            "p50_ms": 0.297,
+            "p95_ms": 0.4716,
+            "p99_ms": 0.5242,
+            "samples": 20
+          }
+        }
+      },
+      "no-msaa": {
+        "near": {
+          "max_ms": 0.6386000000000001,
+          "mean_ms": 0.43859999999999993,
+          "p50_ms": 0.4205,
+          "p95_ms": 0.5308999999999999,
+          "p99_ms": 0.6386000000000001,
+          "samples": 30
+        },
+        "overview": {
+          "max_ms": 0.7188,
+          "mean_ms": 0.4914,
+          "p50_ms": 0.48519999999999996,
+          "p95_ms": 0.6382,
+          "p99_ms": 0.7188,
+          "samples": 30
+        },
+        "spawn_eye": {
+          "max_ms": 1.1859,
+          "mean_ms": 0.8206933333333332,
+          "p50_ms": 0.7832,
+          "p95_ms": 1.0958999999999999,
+          "p99_ms": 1.1859,
+          "samples": 30
+        }
+      }
+    },
+    "resolution": [
+      2560,
+      1440
+    ],
+    "upload_map_and_world_ms": 2487.2676
+  },
+  "load": {
+    "server_map_and_world_ms": 10268.6117,
+    "total_ms": 42147.8187
+  },
+  "population": {
+    "bots": 8,
+    "players": 8,
+    "vehicles": 2
+  },
+  "replication": {
+    "checkpoint_build_ms": 0.115,
+    "checkpoint_compressed_bytes": 316464,
+    "checkpoint_decode_ms": 39.8569,
+    "checkpoint_encode_ms": 17.6195,
+    "largest_pose_datagram_bytes": 198,
+    "pose_bytes_per_second_per_peer": 149875.9,
+    "pose_datagrams_per_second_per_peer": 720.0,
+    "pose_encode_per_interval": {
+      "max_ms": 0.23900000000000002,
+      "mean_ms": 0.032899625000000016,
+      "p50_ms": 0.0354,
+      "p95_ms": 0.0446,
+      "p99_ms": 0.0501,
+      "samples": 800
+    },
+    "reliable_delta_bytes_per_second": 18852.65
+  },
+  "server_tick": {
+    "budget_ms": 8.333333333333334,
+    "step": {
+      "max_ms": 23.3629,
+      "mean_ms": 1.874201125000003,
+      "p50_ms": 1.4273,
+      "p95_ms": 4.4338,
+      "p99_ms": 6.3437,
+      "samples": 2400
+    },
+    "ticks_over_budget": 5
+  },
+  "world": {
+    "bricks": 44465,
+    "map": "v20/add-ons/map_slate/slate.mis",
+    "name": "Golden Gate Bridge"
+  }
+}
