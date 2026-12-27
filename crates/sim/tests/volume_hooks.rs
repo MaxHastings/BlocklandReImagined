@@ -161,6 +161,26 @@ fn entering_and_leaving_a_volume_is_heard_once_each() {
     assert_eq!(g.log(), vec![want, format!("leave {} pad roof", g.p)]);
 }
 
+/// Replacing the volume list on a live session forgets the remembered
+/// membership: the indexes belonged to the old map. A player standing in the
+/// same place hears the new volume's enter instead of a silent no-op.
+#[test]
+fn replacing_volumes_forgets_the_remembered_membership() {
+    let mut g = Game::new();
+    g.go(20.5);
+    let entered = format!("enter {} pad roof", g.p);
+    assert_eq!(g.log(), vec![entered.clone()]);
+    g.s.set_volumes(vec![volume("field", [20.0, 0.0, 0.0])])
+        .unwrap();
+    g.go(21.0);
+    assert_eq!(
+        g.log(),
+        vec![entered, format!("enter {} field roof", g.p)],
+        "{:?}",
+        g.log()
+    );
+}
+
 #[test]
 fn package_region_query_tracks_both_sides_boundary_and_map_replacement() {
     use bri_content::regions::{Region, RegionMap};

@@ -859,7 +859,14 @@ pub fn convert(root: &Path, core: &Path, core_damage_types: &Path, out: &Path) -
     if let Ok(script) = bri_convert::tscript::read(&core_text, CORE_SCRIPT) {
         scripts.push(script);
     }
-    stock::declare(&scripts, &mut pack);
+    // The stock name table applies to the vanilla import only (stock.rs's
+    // documented rule): core datablock names are the vanilla ones, so an
+    // Add-On image never picks up stock behaviour by sharing part of a name.
+    let vanilla: BTreeSet<String> = core_defs
+        .iter()
+        .map(|d| d.name.to_ascii_lowercase())
+        .collect();
+    stock::declare(&scripts, &mut pack, &vanilla);
     for t in damage {
         // `AddDamageType` refuses a type whose icon file is missing.
         let missing: Vec<_> = t

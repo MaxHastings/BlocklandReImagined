@@ -991,6 +991,17 @@ impl Peer {
         }
         self.inputs.clear();
     }
+    /// Roll the one-second command window: every counter starts over. One
+    /// rule for every command path, so no branch can roll the window and
+    /// strand the counters it does not reset.
+    fn roll_window(&mut self, tick: u64) {
+        self.window_tick = tick;
+        self.actions = 0;
+        self.chats = 0;
+        self.plants = 0;
+        self.saves = 0;
+        self.ghost_reports = 0;
+    }
     /// A connection's player as it first arrives in a world: a new body and
     /// everything else at its start. Joins, resumes and map changes build
     /// on it, so state a field adds starts over unless one of them keeps it.
@@ -2736,9 +2747,7 @@ impl Session {
                 ensure!(sequence > peer.last_sequence, "Stale/replayed command");
                 peer.last_sequence = sequence;
                 if tick - peer.window_tick >= 120 {
-                    peer.window_tick = tick;
-                    peer.actions = 0;
-                    peer.chats = 0;
+                    peer.roll_window(tick);
                 }
                 peer.actions = peer.actions.saturating_add(1);
                 ensure!(peer.actions <= 60, "Action command rate exceeded");
@@ -2755,12 +2764,7 @@ impl Session {
             ensure!(sequence > peer.last_sequence, "Stale/replayed command");
             peer.last_sequence = sequence;
             if tick - peer.window_tick >= 120 {
-                peer.window_tick = tick;
-                peer.actions = 0;
-                peer.chats = 0;
-                peer.plants = 0;
-                peer.saves = 0;
-                peer.ghost_reports = 0;
+                peer.roll_window(tick);
             }
             if matches!(command, Command::GhostBrick(_) | Command::CopyPose(_)) {
                 peer.ghost_reports = peer.ghost_reports.saturating_add(1);

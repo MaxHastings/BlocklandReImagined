@@ -37,8 +37,6 @@ pub(super) struct Effects {
     pub(super) weapon_shells: crate::weapon_debris::WeaponDebris,
     pub(super) weapon_cues: VecDeque<(bri_sim::presentation::Cue, f32)>,
     pub(super) weapon_cue_drops: u64,
-    /// Casing throws the console has been told of (the first few).
-    pub(super) casings_told: u8,
     /// Screen flashes cued for players this frame (actor, image, cue id),
     /// and the one now showing with the time it has left.
     pub(super) flash_cues: Vec<(u64, String, u64)>,
@@ -538,6 +536,12 @@ impl App {
             }
         }
         if !first_person {
+            // Leaving first person takes the flash away, and the take has to
+            // reach the UI: an early return here would leave the overlay
+            // flashed for the session.
+            if let Some(draw) = update {
+                self.ui.apply(UiUpdate::ScreenFlash(draw));
+            }
             return;
         }
         let latest = cues.into_iter().rfind(|(actor, ..)| Some(*actor) == owner);

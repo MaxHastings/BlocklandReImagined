@@ -3375,3 +3375,36 @@ mod action_look_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+    /// A rider who crouched before mounting stands into the seat's box:
+    /// the collider follows the crouch flag everywhere else (`restore`, the
+    /// crouch toggle), so `place` must resize it too.
+    #[test]
+    fn a_crouched_rider_stands_into_a_standing_collider() {
+        let mut physics = PhysicsWorld::new();
+        let mut player =
+            Player::spawn(&mut physics, 1, Vec3::ZERO, PlayerTuning::default()).unwrap();
+        // Crouch as the motor does: the flag and the collider move together.
+        player.state.crouched = true;
+        physics.colliders[player.collider].set_shape(player.tuning.shape(true));
+        let crouched_half = physics.colliders[player.collider]
+            .shape()
+            .as_cuboid()
+            .unwrap()
+            .half_extents
+            .y;
+        assert_eq!(crouched_half, player.tuning.crouch_height * 0.5);
+        player.place(&mut physics, Vec3::ZERO, 0.0, Vec3::ZERO);
+        assert!(!player.state.crouched);
+        let standing_half = physics.colliders[player.collider]
+            .shape()
+            .as_cuboid()
+            .unwrap()
+            .half_extents
+            .y;
+        assert_eq!(standing_half, player.tuning.stand_height * 0.5);
+    }
+}

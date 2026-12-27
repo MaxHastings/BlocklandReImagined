@@ -17,7 +17,7 @@
 use bri_convert::tscript::Script;
 use bri_weapons::*;
 use regex::Regex;
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{collections::BTreeMap, collections::BTreeSet, sync::LazyLock};
 
 /// The holder's arm move (animation thread 2) a script body plays, lower
 /// case: `%obj.playThread(2, spearReady)` gives `spearready`.
@@ -131,8 +131,11 @@ fn uncommented(body: &str) -> String {
 }
 
 /// Fills the stock images' and projectiles' script behaviour: arms and the
-/// left hand from `scripts`, the rest from the vanilla table.
-pub fn declare(scripts: &[Script], pack: &mut Pack) {
+/// left hand from `scripts` (what each datablock's own script says, for any
+/// pack), the rest from the vanilla table — which applies to `vanilla`
+/// datablock names only, so an Add-On image never picks up stock behaviour
+/// by sharing part of a name.
+pub fn declare(scripts: &[Script], pack: &mut Pack, vanilla: &BTreeSet<String>) {
     let bodies: BTreeMap<String, &str> = scripts
         .iter()
         .flat_map(|s| &s.functions)
@@ -162,15 +165,20 @@ pub fn declare(scripts: &[Script], pack: &mut Pack) {
                 .and_then(|left| ids.get(&left.to_ascii_lowercase()).cloned());
         }
         raise_arms(image, &bodies);
-        image.on_fire = on_fire(&name);
-        image.sport = sport(&name);
-        // Item_Sports' `passBallCheck` mounts `"horse" @ %image` on a horse.
-        if image.sport.is_some() {
-            image.riding_image = ids.get(&format!("horse{name}")).cloned();
+        if vanilla.contains(&name) {
+            image.on_fire = on_fire(&name);
+            image.sport = sport(&name);
+            // Item_Sports' `passBallCheck` mounts `"horse" @ %image` on a horse.
+            if image.sport.is_some() {
+                image.riding_image = ids.get(&format!("horse{name}")).cloned();
+            }
         }
     }
     for projectile in pack.projectiles.values_mut() {
         let name = projectile.name.to_ascii_lowercase();
+        if !vanilla.contains(&name) {
+            continue;
+        }
         projectile.sport_hit = match name.as_str() {
             "dodgeballprojectile" => Some(SportHit::KnockOut),
             "footballprojectile" => Some(SportHit::Catch),
@@ -345,5 +353,39 @@ mod tests {
             sport("basketballshootimage").unwrap().keys,
             Some(SportKeys::Pass)
         );
+    }
+
+    /// The table applies to vanilla names only through `declare`: an Add-On
+    /// image that shares part of a stock name picks up nothing from it.
+    #[test]
+    fn declare_gives_add_on_names_nothing_from_the_table() {
+        let mut pack = Pack::default();
+        for (id, name) in [
+            ("v20.image.footballImage", "FootballImage"),
+            ("test.addon.image.myFootball", "MyFootballImage"),
+            ("v20.image.keyImage", "KeyImage"),
+            ("test.addon.image.myKey", "MyKeyImage"),
+        ] {
+            pack.images.insert(
+                id.into(),
+                Image {
+                    name: name.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let vanilla: BTreeSet<String> = ["footballimage".to_string(), "keyimage".to_string()]
+            .into_iter()
+            .collect();
+        declare(&[], &mut pack, &vanilla);
+        let stock = pack.images.get("v20.image.footballImage").unwrap();
+        assert!(stock.sport.is_some(), "vanilla keeps its stock sport");
+        assert!(
+            pack.images.get("v20.image.keyImage").unwrap().on_fire.is_some(),
+            "vanilla keeps its stock on-fire"
+        );
+        let addon = pack.images.get("test.addon.image.myFootball").unwrap();
+        assert!(addon.sport.is_none(), "the Add-On name inherits nothing");
+        assert!(pack.images.get("test.addon.image.myKey").unwrap().on_fire.is_none());
     }
 }

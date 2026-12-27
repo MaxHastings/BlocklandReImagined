@@ -24,6 +24,9 @@ impl Session {
             "Invalid map volume"
         );
         self.map_volumes = volumes;
+        // The membership indexes remembered by `on_volume` belong to the list
+        // being replaced, not to its successor.
+        self.forget_volume_membership();
         Ok(())
     }
     /// The volumes holding the world point `p`, highest priority first and

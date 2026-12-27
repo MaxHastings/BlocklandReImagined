@@ -183,7 +183,6 @@ impl App {
         self.fx.weapon_animation_drops = 0;
         self.fx.weapon_animation_cursor = 0;
         self.fx.weapon_cue_drops = 0;
-        self.fx.casings_told = 0;
         self.fx.brick_debris.clear();
         self.fx.debris_models.clear();
         self.fx.fade_models.clear();
@@ -407,7 +406,7 @@ impl App {
         );
         // v20's Tutorial is a single-player walkthrough (the main menu's
         // Tutorial button): one spawn and a script per player, no guests.
-        let mode = if map.contains("map_tutorial") {
+        let mode = if bri_sim::tutorial::is_map(&map) {
             ServerMode::SinglePlayer
         } else {
             mode
@@ -415,7 +414,7 @@ impl App {
         let admin = bri_admin::Secret::new(admin)?;
         let super_admin = bri_admin::Secret::new(super_admin)?;
         ensure!((1..=64).contains(&max_players), "Invalid player limit");
-        let host_palette = if map.contains("map_tutorial") {
+        let host_palette = if bri_sim::tutorial::is_map(&map) {
             None
         } else {
             crate::colorsets::selected(
@@ -493,7 +492,7 @@ impl App {
             .content
             .maps
             .iter()
-            .filter(|m| !m.id.contains("map_tutorial"))
+            .filter(|m| !bri_sim::tutorial::is_map(&m.id))
             .map(|m| bri_sim::session::MapListing {
                 id: m.id.clone(),
                 name: m.name.clone(),

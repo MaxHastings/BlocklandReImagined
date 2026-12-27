@@ -840,8 +840,16 @@ def regenerate(v20, content, steps, rebuild_decompiled=False, keep_stale=False, 
     pipeline = Pipeline(v20, content, rebuild_decompiled, keep_stale, force, steam)
     missing = set(PACK_STEPS) - set(pipeline.packs)
     if missing or set(pipeline.packs) - set(PACK_STEPS):
+        note = ''
+        if 'map_bundle' in missing:
+            # The 2026-12-15 restructure moved the reference maps to Add-On
+            # folders; this pipeline still targets the bundle world.
+            note = (' Known since 2026-12-15: the reference maps now live as '
+                    'Add-On folders, not a map_bundle pack. Read the status note '
+                    'in docs/content-regeneration.md before running this again; '
+                    'do not bootstrap over the current tree.')
         fail(f'Pipeline steps and base packages disagree: {sorted(missing)} '
-             f'{sorted(set(pipeline.packs) - set(PACK_STEPS))}')
+             f'{sorted(set(pipeline.packs) - set(PACK_STEPS))}.{note}')
     pipeline.make_plan({s for s in steps if s in PACK_STEPS})
     pipeline.print_plan()
     building = [s for s in PACK_STEPS if pipeline.plan[s]['build']]

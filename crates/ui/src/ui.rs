@@ -643,6 +643,9 @@ impl Core {
         self.datablocks.clear();
         self.wrench = WrenchState::default();
         self.players.clear();
+        // Trust offers belong to the host that sent them: a dead server's
+        // invitations must not survive into the next session.
+        self.trust_invites.clear();
         self.voice_on_server = false;
         self.voice_muted.clear();
         self.server_voice_muted.clear();
