@@ -168,6 +168,13 @@ with the exact location and the smallest correct fix. Full detail in each
   O(P×(P+departed+owners)) per join/leave/minute; cache parsed principals.
 - sim-session-2 #5 `vehicles.rs:73`: vehicle occupancy has two sources of truth
   (`vehicles.mounted` vs bri-vehicles seats); the code documents its own drift.
+  — **Deferred with evidence**: a genuine root-cause design issue (the session
+  keeps a derived index as if authoritative), but the fix is a larger rewrite of
+  the vehicle authority model (derive `mounted` from the world's seats, or index
+  by the world and drop the parallel map), per the reviewer's own "Larger rewrite;
+  flag now" framing. The drift is already defensively patched (`eject`/
+  `clear_vehicle_ride`/`switch_seat`), so it is not a live correctness bug. Stays
+  a design item; the next vehicle change must not add a third patch point.
 - sim-bots-a #1 `bots/extras.rs:365`: `bot_incoming` re-snapshots the vehicle
   world every tick per dodging bot; iterate the tick's `self.bots.objects`.
 - sim-bots-a #2 `reach/handling.rs:75`: `Handling::of` holds the global mutex
@@ -181,7 +188,14 @@ with the exact location and the smallest correct fix. Full detail in each
   context map every 120 Hz wake even with voice off; early-out before building.
 - net #6 `server.rs:2326`: commands from a replaced generation drop with no
   `Reply`, stalling `Client::command`; trace client-side wait semantics, then
-  answer or drop explicitly.
+  answer or drop explicitly. — **Fixed** (`c6f86a817`): a command whose
+  generation no longer matches (the connection was replaced by a resume) now gets
+  a `Rejection::message("connection replaced")` reply on the current peer's
+  connection instead of being silently dropped. Traced the wait semantics: the
+  old client's connection closes on replacement so it bails on `Closed`, and the
+  resumed client is a new connection — so the stall is narrow, but answering is
+  strictly correct and never worse than the silent drop. Net tests pass, clippy
+  clean.
 - vehicles-weapons #2 `weapons/runtime.rs:2391`: `burn_fuse` clones the whole
   `Image` per tick per cooking actor; borrow, clone only `Cook`.
 - vehicles-weapons #3 `runtime.rs:3583`: every drop runs 2-5 world queries per
@@ -237,7 +251,14 @@ with the exact location and the smallest correct fix. Full detail in each
   up to twice per published delta; Arc the hot fields.
 - client-app #13 `app/mod.rs:1715`: `LIGHT_SHAPES` decides breakables-that-are-
   lamps by v20 datablock name; an Add-On bulb never switches off. Decide by
-  capability/light component, not name.
+  capability/light component, not name. — **Deferred with evidence**: a genuine
+  platform-principles violation (name-keyed, not capability-keyed), but the
+  correct fix needs a new property on the breakable/static-shape definition read
+  from content, the two v20 names moved into the v20 package, and a map-
+  conversion change — content-pipeline work that intersects the deferred
+  pipeline re-wire, not a quick client edit. `Breakable` carries no light signal
+  today (`sim/src/map.rs:354`), so there is no lighter capability source to read.
+  Stays a design item for the content-pipeline batch.
 - client-core-2 #1 `building.rs:716`: `ghost_blocked()` recomputes per frame
   while dragging (O(copy bricks) + footprint rays + full clone); memoize on
   ghost generation + world revision.
