@@ -138,6 +138,9 @@ impl App {
         self.clear_gameplay();
     }
     pub(super) fn clear_gameplay(&mut self) {
+        // Unsubmitted thumbnails must not depict the next session. Already
+        // submitted readbacks still belong to the saved scene.
+        self.files.save_picture = None;
         // The streamed feeds belong to this session's music; the next one
         // streams whatever its own rules ask.
         for fetching in self.net.stream_fetch.values() {

@@ -476,8 +476,8 @@ pub struct Request {
 }
 pub enum Outcome {
     Listed(Vec<Entry>),
-    /// A save was written to this file; the listing that now includes it.
-    Saved(PathBuf, Vec<Entry>),
+    /// A save was written to this file, its authoritative map id and the listing that now includes it.
+    Saved(PathBuf, String, Vec<Entry>),
     Loaded(Box<SavedBuild>),
 }
 type Completed = (Request, std::result::Result<Outcome, String>);
@@ -525,16 +525,13 @@ impl Jobs {
                                 overwrite,
                                 ..
                             } => {
-                                let path = store.save(
-                                    name,
-                                    description,
-                                    *request
-                                        .build
-                                        .take()
-                                        .context("Missing authoritative save snapshot")?,
-                                    *overwrite,
-                                )?;
-                                Ok(Outcome::Saved(path, store.list()?))
+                                let build = request
+                                    .build
+                                    .take()
+                                    .context("Missing authoritative save snapshot")?;
+                                let map = build.world.map_id.clone();
+                                let path = store.save(name, description, *build, *overwrite)?;
+                                Ok(Outcome::Saved(path, map, store.list()?))
                             }
                             _ => anyhow::bail!("Unsupported file operation"),
                         }

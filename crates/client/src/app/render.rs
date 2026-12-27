@@ -2295,8 +2295,14 @@ impl App {
             .with_lighting(self.lighting.light_volume.mode(self.graphics.lighting));
         // Failures are logged by the writer; success is not news.
         self.files.save_shots.poll(frame.device);
-        if let Some(path) = self.files.save_picture.take() {
-            self.take_save_picture(frame, path)?;
+        if let Some(pending) = self.files.save_picture.take()
+            && self.save_world_current(pending.session, &pending.map)
+        {
+            if self.scene.scene_map.as_deref() == Some(pending.map.as_str()) {
+                self.take_save_picture(frame, pending)?;
+            } else {
+                self.files.save_picture = Some(pending);
+            }
         }
         // Anti-aliasing and shadow quality rebuild world pipelines and maps;
         // a map change needs renderers built for the new map.

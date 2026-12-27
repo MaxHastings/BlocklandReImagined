@@ -36,6 +36,19 @@ const KEPT_LINES: usize = 64;
 const LINE_CHARS: usize = 200;
 const LINE_SECONDS: f32 = 60.0;
 impl CombatPresentation {
+    /// Projection uses the current revision; only publish a new revision
+    /// once its contents change. Comparing borrows avoids two deep clones
+    /// of the complete menu/catalog state on every unchanged frame.
+    fn note_minigame_state(&mut self, mut state: MiniGameUiState) -> Option<MiniGameUiState> {
+        debug_assert_eq!(state.revision, self.minigame_revision);
+        if self.minigame_state.as_ref() == Some(&state) {
+            return None;
+        }
+        self.minigame_revision += 1;
+        state.revision = self.minigame_revision;
+        self.minigame_state = Some(state.clone());
+        Some(state)
+    }
     /// A rule's `hud_line`, kept until its seconds pass.
     pub(super) fn note_line(
         &mut self,
@@ -324,22 +337,7 @@ impl App {
             view.addon_teams_shown_when.as_ref(),
             &view.world.palette,
         );
-        let changed = c.minigame_state.as_ref().is_none_or(|old| {
-            MiniGameUiState {
-                revision: 0,
-                ..old.clone()
-            } != MiniGameUiState {
-                revision: 0,
-                ..state.clone()
-            }
-        });
-        if changed {
-            c.minigame_revision += 1;
-            let state = MiniGameUiState {
-                revision: c.minigame_revision,
-                ..state
-            };
-            c.minigame_state = Some(state.clone());
+        if let Some(state) = c.note_minigame_state(state) {
             updates.push(UiUpdate::MiniGames(state));
         }
         for update in updates {
@@ -348,5 +346,33 @@ impl App {
         if light_on_spawn {
             self.ui.core.game(GameAction::UseLight);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_minigame_projection_keeps_its_authoritative_revision() {
+        let mut c = CombatPresentation::default();
+        let state = MiniGameUiState {
+            ready: true,
+            items: vec![bri_ui::api::MiniGameChoice {
+                id: "item".into(),
+                name: "Tool".into(),
+            }],
+            ..Default::default()
+        };
+        let first = c.note_minigame_state(state).unwrap();
+        assert_eq!(first.revision, 1);
+        assert!(c.note_minigame_state(first.clone()).is_none());
+        assert_eq!(c.minigame_revision, 1);
+        let mut changed = first;
+        changed.items[0].name = "New tool".into();
+        let next = c.note_minigame_state(changed).unwrap();
+        assert_eq!(next.revision, 2);
+        assert_eq!(c.minigame_state.as_ref(), Some(&next));
+        assert!(c.note_minigame_state(next).is_none());
     }
 }
