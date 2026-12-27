@@ -26,6 +26,7 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import urllib.error
@@ -70,9 +71,60 @@ def empty_environments(content):
     return empty
 
 
+def portable_parts(name):
+    # The same archive is installed on Windows, macOS and Linux. Reject
+    # names that an extractor could silently normalize or alias.
+    if not isinstance(name, str):
+        fail(f'Invalid content path: {name!r}')
+    parts = name.split('/')
+    if (any(not part or part in ('.', '..') or part.endswith((' ', '.'))
+            or any(c in part for c in '\\:<>"|?*')
+            or any(ord(c) < 32 for c in part)
+            or pathlib.PureWindowsPath(part).is_reserved() for part in parts)
+            or pathlib.PureWindowsPath(name).is_absolute()):
+        fail(f'unsafe path in content: {name}')
+    return parts
+
+
+def reject_link(path):
+    # A Windows junction is a reparse point, not necessarily a symlink.
+    # lstat notices it before walking/reading its external target.
+    try:
+        attrs = path.lstat()
+    except FileNotFoundError:
+        return
+    if path.is_symlink() or getattr(attrs, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        fail(f'Packs may not contain links: {path}')
+
+
+def checked_path(root, name):
+    path = root
+    for part in portable_parts(name):
+        path = path / part
+        reject_link(path)
+    return path
+
+
+def pack_files(directory):
+    # Check before descending: rglob can follow Windows directory junctions.
+    for item in sorted(directory.iterdir()):
+        reject_link(item)
+        if item.is_dir():
+            yield from pack_files(item)
+        elif item.is_file():
+            yield item
+        else:
+            fail(f'Packs may contain regular files only: {item}')
+
+
 def pack(content, out):
+    # The caller explicitly chose this root; children are never followed
+    # through links even when they happen to point back into that root.
+    content = content.resolve()
+    checked_path(content, 'packages.json')
+    checked_path(content, 'packages-disabled.json')
     dirs, has_override = package_dirs(content)
-    missing = [d for d in dirs if not (content / d).is_dir()]
+    missing = [d for d in dirs if not checked_path(content, d).is_dir()]
     if missing:
         fail(f'{content} is missing {", ".join(missing)}. Run python tools/bootstrap.py first.')
     content_packs.verify_menu_images(content)
@@ -94,19 +146,16 @@ def pack(content, out):
     # the unlisted ones wait, discovered, for a player to turn on. A listed
     # entry inside an Add-On (its content/ or server/ folder) is packed with
     # its whole folder, so the walk takes the top-level folders instead.
-    addon_root = content / 'addons'
+    addon_root = checked_path(content, 'addons')
     addon_dirs = ([f'addons/{child.name}' for child in sorted(addon_root.iterdir()) if child.is_dir()]
                   if addon_root.is_dir() else [])
     walk = [d for d in dirs if not d.startswith('addons/')] + addon_dirs
     for name in walk:
-        directory = content / name
-        if directory.resolve() != content.resolve() and content.resolve() not in directory.resolve().parents:
-            fail(f'Pack directory escapes content root: {name}')
-        for path in sorted(directory.rglob('*')):
-            if path.is_symlink():
-                fail(f'Packs may not contain links: {path}')
-            if path.is_file():
-                members[path.relative_to(content).as_posix()] = path
+        directory = checked_path(content, name)
+        for path in pack_files(directory):
+            member = path.relative_to(content).as_posix()
+            portable_parts(member)
+            members[member] = path
     info = {'schema_version': 1, 'packs': walk, 'packed_at_commit': head, 'files': {}}
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for name, path in sorted(members.items()):
@@ -195,12 +244,17 @@ def verify(zip_path):
     cannot detect an obsolete, incomplete pack with the same revision name."""
     with zipfile.ZipFile(zip_path) as archive:
         names = archive.namelist()
+        canonical = set()
         for name in names:
-            parts = pathlib.PurePosixPath(name)
-            if parts.is_absolute() or '..' in parts.parts or '\\' in name or ':' in name:
-                fail(f'{zip_path.name} holds an unsafe path: {name}')
-        if len(set(names)) != len(names):
-            fail(f'{zip_path.name} holds duplicate files.')
+            parts = portable_parts(name)
+            # Case-insensitive filesystems must see the same file set.
+            key = '/'.join(part.casefold() for part in parts)
+            if key in canonical:
+                fail(f'{zip_path.name} holds duplicate or aliased files: {name}')
+            canonical.add(key)
+        if any('/'.join(key.split('/')[:n]) in canonical
+               for key in canonical for n in range(1, len(key.split('/')))):
+            fail(f'{zip_path.name} holds a file where a directory is required.')
         info = json.loads(archive.read('ci-content.json'))
         if info.get('schema_version') != 1 or not isinstance(info.get('files'), dict):
             fail('The content snapshot has no file integrity manifest. Refresh it with ci_content.py upload.')
@@ -221,10 +275,10 @@ def extract(zip_path, root):
     root.mkdir(parents=True, exist_ok=True)
     root = root.resolve()
     with zipfile.ZipFile(zip_path) as archive:
-        for name in archive.namelist():
-            target = (root / name).resolve()
-            if target != root and root not in target.parents:
-                fail(f'{zip_path.name} holds an unsafe path: {name}')
+        for info in archive.infolist():
+            # Published release archives may contain explicit directories.
+            name = info.filename.rstrip('/') if info.is_dir() else info.filename
+            checked_path(root, name)
         archive.extractall(root)
 
 

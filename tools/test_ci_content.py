@@ -3,6 +3,8 @@
 import hashlib
 import json
 import pathlib
+import os
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -98,6 +100,42 @@ class SnapshotTests(unittest.TestCase):
             ci_content.pack(content, self.archive)
         manifest.write_text(json.dumps({'schema_version': 1, 'skies': [{'id': 'sunset'}]}))
         ci_content.pack(content, self.archive)
+
+    def test_alias_and_nonportable_file_paths(self):
+        for name in ['changed-name/Manifest.JSON', 'changed-name/./other',
+                     'changed-name/other.', 'changed-name/NUL.txt',
+                     'changed-name/a?b']:
+            self.snapshot(extra=name)
+            with self.assertRaisesRegex(SystemExit, 'unsafe path|duplicate or aliased'):
+                ci_content.verify(self.archive)
+
+    def test_explicit_directory_archive_extracts(self):
+        with zipfile.ZipFile(self.archive, 'w') as archive:
+            archive.writestr('dir/', b'')
+            archive.writestr('dir/file', b'present')
+        ci_content.extract(self.archive, self.root / 'extracted')
+        self.assertEqual((self.root / 'extracted/dir/file').read_bytes(), b'present')
+
+    def test_pack_rejects_nested_directory_link_before_reading(self):
+        content = self.root / 'content'
+        (content / 'pack').mkdir(parents=True)
+        outside = self.root / 'outside'
+        outside.mkdir()
+        (outside / 'private-fixture').write_bytes(b'not part of content')
+        (content / 'packages.json').write_text(json.dumps({'schema_version': 1,
+                                                          'packages': [{'dir': 'pack'}]}))
+        link = content / 'pack' / 'linked'
+        if os.name == 'nt':
+            # A junction is available without the symlink creation privilege.
+            subprocess.run(['powershell', '-NoProfile', '-Command',
+                            "New-Item -ItemType Junction -Path $env:BRI_TEST_LINK -Target $env:BRI_TEST_TARGET | Out-Null"],
+                           env=dict(os.environ, BRI_TEST_LINK=str(link), BRI_TEST_TARGET=str(outside)), check=True)
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(SystemExit, 'may not contain links'):
+            ci_content.pack(content, self.archive)
+        self.assertFalse(self.archive.exists())
+        self.assertEqual((outside / 'private-fixture').read_bytes(), b'not part of content')
 
     def test_refuses_published_release_without_uploading(self):
         with patch('ci_content.shutil.which', return_value='gh'), patch('ci_content.subprocess.run') as run:
