@@ -221,12 +221,15 @@ pub fn package_dir(root: &Path, package: &PackageEntry) -> Result<PathBuf> {
     let root = root
         .canonicalize()
         .with_context(|| format!("Missing content root {}", root.display()))?;
-    let path = root.join(&package.dir).canonicalize().with_context(|| {
-        format!(
-            "Package `{}` is missing its directory {}",
-            package.id, package.dir
-        )
-    })?;
+    let path = crate::path::inside(&root, &package.dir)
+        .map_err(anyhow::Error::msg)?
+        .canonicalize()
+        .with_context(|| {
+            format!(
+                "Package `{}` is missing its directory {}",
+                package.id, package.dir
+            )
+        })?;
     ensure!(
         path.starts_with(&root) && path.is_dir(),
         "Package `{}` directory must be a directory inside the content root",

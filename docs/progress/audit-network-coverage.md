@@ -159,7 +159,7 @@ Native Rust recreation of v20-style building and social multiplayer: authoritati
 | `crates/convert/src/tscript.rs` | 692 | 92 | I — inventory only; manual audit pending |
 | `crates/convert/src/tutorial.rs` | 73 | 1 | I — inventory only; manual audit pending |
 | `crates/convert/src/water.rs` | 352 | 25 | I — inventory only; manual audit pending |
-| `crates/files/src/lib.rs` | 281 | 17 | R - shared atomic replacement and uncertainty contract; keep |
+| `crates/files/src/lib.rs` | 281 | 17 | R - complete production body, shared bounded read/copy/atomic replace verified |
 | `crates/foliage-import/src/main.rs` | 129 | 6 | I — inventory only; manual audit pending |
 | `crates/fx-import/src/main.rs` | 473 | 32 | I — inventory only; manual audit pending |
 | `crates/gltf/src/bin/bri-compile-model.rs` | 12 | 0 | I — inventory only; manual audit pending |
@@ -250,23 +250,23 @@ Native Rust recreation of v20-style building and social multiplayer: authoritati
 | `crates/package-runtime/src/script/volumes.rs` | 44 | 0 | I — inventory only; manual audit pending |
 | `crates/package-runtime/src/state.rs` | 218 | 11 | R - runtime/persistence value and identity limits; canonical key + bounded atomic save |
 | `crates/package-runtime/src/timing.rs` | 561 | 46 | I — inventory only; manual audit pending |
-| `crates/package/src/addon.rs` | 168 | 4 | I — inventory only; manual audit pending |
-| `crates/package/src/capability.rs` | 109 | 4 | I — inventory only; manual audit pending |
-| `crates/package/src/classic.rs` | 987 | 52 | I — inventory only; manual audit pending |
+| `crates/package/src/addon.rs` | 168 | 4 | R - complete production body, co-located stage and manifest verified |
+| `crates/package/src/capability.rs` | 109 | 4 | R - complete capability vocabulary and explicit rename diagnostic, preserve intended permissions |
+| `crates/package/src/classic.rs` | 987 | 52 | R - complete production body, native ZIP/stamp/owned conversion verified |
 | `crates/package/src/core_addons.rs` | 190 | 0 | I — inventory only; manual audit pending |
-| `crates/package/src/defaults.rs` | 1301 | 79 | I — inventory only; manual audit pending |
-| `crates/package/src/diag.rs` | 127 | 5 | I — inventory only; manual audit pending |
-| `crates/package/src/environment.rs` | 825 | 31 | I — inventory only; manual audit pending |
-| `crates/package/src/health.rs` | 710 | 29 | I — inventory only; manual audit pending |
-| `crates/package/src/id.rs` | 412 | 38 | I — inventory only; manual audit pending |
-| `crates/package/src/json_edit.rs` | 318 | 23 | I — inventory only; manual audit pending |
+| `crates/package/src/defaults.rs` | 1301 | 79 | R - complete production body, default discovery, compare/replace and preference lists; backup-loss and streaming scratch pending |
+| `crates/package/src/diag.rs` | 127 | 5 | R - complete diagnostics body, stable code/severity/text boundaries retained |
+| `crates/package/src/environment.rs` | 825 | 31 | R - complete production body, identity/hash cache ownership; scratch pending |
+| `crates/package/src/health.rs` | 710 | 29 | R - complete import report/health body; scratch bounded read and borrowed report iteration/atomic publication |
+| `crates/package/src/id.rs` | 412 | 38 | R - complete identity/version/requirement source; scratch bounded parser aligns existing max grammar |
+| `crates/package/src/json_edit.rs` | 318 | 23 | R - complete parser/edit body, final semantic value equality ensures safe refusal; retain precise formatting |
 | `crates/package/src/lib.rs` | 32 | 0 | I — inventory only; manual audit pending |
 | `crates/package/src/library.rs` | 2185 | 174 | P - library discovery, companion graph, plan, staging/move/uninstall, read_info and list publication; replacement transaction follow-up |
 | `crates/package/src/music_folder.rs` | 493 | 39 | I — inventory only; manual audit pending |
 | `crates/package/src/packages.rs` | 410 | 26 | R - complete shipping list validation/default/companion path, shared confined animation scan |
 | `crates/package/src/path.rs` | 124 | 15 | I — inventory only; manual audit pending |
 | `crates/package/src/setting.rs` | 730 | 76 | I — inventory only; manual audit pending |
-| `crates/package/src/sync.rs` | 1054 | 67 | P - listing validation, cache install/missing/prune, repeated object size conflicts |
+| `crates/package/src/sync.rs` | 1054 | 67 | R - complete production body, listing/stream/seal/cache lifecycle; scratch pending |
 | `crates/package/src/testing.rs` | 159 | 7 | I — inventory only; manual audit pending |
 | `crates/rendezvous/src/bin/bri-rendezvous.rs` | 80 | 4 | I — inventory only; manual audit pending |
 | `crates/rendezvous/src/lib.rs` | 8 | 0 | I — inventory only; manual audit pending |
@@ -460,3 +460,12 @@ Additional source review: `net/src/client.rs` join/fetch/arrival/open, partial-w
 - `crates/package/src/classic.rs`: full shipping body read. Folder stamp rejects reparse/link or incomplete scans, explicit file/directory budgets; malformed/unreadable stamps currently skip plan rather than reporting a distinct user-visible diagnostic (remaining UX gap). Native ZIP preflight checks case-folded member/prefix identities and file/directory collision, then exclusively creates fresh staging roots and streams actual bounded bytes. Existing imported ID is retained as replacement only if exact recorded directory is still library-owned and not shipped. Archive output writes streamed content/hash into exclusively reserved partial, validates readback and renames; no in-place overwrite. Existing archive metadata/ZIP central directory cost before member limit still dependent on ZIP library; not claimed hard RSS bound.
 - `crates/package/src/addon.rs`: complete body read. Layout component manifest reads bounded and confined; unique folder identity and relationship checks remain deliberate. Co-located copy shares existing actual streamed-byte admission, refuses alias/reparse and existing stage; two components share count/bytes.
 - `crates/files/src/lib.rs`: bounded stream copy preserves existing read contract, stops before writing over-limit bytes. Actual exact local checks: 6 files units, 94 package units (including same bytes pack twice, unsafe/aliased extraction, changed native ZIP replacement), 7 folder safety integration, all passed.
+
+### Distribution ownership and resource pass (read-only while source frozen)
+- `crates/package/src/environment.rs` complete production body read; `crates/package/src/sync.rs` complete production body read. Hash identity, listing, streamed selection, sealed installed cache and cache prune independently walked the same physical tree, with only Unix-style symlink checks or none. Windows junctions could therefore traverse outside packages despite shared path rules; streamed scans accumulated all paths then hashed before size checks. Hash-cache seen paths persisted across complete environment selections, so stale entries were never pruned; per-package listings must not evict the full environment's warm hashes. Retain explicit stream-only directory exclusion from identity/listing and OS litter exclusion; cache seal observes all installed files, not only network identity. Kept length/time hash is deliberate common-case approximation; actual download verification reads bytes. Existing trust model does not promise resistance to a malicious local actor forging metadata.
+- Prepared next-window scratch only (not shipping): shared regular-file/reparse-aware directory selection with explicit scopes and bounded count, deterministic sort, pre-read and actual byte allowance for listing/streamed files, bounded atomic hash-cache persistence and complete-vs-partial observation lifecycle. Cache writer and materialization staging become exclusive, bounded actual copies, seal reads bounded and linked roots rejected. Three direct fixtures (real junction/outside sentinel, whole-environment prune vs partial listing, oversized exact-prefix cached object refusal). No tests yet for scratch; exact package and loopback sync runs needed.
+
+- Default authoring/installation: full `crates/package/src/defaults.rs` production body read. Committed source-list source/enable/order rules deliberate. Former recursive tree comparison allocated both complete file byte arrays; same existing link discipline missed Windows reparse. Most severe: failed publish calls rollback rename then unconditionally removes old backup even if rollback fails. Scratch reuses complete-file walker and streamed parity compare; exclusive transaction dir, old preserved and named on rollback failure, shared list snapshot/restore path (reported failure recovery, not power-loss atomic). Also traced `package_dir` canonical authority: intentional content root junction still resolved but nested linked components must use existing path admission. Actual default fixture and full stock package loading not yet run against scratch.
+- Content grammar/readability: complete `id.rs`, `capability.rs`, `diag.rs`, `json_edit.rs`, `health.rs` bodies reviewed. Keep typed content names, intended reserved namespaces, explicit capability rename and exact JSON writeback equivalence. Scratch version parser avoids arbitrary split vectors, native content ID uses already documented reference limit, health report uses bounded actual reads and existing atomic writer, borrows JSON arrays and groups only displayed examples. Diagnostics retain source-compatible warnings and old report summary; verify all fixtures before acceptance.
+
+Distribution/default installer scratch above is now implemented and **99 package units +7 folder safety integration cases passed**. Two failed initial fixture executions were the Windows mklink argument slash (pack/link interpreted as an invalid switch), not production behavior; use native PathBuf components, actual junction fixture now passes all three selection scopes and outside sentinel unchanged. Actual stock path and local network package-sync combined scene still pending.

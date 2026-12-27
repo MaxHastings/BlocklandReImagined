@@ -38,7 +38,7 @@ impl std::fmt::Display for PackageRef {
             "{} {} ({})",
             self.id,
             self.version,
-            &self.hash[..self.hash.len().min(12)]
+            self.hash.chars().take(12).collect::<String>()
         )
     }
 }
@@ -75,6 +75,7 @@ impl Environment {
         let mut cache = HASH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let (file, hashes) = cache.kept();
         hashes.read = 0;
+        hashes.seen.clear();
         let mut packages = Vec::with_capacity(set.packages.len());
         for entry in &set.packages {
             let dir = package_dir(root, entry)?;
@@ -91,7 +92,9 @@ impl Environment {
         let read = hashes.read;
         if let Some(file) = &file {
             // A cache that cannot be written only costs the next run a read.
-            let _ = hashes.save(file);
+            let _ = hashes.save(file, true);
+        } else {
+            hashes.prune_unseen();
         }
         Ok((
             Self {
@@ -329,58 +332,114 @@ pub fn hash_dir(root: &Path) -> Result<(String, u64)> {
     hash_dir_with(root, None)
 }
 
-fn hash_dir_with(root: &Path, mut known: Option<&mut FileHashes>) -> Result<(String, u64)> {
+/// Selection differs deliberately; every traversal shares the same physical
+/// directory/file admission and link rules.
+#[derive(Clone, Copy)]
+pub(crate) enum FileScope {
+    Identity,
+    Stream,
+    Seal,
+}
+
+pub(crate) fn package_files(
+    root: &Path,
+    scope: FileScope,
+) -> Result<Vec<(String, std::path::PathBuf, fs::Metadata)>> {
+    let meta = fs::symlink_metadata(root)?;
+    ensure!(
+        meta.is_dir() && !bri_files::is_link(&meta),
+        "Invalid package root {}",
+        root.display()
+    );
+    let mut pending = vec![(root.to_path_buf(), false)];
     let mut files = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
+    let mut directories = 1;
+    let mut seen_files = 0;
+    // Identity and streamed members have separate public budgets. The
+    // traversal itself also has a bounded cost, including ignored litter.
+    let file_limit = if matches!(scope, FileScope::Seal) {
+        2 * MAX_PACKAGE_FILES
+    } else {
+        MAX_PACKAGE_FILES
+    };
+    while let Some((dir, streamed)) = pending.pop() {
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
-            let kind = entry.file_type()?;
             let path = entry.path();
+            let meta = fs::symlink_metadata(&path)?;
             ensure!(
-                !kind.is_symlink(),
+                !bri_files::is_link(&meta),
                 "Packages may not contain links: {}",
                 path.display()
             );
-            if kind.is_dir() {
-                if !entry.file_name().to_str().is_some_and(is_stream_dir) {
-                    pending.push(path);
+            if meta.is_dir() {
+                let streamed = streamed || entry.file_name().to_str().is_some_and(is_stream_dir);
+                if streamed && matches!(scope, FileScope::Identity) {
+                    continue;
                 }
-            } else if entry.file_name().to_str().is_some_and(is_os_litter) {
-                continue;
-            } else {
-                let relative = path
-                    .strip_prefix(root)?
-                    .to_str()
-                    .context("Package file names must be UTF-8")?
-                    .replace('\\', "/");
-                files.push((relative, path));
+                directories += 1;
                 ensure!(
-                    files.len() <= MAX_PACKAGE_FILES,
-                    "Package has more than {MAX_PACKAGE_FILES} files"
+                    directories <= MAX_PACKAGE_FILES,
+                    "Package has too many directories"
                 );
+                pending.push((path, streamed));
+                continue;
             }
+            ensure!(
+                meta.is_file(),
+                "Package contains a non-regular file: {}",
+                path.display()
+            );
+            seen_files += 1;
+            ensure!(
+                seen_files <= 2 * MAX_PACKAGE_FILES,
+                "Package has too many files"
+            );
+            if !matches!(scope, FileScope::Seal)
+                && (entry.file_name().to_str().is_some_and(is_os_litter)
+                    || (matches!(scope, FileScope::Stream) && !streamed))
+            {
+                continue;
+            }
+            let relative = path
+                .strip_prefix(root)?
+                .to_str()
+                .context("Package file names must be UTF-8")?;
+            #[cfg(windows)]
+            let relative = relative.replace('\\', "/");
+            #[cfg(not(windows))]
+            let relative = relative.to_string();
+            files.push((relative, path, meta));
+            ensure!(
+                files.len() <= file_limit,
+                "Package has more than {file_limit} files"
+            );
         }
     }
-    files.sort();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+fn hash_dir_with(root: &Path, mut known: Option<&mut FileHashes>) -> Result<(String, u64)> {
+    let files = package_files(root, FileScope::Identity)?;
     let mut total = Sha256::new();
     let mut size = 0u64;
     let mut buffer = vec![0u8; 1 << 16];
-    for (relative, path) in files {
+    for (relative, path, _) in files {
         let (length, digest) = match known.as_deref_mut() {
-            Some(known) => known.hash(&path, &mut buffer)?,
-            None => hash_file(&path, &mut buffer)?,
+            Some(known) => known.hash_within(&path, &mut buffer, u64::MAX)?,
+            None => hash_file(&path, &mut buffer, u64::MAX)?,
         };
         total.update(relative.as_bytes());
         total.update([0]);
         total.update(length.to_le_bytes());
         total.update(digest);
-        size += length;
+        size = size.checked_add(length).context("Package size overflows")?;
     }
     Ok((hex(&total.finalize()), size))
 }
 
-fn hash_file(path: &Path, buffer: &mut [u8]) -> Result<(u64, [u8; 32])> {
+fn hash_file(path: &Path, buffer: &mut [u8], limit: u64) -> Result<(u64, [u8; 32])> {
     let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut length = 0u64;
@@ -389,6 +448,7 @@ fn hash_file(path: &Path, buffer: &mut [u8]) -> Result<(u64, [u8; 32])> {
         if read == 0 {
             break;
         }
+        ensure!(read as u64 <= limit - length, "File exceeds byte budget");
         hasher.update(&buffer[..read]);
         length += read as u64;
     }
@@ -398,6 +458,7 @@ fn hash_file(path: &Path, buffer: &mut [u8]) -> Result<(u64, [u8; 32])> {
 /// Schema of the file-hash cache [`remember_file_hashes_in`] keeps. A cache
 /// of another schema is ignored and rewritten.
 const FILE_HASHES_SCHEMA: u32 = 1;
+const MAX_HASH_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 /// A file changed this recently may change again within its timestamp's
 /// resolution without its length or time moving, so its hash is not kept.
 const SETTLED: std::time::Duration = std::time::Duration::from_secs(5);
@@ -422,7 +483,7 @@ struct FileHashes {
 
 impl FileHashes {
     fn load(path: &Path) -> Self {
-        fs::read(path)
+        bri_files::read_file_bounded(path, MAX_HASH_CACHE_BYTES)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
             .filter(|c| c.schema_version == FILE_HASHES_SCHEMA)
@@ -432,9 +493,20 @@ impl FileHashes {
             })
     }
 
-    fn hash(&mut self, path: &Path, buffer: &mut [u8]) -> Result<(u64, [u8; 32])> {
+    fn hash_within(
+        &mut self,
+        path: &Path,
+        buffer: &mut [u8],
+        limit: u64,
+    ) -> Result<(u64, [u8; 32])> {
         let key = path.to_string_lossy().into_owned();
-        let meta = fs::metadata(path)?;
+        let meta = fs::symlink_metadata(path)?;
+        ensure!(
+            meta.is_file() && !bri_files::is_link(&meta),
+            "Invalid package file {}",
+            path.display()
+        );
+        ensure!(meta.len() <= limit, "File exceeds byte budget");
         let modified = meta
             .modified()
             .ok()
@@ -447,7 +519,7 @@ impl FileHashes {
         {
             return Ok((*length, digest));
         }
-        let (length, digest) = hash_file(path, buffer)?;
+        let (length, digest) = hash_file(path, buffer, limit)?;
         self.read += length;
         let settled = modified.filter(|m| {
             std::time::SystemTime::now()
@@ -468,16 +540,28 @@ impl FileHashes {
         Ok((length, digest))
     }
 
-    fn save(&mut self, path: &Path) -> Result<()> {
+    fn prune_unseen(&mut self) {
         let before = self.files.len();
         self.files.retain(|k, _| self.seen.contains(k));
-        if !self.changed && self.files.len() == before {
+        self.changed |= self.files.len() != before;
+        self.seen.clear();
+    }
+
+    fn save(&mut self, path: &Path, complete_environment: bool) -> Result<()> {
+        if complete_environment {
+            self.prune_unseen();
+        } else {
+            self.seen.clear();
+        }
+        if !self.changed {
             return Ok(());
         }
         let bytes = serde_json::to_vec(self)?;
-        let temp = path.with_extension("tmp");
-        fs::write(&temp, bytes)?;
-        fs::rename(&temp, path)?;
+        ensure!(
+            bytes.len() as u64 <= MAX_HASH_CACHE_BYTES,
+            "Hash cache exceeds byte budget"
+        );
+        bri_files::replace(path, &bytes)?;
         self.changed = false;
         Ok(())
     }
@@ -519,16 +603,31 @@ impl HashCache {
 /// host lists for joiners' downloads; a joiner checking what it downloaded
 /// reads every byte ([`hash_dir`]).
 pub fn kept_file_hashes(paths: &[std::path::PathBuf]) -> Result<Vec<(u64, [u8; 32])>> {
+    kept_file_hashes_bounded(paths, u64::MAX, u64::MAX)
+}
+
+pub(crate) fn kept_file_hashes_bounded(
+    paths: &[std::path::PathBuf],
+    file_limit: u64,
+    total_limit: u64,
+) -> Result<Vec<(u64, [u8; 32])>> {
     let mut cache = HASH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let (file, hashes) = cache.kept();
     let mut buffer = vec![0u8; 1 << 16];
+    let mut remaining = total_limit;
     let found = paths
         .iter()
-        .map(|path| hashes.hash(path, &mut buffer))
+        .map(|path| {
+            let result = hashes.hash_within(path, &mut buffer, file_limit.min(remaining))?;
+            remaining -= result.0;
+            Ok(result)
+        })
         .collect::<Result<Vec<_>>>();
     if let Some(file) = &file {
         // A cache that cannot be written only costs the next run a read.
-        let _ = hashes.save(file);
+        let _ = hashes.save(file, false);
+    } else {
+        hashes.seen.clear();
     }
     found
 }
@@ -560,6 +659,57 @@ pub fn content_hash_cache_file(root: &Path, state: &Path) -> Result<std::path::P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn complete_environment_prunes_removed_hashes_but_single_listing_does_not() {
+        let root = std::env::temp_dir().join(format!("bri-hash-scope-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        aged(&root.join("a/file"), b"a", 60);
+        aged(&root.join("b/file"), b"b", 60);
+        let cache = root.join("files.json");
+        let mut hashes = FileHashes::load(&cache);
+        hash_dir_with(&root.join("a"), Some(&mut hashes)).unwrap();
+        hash_dir_with(&root.join("b"), Some(&mut hashes)).unwrap();
+        hashes.save(&cache, true).unwrap();
+        assert_eq!(hashes.files.len(), 2);
+        assert!(hashes.seen.is_empty());
+        hash_dir_with(&root.join("a"), Some(&mut hashes)).unwrap();
+        hashes.save(&cache, false).unwrap();
+        assert_eq!(hashes.files.len(), 2);
+        hash_dir_with(&root.join("a"), Some(&mut hashes)).unwrap();
+        hashes.save(&cache, true).unwrap();
+        assert_eq!(hashes.files.len(), 1);
+        assert_eq!(FileHashes::load(&cache).files.len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn package_walk_refuses_junctions_in_every_scope() {
+        let root =
+            std::env::temp_dir().join(format!("bri-distribution-junction-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("pack/stream")).unwrap();
+        fs::create_dir_all(root.join("outside")).unwrap();
+        fs::write(root.join("outside/sentinel"), b"outside").unwrap();
+        let link = root.join("pack").join("link");
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(root.join("outside"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        for scope in [FileScope::Identity, FileScope::Stream, FileScope::Seal] {
+            assert!(package_files(&root.join("pack"), scope).is_err());
+            assert!(package_files(&link, scope).is_err());
+        }
+        fs::remove_dir(&link).unwrap();
+        assert_eq!(fs::read(root.join("outside/sentinel")).unwrap(), b"outside");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn immutable_bytes_have_standard_sha256_identity() {
@@ -613,7 +763,7 @@ mod tests {
                 hash_dir(root).unwrap()
             );
             assert_eq!(hashes.read, 5);
-            hashes.save(cache).unwrap();
+            hashes.save(cache, true).unwrap();
         }
         let mut hashes = FileHashes::load(&a_cache);
         let original = hash_dir_with(&a, Some(&mut hashes)).unwrap();
@@ -644,7 +794,7 @@ mod tests {
             "same identity as a full read"
         );
         assert_eq!(hashes.read, 5005);
-        hashes.save(&cache_file).unwrap();
+        hashes.save(&cache_file, true).unwrap();
 
         // A later run reads nothing for the same files.
         let mut hashes = FileHashes::load(&cache_file);
@@ -675,7 +825,7 @@ mod tests {
         fs::remove_file(root.join("pack/sub/b.bin")).unwrap();
         hashes.seen.clear();
         hash_dir_with(&pack, Some(&mut hashes)).unwrap();
-        hashes.save(&cache_file).unwrap();
+        hashes.save(&cache_file, true).unwrap();
         assert!(
             !FileHashes::load(&cache_file)
                 .files

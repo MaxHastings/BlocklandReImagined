@@ -504,7 +504,7 @@ pub struct LegacyAddOn {
     pub included: Option<String>,
 }
 
-type ListSnapshot = Vec<(&'static str, Option<Vec<u8>>)>;
+pub(crate) type ListSnapshot = Vec<(&'static str, Option<Vec<u8>>)>;
 
 impl Library {
     /// Read both lists and discover unlisted packages under `root`.
@@ -1327,42 +1327,11 @@ impl Library {
     /// Snapshot the two exact existing files before an in-process
     /// transaction. NotFound is the only condition that means absent.
     fn capture_lists(&self) -> Result<ListSnapshot> {
-        [PACKAGES_FILE, DISABLED_FILE]
-            .into_iter()
-            .map(|name| {
-                let path = self.owned_path(name)?;
-                let bytes = match bri_files::read_file_bounded(
-                    &path,
-                    crate::packages::MAX_PACKAGES_BYTES,
-                ) {
-                    Ok(bytes) => Some(bytes),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(error) => {
-                        return Err(error).with_context(|| format!("Reading {}", path.display()));
-                    }
-                };
-                Ok((name, bytes))
-            })
-            .collect()
+        capture_lists(&self.root.canonicalize()?)
     }
 
     fn restore_lists(&self, snapshot: &[(&str, Option<Vec<u8>>)]) -> Result<()> {
-        let mut first = None;
-        for (name, bytes) in snapshot {
-            let result = (|| -> Result<()> {
-                let path = self.owned_path(name)?;
-                if let Some(bytes) = bytes {
-                    bri_files::replace(&path, bytes)?;
-                } else if path.try_exists()? {
-                    std::fs::remove_file(&path)?;
-                }
-                Ok(())
-            })();
-            if let Err(error) = result {
-                first.get_or_insert(error);
-            }
-        }
-        first.map_or(Ok(()), Err)
+        restore_lists(&self.root.canonicalize()?, snapshot)
     }
 
     /// Write `packages.json` (`on`) and `packages-disabled.json` (`off`),
@@ -1704,8 +1673,45 @@ fn legacy(root: &Path, entries: &[LibraryEntry]) -> Vec<LegacyAddOn> {
     out
 }
 
-/// One entry per line, like the base list, written to a temporary file and
-/// renamed over the target so a crash never leaves half a list.
+/// Exact enabled/disabled file snapshot before in-process publication.
+pub(crate) fn capture_lists(root: &Path) -> Result<ListSnapshot> {
+    [PACKAGES_FILE, DISABLED_FILE]
+        .into_iter()
+        .map(|name| {
+            let path = crate::path::inside(root, name).map_err(anyhow::Error::msg)?;
+            let bytes =
+                match bri_files::read_file_bounded(&path, crate::packages::MAX_PACKAGES_BYTES) {
+                    Ok(bytes) => Some(bytes),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => {
+                        return Err(error).with_context(|| format!("Reading {}", path.display()));
+                    }
+                };
+            Ok((name, bytes))
+        })
+        .collect()
+}
+
+pub(crate) fn restore_lists(root: &Path, snapshot: &[(&str, Option<Vec<u8>>)]) -> Result<()> {
+    let mut first = None;
+    for (name, bytes) in snapshot {
+        let result = (|| -> Result<()> {
+            let path = crate::path::inside(root, name).map_err(anyhow::Error::msg)?;
+            if let Some(bytes) = bytes {
+                bri_files::replace(&path, bytes)?;
+            } else if path.try_exists()? {
+                std::fs::remove_file(&path)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            first.get_or_insert(error);
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
+/// One entry per line, like the base list, atomically replaced.
 pub(crate) fn write_atomic(path: &Path, set: &PackageSet) -> Result<()> {
     let mut text = format!(
         "{{\n  \"schema_version\": {},\n  \"packages\": [",

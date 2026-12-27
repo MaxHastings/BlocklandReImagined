@@ -15,7 +15,9 @@
 //! installed, and a damaged one is deleted so the next fetch replaces it.
 //! Every writer stages under its own unique name, so concurrent fetches into
 //! one cache never share a partial file.
-use crate::environment::{MAX_PACKAGE_FILES, PackageRef, hash_dir, is_hash};
+use crate::environment::{
+    FileScope, MAX_PACKAGE_FILES, PackageRef, hash_dir, is_hash, package_files,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -112,51 +114,34 @@ pub fn package_hash(files: &[FileEntry]) -> Result<String> {
 impl Listing {
     /// List `dir`, which must be the package `package` describes.
     pub fn of(dir: &Path, package: &PackageRef) -> Result<Self> {
-        let mut found = Vec::new();
-        let mut pending = vec![dir.to_path_buf()];
-        while let Some(current) = pending.pop() {
-            for entry in fs::read_dir(&current)? {
-                let entry = entry?;
-                let kind = entry.file_type()?;
-                let path = entry.path();
-                ensure!(!kind.is_symlink(), "Packages may not contain links");
-                if kind.is_dir() {
-                    if !entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(crate::environment::is_stream_dir)
-                    {
-                        pending.push(path);
-                    }
-                    continue;
-                }
-                if entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(crate::environment::is_os_litter)
-                {
-                    continue;
-                }
-                let relative = path
-                    .strip_prefix(dir)?
-                    .to_str()
-                    .context("Package file names must be UTF-8")?
-                    .replace('\\', "/");
-                found.push((relative, path));
-                ensure!(
-                    found.len() <= MAX_PACKAGE_FILES,
-                    "Package has more than {MAX_PACKAGE_FILES} files"
-                );
-            }
+        let found = package_files(dir, FileScope::Identity)?;
+        for (relative, _, meta) in &found {
+            ensure!(
+                path_problem(relative).is_none(),
+                "Invalid downloadable path {relative}"
+            );
+            ensure!(
+                meta.len() <= MAX_FILE_BYTES,
+                "{relative}: file exceeds budget"
+            );
         }
+        let size = found
+            .iter()
+            .try_fold(0u64, |total, (_, _, meta)| total.checked_add(meta.len()))
+            .context("Package size overflows")?;
+        ensure!(size <= MAX_PACKAGE_BYTES, "Package exceeds budget");
         // Every Host lists its Add-Ons: files hashed before (by this
         // listing or the host's own content check) are not read again.
-        let paths: Vec<_> = found.iter().map(|(_, path)| path.clone()).collect();
-        let hashes = crate::environment::kept_file_hashes(&paths)?;
+        let paths: Vec<_> = found.iter().map(|(_, path, _)| path.clone()).collect();
+        let hashes = crate::environment::kept_file_hashes_bounded(
+            &paths,
+            MAX_FILE_BYTES,
+            MAX_PACKAGE_BYTES,
+        )?;
         let mut files: Vec<_> = found
             .into_iter()
             .zip(hashes)
-            .map(|((path, _), (size, digest))| FileEntry {
+            .map(|((path, _, _), (size, digest))| FileEntry {
                 path,
                 size,
                 sha256: hex(&digest),
@@ -276,66 +261,25 @@ impl Listing {
 /// sorted; a file that is code, over budget or otherwise unsafe to serve is
 /// skipped and named in the problems instead.
 pub fn stream_files(dir: &Path) -> Result<(Vec<FileEntry>, Vec<String>), String> {
-    let mut found = Vec::new();
-    // Each pending directory with whether it (or an ancestor) is under a
-    // directory named `stream`: only the files beneath those are streamed.
-    let mut pending = vec![(dir.to_path_buf(), false)];
-    while let Some((current, inside)) = pending.pop() {
-        for entry in fs::read_dir(&current).map_err(|e| e.to_string())? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            let kind = entry.file_type().map_err(|e| e.to_string())?;
-            let path = entry.path();
-            if kind.is_symlink() {
-                return Err(format!(
-                    "streamed packages may not contain links: {}",
-                    path.display()
-                ));
-            }
-            if kind.is_dir() {
-                let inside = inside
-                    || entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(crate::environment::is_stream_dir);
-                pending.push((path, inside));
-            } else if inside
-                && !entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(crate::environment::is_os_litter)
-            {
-                found.push(path);
-            }
-        }
-    }
+    let found = package_files(dir, FileScope::Stream).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
     let mut problems = Vec::new();
     let mut total = 0_u64;
-    for path in found {
-        let relative = match path
-            .strip_prefix(dir)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-        {
-            Ok(relative) => relative,
-            Err(_) => continue,
-        };
+    for (relative, path, meta) in found {
         if let Some(problem) = path_problem(&relative) {
             problems.push(format!("{relative}: {problem}"));
             continue;
         }
-        match hash_file(&path) {
+        let remaining = (MAX_PACKAGE_BYTES - total).min(MAX_FILE_BYTES);
+        if meta.len() > remaining {
+            problems.push(format!(
+                "{relative}: streamed file exceeds remaining byte budget"
+            ));
+            continue;
+        }
+        match hash_file(&path, remaining) {
             Ok((sha256, size)) => {
-                if size > MAX_FILE_BYTES {
-                    problems.push(format!("{relative}: file exceeds {MAX_FILE_BYTES} bytes"));
-                    continue;
-                }
                 total += size;
-                if total > MAX_PACKAGE_BYTES || files.len() >= MAX_PACKAGE_FILES {
-                    problems.push(format!(
-                        "{relative}: streamed files exceed the package budget"
-                    ));
-                    continue;
-                }
                 files.push(FileEntry {
                     path: relative,
                     size,
@@ -356,8 +300,14 @@ pub struct Cache {
 
 impl Cache {
     pub fn open(root: &Path) -> Result<Self> {
+        fs::create_dir_all(root)?;
+        ensure!(
+            !bri_files::is_link(&fs::symlink_metadata(root)?),
+            "Linked cache root"
+        );
         for dir in ["objects", "packages", "incoming"] {
-            fs::create_dir_all(root.join(dir)).with_context(|| {
+            let child = crate::path::inside(root, dir).map_err(anyhow::Error::msg)?;
+            fs::create_dir_all(&child).with_context(|| {
                 format!("Could not create the package cache {}", root.display())
             })?;
         }
@@ -393,7 +343,11 @@ impl Cache {
         }
         let seal = self.seal_path(package);
         let current = seal_of(&dir).ok()?;
-        if fs::read_to_string(&seal).ok().as_deref() == Some(current.as_str()) {
+        if bri_files::read_file_bounded(&seal, MAX_SEAL_BYTES)
+            .ok()
+            .as_deref()
+            == Some(current.as_bytes())
+        {
             touch(&seal);
             return Some(dir);
         }
@@ -426,8 +380,9 @@ impl Cache {
             .iter()
             .filter(|f| {
                 seen.insert(&f.sha256)
-                    && fs::metadata(self.object(&f.sha256))
-                        .map_or(true, |m| !m.is_file() || m.len() != f.size)
+                    && fs::symlink_metadata(self.object(&f.sha256)).map_or(true, |m| {
+                        bri_files::is_link(&m) || !m.is_file() || m.len() != f.size
+                    })
             })
             .collect()
     }
@@ -437,13 +392,24 @@ impl Cache {
     pub fn receive(&self, file: &FileEntry) -> Result<ObjectWriter> {
         ensure!(is_hash(&file.sha256), "Invalid object hash");
         ensure!(file.size <= MAX_FILE_BYTES, "Object exceeds budget");
-        let partial = self
-            .root
-            .join("incoming")
-            .join(unique(&file.sha256, "partial"));
+        let (partial, output) = loop {
+            let partial = self
+                .root
+                .join("incoming")
+                .join(unique(&file.sha256, "partial"));
+            match fs::File::options()
+                .write(true)
+                .create_new(true)
+                .open(&partial)
+            {
+                Ok(output) => break (partial, output),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        };
         Ok(ObjectWriter {
             target: self.object(&file.sha256),
-            file: fs::File::create(&partial)?,
+            file: output,
             partial,
             expected: file.clone(),
             hasher: Sha256::new(),
@@ -521,10 +487,17 @@ impl Cache {
             return Ok(target);
         }
         let target = self.package_dir(&listing.package);
-        let staging = self
-            .root
-            .join("incoming")
-            .join(unique(&listing.package.hash, "package"));
+        let staging = loop {
+            let staging = self
+                .root
+                .join("incoming")
+                .join(unique(&listing.package.hash, "package"));
+            match fs::create_dir(&staging) {
+                Ok(()) => break staging,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        };
         let result = (|| {
             for file in &listing.files {
                 let destination = staging.join(&file.path);
@@ -532,12 +505,31 @@ impl Cache {
                     fs::create_dir_all(parent)?;
                 }
                 let source = self.object(&file.sha256);
-                ensure!(source.is_file(), "{}: object not downloaded", file.path);
-                fs::copy(&source, &destination)
-                    .with_context(|| format!("{}: could not install", file.path))?;
+                let source_meta = fs::symlink_metadata(&source)?;
+                ensure!(
+                    source_meta.is_file() && !bri_files::is_link(&source_meta),
+                    "{}: invalid cached object",
+                    file.path
+                );
+                let mut output = fs::File::options()
+                    .create_new(true)
+                    .write(true)
+                    .open(&destination)?;
+                let copy =
+                    bri_files::copy_bounded(fs::File::open(&source)?, &mut output, file.size);
+                drop(output);
                 // Check the copy, not the object: the object may change
                 // under us, the copy is what gets published.
-                if hash_file(&destination)? != (file.sha256.clone(), file.size) {
+                let overflow = match copy {
+                    Ok(_) => false,
+                    Err(error) if error.kind() == std::io::ErrorKind::InvalidData => true,
+                    Err(error) => {
+                        return Err(error).context(format!("{}: could not install", file.path));
+                    }
+                };
+                if overflow
+                    || hash_file(&destination, file.size)? != (file.sha256.clone(), file.size)
+                {
                     let _ = fs::remove_file(&source);
                     bail!(
                         "{}: the cached copy was damaged and has been discarded; fetch again",
@@ -591,13 +583,21 @@ fn touch(path: &Path) {
 
 /// Bytes under `path`, a file or a directory; unreadable parts count as 0.
 fn size_of(path: &Path) -> u64 {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => fs::read_dir(path)
-            .map(|entries| entries.flatten().map(|e| size_of(&e.path())).sum())
-            .unwrap_or(0),
-        Ok(meta) => meta.len(),
-        Err(_) => 0,
+    let mut pending = vec![path.to_path_buf()];
+    let mut size = 0u64;
+    while let Some(path) = pending.pop() {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() && !bri_files::is_link(&meta) {
+            if let Ok(entries) = fs::read_dir(path) {
+                pending.extend(entries.flatten().map(|e| e.path()));
+            }
+        } else {
+            size = size.saturating_add(meta.len());
+        }
     }
+    size
 }
 
 /// One object being received. Dropping it without `finish` discards it.
@@ -645,7 +645,13 @@ impl ObjectWriter {
         match fs::rename(&self.partial, &self.target) {
             Ok(()) => Ok(()),
             // Another download of the same object won the race: same bytes.
-            Err(_) if self.target.is_file() => Ok(()),
+            Err(_)
+                if hash_file(&self.target, self.expected.size).is_ok_and(|actual| {
+                    actual == (self.expected.sha256.clone(), self.expected.size)
+                }) =>
+            {
+                Ok(())
+            }
             Err(error) => Err(error.into()),
         }
     }
@@ -669,35 +675,29 @@ pub fn read_range(path: &Path, offset: u64, length: usize) -> Result<Vec<u8>> {
 
 /// Each file's relative path, size and modification time, one per line in
 /// path order: cheap to recompute, and changed by any ordinary edit.
+const MAX_SEAL_BYTES: u64 = 2 * MAX_PACKAGE_FILES as u64 * (crate::path::MAX_PATH as u64 + 80);
 fn seal_of(dir: &Path) -> Result<String> {
-    let mut files = Vec::new();
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(next) = pending.pop() {
-        for entry in fs::read_dir(&next)? {
-            let entry = entry?;
-            let meta = entry.metadata()?;
-            if meta.is_dir() {
-                pending.push(entry.path());
-                continue;
-            }
-            let modified = meta
-                .modified()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let relative = entry
-                .path()
-                .strip_prefix(dir)?
-                .to_string_lossy()
-                .replace('\\', "/");
-            files.push(format!("{relative}\t{}\t{modified}", meta.len()));
-            ensure!(files.len() <= MAX_PACKAGE_FILES, "Too many files");
+    let files = package_files(dir, FileScope::Seal)?;
+    let mut seal = String::new();
+    for (relative, _, meta) in files {
+        ensure!(
+            crate::path::problem(&relative).is_none(),
+            "Invalid sealed path {relative}"
+        );
+        let modified = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        if !seal.is_empty() {
+            seal.push('\n');
         }
+        use std::fmt::Write as _;
+        write!(seal, "{relative}\t{}\t{modified}", meta.len())?;
     }
-    files.sort();
-    Ok(files.join("\n"))
+    Ok(seal)
 }
 
-fn hash_file(path: &Path) -> Result<(String, u64)> {
+fn hash_file(path: &Path, limit: u64) -> Result<(String, u64)> {
     let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 16];
@@ -707,6 +707,7 @@ fn hash_file(path: &Path) -> Result<(String, u64)> {
         if read == 0 {
             break;
         }
+        ensure!(read as u64 <= limit - length, "File exceeds byte budget");
         hasher.update(&buffer[..read]);
         length += read as u64;
     }
@@ -755,6 +756,23 @@ mod tests {
                 .unwrap();
             writer.finish().unwrap();
         }
+    }
+
+    #[test]
+    fn oversized_cached_object_never_materializes_even_with_matching_prefix() {
+        let server = tempdir("oversize-cached-object");
+        let package = package_in(&server, &[("package.json", b"{}")]);
+        let listing = Listing::of(&server, &package).unwrap();
+        let root = tempdir("oversize-cached-root");
+        let cache = Cache::open(&root).unwrap();
+        let file = &listing.files[0];
+        let object = cache.object(&file.sha256);
+        fs::write(&object, b"{}trailing").unwrap();
+        assert!(cache.install(&listing).is_err());
+        assert!(!object.exists(), "damaged cache object is discarded");
+        assert!(cache.installed(&package).is_none());
+        let _ = fs::remove_dir_all(root);
+        let _ = fs::remove_dir_all(server);
     }
 
     #[test]

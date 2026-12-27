@@ -84,6 +84,9 @@ pub struct ContentId {
 
 impl ContentId {
     pub fn parse(id: &str) -> Result<Self, String> {
+        if id.len() > MAX_CONTENT_REF {
+            return Err(format!("Content id exceeds {MAX_CONTENT_REF} bytes"));
+        }
         let (namespace, rest) = id
             .split_once(':')
             .ok_or_else(|| format!("`{id}` is not `namespace:kind/name`"))?;
@@ -213,10 +216,15 @@ pub struct Version {
 
 impl Version {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let parts: Vec<&str> = text.split('.').collect();
-        if parts.len() != 3 {
-            return Err(format!("`{text}` is not `major.minor.patch` (e.g. 1.0.0)"));
+        if text.len() > 32 {
+            return Err("Version exceeds three u32 components".into());
         }
+        let mut parts = text.split('.');
+        let (Some(major), Some(minor), Some(patch), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(format!("`{text}` is not `major.minor.patch` (e.g. 1.0.0)"));
+        };
         let number = |part: &str| -> Result<u32, String> {
             if part.is_empty()
                 || (part.len() > 1 && part.starts_with('0'))
@@ -228,9 +236,9 @@ impl Version {
                 .map_err(|_| format!("`{text}` has a component that is too large"))
         };
         Ok(Self {
-            major: number(parts[0])?,
-            minor: number(parts[1])?,
-            patch: number(parts[2])?,
+            major: number(major)?,
+            minor: number(minor)?,
+            patch: number(patch)?,
         })
     }
 }
@@ -269,6 +277,9 @@ impl Requirement {
             return Ok(Self::Any);
         }
         let partial = |v: &str| -> Result<Version, String> {
+            if v.len() > 32 {
+                return Err("Version requirement exceeds three u32 components".into());
+            }
             // Accept `2` and `2.1` as shorthand for `2.0.0` and `2.1.0`.
             let dots = v.matches('.').count();
             let full = match dots {
@@ -285,6 +296,9 @@ impl Requirement {
         } else if let Some(v) = text.strip_prefix('^') {
             Ok(Self::Compatible(partial(v.trim())?))
         } else {
+            if text.len() > 32 {
+                return Err("Version requirement exceeds three u32 components".into());
+            }
             Ok(Self::Compatible(partial(text).map_err(|_| {
                 format!("`{text}` is not a version requirement (`*`, `=1.0.0`, `>=1.0`, `^1.0`)")
             })?))
@@ -304,6 +318,14 @@ impl Requirement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_versions_and_content_ids_share_bounded_grammar() {
+        assert!(Version::parse("4294967295.4294967295.4294967295").is_ok());
+        assert!(Version::parse(&".".repeat(65_536)).is_err());
+        assert!(ContentId::parse(&format!("addon:{}/valid", "k".repeat(200))).is_err());
+        assert!(Requirement::parse(&".".repeat(65_536)).is_err());
+    }
 
     #[test]
     fn content_refs_accept_both_spellings() {
