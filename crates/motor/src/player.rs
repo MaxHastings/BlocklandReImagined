@@ -3390,7 +3390,8 @@ mod place_tests {
             .shape()
             .as_cuboid()
             .unwrap()
-            .half_extents.y;
+            .half_extents
+            .y;
         assert_eq!(crouched_half, player.tuning.crouch_height * 0.5);
         player.place(&mut physics, Vec3::ZERO, 0.0, Vec3::ZERO);
         assert!(!player.state.crouched);
@@ -3398,7 +3399,8 @@ mod place_tests {
             .shape()
             .as_cuboid()
             .unwrap()
-            .half_extents.y;
+            .half_extents
+            .y;
         assert_eq!(standing_half, player.tuning.stand_height * 0.5);
     }
 }

@@ -169,8 +169,7 @@ fn replacing_volumes_forgets_the_remembered_membership() {
     g.go(20.5);
     let entered = format!("enter {} pad roof", g.p);
     assert_eq!(g.log(), vec![entered.clone()]);
-    g.s
-        .set_volumes(vec![volume("field", [20.0, 0.0, 0.0])])
+    g.s.set_volumes(vec![volume("field", [20.0, 0.0, 0.0])])
         .unwrap();
     g.go(21.0);
     assert_eq!(
