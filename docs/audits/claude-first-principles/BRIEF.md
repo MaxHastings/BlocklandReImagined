@@ -36,7 +36,8 @@ obsolete abstraction and workaround. Look hard for:
 
 - **Read-only.** Edit nothing except your report file. No cargo builds or
   tests, no git writes, no launching the game, no subagents.
-- Never touch the v20 or Blockland install folders, PR #515 or PR #531.
+- Never touch the v20 or Blockland install folders, any other worktree,
+  branch or open PR other than this one (`audit/claude-first-principles`).
 - Verify each finding by tracing the code. Mark it `confirmed` (you traced the
   whole path), `likely`, or `question`. A wrong finding costs more than a
   missing one. Do not pad with style nits.
