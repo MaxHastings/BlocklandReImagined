@@ -1068,6 +1068,24 @@ fn trust_invites_queue_like_mini_game_invites_and_escape_closes_them() {
     );
 }
 
+/// A dead server's trust offers go with it: disconnecting (or joining
+/// another server) resets the session and clears the queued invitations.
+#[test]
+fn a_dead_servers_trust_invites_do_not_survive_the_session() {
+    let mut u = ui();
+    play(&mut u);
+    u.apply(UiUpdate::TrustInvite(TrustInvitation {
+        from: 2,
+        name: "Alpha".into(),
+        bl_id: "2".into(),
+        level: 1,
+    }));
+    u.update(16);
+    assert_eq!(u.core.trust_invites.len(), 1);
+    u.core.request(UiAction::Disconnect);
+    assert!(u.core.trust_invites.is_empty(), "the offer died with the session");
+}
+
 fn start_join(u: &mut Ui) -> bri_ui::api::RequestId {
     click(u, ScreenId::MainMenu, "join");
     click(u, ScreenId::JoinServer, "manual");
