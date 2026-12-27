@@ -66,6 +66,21 @@ bri-minigames 42, bri-client, bri-net lib, bri-weapons-import 13,
 bri-addon-import slayer 51, bri-ui runtime_input). No full-workspace gate was
 run; this is a scoped pass, not a full one.
 
+## Fixed after the merge (same branch)
+
+| Commit | Finding | Change |
+|---|---|---|
+| `7192a0dde` | fx-audio-env #5/#6/#7 (decision) | The unused UE2 particle simulation (~5,600 lines, no production consumer, no content drives it) removed from `bri-emitters`; the type modules the shipping consumers use are kept. Wire-or-park resolved by Max's rule: no feature scope merely to keep dead code |
+| `554ced8a2` | sim-session-1 #2 (decision) | Vehicle power/spin/stereo ops gated by `check_vehicle_control` (spawned, own-kind track build, rider, owner, admin, BUILD trust); hook-driven calls reach nothing else; regression test `vehicle_control_respects_ownership` |
+| `18cb1ac5d` | net #2 | Voice refresh skipped while no voice policy runs and every connection holds its state; proximity behaviour while voice runs unchanged |
+| `18cb1ac5d` | net lint | JoinReply checkpoint boxed (serde-transparent, wire unchanged) |
+| `f8654c05c` | branch lint | sim clippy warnings the branch's own work left, fixed |
+
+Resume-on-reconnect (net #1) was examined and **retained as intended**: v20
+respawns on reconnect, identity/owner number/kept world changes survive, and
+preserving position would let a re-log dodge a death. Evidence in the
+progress entry `2026-12-27-audit-integration-decisions.md`.
+
 ## Follow-ups, highest value first
 
 These are confirmed or likely findings the root did **not** fix in this pass,

@@ -1,0 +1,95 @@
+# 2026-12-27 Audit integration, decisions and first fixes (PR #531)
+
+Continuation of the first-principles audit. Max's direction: all reviewed work
+consolidates into PR #531 (`codex/first-principles-audit`), main and #515
+untouched, no merge/release/hosted CI, isolated playable candidate for a human
+playtest.
+
+## Integration (merge `e44d17244`)
+
+The Claude thread's audit branch (`audit/claude-first-principles`: 22-slice
+review, 18 fixes, FINDINGS/ledger/progress docs) was merged onto the PR's
+actual head. Before merging, the interrupted Codex worker's 33 dirty files
+(+1110/-592: replication arithmetic, `public_clone`, importer bounds,
+save-thumbnail ownership) were reviewed, workspace-checked and preserved as
+checkpoint `2c5024605` — nothing was discarded.
+
+Five conflicts resolved by first principles, not by recency:
+
+- **Rider collider**: the branch's prone-following fix wins (a rule's prone
+  rider stays prone while riding); the audit's forced stand-up would drop that
+  rule. The audit's resize regression test is kept and passes under the merged
+  semantics.
+- **`set_addon_settings` atomicity**: both threads wrote the same copy-then-commit
+  fix; the branch's committed version is canonical.
+- **glTF accessors**: the branch's decoded-budget + sparse-validation
+  implementation subsumes the audit's range check and its test class.
+- **Voice mutes / save keys / test duplicates**: both fixes kept where they
+  coexist; duplicate tests retired in favor of the branch's broader ones.
+
+The merged tree passes the workspace check and the cross-thread tests (world
+23, motor 18, gltf 4, weapons-import 14, minigames 47, sim hardening 44,
+vehicle_power, net lib, ui runtime_input).
+
+## Design decisions (Max's three)
+
+1. **UE2 emitter module — removed** (`7192a0dde`). Evidence: only
+   `effects-render` and `ue2-import` depend on `bri-emitters`, and both use
+   only the type modules (draw/projector/sprite/rotation/particle records);
+   the particle simulation half had no production consumer and no shipping or
+   converted content drives it (the game's effects run on `bri-fx-runtime`).
+   Per Max's rule — no feature scope merely to keep dead code — the 13 unused
+   simulation modules (~5,600 lines) are deleted; the code stays in history.
+   All remaining emitters tests pass; both consumers compile clean.
+2. **Vehicle power/spin/stereo — gated by ownership** (`554ced8a2`). The three
+   control ops had no authority check while `RemoveVehicle` had one; any
+   physics-capable Add-On could freeze or flip anyone's vehicle, including from
+   a tick hook (caller None). `check_vehicle_control` now mirrors `may_move`'s
+   vehicle rule plus the rider exception: package-spawned, track-brick builds
+   of the package's own kind, the rider, the owner, an administrator, or the
+   owner's BUILD trust; hook-driven calls reach nothing else. Regression test
+   `vehicle_control_respects_ownership` (stranger refused, admin and rider
+   allowed); the V21 fidelity test and the chaos racing suite still pass.
+3. **Resume on reconnect — retained as intended** (no change). `resume_verified`
+   requires a departed record and places the player at a spawn point by design:
+   identity, owner number and kept world changes survive (`kept` mechanism),
+   the body does not — matching v20's reconnect-respawns and keeping the
+   death/respawn loop coherent. Preserving position would let a re-log dodge
+   a death. The reviewer's question is answered with the code's own contract.
+
+## Performance and lint
+
+- **Voice refresh cut** (`18cb1ac5d`): with no voice policy running and every
+  connection already holding its voice state, the 120 Hz ticker no longer
+  rebuilds the per-peer context map (~7,700 `voice_context` calls/s at 64
+  players). Proximity re-evaluation while voice runs is unchanged; the first
+  rebuild after voice switches off still tells every peer it is off.
+- **JoinReply checkpoint boxed** (`18cb1ac5d`): serde-transparent, wire shape
+  unchanged; verified end-to-end by the host_setup and addon_map_change join
+  integration tests.
+- Branch-introduced clippy warnings fixed (map_movers stride, packages entry,
+  nav test tuning, health.rs borrows, package-runtime stride) — the touched
+  crates are warning-free.
+- Matched Golden Gate Bridge measurements from the Codex thread stand
+  (44,481 bricks, 16 bots, RTX4070 SUPER; the candidate was not faster on whole
+  frames in that one comparison — recorded honestly in
+  `audit-five-lens-checkpoint.md`). A matched check on the final combined
+  candidate is pending; `perf_probe` is the harness.
+
+## Commands run
+
+`cargo check --workspace` (after merge and after each batch), scoped clippy and
+tests per touched crate as listed above; `cargo test --package bri-net --test
+host_setup --test addon_map_change`; chaos `bot_racing` 17 passed. Playtest
+profile build of `bri-client` in progress at the time of writing.
+
+## Next
+
+1. Matched perf verification on the final candidate (perf_probe, bridge scene).
+2. Remaining follow-ups from `docs/audits/claude-first-principles/FINDINGS.md`
+   (render kept-layers/vertex-upload, quota counters, catalog clone on map
+   load, the medium list) and the Codex lenses' open residuals.
+3. Content pipeline re-wire (maps as Add-Ons) — its own verified v20 run.
+4. Fresh adversarial re-review of the combined candidate.
+5. Playable candidate handoff with launch steps and checklist; human playtest
+   gate remains Maxwell's.
