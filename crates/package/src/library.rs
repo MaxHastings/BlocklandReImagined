@@ -504,6 +504,8 @@ pub struct LegacyAddOn {
     pub included: Option<String>,
 }
 
+type ListSnapshot = Vec<(&'static str, Option<Vec<u8>>)>;
+
 impl Library {
     /// Read both lists and discover unlisted packages under `root`.
     /// `packages.json` falls back to the base game's list and the installed
@@ -513,7 +515,12 @@ impl Library {
         ensure!(root.is_dir(), "Missing content root {}", root.display());
         let enabled = PackageSet::load_root(root)?;
         let disabled_path = root.join(DISABLED_FILE);
-        let disabled = if disabled_path.try_exists()? {
+        let disabled_present = match std::fs::symlink_metadata(&disabled_path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        let disabled = if disabled_present {
             let mut disabled = PackageSet::load(&disabled_path)?;
             follow_manifest_sides(root, &mut disabled);
             // A companion its Add-On's list turned on is on, not off.
@@ -732,7 +739,20 @@ impl Library {
                     .any(|p| p.is_empty() || p == ".." || p == "."),
             "`{id}` was not converted by this game, so it is not removed"
         );
-        self.owned_path(&dir)?;
+        let main = self.owned_path(&dir)?;
+        ensure!(
+            read_info(&main.join(MANIFEST_FILE))
+                .is_some_and(|info| info.id == id && !info.bundled()),
+            "The conversion at {dir} no longer belongs to {id}"
+        );
+        let rules = self.owned_path(&format!("{dir}-rules"))?;
+        if rules.try_exists()? {
+            ensure!(
+                read_info(&rules.join(MANIFEST_FILE))
+                    .is_some_and(|info| { info.id == format!("{id}-rules") && !info.bundled() }),
+                "The neighboring rules folder is not owned by {id}"
+            );
+        }
         Ok(dir)
     }
 
@@ -1061,16 +1081,6 @@ impl Library {
         let dir = self.conversion_dir(id)?;
         let rules = self.owned_path(&format!("{dir}-rules"))?;
         let main = self.owned_path(&dir)?;
-        // A neighbor with the conventional suffix is not necessarily this
-        // conversion's companion. Its manifest must agree before any state
-        // or directory is changed.
-        if rules.try_exists()? {
-            ensure!(
-                read_info(&rules.join(MANIFEST_FILE))
-                    .is_some_and(|info| { info.id == format!("{id}-rules") && !info.bundled() }),
-                "The neighboring rules folder is not owned by {id}"
-            );
-        }
         let also = self.turn_off_with_rules(id, &dir)?;
         for path in [rules, main] {
             if path.is_dir() {
@@ -1164,73 +1174,67 @@ impl Library {
             .context("the conversion has no readable package.json")?
             .id;
         let old = replaces.filter(|old| self.get(old).is_some());
-        if let Some(old) = old {
-            let dir = self.conversion_dir(old)?;
-            if old == id {
-                self.swap_in(staged, &dir)?;
-                self.relist(&dir)?;
-                return Ok((id, dir));
-            }
-        }
+        let old_dir = old.map(|old| self.conversion_dir(old)).transpose()?;
+        let same = old == Some(id.as_str());
         let was_on = old.is_some_and(|old| self.get(old).is_some_and(|e| e.enabled));
-        if let Some(old) = old {
-            self.uninstall(old)?;
-        }
-        let dir = self.import_dir(name);
-        let moves = [
-            (staged.to_string(), dir.clone()),
-            (format!("{staged}-rules"), format!("{dir}-rules")),
-        ];
-        self.move_all(&moves)?;
-        *self = Self::scan(&self.root)?;
-        if was_on {
-            let plan = self.plan(&id, true);
-            if plan.allowed() {
-                self.apply(&plan)?;
+        let lists = self.capture_lists()?;
+        let mut moved_aside = Vec::new();
+        let mut moved_in = Vec::new();
+        let result = (|| -> Result<(String, String)> {
+            if let (Some(old), Some(old_dir)) = (old, old_dir.as_deref()) {
+                if !same {
+                    self.turn_off_with_rules(old, old_dir)?;
+                }
+                // Never delete a previous rollback copy automatically: it
+                // can contain the last good conversion after a crash.
+                let aside = [
+                    (old_dir.to_string(), format!("{staged}.old")),
+                    (format!("{old_dir}-rules"), format!("{staged}.old-rules")),
+                ];
+                moved_aside = self.move_all(&aside)?;
             }
-        }
-        Ok((id, dir))
-    }
-
-    /// Put the staged conversion and its host rules in place of the copy in
-    /// `dir` and its rules: the old ones are moved aside, the new ones in,
-    /// and only then is the old copy deleted. On failure every move is
-    /// undone.
-    fn swap_in(&self, staged: &str, dir: &str) -> Result<()> {
-        let aside = [
-            (dir.to_string(), format!("{staged}.old")),
-            (format!("{dir}-rules"), format!("{staged}.old-rules")),
-        ];
-        // Preflight every affected path before clearing an old staging
-        // slot. A linked rules folder must not partially replace the main.
-        let old_paths = aside
-            .iter()
-            .map(|(from, to)| {
-                self.owned_path(from)?;
-                self.owned_path(to)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        for path in old_paths {
-            if path.try_exists()? {
-                std::fs::remove_dir_all(&path)
-                    .with_context(|| format!("Removing {}", path.display()))?;
+            let dir = if same {
+                old_dir.clone().context("Missing replacement directory")?
+            } else {
+                self.import_dir(name)
+            };
+            let moves = [
+                (staged.to_string(), dir.clone()),
+                (format!("{staged}-rules"), format!("{dir}-rules")),
+            ];
+            moved_in = self.move_all(&moves)?;
+            if same {
+                self.relist(&dir)?;
+            } else {
+                *self = Self::scan(&self.root)?;
+                if was_on {
+                    let plan = self.plan(&id, true);
+                    self.apply(&plan)?;
+                }
             }
-        }
-        let moved_aside = self.move_all(&aside)?;
-        let moves = [
-            (staged.to_string(), dir.to_string()),
-            (format!("{staged}-rules"), format!("{dir}-rules")),
-        ];
-        if let Err(error) = self.move_all(&moves) {
+            Ok((id, dir))
+        })();
+        if result.is_err() {
+            self.undo(&moved_in);
             self.undo(&moved_aside);
-            return Err(error);
+            if let Err(error) = self.restore_lists(&lists) {
+                eprintln!(
+                    "Could not restore add-on selections after failed installation: {error:#}"
+                );
+            }
+        } else {
+            // The new directory AND its list state have committed. Cleanup
+            // failure is not a failed installation; preserve the old copy.
+            for (_, to) in &moved_aside {
+                if let Err(error) = self
+                    .owned_path(to)
+                    .and_then(|path| Ok(std::fs::remove_dir_all(path)?))
+                {
+                    eprintln!("Could not retire previous conversion {to}: {error:#}");
+                }
+            }
         }
-        for (_, to) in &moved_aside {
-            let path = self.owned_path(to)?;
-            std::fs::remove_dir_all(&path)
-                .with_context(|| format!("Removing {}", path.display()))?;
-        }
-        Ok(())
+        result
     }
 
     /// Rename each existing `from` to `to`, all or none: what was moved.
@@ -1320,6 +1324,47 @@ impl Library {
         self.write_lists(on, off)
     }
 
+    /// Snapshot the two exact existing files before an in-process
+    /// transaction. NotFound is the only condition that means absent.
+    fn capture_lists(&self) -> Result<ListSnapshot> {
+        [PACKAGES_FILE, DISABLED_FILE]
+            .into_iter()
+            .map(|name| {
+                let path = self.owned_path(name)?;
+                let bytes = match bri_files::read_file_bounded(
+                    &path,
+                    crate::packages::MAX_PACKAGES_BYTES,
+                ) {
+                    Ok(bytes) => Some(bytes),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => {
+                        return Err(error).with_context(|| format!("Reading {}", path.display()));
+                    }
+                };
+                Ok((name, bytes))
+            })
+            .collect()
+    }
+
+    fn restore_lists(&self, snapshot: &[(&str, Option<Vec<u8>>)]) -> Result<()> {
+        let mut first = None;
+        for (name, bytes) in snapshot {
+            let result = (|| -> Result<()> {
+                let path = self.owned_path(name)?;
+                if let Some(bytes) = bytes {
+                    bri_files::replace(&path, bytes)?;
+                } else if path.try_exists()? {
+                    std::fs::remove_file(&path)?;
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                first.get_or_insert(error);
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+
     /// Write `packages.json` (`on`) and `packages-disabled.json` (`off`),
     /// then rescan.
     fn write_lists(&mut self, on: Vec<PackageEntry>, off: Vec<PackageEntry>) -> Result<()> {
@@ -1333,12 +1378,21 @@ impl Library {
         };
         enabled.validate().into_result()?;
         disabled.validate().into_result()?;
-        // The disabled list first: if the second write fails, a package is at
-        // worst listed twice (and treated as enabled), never lost.
-        write_atomic(&self.root.join(DISABLED_FILE), &disabled)?;
-        write_atomic(&self.root.join(PACKAGES_FILE), &enabled)?;
-        *self = Self::scan(&self.root)?;
-        Ok(())
+        let snapshot = self.capture_lists()?;
+        // Each file is atomic. Restore the exact previous pair on reported
+        // failure (this is not a power-loss atomic two-file transaction).
+        let result = (|| -> Result<()> {
+            write_atomic(&self.owned_path(DISABLED_FILE)?, &disabled)?;
+            write_atomic(&self.owned_path(PACKAGES_FILE)?, &enabled)?;
+            *self = Self::scan(&self.root)?;
+            Ok(())
+        })();
+        if result.is_err()
+            && let Err(error) = self.restore_lists(&snapshot)
+        {
+            eprintln!("Could not restore add-on lists: {error:#}");
+        }
+        result
     }
 
     /// Mark enabled packages whose dependencies are not enabled and

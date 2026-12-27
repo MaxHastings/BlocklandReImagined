@@ -82,7 +82,12 @@ impl PackageSet {
     /// Add-On's companions follow it ([`crate::library::follow_companions`]).
     pub fn load_root(root: &Path) -> Result<Self> {
         let path = root.join(PACKAGES_FILE);
-        if path.try_exists()? {
+        let present = match std::fs::symlink_metadata(&path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        if present {
             let mut set = Self::load(&path)?;
             crate::library::follow_manifest_sides(root, &mut set);
             crate::library::follow_companions(root, &mut set);
