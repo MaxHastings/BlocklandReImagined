@@ -1,0 +1,1626 @@
+path	kind	shipping_lines	total_lines	slice	status
+.github/workflows/linux-release-asset.yml	tooling	134	134	tooling	pending
+.github/workflows/mac-release-asset.yml	tooling	154	154	tooling	pending
+.github/workflows/release.yml	tooling	216	216	tooling	pending
+assets/blockhead-footsteps/make_landing.py	runtime	94	94	client-app	pending
+assets/blockhead-jets/make_jet.py	runtime	37	37	client-app	pending
+crates/addon-import/build.rs	importer	41	41	importers	pending
+crates/addon-import/ports/_shared/tier-tactical/rules/tier.rhai	importer	439	439	addon-ports	pending
+crates/addon-import/ports/bot_hole/rules/setappearance.rhai	importer	859	859	addon-ports	pending
+crates/addon-import/ports/bot_shark/rules/shark.rhai	importer	258	258	addon-ports	pending
+crates/addon-import/ports/event_addammott/rules/addammo.rhai	importer	64	64	addon-ports	pending
+crates/addon-import/ports/gamemode_slayer/rules/slayer.rhai	importer	4816	4816	addon-ports	pending
+crates/addon-import/ports/gamemode_slayer_ctf/rules/ctf.rhai	importer	891	891	addon-ports	pending
+crates/addon-import/ports/gamemode_trenchdigging/rules/trench.rhai	importer	486	486	addon-ports	pending
+crates/addon-import/ports/script_playerthrowing/rules/throwing.rhai	importer	315	315	addon-ports	pending
+crates/addon-import/ports/tool_duplicator/rules/duplorcator.rhai	importer	337	337	addon-ports	pending
+crates/addon-import/ports/tool_fill_can/rules/fill.rhai	importer	125	125	addon-ports	pending
+crates/addon-import/ports/tool_grapplerope/rules/grapple.rhai	importer	112	112	addon-ports	pending
+crates/addon-import/ports/tool_newduplicator/rules/newduplicator.rhai	importer	1966	1966	addon-ports	pending
+crates/addon-import/ports/weapon_loz_hookshot/rules/hookshot.rhai	importer	126	126	addon-ports	pending
+crates/addon-import/ports/weapon_melee_extended_ii/rules/shield.rhai	importer	2	2	addon-ports	pending
+crates/addon-import/ports/weapon_modernwarbattles/rules/adventure.rhai	importer	244	244	addon-ports	pending
+crates/addon-import/ports/weapon_package_medic1/rules/medic.rhai	importer	234	234	addon-ports	pending
+crates/addon-import/src/asset_paths.rs	importer	122	122	content-addon-import-1	pending
+crates/addon-import/src/behaviour.rs	importer	404	404	content-addon-import-1	pending
+crates/addon-import/src/coverage.rs	importer	291	291	content-addon-import-1	pending
+crates/addon-import/src/gltf/brick.rs	importer	239	239	content-addon-import-1	pending
+crates/addon-import/src/gltf/export.rs	importer	480	480	content-addon-import-1	pending
+crates/addon-import/src/gltf/lod.rs	importer	344	401	content-addon-import-1	pending
+crates/addon-import/src/gltf/map.rs	importer	608	608	content-addon-import-1	pending
+crates/addon-import/src/gltf/map_backdrop.rs	importer	100	100	content-addon-import-1	pending
+crates/addon-import/src/gltf/map_decals.rs	importer	256	256	content-addon-import-1	pending
+crates/addon-import/src/gltf/map_environment.rs	importer	406	406	content-addon-import-1	pending
+crates/addon-import/src/gltf/map_regions.rs	importer	43	43	content-addon-import-1	pending
+crates/addon-import/src/gltf/map_scatter.rs	importer	173	173	content-addon-import-1	pending
+crates/addon-import/src/gltf/map_terrain.rs	importer	360	360	content-addon-import-1	pending
+crates/addon-import/src/gltf/map_zones.rs	importer	227	227	content-addon-import-1	pending
+crates/addon-import/src/gltf/mod.rs	importer	2866	2866	content-addon-import-1	pending
+crates/addon-import/src/gltf/static_lighting.rs	importer	597	637	content-addon-import-1	pending
+crates/addon-import/src/gltf/tests.rs	test	2196	2196	-	out-of-scope (test)
+crates/addon-import/src/gltf/vertex_lights.rs	importer	68	68	content-addon-import-1	pending
+crates/addon-import/src/help.rs	importer	114	136	content-addon-import-1	pending
+crates/addon-import/src/hole_bots.rs	importer	104	185	content-addon-import-1	pending
+crates/addon-import/src/lib.rs	importer	4711	4769	content-addon-import-1	pending
+crates/addon-import/src/main.rs	importer	320	320	content-addon-import-1	pending
+crates/addon-import/src/map_audio.rs	importer	634	829	content-addon-import-1	pending
+crates/addon-import/src/player_types.rs	importer	271	465	content-addon-import-1	pending
+crates/addon-import/src/porting.rs	importer	677	740	content-addon-import-1	pending
+crates/addon-import/src/ports.rs	importer	1714	1832	content-addon-import-1	pending
+crates/addon-import/src/ports/datablocks.rs	importer	1324	1346	content-addon-import-1	pending
+crates/addon-import/src/ports/settings.rs	importer	211	211	content-addon-import-1	pending
+crates/addon-import/src/ports/shots.rs	importer	821	880	content-addon-import-1	pending
+crates/addon-import/src/reference.rs	importer	881	881	content-addon-import-1	pending
+crates/addon-import/src/report.rs	importer	477	477	content-addon-import-1	pending
+crates/addon-import/src/rtb.rs	importer	163	262	content-addon-import-1	pending
+crates/addon-import/src/source.rs	importer	192	206	content-addon-import-2	pending
+crates/addon-import/src/v20_map.rs	importer	737	900	content-addon-import-2	pending
+crates/addon-import/src/vehicle_script.rs	importer	315	427	content-addon-import-2	pending
+crates/addon-import/src/weapon_fx.rs	importer	540	540	content-addon-import-2	pending
+crates/addon-import/tests/adventure_port.rs	test	1277	1277	-	out-of-scope (test)
+crates/addon-import/tests/borrowed_bricks.rs	test	390	390	-	out-of-scope (test)
+crates/addon-import/tests/bot_holes.rs	test	184	184	-	out-of-scope (test)
+crates/addon-import/tests/bundle.rs	test	557	557	-	out-of-scope (test)
+crates/addon-import/tests/bundled_in_game.rs	test	898	898	-	out-of-scope (test)
+crates/addon-import/tests/colorsets.rs	test	37	37	-	out-of-scope (test)
+crates/addon-import/tests/common/mod.rs	test	24	24	-	out-of-scope (test)
+crates/addon-import/tests/common/python.rs	test	16	16	-	out-of-scope (test)
+crates/addon-import/tests/damage_type_only.rs	test	65	65	-	out-of-scope (test)
+crates/addon-import/tests/export_map.rs	test	125	125	-	out-of-scope (test)
+crates/addon-import/tests/gltf_brick.rs	test	47	47	-	out-of-scope (test)
+crates/addon-import/tests/grapples.rs	test	887	887	-	out-of-scope (test)
+crates/addon-import/tests/hosted.rs	test	298	298	-	out-of-scope (test)
+crates/addon-import/tests/import.rs	test	1962	1962	-	out-of-scope (test)
+crates/addon-import/tests/installed.rs	test	726	726	-	out-of-scope (test)
+crates/addon-import/tests/map_ambience_policy.rs	test	624	624	-	out-of-scope (test)
+crates/addon-import/tests/map_import_report.rs	test	226	226	-	out-of-scope (test)
+crates/addon-import/tests/map_preview.rs	test	133	133	-	out-of-scope (test)
+crates/addon-import/tests/player_sounds.rs	test	102	102	-	out-of-scope (test)
+crates/addon-import/tests/ports.rs	test	4637	4637	-	out-of-scope (test)
+crates/addon-import/tests/prints.rs	test	89	89	-	out-of-scope (test)
+crates/addon-import/tests/sample_map.rs	test	91	91	-	out-of-scope (test)
+crates/addon-import/tests/slayer.rs	test	5058	5058	-	out-of-scope (test)
+crates/addon-import/tests/tier_port.rs	test	2877	2877	-	out-of-scope (test)
+crates/admin/src/lib.rs	runtime	1124	1147	net	pending
+crates/admin/tests/authority.rs	test	766	766	-	out-of-scope (test)
+crates/audio-import/src/bin/audio_evidence.rs	importer	498	498	importers	pending
+crates/audio-import/src/convert.rs	importer	2341	2588	importers	pending
+crates/audio-import/src/main.rs	importer	279	279	importers	pending
+crates/audio-import/src/model.rs	importer	203	203	importers	pending
+crates/audio-import/src/report.rs	importer	244	244	importers	pending
+crates/audio-import/src/tscript.rs	importer	732	819	importers	pending
+crates/audio-import/src/vfs.rs	importer	290	317	importers	pending
+crates/audio/examples/client_integration.rs	test	221	221	-	out-of-scope (test)
+crates/audio/src/acoustics.rs	runtime	91	124	fx-audio-env	pending
+crates/audio/src/bank.rs	runtime	643	643	fx-audio-env	pending
+crates/audio/src/command.rs	runtime	159	159	fx-audio-env	pending
+crates/audio/src/decode.rs	runtime	491	491	fx-audio-env	pending
+crates/audio/src/device.rs	runtime	256	256	fx-audio-env	pending
+crates/audio/src/engine.rs	runtime	1352	1380	fx-audio-env	pending
+crates/audio/src/error.rs	runtime	80	80	fx-audio-env	pending
+crates/audio/src/lib.rs	runtime	40	40	fx-audio-env	pending
+crates/audio/src/live.rs	runtime	721	1015	fx-audio-env	pending
+crates/audio/src/reverb.rs	runtime	185	249	fx-audio-env	pending
+crates/audio/src/runtime.rs	runtime	552	552	fx-audio-env	pending
+crates/audio/src/schema.rs	runtime	418	418	fx-audio-env	pending
+crates/audio/src/spatial.rs	runtime	286	404	fx-audio-env	pending
+crates/audio/src/voice.rs	runtime	748	1227	fx-audio-env	pending
+crates/audio/src/voice/effects.rs	runtime	137	258	fx-audio-env	pending
+crates/audio/src/voice/jitter.rs	runtime	112	146	fx-audio-env	pending
+crates/audio/src/voice_device.rs	runtime	507	542	fx-audio-env	pending
+crates/audio/src/wav.rs	runtime	44	44	fx-audio-env	pending
+crates/audio/tests/bank.rs	test	330	330	-	out-of-scope (test)
+crates/audio/tests/common/mod.rs	test	311	311	-	out-of-scope (test)
+crates/audio/tests/demotion.rs	test	250	250	-	out-of-scope (test)
+crates/audio/tests/environment.rs	test	141	141	-	out-of-scope (test)
+crates/audio/tests/live_stream.rs	test	222	222	-	out-of-scope (test)
+crates/audio/tests/real_pack.rs	test	125	125	-	out-of-scope (test)
+crates/audio/tests/runtime.rs	test	762	762	-	out-of-scope (test)
+crates/audio/tests/stress.rs	test	462	462	-	out-of-scope (test)
+crates/audio/tests/sustain.rs	test	120	120	-	out-of-scope (test)
+crates/audio/tests/wav_headers.rs	test	53	53	-	out-of-scope (test)
+crates/bls/src/bls.rs	runtime	387	750	motor-physics-world	pending
+crates/bls/src/effect_bindings.rs	runtime	71	128	motor-physics-world	pending
+crates/bls/src/events.rs	runtime	409	556	motor-physics-world	pending
+crates/bls/src/lib.rs	runtime	6	6	motor-physics-world	pending
+crates/chaos/examples/living_world.rs	test	321	321	-	out-of-scope (test)
+crates/chaos/src/bots.rs	harness	535	535	-	out-of-scope (harness)
+crates/chaos/src/fixture.rs	harness	245	245	-	out-of-scope (harness)
+crates/chaos/src/lib.rs	harness	40	40	-	out-of-scope (harness)
+crates/chaos/src/local.rs	harness	349	349	-	out-of-scope (harness)
+crates/chaos/src/mutate.rs	harness	154	154	-	out-of-scope (harness)
+crates/chaos/src/net.rs	harness	417	417	-	out-of-scope (harness)
+crates/chaos/src/scan.rs	harness	150	186	-	out-of-scope (harness)
+crates/chaos/tests/acceptance_unfamiliar.rs	test	1416	1416	-	out-of-scope (test)
+crates/chaos/tests/bls_fuzz.rs	test	151	151	-	out-of-scope (test)
+crates/chaos/tests/bot_battle_perf.rs	test	885	885	-	out-of-scope (test)
+crates/chaos/tests/bot_brain.rs	test	1251	1251	-	out-of-scope (test)
+crates/chaos/tests/bot_builder.rs	test	957	957	-	out-of-scope (test)
+crates/chaos/tests/bot_carryable_ctf.rs	test	262	262	-	out-of-scope (test)
+crates/chaos/tests/bot_carryable_objectives.rs	test	654	654	-	out-of-scope (test)
+crates/chaos/tests/bot_combined_perf.rs	test	399	399	-	out-of-scope (test)
+crates/chaos/tests/bot_creator_acceptance.rs	test	844	844	-	out-of-scope (test)
+crates/chaos/tests/bot_creator_adversarial.rs	test	1054	1054	-	out-of-scope (test)
+crates/chaos/tests/bot_creator_heldout.rs	test	460	460	-	out-of-scope (test)
+crates/chaos/tests/bot_deathmatch_stress.rs	test	920	920	-	out-of-scope (test)
+crates/chaos/tests/bot_extras.rs	test	732	732	-	out-of-scope (test)
+crates/chaos/tests/bot_gauntlet.rs	test	2167	2167	-	out-of-scope (test)
+crates/chaos/tests/bot_guard_offers.rs	test	95	95	-	out-of-scope (test)
+crates/chaos/tests/bot_hardening.rs	test	398	398	-	out-of-scope (test)
+crates/chaos/tests/bot_interactions.rs	test	1852	1852	-	out-of-scope (test)
+crates/chaos/tests/bot_knowledge.rs	test	961	961	-	out-of-scope (test)
+crates/chaos/tests/bot_navigation_spike.rs	test	822	822	-	out-of-scope (test)
+crates/chaos/tests/bot_objective_rest.rs	test	365	365	-	out-of-scope (test)
+crates/chaos/tests/bot_objectives.rs	test	944	944	-	out-of-scope (test)
+crates/chaos/tests/bot_perception.rs	test	435	435	-	out-of-scope (test)
+crates/chaos/tests/bot_physical_objectives.rs	test	1312	1312	-	out-of-scope (test)
+crates/chaos/tests/bot_physics_interactions.rs	test	781	781	-	out-of-scope (test)
+crates/chaos/tests/bot_racing.rs	test	695	695	-	out-of-scope (test)
+crates/chaos/tests/bot_routes.rs	test	1006	1006	-	out-of-scope (test)
+crates/chaos/tests/bot_search_objectives.rs	test	636	636	-	out-of-scope (test)
+crates/chaos/tests/bot_soccer_match.rs	test	1546	1546	-	out-of-scope (test)
+crates/chaos/tests/bot_soccer_teams.rs	test	849	849	-	out-of-scope (test)
+crates/chaos/tests/bot_tactics.rs	test	1511	1511	-	out-of-scope (test)
+crates/chaos/tests/bot_team.rs	test	298	298	-	out-of-scope (test)
+crates/chaos/tests/bot_tower_ctf.rs	test	346	346	-	out-of-scope (test)
+crates/chaos/tests/bot_town_runtime.rs	test	196	196	-	out-of-scope (test)
+crates/chaos/tests/bot_vehicle_routes.rs	test	388	388	-	out-of-scope (test)
+crates/chaos/tests/bot_watch.rs	test	1120	1120	-	out-of-scope (test)
+crates/chaos/tests/bot_windup.rs	test	466	466	-	out-of-scope (test)
+crates/chaos/tests/bot_work_counts.rs	test	99	99	-	out-of-scope (test)
+crates/chaos/tests/command_fuzz.rs	test	397	397	-	out-of-scope (test)
+crates/chaos/tests/event_fuzz.rs	test	340	340	-	out-of-scope (test)
+crates/chaos/tests/gauntlet/mod.rs	test	1156	1156	-	out-of-scope (test)
+crates/chaos/tests/gauntlet/shares.rs	test	352	427	-	out-of-scope (test)
+crates/chaos/tests/gauntlet/tuning.rs	test	789	789	-	out-of-scope (test)
+crates/chaos/tests/geometry_fuzz.rs	test	152	152	-	out-of-scope (test)
+crates/chaos/tests/gun_seat_fire.rs	test	109	109	-	out-of-scope (test)
+crates/chaos/tests/net_fuzz.rs	test	228	228	-	out-of-scope (test)
+crates/chaos/tests/physics_fuzz.rs	test	264	264	-	out-of-scope (test)
+crates/chaos/tests/save_fuzz.rs	test	136	136	-	out-of-scope (test)
+crates/chaos/tests/script_effects_fuzz.rs	test	82	82	-	out-of-scope (test)
+crates/chaos/tests/session_chaos.rs	test	131	131	-	out-of-scope (test)
+crates/chaos/tests/shark_policy.rs	test	1265	1265	-	out-of-scope (test)
+crates/chaos/tests/spawn_blocked.rs	test	60	60	-	out-of-scope (test)
+crates/chaos/tests/support/crew.rs	test	42	42	-	out-of-scope (test)
+crates/chaos/tests/support/ramp.rs	test	125	125	-	out-of-scope (test)
+crates/chaos/tests/treasure_chest.rs	test	627	627	-	out-of-scope (test)
+crates/chaos/tests/turret_seats.rs	test	290	290	-	out-of-scope (test)
+crates/chaos/tests/vehicle_weapon_cues.rs	test	72	72	-	out-of-scope (test)
+crates/chaos/tests/watch/clunk.rs	test	259	259	-	out-of-scope (test)
+crates/chaos/tests/weapons_fuzz.rs	test	417	417	-	out-of-scope (test)
+crates/client-sandbox/src/addon.rs	runtime	341	341	package-runtime	pending
+crates/client-sandbox/src/bin/bri-addon-preview.rs	runtime	49	49	package-runtime	pending
+crates/client-sandbox/src/bodies.rs	runtime	374	498	package-runtime	pending
+crates/client-sandbox/src/capability.rs	runtime	190	190	package-runtime	pending
+crates/client-sandbox/src/gpu.rs	runtime	1408	1550	package-runtime	pending
+crates/client-sandbox/src/host.rs	runtime	2040	2070	package-runtime	pending
+crates/client-sandbox/src/lib.rs	runtime	31	31	package-runtime	pending
+crates/client-sandbox/src/shader.rs	runtime	547	547	package-runtime	pending
+crates/client-sandbox/src/trust.rs	runtime	314	314	package-runtime	pending
+crates/client-sandbox/src/wasm_imports.rs	runtime	67	67	package-runtime	pending
+crates/client-sandbox/src/world.rs	runtime	411	578	package-runtime	pending
+crates/client-sandbox/tests/commando.rs	test	189	189	-	out-of-scope (test)
+crates/client-sandbox/tests/compile_time.rs	test	92	92	-	out-of-scope (test)
+crates/client-sandbox/tests/ragdoll.rs	test	583	583	-	out-of-scope (test)
+crates/client-sandbox/tests/red_team.rs	test	217	217	-	out-of-scope (test)
+crates/client-sandbox/tests/sandbox.rs	test	1053	1053	-	out-of-scope (test)
+crates/client-sandbox/tests/showcase.rs	test	648	648	-	out-of-scope (test)
+crates/client-sandbox/tests/support/blockhead.rs	test	128	128	-	out-of-scope (test)
+crates/client/build.rs	runtime	48	48	client-core-1	pending
+crates/client/src/actor_effects.rs	runtime	1744	1826	client-core-1	pending
+crates/client/src/add_on_choices.rs	runtime	232	485	client-core-1	pending
+crates/client/src/add_on_edits.rs	runtime	137	196	client-core-1	pending
+crates/client/src/add_on_health.rs	runtime	329	379	client-core-1	pending
+crates/client/src/add_ons.rs	runtime	874	1764	client-core-1	pending
+crates/client/src/addon_physics.rs	runtime	1162	3134	client-core-1	pending
+crates/client/src/admin_ui.rs	runtime	589	1079	client-core-1	pending
+crates/client/src/app/actions.rs	runtime	1385	1385	client-app	pending
+crates/client/src/app/addons.rs	runtime	1068	1700	client-app	pending
+crates/client/src/app/avatars.rs	runtime	146	146	client-app	pending
+crates/client/src/app/building.rs	runtime	186	186	client-app	pending
+crates/client/src/app/frame.rs	runtime	2598	2809	client-app	pending
+crates/client/src/app/fx.rs	runtime	679	736	client-app	pending
+crates/client/src/app/gpu.rs	runtime	97	97	client-app	pending
+crates/client/src/app/hud.rs	runtime	352	352	client-app	pending
+crates/client/src/app/lighting.rs	runtime	768	1216	client-app	pending
+crates/client/src/app/load.rs	runtime	483	483	client-app	pending
+crates/client/src/app/lobby.rs	runtime	13	13	client-app	pending
+crates/client/src/app/mod.rs	runtime	2488	2488	client-app	pending
+crates/client/src/app/mounts.rs	runtime	288	470	client-app	pending
+crates/client/src/app/net_events.rs	runtime	1879	1879	client-app	pending
+crates/client/src/app/perf.rs	runtime	166	166	client-app	pending
+crates/client/src/app/probes.rs	runtime	403	403	client-app	pending
+crates/client/src/app/render.rs	runtime	2642	3185	client-app	pending
+crates/client/src/app/saves.rs	runtime	336	336	client-app	pending
+crates/client/src/app/scene.rs	runtime	79	79	client-app	pending
+crates/client/src/app/scenery.rs	runtime	376	376	client-app	pending
+crates/client/src/app/session.rs	runtime	1889	1889	client-app	pending
+crates/client/src/app/tests.rs	test	3114	3114	-	out-of-scope (test)
+crates/client/src/app/tune.rs	runtime	260	260	client-app	pending
+crates/client/src/app/view.rs	runtime	779	779	client-app	pending
+crates/client/src/audio.rs	runtime	2611	4803	client-core-1	pending
+crates/client/src/avatar.rs	runtime	1591	8117	client-core-1	pending
+crates/client/src/avatar_mesh.rs	runtime	346	346	client-core-1	pending
+crates/client/src/beams.rs	runtime	213	260	client-core-1	pending
+crates/client/src/bin/brick_load_bench.rs	runtime	814	814	client-core-1	pending
+crates/client/src/bin/debris_probe.rs	runtime	697	697	client-core-1	pending
+crates/client/src/bin/entity_probe/main.rs	runtime	1203	1203	client-core-1	pending
+crates/client/src/bin/entity_probe/profiler.rs	runtime	252	252	client-core-1	pending
+crates/client/src/bin/lamp_probe.rs	runtime	168	168	client-core-1	pending
+crates/client/src/bin/lens_debug.rs	runtime	376	376	client-core-1	pending
+crates/client/src/bin/lens_pixel.rs	runtime	280	280	client-core-1	pending
+crates/client/src/bin/lighting_probe.rs	runtime	1772	1772	client-core-1	pending
+crates/client/src/bin/map_load_probe.rs	runtime	162	162	client-core-1	pending
+crates/client/src/bin/perf_probe.rs	runtime	923	923	client-core-1	pending
+crates/client/src/bin/pkg_resolve.rs	runtime	69	69	client-core-1	pending
+crates/client/src/bin/saves_host_probe.rs	runtime	128	128	client-core-1	pending
+crates/client/src/bin/scene_snapshot.rs	runtime	322	322	client-core-1	pending
+crates/client/src/bin/soccer_probe.rs	runtime	534	534	client-core-1	pending
+crates/client/src/body_flash.rs	runtime	190	212	client-core-1	pending
+crates/client/src/body_shell.rs	runtime	225	293	client-core-1	pending
+crates/client/src/brick_cover.rs	runtime	446	446	client-core-1	pending
+crates/client/src/brick_debris.rs	runtime	3261	3261	client-core-1	pending
+crates/client/src/brick_debris/sections.rs	runtime	1209	2333	client-core-1	pending
+crates/client/src/brick_debris/sections/interaction_tests.rs	test	374	374	-	out-of-scope (test)
+crates/client/src/brick_debris/sections/motion.rs	runtime	349	349	client-core-1	pending
+crates/client/src/brick_debris/sections/partition.rs	runtime	117	117	client-core-1	pending
+crates/client/src/brick_debris/sections/proxy.rs	runtime	62	62	client-core-1	pending
+crates/client/src/brick_debris/sections/release.rs	runtime	173	283	client-core-1	pending
+crates/client/src/brick_debris/sections/scheduling_tests.rs	test	107	107	-	out-of-scope (test)
+crates/client/src/brick_debris/sections/shots.rs	runtime	165	165	client-core-1	pending
+crates/client/src/brick_fade.rs	runtime	574	968	client-core-1	pending
+crates/client/src/brick_shards.rs	runtime	580	580	client-core-2	pending
+crates/client/src/building.rs	runtime	2238	3901	client-core-2	pending
+crates/client/src/client_code.rs	runtime	1107	1511	client-core-2	pending
+crates/client/src/client_code/claims.rs	runtime	134	532	client-core-2	pending
+crates/client/src/clip_sounds.rs	runtime	43	73	client-core-2	pending
+crates/client/src/colorsets.rs	runtime	322	492	client-core-2	pending
+crates/client/src/console.rs	runtime	196	223	client-core-2	pending
+crates/client/src/content.rs	runtime	1810	2280	client-core-2	pending
+crates/client/src/contrails.rs	runtime	280	414	client-core-2	pending
+crates/client/src/controls.rs	runtime	2070	3987	client-core-2	pending
+crates/client/src/copies.rs	runtime	180	312	client-core-2	pending
+crates/client/src/cosmetic.rs	runtime	61	86	client-core-2	pending
+crates/client/src/crew_link_tests.rs	test	530	530	-	out-of-scope (test)
+crates/client/src/culling.rs	runtime	66	108	client-core-2	pending
+crates/client/src/decals.rs	runtime	376	606	client-core-2	pending
+crates/client/src/effects.rs	runtime	574	1256	client-core-2	pending
+crates/client/src/explosion_debris.rs	runtime	440	606	client-core-2	pending
+crates/client/src/explosion_shapes.rs	runtime	308	508	client-core-2	pending
+crates/client/src/fallbacks.rs	runtime	67	96	client-core-2	pending
+crates/client/src/firewall.rs	runtime	296	344	client-core-2	pending
+crates/client/src/foley.rs	runtime	332	564	client-core-2	pending
+crates/client/src/foliage.rs	runtime	245	383	client-core-2	pending
+crates/client/src/footsteps.rs	runtime	296	730	client-core-2	pending
+crates/client/src/frame_trace.rs	runtime	278	440	client-core-2	pending
+crates/client/src/gamepad.rs	runtime	155	183	client-core-2	pending
+crates/client/src/ghosts.rs	runtime	732	884	client-core-2	pending
+crates/client/src/gpu_build.rs	runtime	96	96	client-core-2	pending
+crates/client/src/graphics.rs	runtime	119	263	client-core-2	pending
+crates/client/src/hidden_outlines.rs	runtime	153	242	client-core-2	pending
+crates/client/src/hud_regions.rs	runtime	483	771	client-core-2	pending
+crates/client/src/item_icon_render.rs	runtime	1059	1562	client-core-2	pending
+crates/client/src/item_skins.rs	runtime	464	802	client-core-2	pending
+crates/client/src/item_ui.rs	runtime	224	524	client-core-2	pending
+crates/client/src/items.rs	runtime	2408	4127	client-core-2	pending
+crates/client/src/lib.rs	runtime	104	104	client-core-2	pending
+crates/client/src/local_physics.rs	runtime	781	865	client-core-2	pending
+crates/client/src/main.rs	runtime	375	375	client-core-2	pending
+crates/client/src/map_movers.rs	runtime	212	338	client-core-2	pending
+crates/client/src/map_scatter.rs	runtime	153	243	client-core-2	pending
+crates/client/src/match_hud.rs	runtime	111	205	client-core-2	pending
+crates/client/src/materials.rs	runtime	263	554	client-core-2	pending
+crates/client/src/menu_backgrounds.rs	runtime	278	405	client-core-2	pending
+crates/client/src/minigame_ui.rs	runtime	574	846	client-core-2	pending
+crates/client/src/mirrors.rs	runtime	322	642	client-core-2	pending
+crates/client/src/mods.rs	runtime	119	211	client-core-2	pending
+crates/client/src/motion.rs	runtime	1291	3378	client-core-2	pending
+crates/client/src/motion/crossing_tests.rs	test	721	721	-	out-of-scope (test)
+crates/client/src/motion/health.rs	runtime	83	83	client-core-2	pending
+crates/client/src/network.rs	runtime	634	740	client-core-2	pending
+crates/client/src/old_saves.rs	runtime	479	786	client-core-2	pending
+crates/client/src/packages.rs	runtime	602	951	client-core-3	pending
+crates/client/src/panel_textures.rs	runtime	126	126	client-core-3	pending
+crates/client/src/perf.rs	runtime	201	323	client-core-3	pending
+crates/client/src/platform.rs	runtime	2509	3051	client-core-3	pending
+crates/client/src/playback.rs	runtime	184	217	client-core-3	pending
+crates/client/src/portal_view.rs	runtime	361	692	client-core-3	pending
+crates/client/src/quality.rs	runtime	309	540	client-core-3	pending
+crates/client/src/ragdoll.rs	runtime	539	831	client-core-3	pending
+crates/client/src/recovery.rs	runtime	133	244	client-core-3	pending
+crates/client/src/rule_regions.rs	runtime	131	273	client-core-3	pending
+crates/client/src/save_host.rs	runtime	188	188	client-core-3	pending
+crates/client/src/save_picture.rs	runtime	207	297	client-core-3	pending
+crates/client/src/saves.rs	runtime	626	943	client-core-3	pending
+crates/client/src/servers.rs	runtime	131	237	client-core-3	pending
+crates/client/src/settings.rs	runtime	196	401	client-core-3	pending
+crates/client/src/shot_origins.rs	runtime	129	234	client-core-3	pending
+crates/client/src/skid_marks.rs	runtime	123	307	client-core-3	pending
+crates/client/src/sound_carry.rs	runtime	192	701	client-core-3	pending
+crates/client/src/splash.rs	runtime	164	201	client-core-3	pending
+crates/client/src/sun_flare.rs	runtime	145	251	client-core-3	pending
+crates/client/src/system_libraries.rs	runtime	161	205	client-core-3	pending
+crates/client/src/testing.rs	runtime	706	706	client-core-3	pending
+crates/client/src/testing/content_root.rs	runtime	466	466	client-core-3	pending
+crates/client/src/tool_ui.rs	runtime	1091	2361	client-core-3	pending
+crates/client/src/trust_list.rs	runtime	106	132	client-core-3	pending
+crates/client/src/tune.rs	runtime	214	300	client-core-3	pending
+crates/client/src/tutorial_targets.rs	runtime	190	258	client-core-3	pending
+crates/client/src/updates.rs	runtime	122	186	client-core-3	pending
+crates/client/src/vehicle_camera.rs	runtime	242	960	client-core-3	pending
+crates/client/src/vehicles.rs	runtime	4271	4271	client-core-3	pending
+crates/client/src/vehicles/body.rs	runtime	471	471	client-core-3	pending
+crates/client/src/vehicles/body/tests.rs	test	514	514	-	out-of-scope (test)
+crates/client/src/views.rs	runtime	145	172	client-core-3	pending
+crates/client/src/voice.rs	runtime	909	1345	client-core-3	pending
+crates/client/src/voice_icons.rs	runtime	105	132	client-core-3	pending
+crates/client/src/weapon_debris.rs	runtime	1026	1533	client-core-3	pending
+crates/client/src/weapon_effects.rs	runtime	1644	1725	client-core-3	pending
+crates/client/src/weather.rs	runtime	288	477	client-core-3	pending
+crates/client/src/wheel_contacts.rs	runtime	145	297	client-core-3	pending
+crates/client/src/winit_log.rs	runtime	189	189	client-core-3	pending
+crates/client/src/world_chunks.rs	runtime	1050	1050	client-core-3	pending
+crates/client/src/world_items.rs	runtime	1986	2027	client-core-3	pending
+crates/client/src/world_scene.rs	runtime	864	864	client-core-3	pending
+crates/client/tests/actor_effects.rs	test	1003	1003	-	out-of-scope (test)
+crates/client/tests/add_on_fallbacks.rs	test	607	607	-	out-of-scope (test)
+crates/client/tests/add_on_join.rs	test	1352	1352	-	out-of-scope (test)
+crates/client/tests/addon_map_preview.rs	test	323	323	-	out-of-scope (test)
+crates/client/tests/addon_packages.rs	test	185	185	-	out-of-scope (test)
+crates/client/tests/admin_map_change.rs	test	183	183	-	out-of-scope (test)
+crates/client/tests/app_flow.rs	test	298	298	-	out-of-scope (test)
+crates/client/tests/app_item_render.rs	test	658	658	-	out-of-scope (test)
+crates/client/tests/app_soak.rs	test	868	868	-	out-of-scope (test)
+crates/client/tests/avatar_animation_render.rs	test	601	601	-	out-of-scope (test)
+crates/client/tests/avatar_editor_preview.rs	test	118	118	-	out-of-scope (test)
+crates/client/tests/blast_effect_contact.rs	test	83	83	-	out-of-scope (test)
+crates/client/tests/blockhead_landing.rs	test	64	64	-	out-of-scope (test)
+crates/client/tests/body_attachments_render.rs	test	550	550	-	out-of-scope (test)
+crates/client/tests/body_layer_plan.rs	test	330	330	-	out-of-scope (test)
+crates/client/tests/brick_audit.rs	test	423	423	-	out-of-scope (test)
+crates/client/tests/brick_draw_budget.rs	test	226	226	-	out-of-scope (test)
+crates/client/tests/brick_face_coverage.rs	test	463	463	-	out-of-scope (test)
+crates/client/tests/brick_fx.rs	test	522	522	-	out-of-scope (test)
+crates/client/tests/brick_material_gallery.rs	test	268	268	-	out-of-scope (test)
+crates/client/tests/brick_respawn.rs	test	407	407	-	out-of-scope (test)
+crates/client/tests/bundled_soccer_field.rs	test	128	128	-	out-of-scope (test)
+crates/client/tests/camera_snapshot_freshness.rs	test	800	800	-	out-of-scope (test)
+crates/client/tests/capture.rs	test	856	856	-	out-of-scope (test)
+crates/client/tests/clear_bricks_flow.rs	test	166	166	-	out-of-scope (test)
+crates/client/tests/contact_audio.rs	test	148	148	-	out-of-scope (test)
+crates/client/tests/contact_effect_frames.rs	test	837	837	-	out-of-scope (test)
+crates/client/tests/content_root.rs	test	39	39	-	out-of-scope (test)
+crates/client/tests/crouch_capture.rs	test	187	187	-	out-of-scope (test)
+crates/client/tests/crouch_release_capture.rs	test	216	216	-	out-of-scope (test)
+crates/client/tests/default_add_ons.rs	test	779	779	-	out-of-scope (test)
+crates/client/tests/destruction_repro.rs	test	313	313	-	out-of-scope (test)
+crates/client/tests/dropped_item_motion.rs	test	207	207	-	out-of-scope (test)
+crates/client/tests/first_person_view.rs	test	629	629	-	out-of-scope (test)
+crates/client/tests/foliage_scene.rs	test	253	253	-	out-of-scope (test)
+crates/client/tests/ghost_smoothing.rs	test	278	278	-	out-of-scope (test)
+crates/client/tests/gltf_body.rs	test	710	710	-	out-of-scope (test)
+crates/client/tests/graphics_rebuild.rs	test	342	342	-	out-of-scope (test)
+crates/client/tests/held_items_render.rs	test	318	318	-	out-of-scope (test)
+crates/client/tests/horse_riding_render.rs	test	359	359	-	out-of-scope (test)
+crates/client/tests/hud_regions_render.rs	test	511	511	-	out-of-scope (test)
+crates/client/tests/image_origin.rs	test	218	218	-	out-of-scope (test)
+crates/client/tests/input_playback.rs	test	202	202	-	out-of-scope (test)
+crates/client/tests/item_ghost.rs	test	806	806	-	out-of-scope (test)
+crates/client/tests/item_pose_ownership.rs	test	95	95	-	out-of-scope (test)
+crates/client/tests/item_rendering.rs	test	573	573	-	out-of-scope (test)
+crates/client/tests/large_build_perf.rs	test	1139	1139	-	out-of-scope (test)
+crates/client/tests/launch.rs	test	58	58	-	out-of-scope (test)
+crates/client/tests/map_shapes.rs	test	211	211	-	out-of-scope (test)
+crates/client/tests/mirror_render.rs	test	504	504	-	out-of-scope (test)
+crates/client/tests/ml_text_flow.rs	test	193	193	-	out-of-scope (test)
+crates/client/tests/modder_screens.rs	test	174	174	-	out-of-scope (test)
+crates/client/tests/motion_probe.rs	test	88	88	-	out-of-scope (test)
+crates/client/tests/movement_crash.rs	test	142	142	-	out-of-scope (test)
+crates/client/tests/multiplayer.rs	test	495	495	-	out-of-scope (test)
+crates/client/tests/night_qa.rs	test	2339	2339	-	out-of-scope (test)
+crates/client/tests/player_name.rs	test	540	540	-	out-of-scope (test)
+crates/client/tests/player_types_render.rs	test	248	248	-	out-of-scope (test)
+crates/client/tests/print_selector.rs	test	146	146	-	out-of-scope (test)
+crates/client/tests/projectile_flare_load.rs	test	78	78	-	out-of-scope (test)
+crates/client/tests/release_smoke.rs	test	330	330	-	out-of-scope (test)
+crates/client/tests/remote_poses.rs	test	232	232	-	out-of-scope (test)
+crates/client/tests/save_corpus.rs	test	234	234	-	out-of-scope (test)
+crates/client/tests/scope_overlay.rs	test	152	152	-	out-of-scope (test)
+crates/client/tests/screen_topologies.rs	test	1283	1283	-	out-of-scope (test)
+crates/client/tests/seat_fallback_anchor.rs	test	315	315	-	out-of-scope (test)
+crates/client/tests/seat_pose_composition.rs	test	501	501	-	out-of-scope (test)
+crates/client/tests/shadow_render.rs	test	420	420	-	out-of-scope (test)
+crates/client/tests/shark_body.rs	test	187	187	-	out-of-scope (test)
+crates/client/tests/showcase_sounds.rs	test	32	32	-	out-of-scope (test)
+crates/client/tests/sit_first_person.rs	test	164	164	-	out-of-scope (test)
+crates/client/tests/sky_shading_scene.rs	test	356	356	-	out-of-scope (test)
+crates/client/tests/spray_paint_render.rs	test	331	331	-	out-of-scope (test)
+crates/client/tests/start_game_list.rs	test	136	136	-	out-of-scope (test)
+crates/client/tests/stresslab_flow.rs	test	403	403	-	out-of-scope (test)
+crates/client/tests/support/avatar_fixture.rs	test	44	44	-	out-of-scope (test)
+crates/client/tests/support/brick_fixture.rs	test	111	111	-	out-of-scope (test)
+crates/client/tests/support/content_root.rs	test	5	5	-	out-of-scope (test)
+crates/client/tests/support/debris_fixture.rs	test	47	47	-	out-of-scope (test)
+crates/client/tests/support/destruction_capture.rs	test	171	171	-	out-of-scope (test)
+crates/client/tests/support/files.rs	test	64	64	-	out-of-scope (test)
+crates/client/tests/support/gpu.rs	test	89	89	-	out-of-scope (test)
+crates/client/tests/support/host_content.rs	test	67	67	-	out-of-scope (test)
+crates/client/tests/support/item_fixture.rs	test	616	616	-	out-of-scope (test)
+crates/client/tests/support/minigame.rs	test	18	18	-	out-of-scope (test)
+crates/client/tests/support/mod.rs	test	19	19	-	out-of-scope (test)
+crates/client/tests/support/sampler.rs	test	294	294	-	out-of-scope (test)
+crates/client/tests/support/variants.rs	test	45	45	-	out-of-scope (test)
+crates/client/tests/support/vehicle_fixture.rs	test	115	115	-	out-of-scope (test)
+crates/client/tests/support/wait.rs	test	255	255	-	out-of-scope (test)
+crates/client/tests/tire_spray.rs	test	172	172	-	out-of-scope (test)
+crates/client/tests/tool_kill_feel.rs	test	497	497	-	out-of-scope (test)
+crates/client/tests/tool_swishes.rs	test	232	232	-	out-of-scope (test)
+crates/client/tests/transport.rs	test	134	134	-	out-of-scope (test)
+crates/client/tests/trench_dig_flow.rs	test	255	255	-	out-of-scope (test)
+crates/client/tests/tutorial_walkthrough.rs	test	1293	1293	-	out-of-scope (test)
+crates/client/tests/v20_client_scripts.rs	test	55	55	-	out-of-scope (test)
+crates/client/tests/v20_fidelity.rs	test	204	204	-	out-of-scope (test)
+crates/client/tests/v20_poses.rs	test	212	212	-	out-of-scope (test)
+crates/client/tests/vehicle_first_person.rs	test	1318	1318	-	out-of-scope (test)
+crates/client/tests/vehicle_render.rs	test	536	536	-	out-of-scope (test)
+crates/client/tests/vehicle_trails.rs	test	441	441	-	out-of-scope (test)
+crates/client/tests/video_rehearsal.rs	test	1897	1897	-	out-of-scope (test)
+crates/client/tests/view_jitter.rs	test	368	368	-	out-of-scope (test)
+crates/client/tests/weapon_debris_render.rs	test	131	131	-	out-of-scope (test)
+crates/client/tests/weapon_effects.rs	test	1381	1381	-	out-of-scope (test)
+crates/client/tests/weapon_frame_probe.rs	test	215	215	-	out-of-scope (test)
+crates/client/tests/wheel_flow.rs	test	106	106	-	out-of-scope (test)
+crates/client/tests/world_items.rs	test	1044	1044	-	out-of-scope (test)
+crates/client/tests/x11_wheel.rs	test	109	109	-	out-of-scope (test)
+crates/console/src/clamp.rs	runtime	61	108	motor-physics-world	pending
+crates/console/src/fallback.rs	runtime	163	241	motor-physics-world	pending
+crates/console/src/lib.rs	runtime	26	26	motor-physics-world	pending
+crates/console/src/log.rs	runtime	114	135	motor-physics-world	pending
+crates/console/src/names.rs	runtime	123	179	motor-physics-world	pending
+crates/console/src/registry.rs	runtime	636	856	motor-physics-world	pending
+crates/content/src/animation.rs	runtime	461	787	content-addon-import-2	pending
+crates/content/src/atmosphere.rs	runtime	685	1131	content-addon-import-2	pending
+crates/content/src/avatar.rs	runtime	639	747	content-addon-import-2	pending
+crates/content/src/backdrop.rs	runtime	25	25	content-addon-import-2	pending
+crates/content/src/blocks.rs	runtime	27	38	content-addon-import-2	pending
+crates/content/src/body.rs	runtime	969	1212	content-addon-import-2	pending
+crates/content/src/body_pose.rs	runtime	639	1495	content-addon-import-2	pending
+crates/content/src/brick.rs	runtime	800	1110	content-addon-import-2	pending
+crates/content/src/brick_materials.rs	runtime	342	518	content-addon-import-2	pending
+crates/content/src/camera.rs	runtime	439	710	content-addon-import-2	pending
+crates/content/src/collision.rs	runtime	105	105	content-addon-import-2	pending
+crates/content/src/controls.rs	runtime	212	212	content-addon-import-2	pending
+crates/content/src/decals.rs	runtime	121	121	content-addon-import-2	pending
+crates/content/src/effects.rs	runtime	824	899	content-addon-import-2	pending
+crates/content/src/environment.rs	runtime	363	556	content-addon-import-2	pending
+crates/content/src/environment_pack.rs	runtime	308	308	content-addon-import-2	pending
+crates/content/src/hit_bones.rs	runtime	81	81	content-addon-import-2	pending
+crates/content/src/hold.rs	runtime	308	429	content-addon-import-2	pending
+crates/content/src/hud.rs	runtime	3073	4199	content-addon-import-2	pending
+crates/content/src/interior.rs	runtime	109	109	content-addon-import-2	pending
+crates/content/src/lib.rs	runtime	119	119	content-addon-import-2	pending
+crates/content/src/light_animation.rs	runtime	176	265	content-addon-import-2	pending
+crates/content/src/mover.rs	runtime	475	627	content-addon-import-2	pending
+crates/content/src/passage.rs	runtime	364	759	content-addon-import-2	pending
+crates/content/src/presentation.rs	runtime	138	171	content-addon-import-2	pending
+crates/content/src/regions.rs	runtime	527	677	content-addon-import-2	pending
+crates/content/src/scatter.rs	runtime	206	301	content-addon-import-2	pending
+crates/content/src/scene.rs	runtime	778	1067	content-addon-import-2	pending
+crates/content/src/screen_image.rs	runtime	225	440	content-addon-import-2	pending
+crates/content/src/screen_overlay.rs	runtime	111	179	content-addon-import-2	pending
+crates/content/src/shape.rs	runtime	899	899	content-addon-import-2	pending
+crates/content/src/strict.rs	runtime	49	88	content-addon-import-2	pending
+crates/content/src/surface.rs	runtime	20	32	content-addon-import-2	pending
+crates/content/src/terrain_field.rs	runtime	738	738	content-addon-import-2	pending
+crates/content/src/terrain_mesh.rs	runtime	38	60	content-addon-import-2	pending
+crates/content/src/testing/avatar.rs	runtime	788	788	content-addon-import-2	pending
+crates/content/src/testing/bricks.rs	runtime	186	186	content-addon-import-2	pending
+crates/content/src/testing/helpers.rs	runtime	222	222	content-addon-import-2	pending
+crates/content/src/testing/map_bundle.rs	runtime	554	554	content-addon-import-2	pending
+crates/content/src/testing/mod.rs	runtime	23	23	content-addon-import-2	pending
+crates/content/src/text.rs	runtime	26	26	content-addon-import-2	pending
+crates/content/src/tutorial.rs	runtime	163	200	content-addon-import-2	pending
+crates/content/src/uv_affine.rs	runtime	190	291	content-addon-import-2	pending
+crates/content/src/vertex_lighting.rs	runtime	222	334	content-addon-import-2	pending
+crates/content/src/water.rs	runtime	217	301	content-addon-import-2	pending
+crates/content/src/zones.rs	runtime	237	363	content-addon-import-2	pending
+crates/content/tests/authored_rotation_interpolation.rs	test	280	280	-	out-of-scope (test)
+crates/controller/src/lib.rs	runtime	383	383	motor-physics-world	pending
+crates/controller/tests/host.rs	test	283	283	-	out-of-scope (test)
+crates/convert/src/archive.rs	importer	93	93	importers	pending
+crates/convert/src/avatar.rs	importer	84	107	importers	pending
+crates/convert/src/bin/avatar_bundle.rs	importer	139	139	importers	pending
+crates/convert/src/bin/avatar_material_bundle.rs	importer	234	234	importers	pending
+crates/convert/src/bin/bind_world_events.rs	importer	114	114	importers	pending
+crates/convert/src/bin/brick_material_bundle.rs	importer	377	395	importers	pending
+crates/convert/src/bin/effect_bundle.rs	importer	229	229	importers	pending
+crates/convert/src/bin/environment_pack.rs	importer	530	578	importers	pending
+crates/convert/src/bin/import_saves.rs	importer	187	187	importers	pending
+crates/convert/src/bin/lighting_compare.rs	importer	134	134	importers	pending
+crates/convert/src/bin/map_bundle.rs	importer	3	3	importers	pending
+crates/convert/src/bin/stock_catalog.rs	importer	161	161	importers	pending
+crates/convert/src/bin/tutorial_pack.rs	importer	147	147	importers	pending
+crates/convert/src/brick.rs	importer	529	726	importers	pending
+crates/convert/src/catalog.rs	importer	581	744	importers	pending
+crates/convert/src/collision.rs	importer	207	287	importers	pending
+crates/convert/src/convert_root.rs	importer	388	399	importers	pending
+crates/convert/src/effect_script.rs	importer	309	397	importers	pending
+crates/convert/src/effects.rs	importer	427	515	importers	pending
+crates/convert/src/environment.rs	importer	369	594	importers	pending
+crates/convert/src/interior.rs	importer	562	691	importers	pending
+crates/convert/src/lib.rs	importer	95	95	importers	pending
+crates/convert/src/main.rs	importer	3	3	importers	pending
+crates/convert/src/map_bundle.rs	importer	482	482	importers	pending
+crates/convert/src/mission.rs	importer	292	382	importers	pending
+crates/convert/src/replicator.rs	importer	226	311	importers	pending
+crates/convert/src/scene_lighting.rs	importer	952	1010	importers	pending
+crates/convert/src/shape.rs	importer	1025	1234	importers	pending
+crates/convert/src/terrain.rs	importer	233	335	importers	pending
+crates/convert/src/tscript.rs	importer	599	692	importers	pending
+crates/convert/src/tutorial.rs	importer	41	73	importers	pending
+crates/convert/src/water.rs	importer	244	352	importers	pending
+crates/convert/tests/bundled_builds.rs	test	87	87	-	out-of-scope (test)
+crates/convert/tests/import_determinism.rs	test	266	266	-	out-of-scope (test)
+crates/crash/src/dialog.rs	runtime	240	288	motor-physics-world	pending
+crates/crash/src/lib.rs	runtime	461	544	motor-physics-world	pending
+crates/crash/src/windows.rs	runtime	442	442	motor-physics-world	pending
+crates/crash/tests/capture.rs	test	464	464	-	out-of-scope (test)
+crates/effects-render/src/lib.rs	runtime	297	297	render	pending
+crates/effects-render/src/projector_runtime.rs	runtime	354	354	render	pending
+crates/effects-render/tests/adapter.rs	test	114	114	-	out-of-scope (test)
+crates/effects-render/tests/projector_runtime.rs	test	70	70	-	out-of-scope (test)
+crates/emitters/src/beam.rs	runtime	615	615	fx-audio-env	pending
+crates/emitters/src/corona.rs	runtime	455	455	fx-audio-env	pending
+crates/emitters/src/draw.rs	runtime	107	128	fx-audio-env	pending
+crates/emitters/src/emitter.rs	runtime	1291	1291	fx-audio-env	pending
+crates/emitters/src/fog.rs	runtime	276	276	fx-audio-env	pending
+crates/emitters/src/laser.rs	runtime	184	184	fx-audio-env	pending
+crates/emitters/src/lens_flare.rs	runtime	203	203	fx-audio-env	pending
+crates/emitters/src/lib.rs	runtime	26	26	fx-audio-env	pending
+crates/emitters/src/mesh.rs	runtime	153	153	fx-audio-env	pending
+crates/emitters/src/particle.rs	runtime	44	44	fx-audio-env	pending
+crates/emitters/src/particle_projector.rs	runtime	79	79	fx-audio-env	pending
+crates/emitters/src/projector.rs	runtime	245	245	fx-audio-env	pending
+crates/emitters/src/projector_geometry.rs	runtime	266	266	fx-audio-env	pending
+crates/emitters/src/props.rs	runtime	531	531	fx-audio-env	pending
+crates/emitters/src/random.rs	runtime	82	121	fx-audio-env	pending
+crates/emitters/src/ribbon.rs	runtime	44	44	fx-audio-env	pending
+crates/emitters/src/rope.rs	runtime	383	383	fx-audio-env	pending
+crates/emitters/src/rotation.rs	runtime	149	181	fx-audio-env	pending
+crates/emitters/src/shader_plan.rs	runtime	194	194	fx-audio-env	pending
+crates/emitters/src/spark.rs	runtime	160	160	fx-audio-env	pending
+crates/emitters/src/sprite.rs	runtime	325	325	fx-audio-env	pending
+crates/emitters/src/trail.rs	runtime	432	432	fx-audio-env	pending
+crates/emitters/tests/corona.rs	test	150	150	-	out-of-scope (test)
+crates/emitters/tests/emitter.rs	test	111	111	-	out-of-scope (test)
+crates/emitters/tests/fog.rs	test	184	184	-	out-of-scope (test)
+crates/emitters/tests/projector.rs	test	171	171	-	out-of-scope (test)
+crates/emitters/tests/projector_geometry.rs	test	154	154	-	out-of-scope (test)
+crates/emitters/tests/ribbons.rs	test	143	143	-	out-of-scope (test)
+crates/emitters/tests/shader_plan.rs	test	97	97	-	out-of-scope (test)
+crates/emitters/tests/spark_mesh_rope.rs	test	251	251	-	out-of-scope (test)
+crates/emitters/tests/sprite.rs	test	172	172	-	out-of-scope (test)
+crates/emitters/tests/sun_laser.rs	test	192	192	-	out-of-scope (test)
+crates/events-import/import_events.py	importer	64	64	importers	pending
+crates/events-import/test_import.py	importer	7	7	importers	pending
+crates/events-import/verify_catalog.py	importer	30	30	importers	pending
+crates/events/examples/events_probe.rs	test	133	133	-	out-of-scope (test)
+crates/events/src/bots.rs	runtime	165	193	events-minigames-runtime	pending
+crates/events/src/catalog.rs	runtime	787	787	events-minigames-runtime	pending
+crates/events/src/convert.rs	runtime	107	107	events-minigames-runtime	pending
+crates/events/src/lib.rs	runtime	11	11	events-minigames-runtime	pending
+crates/events/src/model.rs	runtime	401	401	events-minigames-runtime	pending
+crates/events/src/rules.rs	runtime	479	479	events-minigames-runtime	pending
+crates/events/src/runtime.rs	runtime	1620	1719	events-minigames-runtime	pending
+crates/events/src/semantics.rs	runtime	156	156	events-minigames-runtime	pending
+crates/events/src/testing.rs	runtime	246	246	events-minigames-runtime	pending
+crates/events/tests/runtime.rs	test	1009	1009	-	out-of-scope (test)
+crates/files/src/lib.rs	runtime	168	281	motor-physics-world	pending
+crates/foliage-import/src/main.rs	importer	129	129	importers	pending
+crates/foliage/src/content.rs	runtime	400	400	fx-audio-env	pending
+crates/foliage/src/foliage.wgsl	runtime	19	19	fx-audio-env	pending
+crates/foliage/src/gpu.rs	runtime	548	564	fx-audio-env	pending
+crates/foliage/src/lib.rs	runtime	9	9	fx-audio-env	pending
+crates/foliage/src/placement.rs	runtime	421	435	fx-audio-env	pending
+crates/foliage/src/testing.rs	runtime	197	197	fx-audio-env	pending
+crates/foliage/tests/common/mod.rs	test	224	224	-	out-of-scope (test)
+crates/foliage/tests/gpu.rs	test	219	219	-	out-of-scope (test)
+crates/foliage/tests/native.rs	test	256	256	-	out-of-scope (test)
+crates/fx-import/src/main.rs	importer	459	473	importers	pending
+crates/fx-import/verify_pack.py	importer	124	124	importers	pending
+crates/fx-runtime/examples/offscreen_gallery.rs	test	326	326	-	out-of-scope (test)
+crates/fx-runtime/examples/scene_lights.wgsl	test	24	24	-	out-of-scope (test)
+crates/fx-runtime/src/gpu.rs	runtime	557	557	fx-audio-env	pending
+crates/fx-runtime/src/lib.rs	runtime	7	7	fx-audio-env	pending
+crates/fx-runtime/src/pack.rs	runtime	284	284	fx-audio-env	pending
+crates/fx-runtime/src/particles.wgsl	runtime	77	77	fx-audio-env	pending
+crates/fx-runtime/src/testing.rs	runtime	255	255	fx-audio-env	pending
+crates/fx-runtime/src/world.rs	runtime	2035	2334	fx-audio-env	pending
+crates/fx-runtime/tests/gpu_contract.rs	test	677	677	-	out-of-scope (test)
+crates/fx-runtime/tests/local_view.rs	test	98	98	-	out-of-scope (test)
+crates/fx-runtime/tests/many_rooms_perf.rs	test	111	111	-	out-of-scope (test)
+crates/fx-runtime/tests/metal_sprites.rs	test	267	267	-	out-of-scope (test)
+crates/fx-runtime/tests/mirror_sprites.rs	test	229	229	-	out-of-scope (test)
+crates/fx-runtime/tests/runtime.rs	test	1716	1716	-	out-of-scope (test)
+crates/gltf/src/bin/bri-compile-model.rs	runtime	12	12	fx-audio-env	pending
+crates/gltf/src/lib.rs	runtime	11	11	fx-audio-env	pending
+crates/gltf/src/native.rs	runtime	342	342	fx-audio-env	pending
+crates/gltf/src/read.rs	runtime	412	431	fx-audio-env	pending
+crates/gltf/src/testing.rs	runtime	565	565	fx-audio-env	pending
+crates/gltf/src/write.rs	runtime	264	264	fx-audio-env	pending
+crates/identity/src/lib.rs	runtime	246	285	net	pending
+crates/minigames/examples/catalog_smoke.rs	test	120	120	-	out-of-scope (test)
+crates/minigames/src/lib.rs	runtime	1043	1043	events-minigames-runtime	pending
+crates/minigames/src/model.rs	runtime	877	877	events-minigames-runtime	pending
+crates/minigames/src/persistence.rs	runtime	188	188	events-minigames-runtime	pending
+crates/minigames/src/policy.rs	runtime	475	475	events-minigames-runtime	pending
+crates/minigames/src/rules.rs	runtime	143	143	events-minigames-runtime	pending
+crates/minigames/src/teams.rs	runtime	219	219	events-minigames-runtime	pending
+crates/minigames/tests/rules.rs	test	1301	1301	-	out-of-scope (test)
+crates/minigames/tests/teams.rs	test	618	618	-	out-of-scope (test)
+crates/motor/src/archetype.rs	runtime	954	1046	motor-physics-world	pending
+crates/motor/src/bones.rs	runtime	169	199	motor-physics-world	pending
+crates/motor/src/climb.rs	runtime	191	255	motor-physics-world	pending
+crates/motor/src/controller.rs	runtime	290	290	motor-physics-world	pending
+crates/motor/src/crouch.rs	runtime	98	173	motor-physics-world	pending
+crates/motor/src/lib.rs	runtime	11	11	motor-physics-world	pending
+crates/motor/src/momentum.rs	runtime	109	109	motor-physics-world	pending
+crates/motor/src/player.rs	runtime	3294	3366	motor-physics-world	pending
+crates/motor/src/player_types.rs	runtime	237	237	motor-physics-world	pending
+crates/motor/src/torque.rs	runtime	1405	1405	motor-physics-world	pending
+crates/motor/tests/climbing.rs	test	238	238	-	out-of-scope (test)
+crates/motor/tests/collider_blocks.rs	test	59	59	-	out-of-scope (test)
+crates/motor/tests/freelook_wire.rs	test	28	28	-	out-of-scope (test)
+crates/motor/tests/posture.rs	test	214	214	-	out-of-scope (test)
+crates/motor/tests/round_body.rs	test	166	166	-	out-of-scope (test)
+crates/motor/tests/spawn_recovery.rs	test	164	164	-	out-of-scope (test)
+crates/motor/tests/still_controller.rs	test	249	249	-	out-of-scope (test)
+crates/motor/tests/sweep_contact_frames.rs	test	126	126	-	out-of-scope (test)
+crates/net/build.rs	runtime	24	24	net	pending
+crates/net/examples/copy_job_timing/copy-timing/copy-timing.rhai	test	20	20	-	out-of-scope (test)
+crates/net/examples/copy_job_timing/main.rs	test	287	287	-	out-of-scope (test)
+crates/net/src/addon_data.rs	runtime	180	222	net	pending
+crates/net/src/address_code.rs	runtime	90	141	net	pending
+crates/net/src/admin_store.rs	runtime	115	186	net	pending
+crates/net/src/allocator.rs	runtime	43	55	net	pending
+crates/net/src/backlog.rs	runtime	87	165	net	pending
+crates/net/src/bin/bot_scenario_probe.rs	runtime	315	315	net	pending
+crates/net/src/bin/bri-replay.rs	runtime	323	323	net	pending
+crates/net/src/bin/bri-server.rs	runtime	242	242	net	pending
+crates/net/src/bin/build_load_probe.rs	runtime	152	152	net	pending
+crates/net/src/bin/network_probe.rs	runtime	137	137	net	pending
+crates/net/src/client.rs	runtime	1783	1783	net	pending
+crates/net/src/client/control_tests.rs	test	330	330	-	out-of-scope (test)
+crates/net/src/codec.rs	runtime	298	665	net	pending
+crates/net/src/codes.rs	runtime	284	284	net	pending
+crates/net/src/content_identity.rs	runtime	1569	2401	net	pending
+crates/net/src/dedicated.rs	runtime	577	635	net	pending
+crates/net/src/discovery.rs	runtime	150	192	net	pending
+crates/net/src/host_setup.rs	runtime	468	468	net	pending
+crates/net/src/impair.rs	runtime	292	425	net	pending
+crates/net/src/invite.rs	runtime	189	293	net	pending
+crates/net/src/lag.rs	runtime	64	121	net	pending
+crates/net/src/lib.rs	runtime	34	34	net	pending
+crates/net/src/map_content.rs	runtime	345	431	net	pending
+crates/net/src/natpmp.rs	runtime	193	279	net	pending
+crates/net/src/packages.rs	runtime	577	577	net	pending
+crates/net/src/protocol.rs	runtime	1622	1729	net	pending
+crates/net/src/reach.rs	runtime	323	475	net	pending
+crates/net/src/recovery.rs	runtime	166	198	net	pending
+crates/net/src/replay.rs	runtime	385	385	net	pending
+crates/net/src/replica.rs	runtime	802	802	net	pending
+crates/net/src/server.rs	runtime	2530	2888	net	pending
+crates/net/src/stream.rs	runtime	528	1349	net	pending
+crates/net/src/stun.rs	runtime	91	156	net	pending
+crates/net/src/testing/items.rs	runtime	475	475	net	pending
+crates/net/src/testing/mod.rs	runtime	298	319	net	pending
+crates/net/src/testing/vehicles.rs	runtime	301	301	net	pending
+crates/net/src/tick_clock.rs	runtime	24	44	net	pending
+crates/net/src/timer_resolution.rs	runtime	35	35	net	pending
+crates/net/src/traffic.rs	runtime	99	99	net	pending
+crates/net/src/upnp.rs	runtime	122	153	net	pending
+crates/net/src/voice.rs	runtime	498	656	net	pending
+crates/net/src/wire.rs	runtime	105	202	net	pending
+crates/net/tests/addon_map_change.rs	test	181	181	-	out-of-scope (test)
+crates/net/tests/all_features_soak.rs	test	726	726	-	out-of-scope (test)
+crates/net/tests/animation_metadata.rs	test	469	469	-	out-of-scope (test)
+crates/net/tests/bandwidth.rs	test	936	936	-	out-of-scope (test)
+crates/net/tests/body_pose_metadata.rs	test	303	303	-	out-of-scope (test)
+crates/net/tests/chat_while_joining.rs	test	603	603	-	out-of-scope (test)
+crates/net/tests/common/mod.rs	test	97	97	-	out-of-scope (test)
+crates/net/tests/crash_rejoin_journey.rs	test	389	389	-	out-of-scope (test)
+crates/net/tests/dedicated_shutdown.rs	test	139	139	-	out-of-scope (test)
+crates/net/tests/endurance.rs	test	257	257	-	out-of-scope (test)
+crates/net/tests/event_storm.rs	test	193	193	-	out-of-scope (test)
+crates/net/tests/gate/mod.rs	test	311	311	-	out-of-scope (test)
+crates/net/tests/hardening_net.rs	test	997	997	-	out-of-scope (test)
+crates/net/tests/host_setup.rs	test	472	472	-	out-of-scope (test)
+crates/net/tests/large_build_stress.rs	test	288	288	-	out-of-scope (test)
+crates/net/tests/link_loss.rs	test	91	91	-	out-of-scope (test)
+crates/net/tests/loopback.rs	test	3766	3766	-	out-of-scope (test)
+crates/net/tests/memory_census.rs	test	127	127	-	out-of-scope (test)
+crates/net/tests/package_sync.rs	test	1569	1569	-	out-of-scope (test)
+crates/net/tests/participant_capacity.rs	test	72	72	-	out-of-scope (test)
+crates/net/tests/playground.rs	test	740	740	-	out-of-scope (test)
+crates/net/tests/protocol_changes.rs	test	30	30	-	out-of-scope (test)
+crates/net/tests/rallypack.rs	test	124	124	-	out-of-scope (test)
+crates/net/tests/rallypack_p90.rs	test	542	542	-	out-of-scope (test)
+crates/net/tests/recovery_sweep.rs	test	43	43	-	out-of-scope (test)
+crates/net/tests/red_team.rs	test	180	180	-	out-of-scope (test)
+crates/net/tests/release_gate.rs	test	2139	2139	-	out-of-scope (test)
+crates/net/tests/replication.rs	test	1559	1559	-	out-of-scope (test)
+crates/net/tests/save_probe.rs	test	53	53	-	out-of-scope (test)
+crates/net/tests/server_leaves_checkout.rs	test	56	56	-	out-of-scope (test)
+crates/net/tests/showcase.rs	test	206	206	-	out-of-scope (test)
+crates/net/tests/sized_join.rs	test	281	281	-	out-of-scope (test)
+crates/net/tests/soak.rs	test	234	234	-	out-of-scope (test)
+crates/net/tests/state_limits.rs	test	96	96	-	out-of-scope (test)
+crates/net/tests/stress_campaign.rs	test	402	402	-	out-of-scope (test)
+crates/net/tests/voice.rs	test	320	320	-	out-of-scope (test)
+crates/net/tests/voice_policy.rs	test	1301	1301	-	out-of-scope (test)
+crates/net/tests/wire_benchmark.rs	test	76	76	-	out-of-scope (test)
+crates/net/tests/world_safety.rs	test	315	315	-	out-of-scope (test)
+crates/package-runtime/src/bin/bri-addon-check.rs	runtime	113	113	package-runtime	pending
+crates/package-runtime/src/bot_objectives.rs	runtime	491	639	package-runtime	pending
+crates/package-runtime/src/check.rs	runtime	964	1020	package-runtime	pending
+crates/package-runtime/src/content.rs	runtime	3161	3458	package-runtime	pending
+crates/package-runtime/src/lib.rs	runtime	55	55	package-runtime	pending
+crates/package-runtime/src/manifest.rs	runtime	334	334	package-runtime	pending
+crates/package-runtime/src/noise.rs	runtime	34	54	package-runtime	pending
+crates/package-runtime/src/ops/bots.rs	runtime	233	233	package-runtime	pending
+crates/package-runtime/src/ops/brick_events.rs	runtime	61	61	package-runtime	pending
+crates/package-runtime/src/ops/build.rs	runtime	411	411	package-runtime	pending
+crates/package-runtime/src/ops/chat.rs	runtime	354	354	package-runtime	pending
+crates/package-runtime/src/ops/damage.rs	runtime	166	166	package-runtime	pending
+crates/package-runtime/src/ops/effects.rs	runtime	412	471	package-runtime	pending
+crates/package-runtime/src/ops/entity.rs	runtime	70	70	package-runtime	pending
+crates/package-runtime/src/ops/environment.rs	runtime	24	24	package-runtime	pending
+crates/package-runtime/src/ops/lighting.rs	runtime	29	29	package-runtime	pending
+crates/package-runtime/src/ops/list.rs	runtime	236	236	package-runtime	pending
+crates/package-runtime/src/ops/log.rs	runtime	46	46	package-runtime	pending
+crates/package-runtime/src/ops/minigame.rs	runtime	291	291	package-runtime	pending
+crates/package-runtime/src/ops/mod.rs	runtime	681	718	package-runtime	pending
+crates/package-runtime/src/ops/movers.rs	runtime	57	57	package-runtime	pending
+crates/package-runtime/src/ops/physics.rs	runtime	386	386	package-runtime	pending
+crates/package-runtime/src/ops/player.rs	runtime	1207	1238	package-runtime	pending
+crates/package-runtime/src/ops/storage.rs	runtime	21	21	package-runtime	pending
+crates/package-runtime/src/ops/world_edit.rs	runtime	350	350	package-runtime	pending
+crates/package-runtime/src/package.rs	runtime	1359	1359	package-runtime	pending
+crates/package-runtime/src/panel.rs	runtime	675	928	package-runtime	pending
+crates/package-runtime/src/report.rs	runtime	165	264	package-runtime	pending
+crates/package-runtime/src/script.rs	runtime	5737	5810	package-runtime	pending
+crates/package-runtime/src/script/bots.rs	runtime	287	287	package-runtime	pending
+crates/package-runtime/src/script/games.rs	runtime	1099	1099	package-runtime	pending
+crates/package-runtime/src/script/interop.rs	runtime	348	348	package-runtime	pending
+crates/package-runtime/src/script/lint.rs	runtime	174	235	package-runtime	pending
+crates/package-runtime/src/script/math.rs	runtime	115	200	package-runtime	pending
+crates/package-runtime/src/script/movers.rs	runtime	58	58	package-runtime	pending
+crates/package-runtime/src/script/physics.rs	runtime	392	392	package-runtime	pending
+crates/package-runtime/src/script/view.rs	runtime	196	196	package-runtime	pending
+crates/package-runtime/src/script/volumes.rs	runtime	44	44	package-runtime	pending
+crates/package-runtime/src/state.rs	runtime	218	218	package-runtime	pending
+crates/package-runtime/src/timing.rs	runtime	389	561	package-runtime	pending
+crates/package-runtime/tests/check.rs	test	531	531	-	out-of-scope (test)
+crates/package-runtime/tests/co_located.rs	test	237	237	-	out-of-scope (test)
+crates/package-runtime/tests/commando_kills.rs	test	75	75	-	out-of-scope (test)
+crates/package-runtime/tests/hardening_sandbox.rs	test	1562	1562	-	out-of-scope (test)
+crates/package-runtime/tests/left_out.rs	test	205	205	-	out-of-scope (test)
+crates/package-runtime/tests/npc_reactions.rs	test	328	328	-	out-of-scope (test)
+crates/package-runtime/tests/samples.rs	test	303	303	-	out-of-scope (test)
+crates/package-runtime/tests/script_docs.rs	test	80	80	-	out-of-scope (test)
+crates/package-runtime/tests/stresslab.rs	test	522	522	-	out-of-scope (test)
+crates/package/src/addon.rs	runtime	168	168	events-minigames-runtime	pending
+crates/package/src/capability.rs	runtime	94	109	events-minigames-runtime	pending
+crates/package/src/classic.rs	runtime	625	987	events-minigames-runtime	pending
+crates/package/src/core_addons.rs	runtime	67	190	events-minigames-runtime	pending
+crates/package/src/defaults.rs	runtime	534	1301	events-minigames-runtime	pending
+crates/package/src/diag.rs	runtime	127	127	events-minigames-runtime	pending
+crates/package/src/environment.rs	runtime	559	825	events-minigames-runtime	pending
+crates/package/src/health.rs	runtime	463	710	events-minigames-runtime	pending
+crates/package/src/id.rs	runtime	303	412	events-minigames-runtime	pending
+crates/package/src/json_edit.rs	runtime	255	318	events-minigames-runtime	pending
+crates/package/src/lib.rs	runtime	32	32	events-minigames-runtime	pending
+crates/package/src/library.rs	runtime	1612	2185	events-minigames-runtime	pending
+crates/package/src/music_folder.rs	runtime	277	493	events-minigames-runtime	pending
+crates/package/src/packages.rs	runtime	329	410	events-minigames-runtime	pending
+crates/package/src/path.rs	runtime	71	124	events-minigames-runtime	pending
+crates/package/src/setting.rs	runtime	616	730	events-minigames-runtime	pending
+crates/package/src/sync.rs	runtime	720	1054	events-minigames-runtime	pending
+crates/package/src/testing.rs	runtime	74	159	events-minigames-runtime	pending
+crates/package/tests/addon_folder_safety.rs	test	337	337	-	out-of-scope (test)
+crates/physics/src/bin/content_probe.rs	runtime	204	204	motor-physics-world	pending
+crates/physics/src/bin/map_collision_probe.rs	runtime	108	108	motor-physics-world	pending
+crates/physics/src/blocks.rs	runtime	56	88	motor-physics-world	pending
+crates/physics/src/content.rs	runtime	211	324	motor-physics-world	pending
+crates/physics/src/lib.rs	runtime	72	72	motor-physics-world	pending
+crates/physics/src/portal.rs	runtime	348	433	motor-physics-world	pending
+crates/physics/src/terrain.rs	runtime	360	559	motor-physics-world	pending
+crates/progress/src/lib.rs	runtime	326	456	motor-physics-world	pending
+crates/render/examples/crowd_lighting.rs	test	233	233	-	out-of-scope (test)
+crates/render/examples/lighting_cost.rs	test	77	77	-	out-of-scope (test)
+crates/render/examples/shader_size.rs	test	86	86	-	out-of-scope (test)
+crates/render/src/ambient_occlusion.rs	runtime	296	296	render	pending
+crates/render/src/ambient_occlusion.wgsl	runtime	107	107	render	pending
+crates/render/src/bin/brick_preview.rs	runtime	140	140	render	pending
+crates/render/src/bin/interior_preview.rs	runtime	200	200	render	pending
+crates/render/src/bin/model_preview.rs	runtime	216	216	render	pending
+crates/render/src/bin/prepare_lighting.rs	runtime	125	125	render	pending
+crates/render/src/bloom.rs	runtime	341	363	render	pending
+crates/render/src/brick_preview.wgsl	runtime	14	14	render	pending
+crates/render/src/buffer_init.rs	runtime	42	97	render	pending
+crates/render/src/color.rs	runtime	67	67	render	pending
+crates/render/src/color.wgsl	runtime	10	10	render	pending
+crates/render/src/decals.rs	runtime	638	638	render	pending
+crates/render/src/device_probe.rs	runtime	249	256	render	pending
+crates/render/src/dynamic_sprites.rs	runtime	716	716	render	pending
+crates/render/src/dynamic_sprites.wgsl	runtime	77	77	render	pending
+crates/render/src/environment_choices.rs	runtime	545	881	render	pending
+crates/render/src/environment_planes.rs	runtime	210	321	render	pending
+crates/render/src/environment_probe.rs	runtime	565	565	render	pending
+crates/render/src/environment_scene.rs	runtime	337	427	render	pending
+crates/render/src/far_tiles.rs	runtime	614	1167	render	pending
+crates/render/src/fog.wgsl	runtime	56	56	render	pending
+crates/render/src/kept_shadows.rs	runtime	541	713	render	pending
+crates/render/src/lens_flare.rs	runtime	251	251	render	pending
+crates/render/src/lens_flare.wgsl	runtime	28	28	render	pending
+crates/render/src/lib.rs	runtime	216	216	render	pending
+crates/render/src/light_grid.rs	runtime	228	358	render	pending
+crates/render/src/light_volume.rs	runtime	792	792	render	pending
+crates/render/src/lighting_parameters.rs	runtime	199	288	render	pending
+crates/render/src/lighting_report.rs	runtime	133	133	render	pending
+crates/render/src/lines.rs	runtime	187	212	render	pending
+crates/render/src/lines.wgsl	runtime	16	16	render	pending
+crates/render/src/map_lighting.rs	runtime	2012	2907	render	pending
+crates/render/src/mipmap.rs	runtime	126	191	render	pending
+crates/render/src/mirror.wgsl	runtime	96	96	render	pending
+crates/render/src/offscreen.rs	runtime	52	52	render	pending
+crates/render/src/output.wgsl	runtime	67	67	render	pending
+crates/render/src/pool.rs	runtime	248	271	render	pending
+crates/render/src/projected_textures.rs	runtime	581	581	render	pending
+crates/render/src/projected_textures.wgsl	runtime	99	99	render	pending
+crates/render/src/reflection.rs	runtime	1451	1923	render	pending
+crates/render/src/scene.rs	runtime	7260	7579	render	pending
+crates/render/src/scene_loader.rs	runtime	469	1987	render	pending
+crates/render/src/shadow.rs	runtime	2002	2619	render	pending
+crates/render/src/shadow.wgsl	runtime	59	59	render	pending
+crates/render/src/shape_material.rs	runtime	89	153	render	pending
+crates/render/src/shape_scene.rs	runtime	214	214	render	pending
+crates/render/src/sky_links.wgsl	runtime	75	75	render	pending
+crates/render/src/sky_visibility.rs	runtime	871	905	render	pending
+crates/render/src/sky_visibility.wgsl	runtime	85	85	render	pending
+crates/render/src/sun_shadows.wgsl	runtime	693	693	render	pending
+crates/render/src/surface_projections.rs	runtime	700	700	render	pending
+crates/render/src/surface_projections.wgsl	runtime	103	103	render	pending
+crates/render/src/terrain_scene.rs	runtime	358	607	render	pending
+crates/render/src/testing.rs	runtime	36	36	render	pending
+crates/render/src/textured.rs	runtime	289	289	render	pending
+crates/render/src/textured.wgsl	runtime	17	17	render	pending
+crates/render/src/timing.rs	runtime	179	179	render	pending
+crates/render/src/upscale.rs	runtime	184	200	render	pending
+crates/render/src/vignette.rs	runtime	149	149	render	pending
+crates/render/src/vignette.wgsl	runtime	33	33	render	pending
+crates/render/src/water_scene.rs	runtime	547	669	render	pending
+crates/render/src/world/classic.wgsl	runtime	37	37	render	pending
+crates/render/src/world/common.wgsl	runtime	1491	1491	render	pending
+crates/render/src/world/dynamic.wgsl	runtime	101	101	render	pending
+crates/render/src/world/lightmapped.wgsl	runtime	159	159	render	pending
+crates/render/src/world/no_sky.wgsl	runtime	3	3	render	pending
+crates/render/src/world/shaded.wgsl	runtime	19	19	render	pending
+crates/render/src/world/sky.wgsl	runtime	171	171	render	pending
+crates/render/src/world/unified.wgsl	runtime	73	73	render	pending
+crates/render/src/world_shapes.rs	runtime	216	252	render	pending
+crates/render/src/world_shapes.wgsl	runtime	29	29	render	pending
+crates/render/tests/animated_uv.rs	test	342	342	-	out-of-scope (test)
+crates/render/tests/baked_actor_lit.rs	test	98	98	-	out-of-scope (test)
+crates/render/tests/baked_lightmap.rs	test	172	172	-	out-of-scope (test)
+crates/render/tests/baked_mover_colors.rs	test	73	73	-	out-of-scope (test)
+crates/render/tests/bloom.rs	test	106	106	-	out-of-scope (test)
+crates/render/tests/brick_fx_instances.rs	test	211	211	-	out-of-scope (test)
+crates/render/tests/clip_planes.rs	test	167	167	-	out-of-scope (test)
+crates/render/tests/decals.rs	test	197	197	-	out-of-scope (test)
+crates/render/tests/depth_precision.rs	test	153	153	-	out-of-scope (test)
+crates/render/tests/device_probe.rs	test	20	20	-	out-of-scope (test)
+crates/render/tests/display_ramp.rs	test	96	96	-	out-of-scope (test)
+crates/render/tests/distant_shadow_reach.rs	test	148	148	-	out-of-scope (test)
+crates/render/tests/dynamic_lighting.rs	test	371	371	-	out-of-scope (test)
+crates/render/tests/dynamic_spot.rs	test	70	70	-	out-of-scope (test)
+crates/render/tests/dynamic_sprites.rs	test	340	340	-	out-of-scope (test)
+crates/render/tests/dynamic_unlit.rs	test	357	357	-	out-of-scope (test)
+crates/render/tests/empty_scene.rs	test	80	80	-	out-of-scope (test)
+crates/render/tests/frame_blend.rs	test	141	141	-	out-of-scope (test)
+crates/render/tests/indoor_reflection.rs	test	149	149	-	out-of-scope (test)
+crates/render/tests/layer_blend.rs	test	158	158	-	out-of-scope (test)
+crates/render/tests/light_volume.rs	test	765	765	-	out-of-scope (test)
+crates/render/tests/lighting_environment.rs	test	767	767	-	out-of-scope (test)
+crates/render/tests/lightmap_sky_share.rs	test	45	45	-	out-of-scope (test)
+crates/render/tests/map_floor.rs	test	64	64	-	out-of-scope (test)
+crates/render/tests/map_fog.rs	test	67	67	-	out-of-scope (test)
+crates/render/tests/map_light_budget.rs	test	53	53	-	out-of-scope (test)
+crates/render/tests/map_lighting.rs	test	791	791	-	out-of-scope (test)
+crates/render/tests/map_sun.rs	test	76	76	-	out-of-scope (test)
+crates/render/tests/metal.rs	test	540	540	-	out-of-scope (test)
+crates/render/tests/mirrors.rs	test	1219	1219	-	out-of-scope (test)
+crates/render/tests/modern_lighting.rs	test	339	339	-	out-of-scope (test)
+crates/render/tests/multiplicative_surface.rs	test	96	96	-	out-of-scope (test)
+crates/render/tests/night_far_map_edge.rs	test	178	178	-	out-of-scope (test)
+crates/render/tests/normal_map_frame.rs	test	294	294	-	out-of-scope (test)
+crates/render/tests/pcss_sun_shadows.rs	test	463	463	-	out-of-scope (test)
+crates/render/tests/persistent_scene.rs	test	2454	2454	-	out-of-scope (test)
+crates/render/tests/physical_surface.rs	test	183	183	-	out-of-scope (test)
+crates/render/tests/pipeline_time.rs	test	32	32	-	out-of-scope (test)
+crates/render/tests/plasma_shell.rs	test	110	110	-	out-of-scope (test)
+crates/render/tests/point_light_cone.rs	test	115	115	-	out-of-scope (test)
+crates/render/tests/projected_textures.rs	test	366	366	-	out-of-scope (test)
+crates/render/tests/repeating_water.rs	test	439	439	-	out-of-scope (test)
+crates/render/tests/shader_validation.rs	test	48	48	-	out-of-scope (test)
+crates/render/tests/shadow_occluders.rs	test	887	887	-	out-of-scope (test)
+crates/render/tests/surface_projections.rs	test	387	387	-	out-of-scope (test)
+crates/render/tests/texture_filtering.rs	test	24	24	-	out-of-scope (test)
+crates/render/tests/tint_mask.rs	test	134	134	-	out-of-scope (test)
+crates/render/tests/unified_lamp_geometry.rs	test	243	243	-	out-of-scope (test)
+crates/render/tests/unified_lamp_quality.rs	test	94	94	-	out-of-scope (test)
+crates/render/tests/unified_lamp_updates.rs	test	285	285	-	out-of-scope (test)
+crates/render/tests/unified_lighting.rs	test	318	318	-	out-of-scope (test)
+crates/render/tests/unified_lighting/common.rs	test	395	395	-	out-of-scope (test)
+crates/render/tests/vertex_light.rs	test	90	90	-	out-of-scope (test)
+crates/render/tests/zone_culling.rs	test	81	81	-	out-of-scope (test)
+crates/rendezvous/src/bin/bri-rendezvous.rs	runtime	80	80	net	pending
+crates/rendezvous/src/lib.rs	runtime	8	8	net	pending
+crates/rendezvous/src/natsim.rs	runtime	279	338	net	pending
+crates/rendezvous/src/proto.rs	runtime	227	268	net	pending
+crates/rendezvous/src/relay.rs	runtime	175	222	net	pending
+crates/rendezvous/src/service.rs	runtime	389	389	net	pending
+crates/sim/examples/nav_route.rs	test	174	174	-	out-of-scope (test)
+crates/sim/src/archetype.rs	runtime	11	11	sim-core	pending
+crates/sim/src/bin/bri-addon-run.rs	runtime	257	257	sim-core	pending
+crates/sim/src/bin/building_probe.rs	runtime	192	192	sim-core	pending
+crates/sim/src/bin/player_probe.rs	runtime	146	146	sim-core	pending
+crates/sim/src/blueprint.rs	runtime	992	1173	sim-core	pending
+crates/sim/src/bot_kind.rs	runtime	789	943	sim-bots-a	pending
+crates/sim/src/bot_kind/surprise.rs	runtime	68	68	sim-bots-a	pending
+crates/sim/src/bot_kind/team.rs	runtime	95	95	sim-bots-a	pending
+crates/sim/src/bot_kind/tuning.rs	runtime	231	295	sim-bots-a	pending
+crates/sim/src/chunks.rs	runtime	315	315	sim-core	pending
+crates/sim/src/cpu_time.rs	runtime	53	53	sim-core	pending
+crates/sim/src/crouch.rs	runtime	2	2	sim-core	pending
+crates/sim/src/definitions.rs	runtime	515	758	sim-core	pending
+crates/sim/src/drop_later.rs	runtime	22	22	sim-core	pending
+crates/sim/src/gait.rs	runtime	524	799	sim-core	pending
+crates/sim/src/ghost.rs	runtime	66	66	sim-core	pending
+crates/sim/src/grid.rs	runtime	485	891	sim-core	pending
+crates/sim/src/id_map.rs	runtime	105	127	sim-core	pending
+crates/sim/src/item_spawners.rs	runtime	354	354	sim-core	pending
+crates/sim/src/lib.rs	runtime	41	41	sim-core	pending
+crates/sim/src/links.rs	runtime	282	282	sim-core	pending
+crates/sim/src/map.rs	runtime	927	1281	sim-core	pending
+crates/sim/src/map_catalog.rs	runtime	223	384	sim-core	pending
+crates/sim/src/mirror.rs	runtime	244	484	sim-core	pending
+crates/sim/src/nav.rs	runtime	2797	4964	sim-core	pending
+crates/sim/src/parking.rs	runtime	86	86	sim-core	pending
+crates/sim/src/player.rs	runtime	44	66	sim-core	pending
+crates/sim/src/player_types.rs	runtime	2	2	sim-core	pending
+crates/sim/src/prediction.rs	runtime	1588	1588	sim-core	pending
+crates/sim/src/presentation.rs	runtime	737	1010	sim-core	pending
+crates/sim/src/reach.rs	runtime	754	1017	sim-bots-a	pending
+crates/sim/src/reach/handling.rs	runtime	570	726	sim-bots-a	pending
+crates/sim/src/replay.rs	runtime	1654	1654	sim-core	pending
+crates/sim/src/rewind.rs	runtime	115	147	sim-core	pending
+crates/sim/src/route.rs	runtime	783	1132	sim-core	pending
+crates/sim/src/session.rs	runtime	3897	4006	sim-core	pending
+crates/sim/src/session/admin.rs	runtime	909	909	sim-session-1	pending
+crates/sim/src/session/admin_players.rs	runtime	270	270	sim-session-1	pending
+crates/sim/src/session/admin_world.rs	runtime	159	159	sim-session-1	pending
+crates/sim/src/session/animation.rs	runtime	1351	1513	sim-session-1	pending
+crates/sim/src/session/blueprints.rs	runtime	1025	1025	sim-session-1	pending
+crates/sim/src/session/blueprints/extras.rs	runtime	114	114	sim-session-1	pending
+crates/sim/src/session/blueprints/plant.rs	runtime	509	509	sim-session-1	pending
+crates/sim/src/session/blueprints/select.rs	runtime	356	356	sim-session-1	pending
+crates/sim/src/session/bodies.rs	runtime	360	360	sim-session-1	pending
+crates/sim/src/session/body_pose.rs	runtime	197	197	sim-session-1	pending
+crates/sim/src/session/bots.rs	runtime	1356	1356	sim-session-1	pending
+crates/sim/src/session/bots/ability.rs	runtime	237	237	sim-bots-a	pending
+crates/sim/src/session/bots/act.rs	runtime	379	801	sim-bots-a	pending
+crates/sim/src/session/bots/arming.rs	runtime	212	292	sim-bots-a	pending
+crates/sim/src/session/bots/behaviour.rs	runtime	412	868	sim-bots-a	pending
+crates/sim/src/session/bots/brain.rs	runtime	723	723	sim-bots-a	pending
+crates/sim/src/session/bots/breach.rs	runtime	349	488	sim-bots-a	pending
+crates/sim/src/session/bots/cadence.rs	runtime	113	237	sim-bots-a	pending
+crates/sim/src/session/bots/charged_control.rs	runtime	88	144	sim-bots-a	pending
+crates/sim/src/session/bots/claims.rs	runtime	406	600	sim-bots-a	pending
+crates/sim/src/session/bots/combat.rs	runtime	2365	3000	sim-bots-a	pending
+crates/sim/src/session/bots/combat_objectives.rs	runtime	253	391	sim-bots-a	pending
+crates/sim/src/session/bots/contest.rs	runtime	374	509	sim-bots-a	pending
+crates/sim/src/session/bots/controls.rs	runtime	211	211	sim-bots-a	pending
+crates/sim/src/session/bots/cooldown.rs	runtime	60	77	sim-bots-a	pending
+crates/sim/src/session/bots/explore.rs	runtime	267	351	sim-bots-a	pending
+crates/sim/src/session/bots/extras.rs	runtime	915	1064	sim-bots-a	pending
+crates/sim/src/session/bots/fire.rs	runtime	688	688	sim-bots-a	pending
+crates/sim/src/session/bots/footwork_tests.rs	test	30	30	-	out-of-scope (test)
+crates/sim/src/session/bots/harm.rs	runtime	555	972	sim-bots-a	pending
+crates/sim/src/session/bots/hearing.rs	runtime	250	250	sim-bots-a	pending
+crates/sim/src/session/bots/hop_tests.rs	test	119	119	-	out-of-scope (test)
+crates/sim/src/session/bots/intents.rs	runtime	206	231	sim-bots-a	pending
+crates/sim/src/session/bots/interactions.rs	runtime	2766	3192	sim-bots-a	pending
+crates/sim/src/session/bots/interactions/ramp.rs	runtime	380	380	sim-bots-a	pending
+crates/sim/src/session/bots/interactions/recovery.rs	runtime	74	95	sim-bots-a	pending
+crates/sim/src/session/bots/interactions/road.rs	runtime	100	118	sim-bots-a	pending
+crates/sim/src/session/bots/interactions/traffic.rs	runtime	345	580	sim-bots-a	pending
+crates/sim/src/session/bots/lifecycle.rs	runtime	965	1462	sim-bots-a	pending
+crates/sim/src/session/bots/looks.rs	runtime	94	152	sim-bots-a	pending
+crates/sim/src/session/bots/navigation.rs	runtime	124	234	sim-bots-a	pending
+crates/sim/src/session/bots/navigation_body_tests.rs	test	636	636	-	out-of-scope (test)
+crates/sim/src/session/bots/objectives.rs	runtime	1146	1570	sim-bots-a	pending
+crates/sim/src/session/bots/objectives/discover.rs	runtime	545	545	sim-bots-a	pending
+crates/sim/src/session/bots/objectives/project.rs	runtime	800	800	sim-bots-a	pending
+crates/sim/src/session/bots/objectives/turn.rs	runtime	462	462	sim-bots-a	pending
+crates/sim/src/session/bots/package_objectives.rs	runtime	587	587	sim-bots-a	pending
+crates/sim/src/session/bots/path.rs	runtime	436	436	sim-bots-a	pending
+crates/sim/src/session/bots/perception.rs	runtime	777	1290	sim-bots-a	pending
+crates/sim/src/session/bots/physical_objectives.rs	runtime	991	1203	sim-bots-a	pending
+crates/sim/src/session/bots/planning.rs	runtime	555	1506	sim-bots-a	pending
+crates/sim/src/session/bots/reports.rs	runtime	243	243	sim-bots-a	pending
+crates/sim/src/session/bots/search_memory.rs	runtime	192	348	sim-bots-a	pending
+crates/sim/src/session/bots/shove.rs	runtime	104	306	sim-bots-a	pending
+crates/sim/src/session/bots/sight.rs	runtime	314	444	sim-bots-a	pending
+crates/sim/src/session/bots/sightlines.rs	runtime	442	571	sim-bots-a	pending
+crates/sim/src/session/bots/spots.rs	runtime	527	783	sim-bots-a	pending
+crates/sim/src/session/bots/step/aim.rs	runtime	267	267	sim-bots-a	pending
+crates/sim/src/session/bots/step/appraise.rs	runtime	444	444	sim-bots-a	pending
+crates/sim/src/session/bots/step/choose.rs	runtime	519	519	sim-bots-a	pending
+crates/sim/src/session/bots/step/finish.rs	runtime	345	345	sim-bots-a	pending
+crates/sim/src/session/bots/step/gaze.rs	runtime	310	310	sim-bots-a	pending
+crates/sim/src/session/bots/step/mod.rs	runtime	79	79	sim-bots-a	pending
+crates/sim/src/session/bots/step/motion.rs	runtime	358	358	sim-bots-a	pending
+crates/sim/src/session/bots/step/perform.rs	runtime	340	340	sim-bots-a	pending
+crates/sim/src/session/bots/step/play.rs	runtime	264	264	sim-bots-a	pending
+crates/sim/src/session/bots/step/route.rs	runtime	220	220	sim-bots-a	pending
+crates/sim/src/session/bots/step/sense.rs	runtime	170	170	sim-bots-a	pending
+crates/sim/src/session/bots/strafe_tests.rs	test	46	46	-	out-of-scope (test)
+crates/sim/src/session/bots/surprise.rs	runtime	1824	1824	sim-bots-a	pending
+crates/sim/src/session/bots/tactics.rs	runtime	917	1860	sim-bots-a	pending
+crates/sim/src/session/bots/team.rs	runtime	576	1007	sim-bots-a	pending
+crates/sim/src/session/bots/trap_progress_tests.rs	test	31	31	-	out-of-scope (test)
+crates/sim/src/session/bots/tuning.rs	runtime	245	378	sim-bots-a	pending
+crates/sim/src/session/bots/weapon.rs	runtime	93	93	sim-bots-a	pending
+crates/sim/src/session/bots/why.rs	runtime	273	398	sim-bots-a	pending
+crates/sim/src/session/bots/work_objectives.rs	runtime	677	677	sim-bots-a	pending
+crates/sim/src/session/bots/work_tests.rs	test	72	72	-	out-of-scope (test)
+crates/sim/src/session/breakables.rs	runtime	171	171	sim-session-1	pending
+crates/sim/src/session/build_load.rs	runtime	438	450	sim-session-1	pending
+crates/sim/src/session/camera_path.rs	runtime	321	409	sim-session-1	pending
+crates/sim/src/session/combat.rs	runtime	3845	4713	sim-session-1	pending
+crates/sim/src/session/connections.rs	runtime	78	260	sim-session-1	pending
+crates/sim/src/session/control.rs	runtime	480	480	sim-session-1	pending
+crates/sim/src/session/copy_edits.rs	runtime	645	712	sim-session-1	pending
+crates/sim/src/session/copy_edits/box_jobs.rs	runtime	397	397	sim-session-1	pending
+crates/sim/src/session/copy_edits/jobs.rs	runtime	495	495	sim-session-1	pending
+crates/sim/src/session/copy_jobs.rs	runtime	299	299	sim-session-1	pending
+crates/sim/src/session/copy_store.rs	runtime	755	755	sim-session-1	pending
+crates/sim/src/session/crossings.rs	runtime	82	113	sim-session-1	pending
+crates/sim/src/session/death_results.rs	runtime	63	182	sim-session-1	pending
+crates/sim/src/session/debris.rs	runtime	238	238	sim-session-1	pending
+crates/sim/src/session/destruction.rs	runtime	1263	1263	sim-session-1	pending
+crates/sim/src/session/destruction/tests.rs	test	1391	1391	-	out-of-scope (test)
+crates/sim/src/session/dirty.rs	runtime	77	117	sim-session-1	pending
+crates/sim/src/session/environment.rs	runtime	59	59	sim-session-1	pending
+crates/sim/src/session/events.rs	runtime	2214	2239	sim-session-1	pending
+crates/sim/src/session/fracture.rs	runtime	230	458	sim-session-1	pending
+crates/sim/src/session/grips.rs	runtime	322	376	sim-session-1	pending
+crates/sim/src/session/highlight.rs	runtime	276	276	sim-session-1	pending
+crates/sim/src/session/inventory.rs	runtime	240	240	sim-session-1	pending
+crates/sim/src/session/items.rs	runtime	280	377	sim-session-1	pending
+crates/sim/src/session/map_change.rs	runtime	221	221	sim-session-1	pending
+crates/sim/src/session/map_lights.rs	runtime	64	64	sim-session-1	pending
+crates/sim/src/session/map_movers.rs	runtime	476	595	sim-session-1	pending
+crates/sim/src/session/movables.rs	runtime	1665	1665	sim-session-1	pending
+crates/sim/src/session/movables/perform.rs	runtime	469	469	sim-session-1	pending
+crates/sim/src/session/packages.rs	runtime	4772	4895	sim-session-1	pending
+crates/sim/src/session/packages/addon_events.rs	runtime	83	95	sim-session-2	pending
+crates/sim/src/session/packages/bot_objectives.rs	runtime	395	395	sim-session-2	pending
+crates/sim/src/session/packages/brick_events.rs	runtime	670	670	sim-session-2	pending
+crates/sim/src/session/packages/brick_fields.rs	runtime	104	137	sim-session-2	pending
+crates/sim/src/session/packages/brick_hooks.rs	runtime	214	214	sim-session-2	pending
+crates/sim/src/session/packages/chat_hooks.rs	runtime	224	224	sim-session-2	pending
+crates/sim/src/session/packages/contacts.rs	runtime	317	317	sim-session-2	pending
+crates/sim/src/session/packages/copy_hooks.rs	runtime	339	339	sim-session-2	pending
+crates/sim/src/session/packages/game_hooks.rs	runtime	1032	1032	sim-session-2	pending
+crates/sim/src/session/packages/host_data.rs	runtime	123	123	sim-session-2	pending
+crates/sim/src/session/packages/item_hooks.rs	runtime	598	598	sim-session-2	pending
+crates/sim/src/session/packages/object_hooks.rs	runtime	186	186	sim-session-2	pending
+crates/sim/src/session/packages/panels.rs	runtime	161	161	sim-session-2	pending
+crates/sim/src/session/packages/perform/bots.rs	runtime	99	99	sim-session-2	pending
+crates/sim/src/session/packages/perform/brick_events.rs	runtime	34	34	sim-session-2	pending
+crates/sim/src/session/packages/perform/build.rs	runtime	504	504	sim-session-2	pending
+crates/sim/src/session/packages/perform/chat.rs	runtime	348	348	sim-session-2	pending
+crates/sim/src/session/packages/perform/damage.rs	runtime	155	155	sim-session-2	pending
+crates/sim/src/session/packages/perform/effects.rs	runtime	366	366	sim-session-2	pending
+crates/sim/src/session/packages/perform/entity.rs	runtime	73	73	sim-session-2	pending
+crates/sim/src/session/packages/perform/environment.rs	runtime	27	27	sim-session-2	pending
+crates/sim/src/session/packages/perform/lighting.rs	runtime	18	18	sim-session-2	pending
+crates/sim/src/session/packages/perform/log.rs	runtime	32	32	sim-session-2	pending
+crates/sim/src/session/packages/perform/minigame.rs	runtime	363	363	sim-session-2	pending
+crates/sim/src/session/packages/perform/mod.rs	runtime	119	119	sim-session-2	pending
+crates/sim/src/session/packages/perform/movers.rs	runtime	24	24	sim-session-2	pending
+crates/sim/src/session/packages/perform/physics.rs	runtime	46	46	sim-session-2	pending
+crates/sim/src/session/packages/perform/player.rs	runtime	942	942	sim-session-2	pending
+crates/sim/src/session/packages/perform/storage.rs	runtime	11	11	sim-session-2	pending
+crates/sim/src/session/packages/perform/world_edit.rs	runtime	371	371	sim-session-2	pending
+crates/sim/src/session/packages/reports.rs	runtime	78	78	sim-session-2	pending
+crates/sim/src/session/packages/saved_games.rs	runtime	454	454	sim-session-2	pending
+crates/sim/src/session/packages/settings.rs	runtime	765	765	sim-session-2	pending
+crates/sim/src/session/packages/state_defaults.rs	runtime	136	345	sim-session-2	pending
+crates/sim/src/session/packages/vehicle_hooks.rs	runtime	41	41	sim-session-2	pending
+crates/sim/src/session/packages/voice.rs	runtime	210	210	sim-session-2	pending
+crates/sim/src/session/packages/volume_hooks.rs	runtime	110	110	sim-session-2	pending
+crates/sim/src/session/paint_fill.rs	runtime	192	192	sim-session-2	pending
+crates/sim/src/session/quick_use.rs	runtime	125	125	sim-session-2	pending
+crates/sim/src/session/quotas.rs	runtime	136	136	sim-session-2	pending
+crates/sim/src/session/riding.rs	runtime	595	595	sim-session-2	pending
+crates/sim/src/session/round_results.rs	runtime	52	111	sim-session-2	pending
+crates/sim/src/session/rules.rs	runtime	1747	3720	sim-session-2	pending
+crates/sim/src/session/script_world.rs	runtime	339	339	sim-session-2	pending
+crates/sim/src/session/special.rs	runtime	473	473	sim-session-2	pending
+crates/sim/src/session/spray.rs	runtime	240	351	sim-session-2	pending
+crates/sim/src/session/teleporters.rs	runtime	135	179	sim-session-2	pending
+crates/sim/src/session/tools.rs	runtime	1630	1655	sim-session-2	pending
+crates/sim/src/session/trust.rs	runtime	602	602	sim-session-2	pending
+crates/sim/src/session/tuning.rs	runtime	179	179	sim-session-2	pending
+crates/sim/src/session/tutorial.rs	runtime	1503	1550	sim-session-2	pending
+crates/sim/src/session/undo.rs	runtime	564	564	sim-session-2	pending
+crates/sim/src/session/undo/jobs.rs	runtime	535	535	sim-session-2	pending
+crates/sim/src/session/use_object.rs	runtime	156	156	sim-session-2	pending
+crates/sim/src/session/vehicles.rs	runtime	3087	3350	sim-session-2	pending
+crates/sim/src/session/voice.rs	runtime	207	207	sim-session-2	pending
+crates/sim/src/session/volumes.rs	runtime	34	34	sim-session-2	pending
+crates/sim/src/session/weapon_settings.rs	runtime	107	107	sim-session-2	pending
+crates/sim/src/session/weapons.rs	runtime	1396	1396	sim-session-2	pending
+crates/sim/src/session/world_shapes.rs	runtime	91	91	sim-session-2	pending
+crates/sim/src/simulation.rs	runtime	3143	3143	sim-core	pending
+crates/sim/src/simulation/damage.rs	runtime	267	267	sim-core	pending
+crates/sim/src/simulation/scan.rs	runtime	357	439	sim-core	pending
+crates/sim/src/simulation/sections.rs	runtime	182	182	sim-core	pending
+crates/sim/src/simulation/support_probe.rs	runtime	168	168	sim-core	pending
+crates/sim/src/spawn.rs	runtime	96	129	sim-core	pending
+crates/sim/src/testing.rs	runtime	289	303	sim-core	pending
+crates/sim/src/tool_catalog.rs	runtime	159	456	sim-core	pending
+crates/sim/src/tuning.rs	runtime	366	430	sim-core	pending
+crates/sim/src/tutorial.rs	runtime	414	429	sim-core	pending
+crates/sim/src/water.rs	runtime	170	247	sim-core	pending
+crates/sim/src/weapon_query.rs	runtime	567	567	sim-core	pending
+crates/sim/tests/addon_interop.rs	test	658	658	-	out-of-scope (test)
+crates/sim/tests/addon_run.rs	test	47	47	-	out-of-scope (test)
+crates/sim/tests/advanced_duplicator.rs	test	1755	1755	-	out-of-scope (test)
+crates/sim/tests/archetype_adjust.rs	test	154	154	-	out-of-scope (test)
+crates/sim/tests/authoritative_animation_completion.rs	test	827	827	-	out-of-scope (test)
+crates/sim/tests/blocks.rs	test	337	337	-	out-of-scope (test)
+crates/sim/tests/bls_diff.rs	test	105	105	-	out-of-scope (test)
+crates/sim/tests/bls_restore.rs	test	108	108	-	out-of-scope (test)
+crates/sim/tests/body_dress.rs	test	153	153	-	out-of-scope (test)
+crates/sim/tests/body_pose_assets.rs	test	247	247	-	out-of-scope (test)
+crates/sim/tests/body_switching.rs	test	1347	1347	-	out-of-scope (test)
+crates/sim/tests/bot_probe.rs	test	1080	1080	-	out-of-scope (test)
+crates/sim/tests/breakables.rs	test	189	189	-	out-of-scope (test)
+crates/sim/tests/breakables_native.rs	test	135	135	-	out-of-scope (test)
+crates/sim/tests/brick_damage.rs	test	961	961	-	out-of-scope (test)
+crates/sim/tests/building.rs	test	856	856	-	out-of-scope (test)
+crates/sim/tests/carry_rules.rs	test	623	623	-	out-of-scope (test)
+crates/sim/tests/chunk_colliders.rs	test	209	209	-	out-of-scope (test)
+crates/sim/tests/clear_bricks.rs	test	238	238	-	out-of-scope (test)
+crates/sim/tests/combat.rs	test	604	604	-	out-of-scope (test)
+crates/sim/tests/commando.rs	test	301	301	-	out-of-scope (test)
+crates/sim/tests/common/mod.rs	test	456	456	-	out-of-scope (test)
+crates/sim/tests/duplicator.rs	test	614	614	-	out-of-scope (test)
+crates/sim/tests/evaluated_animation_phase.rs	test	445	445	-	out-of-scope (test)
+crates/sim/tests/events_native.rs	test	177	177	-	out-of-scope (test)
+crates/sim/tests/fill_can.rs	test	645	645	-	out-of-scope (test)
+crates/sim/tests/fixtures/carry/carry.rhai	test	146	146	-	out-of-scope (test)
+crates/sim/tests/fixtures/duplicators/advanced-duplicator/advanced-duplicator.rhai	test	164	164	-	out-of-scope (test)
+crates/sim/tests/fixtures/duplicators/duplicator/duplicator.rhai	test	40	40	-	out-of-scope (test)
+crates/sim/tests/fixtures/fill-can/fill-can/fill-can.rhai	test	44	44	-	out-of-scope (test)
+crates/sim/tests/floor_flush_native.rs	test	106	106	-	out-of-scope (test)
+crates/sim/tests/hardening_packages.rs	test	1454	1454	-	out-of-scope (test)
+crates/sim/tests/hardening_session.rs	test	2699	2699	-	out-of-scope (test)
+crates/sim/tests/hit_regions.rs	test	241	241	-	out-of-scope (test)
+crates/sim/tests/hook_lifecycle.rs	test	186	186	-	out-of-scope (test)
+crates/sim/tests/host_recovery.rs	test	69	69	-	out-of-scope (test)
+crates/sim/tests/image_stance.rs	test	280	280	-	out-of-scope (test)
+crates/sim/tests/integration_v029_items.rs	test	273	273	-	out-of-scope (test)
+crates/sim/tests/item_hook_removal.rs	test	243	243	-	out-of-scope (test)
+crates/sim/tests/item_hooks.rs	test	726	726	-	out-of-scope (test)
+crates/sim/tests/item_lifecycle.rs	test	371	371	-	out-of-scope (test)
+crates/sim/tests/items.rs	test	473	473	-	out-of-scope (test)
+crates/sim/tests/jump_edges.rs	test	96	96	-	out-of-scope (test)
+crates/sim/tests/map_movers.rs	test	466	466	-	out-of-scope (test)
+crates/sim/tests/mode_and_voxels.rs	test	528	528	-	out-of-scope (test)
+crates/sim/tests/movement_controller.rs	test	426	426	-	out-of-scope (test)
+crates/sim/tests/nav_invalidation.rs	test	118	118	-	out-of-scope (test)
+crates/sim/tests/npc_profiles.rs	test	682	682	-	out-of-scope (test)
+crates/sim/tests/object_camera_and_zones.rs	test	241	241	-	out-of-scope (test)
+crates/sim/tests/object_hooks.rs	test	245	245	-	out-of-scope (test)
+crates/sim/tests/package_brick_inputs.rs	test	484	484	-	out-of-scope (test)
+crates/sim/tests/package_brick_outputs.rs	test	434	434	-	out-of-scope (test)
+crates/sim/tests/package_camera_path.rs	test	309	309	-	out-of-scope (test)
+crates/sim/tests/packages.rs	test	440	440	-	out-of-scope (test)
+crates/sim/tests/panels.rs	test	197	197	-	out-of-scope (test)
+crates/sim/tests/pass_groups.rs	test	246	246	-	out-of-scope (test)
+crates/sim/tests/pick_spawn_facing.rs	test	111	111	-	out-of-scope (test)
+crates/sim/tests/plain_box.rs	test	57	57	-	out-of-scope (test)
+crates/sim/tests/plant_ground.rs	test	93	93	-	out-of-scope (test)
+crates/sim/tests/player.rs	test	1315	1315	-	out-of-scope (test)
+crates/sim/tests/player_types.rs	test	302	302	-	out-of-scope (test)
+crates/sim/tests/playground.rs	test	1544	1544	-	out-of-scope (test)
+crates/sim/tests/pong.rs	test	944	944	-	out-of-scope (test)
+crates/sim/tests/portals.rs	test	1214	1214	-	out-of-scope (test)
+crates/sim/tests/prediction.rs	test	938	938	-	out-of-scope (test)
+crates/sim/tests/projectile_events.rs	test	330	330	-	out-of-scope (test)
+crates/sim/tests/replay.rs	test	665	665	-	out-of-scope (test)
+crates/sim/tests/required_operations.rs	test	563	563	-	out-of-scope (test)
+crates/sim/tests/retained_animation_pose.rs	test	1117	1117	-	out-of-scope (test)
+crates/sim/tests/roleplay.rs	test	210	210	-	out-of-scope (test)
+crates/sim/tests/rules_reload.rs	test	114	114	-	out-of-scope (test)
+crates/sim/tests/samples.rs	test	122	122	-	out-of-scope (test)
+crates/sim/tests/script_api.rs	test	2807	2807	-	out-of-scope (test)
+crates/sim/tests/server_settings.rs	test	611	611	-	out-of-scope (test)
+crates/sim/tests/session.rs	test	2986	2986	-	out-of-scope (test)
+crates/sim/tests/showcase.rs	test	2293	2293	-	out-of-scope (test)
+crates/sim/tests/slides.rs	test	444	444	-	out-of-scope (test)
+crates/sim/tests/special_bricks.rs	test	415	415	-	out-of-scope (test)
+crates/sim/tests/sports.rs	test	272	272	-	out-of-scope (test)
+crates/sim/tests/stock_digest.rs	test	183	183	-	out-of-scope (test)
+crates/sim/tests/stock_saves_native.rs	test	191	191	-	out-of-scope (test)
+crates/sim/tests/tether.rs	test	375	375	-	out-of-scope (test)
+crates/sim/tests/tools.rs	test	3153	3153	-	out-of-scope (test)
+crates/sim/tests/trench_digging.rs	test	700	700	-	out-of-scope (test)
+crates/sim/tests/unlike_modes.rs	test	2290	2290	-	out-of-scope (test)
+crates/sim/tests/use_release.rs	test	170	170	-	out-of-scope (test)
+crates/sim/tests/v20_events.rs	test	675	675	-	out-of-scope (test)
+crates/sim/tests/vehicle_crashes.rs	test	141	141	-	out-of-scope (test)
+crates/sim/tests/vehicle_power.rs	test	275	275	-	out-of-scope (test)
+crates/sim/tests/vehicle_prediction.rs	test	849	849	-	out-of-scope (test)
+crates/sim/tests/vehicles.rs	test	3223	3223	-	out-of-scope (test)
+crates/sim/tests/volume_hooks.rs	test	205	205	-	out-of-scope (test)
+crates/sim/tests/weapon_animation_patch.rs	test	533	533	-	out-of-scope (test)
+crates/sim/tests/weapon_query.rs	test	245	245	-	out-of-scope (test)
+crates/sim/tests/weapon_rays.rs	test	122	122	-	out-of-scope (test)
+crates/sim/tests/wire_lite.rs	test	270	270	-	out-of-scope (test)
+crates/stresslab/src/bin/stresslab-soak.rs	harness	238	238	-	out-of-scope (harness)
+crates/stresslab/src/bin/stresslab.rs	harness	206	206	-	out-of-scope (harness)
+crates/stresslab/src/lib.rs	harness	230	230	-	out-of-scope (harness)
+crates/stresslab/tests/loopback.rs	test	238	238	-	out-of-scope (test)
+crates/stresslab/tests/mismatch.rs	test	158	158	-	out-of-scope (test)
+crates/stresslab/tests/workflow.rs	test	90	90	-	out-of-scope (test)
+crates/ue2-import/src/lib.rs	importer	5	5	importers	pending
+crates/ue2-import/src/projector_bake.rs	importer	131	131	importers	pending
+crates/ue2-import/src/projector_props.rs	importer	101	101	importers	pending
+crates/ue2-import/tests/projector_bake.rs	test	107	107	-	out-of-scope (test)
+crates/ue2-rules/src/ground.rs	importer	87	154	importers	pending
+crates/ue2-rules/src/lib.rs	importer	4	4	importers	pending
+crates/ue2-rules/src/velocity.rs	importer	226	392	importers	pending
+crates/ui-import/src/data.rs	importer	411	788	importers	pending
+crates/ui-import/src/gft.rs	importer	132	189	importers	pending
+crates/ui-import/src/layout.rs	importer	273	335	importers	pending
+crates/ui-import/src/lib.rs	importer	614	674	importers	pending
+crates/ui-import/src/main.rs	importer	62	62	importers	pending
+crates/ui-import/src/torque.rs	importer	314	363	importers	pending
+crates/ui-import/src/vfs.rs	importer	214	214	importers	pending
+crates/ui/src/api.rs	runtime	2377	2377	ui-core	pending
+crates/ui/src/bin/controls_probe.rs	runtime	206	206	ui-core	pending
+crates/ui/src/bin/ml_text_probe.rs	runtime	157	157	ui-core	pending
+crates/ui/src/bin/ui_gallery.rs	runtime	159	159	ui-core	pending
+crates/ui/src/bin/ui_runtime_probe.rs	runtime	863	863	ui-core	pending
+crates/ui/src/binds.rs	runtime	325	457	ui-core	pending
+crates/ui/src/draw.rs	runtime	177	202	ui-core	pending
+crates/ui/src/fallback.rs	runtime	294	314	ui-core	pending
+crates/ui/src/geom.rs	runtime	57	57	ui-core	pending
+crates/ui/src/gpu.rs	runtime	1003	1124	ui-core	pending
+crates/ui/src/input.rs	runtime	404	438	ui-core	pending
+crates/ui/src/lib.rs	runtime	41	41	ui-core	pending
+crates/ui/src/ml.rs	runtime	956	1315	ui-core	pending
+crates/ui/src/models/admin.rs	runtime	817	866	ui-core	pending
+crates/ui/src/models/chat.rs	runtime	224	301	ui-core	pending
+crates/ui/src/models/disconnect.rs	runtime	110	166	ui-core	pending
+crates/ui/src/models/environment.rs	runtime	1014	1292	ui-core	pending
+crates/ui/src/models/events.rs	runtime	520	718	ui-core	pending
+crates/ui/src/models/hud.rs	runtime	931	1439	ui-core	pending
+crates/ui/src/models/minigames.rs	runtime	89	213	ui-core	pending
+crates/ui/src/models/mod.rs	runtime	11	11	ui-core	pending
+crates/ui/src/models/perf.rs	runtime	292	402	ui-core	pending
+crates/ui/src/models/selector.rs	runtime	274	403	ui-core	pending
+crates/ui/src/models/wrench.rs	runtime	359	471	ui-core	pending
+crates/ui/src/pack.rs	runtime	282	348	ui-core	pending
+crates/ui/src/prefs.rs	runtime	115	162	ui-core	pending
+crates/ui/src/profiles.rs	runtime	494	765	ui-core	pending
+crates/ui/src/schema.rs	runtime	456	456	ui-core	pending
+crates/ui/src/screens/addons.rs	runtime	965	1623	ui-screens	pending
+crates/ui/src/screens/admin.rs	runtime	1527	1565	ui-screens	pending
+crates/ui/src/screens/avatar.rs	runtime	1087	1655	ui-screens	pending
+crates/ui/src/screens/colorwarn.rs	runtime	76	76	ui-screens	pending
+crates/ui/src/screens/console.rs	runtime	844	844	ui-screens	pending
+crates/ui/src/screens/environment.rs	runtime	1113	1113	ui-screens	pending
+crates/ui/src/screens/help.rs	runtime	141	141	ui-screens	pending
+crates/ui/src/screens/host_colorsets.rs	runtime	281	594	ui-screens	pending
+crates/ui/src/screens/menus.rs	runtime	1303	1792	ui-screens	pending
+crates/ui/src/screens/minigame_addons.rs	runtime	906	906	ui-screens	pending
+crates/ui/src/screens/minigame_window.rs	runtime	2728	2728	ui-screens	pending
+crates/ui/src/screens/minigames.rs	runtime	475	475	ui-screens	pending
+crates/ui/src/screens/mod.rs	runtime	400	400	ui-screens	pending
+crates/ui/src/screens/modes.rs	runtime	212	212	ui-screens	pending
+crates/ui/src/screens/music.rs	runtime	132	132	ui-screens	pending
+crates/ui/src/screens/name.rs	runtime	107	216	ui-screens	pending
+crates/ui/src/screens/options.rs	runtime	3573	5821	ui-screens	pending
+crates/ui/src/screens/panel.rs	runtime	592	711	ui-screens	pending
+crates/ui/src/screens/perf.rs	runtime	457	521	ui-screens	pending
+crates/ui/src/screens/play.rs	runtime	1255	1589	ui-screens	pending
+crates/ui/src/screens/players.rs	runtime	570	944	ui-screens	pending
+crates/ui/src/screens/report.rs	runtime	197	239	ui-screens	pending
+crates/ui/src/screens/saveload.rs	runtime	697	1167	ui-screens	pending
+crates/ui/src/screens/selector.rs	runtime	863	1535	ui-screens	pending
+crates/ui/src/screens/splash.rs	runtime	245	245	ui-screens	pending
+crates/ui/src/screens/trust.rs	runtime	98	98	ui-screens	pending
+crates/ui/src/screens/tune.rs	runtime	565	565	ui-screens	pending
+crates/ui/src/screens/workshop.rs	runtime	475	1018	ui-screens	pending
+crates/ui/src/screens/wrench.rs	runtime	3280	6361	ui-screens	pending
+crates/ui/src/testing.rs	runtime	556	556	ui-core	pending
+crates/ui/src/testing/screens.rs	runtime	1620	1642	ui-core	pending
+crates/ui/src/text.rs	runtime	239	363	ui-core	pending
+crates/ui/src/ui.rs	runtime	3501	3921	ui-core	pending
+crates/ui/src/view.rs	runtime	3570	3623	ui-core	pending
+crates/ui/tests/addon_panel.rs	test	637	637	-	out-of-scope (test)
+crates/ui/tests/admin_screens.rs	test	1850	1850	-	out-of-scope (test)
+crates/ui/tests/authored_buttons.rs	test	832	832	-	out-of-scope (test)
+crates/ui/tests/chat_links.rs	test	145	145	-	out-of-scope (test)
+crates/ui/tests/console.rs	test	358	358	-	out-of-scope (test)
+crates/ui/tests/control_profiles.rs	test	421	421	-	out-of-scope (test)
+crates/ui/tests/details_scroll.rs	test	133	133	-	out-of-scope (test)
+crates/ui/tests/field_flow.rs	test	2520	2520	-	out-of-scope (test)
+crates/ui/tests/loading_typing.rs	test	35	35	-	out-of-scope (test)
+crates/ui/tests/message_box.rs	test	77	77	-	out-of-scope (test)
+crates/ui/tests/minigame_screens.rs	test	3094	3094	-	out-of-scope (test)
+crates/ui/tests/net_graph.rs	test	352	352	-	out-of-scope (test)
+crates/ui/tests/play_prints.rs	test	87	87	-	out-of-scope (test)
+crates/ui/tests/runtime_input.rs	test	1982	1982	-	out-of-scope (test)
+crates/ui/tests/scope_overlay.rs	test	84	84	-	out-of-scope (test)
+crates/ui/tests/scope_surround.rs	test	67	67	-	out-of-scope (test)
+crates/ui/tests/screen_flash.rs	test	84	84	-	out-of-scope (test)
+crates/ui/tests/screen_sweep.rs	test	262	262	-	out-of-scope (test)
+crates/ui/tests/tune_window.rs	test	260	260	-	out-of-scope (test)
+crates/ui/tests/view_input.rs	test	614	614	-	out-of-scope (test)
+crates/vehicles-import/src/lib.rs	importer	742	940	importers	pending
+crates/vehicles-import/src/main.rs	importer	200	200	importers	pending
+crates/vehicles/src/accel.rs	runtime	105	218	vehicles-weapons	pending
+crates/vehicles/src/aim.rs	runtime	303	436	vehicles-weapons	pending
+crates/vehicles/src/bin/vehicle_probe.rs	runtime	110	110	vehicles-weapons	pending
+crates/vehicles/src/contact_push.rs	runtime	60	211	vehicles-weapons	pending
+crates/vehicles/src/lib.rs	runtime	13	13	vehicles-weapons	pending
+crates/vehicles/src/merge.rs	runtime	107	107	vehicles-weapons	pending
+crates/vehicles/src/muzzle.rs	runtime	230	352	vehicles-weapons	pending
+crates/vehicles/src/schema.rs	runtime	2592	2834	vehicles-weapons	pending
+crates/vehicles/src/testing.rs	runtime	739	748	vehicles-weapons	pending
+crates/vehicles/src/world.rs	runtime	3795	3868	vehicles-weapons	pending
+crates/vehicles/src/world/checkpoint.rs	runtime	596	596	vehicles-weapons	pending
+crates/vehicles/src/world/tires.rs	runtime	743	1035	vehicles-weapons	pending
+crates/vehicles/tests/animation_threads.rs	test	34	34	-	out-of-scope (test)
+crates/vehicles/tests/body_contacts.rs	test	107	107	-	out-of-scope (test)
+crates/vehicles/tests/common/mod.rs	test	177	177	-	out-of-scope (test)
+crates/vehicles/tests/drive_rates.rs	test	211	211	-	out-of-scope (test)
+crates/vehicles/tests/flying_jeep.rs	test	241	241	-	out-of-scope (test)
+crates/vehicles/tests/flying_vehicle.rs	test	208	208	-	out-of-scope (test)
+crates/vehicles/tests/handling.rs	test	878	878	-	out-of-scope (test)
+crates/vehicles/tests/impacts.rs	test	116	116	-	out-of-scope (test)
+crates/vehicles/tests/jeep_sections.rs	test	436	436	-	out-of-scope (test)
+crates/vehicles/tests/native.rs	test	1441	1441	-	out-of-scope (test)
+crates/vehicles/tests/parked.rs	test	136	136	-	out-of-scope (test)
+crates/vehicles/tests/part_pops.rs	test	255	255	-	out-of-scope (test)
+crates/vehicles/tests/removed_contact.rs	test	65	65	-	out-of-scope (test)
+crates/vehicles/tests/skis.rs	test	262	262	-	out-of-scope (test)
+crates/vehicles/tests/speedkart_pack.rs	test	494	494	-	out-of-scope (test)
+crates/vehicles/tests/speedkart_traction.rs	test	2791	2791	-	out-of-scope (test)
+crates/vehicles/tests/steering_prefs.rs	test	183	183	-	out-of-scope (test)
+crates/vehicles/tests/turret_follow.rs	test	160	160	-	out-of-scope (test)
+crates/weapons-import/src/foley.rs	importer	123	188	importers	pending
+crates/weapons-import/src/lib.rs	importer	1092	1295	importers	pending
+crates/weapons-import/src/main.rs	importer	34	34	importers	pending
+crates/weapons-import/src/stock.rs	importer	236	349	importers	pending
+crates/weapons-import/tests/stock_parity.rs	test	274	274	-	out-of-scope (test)
+crates/weapons/examples/headless_probe.rs	test	53	53	-	out-of-scope (test)
+crates/weapons/src/brick_audio.rs	runtime	71	71	vehicles-weapons	pending
+crates/weapons/src/debris.rs	runtime	283	283	vehicles-weapons	pending
+crates/weapons/src/lib.rs	runtime	5178	5282	vehicles-weapons	pending
+crates/weapons/src/merge.rs	runtime	482	668	vehicles-weapons	pending
+crates/weapons/src/muzzle.rs	runtime	101	149	vehicles-weapons	pending
+crates/weapons/src/references.rs	runtime	227	299	vehicles-weapons	pending
+crates/weapons/src/rotation.rs	runtime	104	174	vehicles-weapons	pending
+crates/weapons/src/runtime.rs	runtime	6210	6229	vehicles-weapons	pending
+crates/weapons/src/runtime/persistence.rs	runtime	202	202	vehicles-weapons	pending
+crates/weapons/src/runtime/sports.rs	runtime	428	428	vehicles-weapons	pending
+crates/weapons/src/settings.rs	runtime	228	228	vehicles-weapons	pending
+crates/weapons/src/testing.rs	runtime	1356	1385	vehicles-weapons	pending
+crates/weapons/tests/addon_seams.rs	test	884	884	-	out-of-scope (test)
+crates/weapons/tests/aim_assist.rs	test	107	107	-	out-of-scope (test)
+crates/weapons/tests/animation_identity.rs	test	308	308	-	out-of-scope (test)
+crates/weapons/tests/authored_pack.rs	test	136	136	-	out-of-scope (test)
+crates/weapons/tests/brick_audio.rs	test	70	70	-	out-of-scope (test)
+crates/weapons/tests/cooling_and_falloff.rs	test	172	172	-	out-of-scope (test)
+crates/weapons/tests/dropped_item_motion.rs	test	223	223	-	out-of-scope (test)
+crates/weapons/tests/emote_slot.rs	test	88	88	-	out-of-scope (test)
+crates/weapons/tests/first_person_view.rs	test	129	129	-	out-of-scope (test)
+crates/weapons/tests/guard.rs	test	400	400	-	out-of-scope (test)
+crates/weapons/tests/held_trigger.rs	test	235	235	-	out-of-scope (test)
+crates/weapons/tests/holster.rs	test	113	113	-	out-of-scope (test)
+crates/weapons/tests/homing.rs	test	161	161	-	out-of-scope (test)
+crates/weapons/tests/idle_fidget.rs	test	126	126	-	out-of-scope (test)
+crates/weapons/tests/image_seams.rs	test	204	204	-	out-of-scope (test)
+crates/weapons/tests/impacts.rs	test	208	208	-	out-of-scope (test)
+crates/weapons/tests/kill_radius.rs	test	125	125	-	out-of-scope (test)
+crates/weapons/tests/magazines.rs	test	559	559	-	out-of-scope (test)
+crates/weapons/tests/movement_scale.rs	test	29	29	-	out-of-scope (test)
+crates/weapons/tests/no_datablock_names.rs	test	148	148	-	out-of-scope (test)
+crates/weapons/tests/prepared_weapon_patch.rs	test	355	355	-	out-of-scope (test)
+crates/weapons/tests/projectile_flare.rs	test	56	56	-	out-of-scope (test)
+crates/weapons/tests/raycast_guns.rs	test	497	497	-	out-of-scope (test)
+crates/weapons/tests/runtime.rs	test	1545	1545	-	out-of-scope (test)
+crates/weapons/tests/sample_addon.rs	test	50	50	-	out-of-scope (test)
+crates/weapons/tests/schema.rs	test	29	29	-	out-of-scope (test)
+crates/weapons/tests/scripted_magazines.rs	test	304	304	-	out-of-scope (test)
+crates/weapons/tests/settings.rs	test	300	300	-	out-of-scope (test)
+crates/weapons/tests/shell_cue.rs	test	55	55	-	out-of-scope (test)
+crates/weapons/tests/shells.rs	test	60	60	-	out-of-scope (test)
+crates/weapons/tests/shot_error.rs	test	136	136	-	out-of-scope (test)
+crates/weapons/tests/state_attacks.rs	test	233	233	-	out-of-scope (test)
+crates/weapons/tests/sticky.rs	test	160	160	-	out-of-scope (test)
+crates/weapons/tests/surface_bounce.rs	test	38	38	-	out-of-scope (test)
+crates/weapons/tests/tactical_seams.rs	test	1107	1107	-	out-of-scope (test)
+crates/weapons/tests/thrown_grenades.rs	test	648	648	-	out-of-scope (test)
+crates/weapons/tests/trace_bodies.rs	test	135	135	-	out-of-scope (test)
+crates/weapons/tests/v20_fidelity.rs	test	291	291	-	out-of-scope (test)
+crates/weapons/tests/zoom_states.rs	test	122	122	-	out-of-scope (test)
+crates/weather-import/src/main.rs	importer	548	560	importers	pending
+crates/weather-import/verify_pack.py	importer	87	87	importers	pending
+crates/weather/examples/offscreen_weather.rs	test	423	423	-	out-of-scope (test)
+crates/weather/src/content.rs	runtime	308	308	fx-audio-env	pending
+crates/weather/src/gpu.rs	runtime	328	328	fx-audio-env	pending
+crates/weather/src/lib.rs	runtime	8	8	fx-audio-env	pending
+crates/weather/src/simulation.rs	runtime	633	633	fx-audio-env	pending
+crates/weather/src/testing.rs	runtime	146	146	fx-audio-env	pending
+crates/weather/src/weather.wgsl	runtime	9	9	fx-audio-env	pending
+crates/weather/tests/weather.rs	test	563	563	-	out-of-scope (test)
+crates/world/src/authority.rs	runtime	398	752	motor-physics-world	pending
+crates/world/src/build.rs	runtime	516	625	motor-physics-world	pending
+crates/world/src/lib.rs	runtime	8	8	motor-physics-world	pending
+crates/world/src/model.rs	runtime	696	730	motor-physics-world	pending
+crates/world/src/packed.rs	runtime	399	399	motor-physics-world	pending
+crates/world/src/persistence.rs	runtime	66	156	motor-physics-world	pending
+crates/world/src/regions.rs	runtime	38	58	motor-physics-world	pending
+crates/world/tests/build.rs	test	149	149	-	out-of-scope (test)
+packages/brick_treasure_chest/treasure.rhai	package	234	234	addon-ports	pending
+packages/playground/playground-fizzer/server/fizzer.rhai	package	14	14	addon-ports	pending
+packages/playground/playground-stomper/server/stomper.rhai	package	19	19	addon-ports	pending
+packages/rule-workshop-toys/main.rhai	package	16	16	addon-ports	pending
+packages/samples/sample-co-located/server/main.rhai	package	1	1	addon-ports	pending
+packages/samples/sample-commando-look/client/sights.wgsl	package	58	58	addon-ports	pending
+packages/samples/sample-commando/commando.rhai	package	115	115	addon-ports	pending
+packages/samples/sample-dive/dive.rhai	package	7	7	addon-ports	pending
+packages/samples/sample-radio/radio.rhai	package	22	22	addon-ports	pending
+packages/samples/sample-rp-bank/bank.rhai	package	64	64	addon-ports	pending
+packages/samples/sample-rp-inventory/inventory.rhai	package	141	141	addon-ports	pending
+packages/samples/sample-survival-points/points.rhai	package	55	55	addon-ports	pending
+packages/samples/sample-trooper/trooper.rhai	package	8	8	addon-ports	pending
+packages/samples/sample-wall-kick/wall-kick.rhai	package	7	7	addon-ports	pending
+packages/samples/sample-wire-lite/wire.rhai	package	254	254	addon-ports	pending
+packages/samples/spinning-cube/client/cube.wgsl	package	46	46	addon-ports	pending
+packages/showcase/gravity-gun/content/assets/skins/alien.wgsl	package	67	67	addon-ports	pending
+packages/showcase/gravity-gun/content/client/beam.wgsl	package	85	85	addon-ports	pending
+packages/showcase/gravity-gun/content/client/field.wgsl	package	55	55	addon-ports	pending
+packages/showcase/gravity-gun/content/client/spark.wgsl	package	89	89	addon-ports	pending
+packages/showcase/gravity-gun/server/gravity.rhai	package	176	176	addon-ports	pending
+packages/showcase/ragdoll/server/rules.rhai	package	1	1	addon-ports	pending
+packages/showcase/steel-ball/server/steel.rhai	package	20	20	addon-ports	pending
+packages/stresslab/stresslab-creeper/creeper.rhai	package	90	90	addon-ports	pending
+packages/stresslab/stresslab-economy/economy.rhai	package	74	74	addon-ports	pending
+packages/stresslab/stresslab-world/strata.rhai	package	40	40	addon-ports	pending
+packages/vehicle-light-watcher/main.rhai	package	5	5	addon-ports	pending
+packages/voice_chat/voice.rhai	package	20	20	addon-ports	pending
+tools/Launch-Playtest.ps1	tooling	28	28	tooling	pending
+tools/addon_bundle.py	tooling	938	938	tooling	pending
+tools/addon_closure.py	tooling	355	355	tooling	pending
+tools/analyze_bot_audio.py	tooling	69	69	tooling	pending
+tools/analyze_bot_match.py	tooling	280	280	tooling	pending
+tools/audit_v20_fields.py	tooling	161	161	tooling	pending
+tools/audit_v20_poses.py	tooling	243	243	tooling	pending
+tools/audit_v20_prefs.py	tooling	72	72	tooling	pending
+tools/bootstrap.py	tooling	229	229	tooling	pending
+tools/brick_reference.py	tooling	374	374	tooling	pending
+tools/build_map_ambience.py	tooling	367	367	tooling	pending
+tools/build_npc_reactions.py	tooling	188	188	tooling	pending
+tools/build_rallypack.py	tooling	361	361	tooling	pending
+tools/build_rallypack_p90.py	tooling	188	188	tooling	pending
+tools/check.py	tooling	270	270	tooling	pending
+tools/check_docs.py	tooling	155	155	tooling	pending
+tools/check_format.py	tooling	30	30	tooling	pending
+tools/check_windows_imports.py	tooling	81	81	tooling	pending
+tools/ci_content.py	tooling	271	271	tooling	pending
+tools/clean_targets.py	tooling	116	116	tooling	pending
+tools/compare_v20_references.py	tooling	127	127	tooling	pending
+tools/compile_model.py	tooling	21	21	tooling	pending
+tools/content_packs.py	tooling	68	68	tooling	pending
+tools/drive_route.py	tooling	143	143	tooling	pending
+tools/export_map_ambience_review.py	tooling	204	204	tooling	pending
+tools/fetch_dxc.py	tooling	81	81	tooling	pending
+tools/fetch_shader_compiler.ps1	tooling	13	13	tooling	pending
+tools/fixture_copies.py	tooling	166	166	tooling	pending
+tools/gate.py	tooling	1913	1913	tooling	pending
+tools/generated_addons.py	tooling	96	96	tooling	pending
+tools/imported_addons.py	tooling	119	119	tooling	pending
+tools/inspect_interior_lights.py	tooling	65	65	tooling	pending
+tools/inventory_vanilla.py	tooling	82	82	tooling	pending
+tools/launch_playtest.sh	tooling	60	60	tooling	pending
+tools/make_commando_sounds.py	tooling	107	107	tooling	pending
+tools/make_playground_assets.py	tooling	833	833	tooling	pending
+tools/make_showcase_icons.py	tooling	198	198	tooling	pending
+tools/make_showcase_sounds.py	tooling	141	141	tooling	pending
+tools/make_steel_ball_assets.py	tooling	286	286	tooling	pending
+tools/map_ambience/ambience.rhai	tooling	18	18	tooling	pending
+tools/map_ambience/approvals.py	tooling	65	65	tooling	pending
+tools/map_ambience/original-overlay.rhai	tooling	9	9	tooling	pending
+tools/map_ambience/original_policy.py	tooling	82	82	tooling	pending
+tools/map_ambience/processing.py	tooling	66	66	tooling	pending
+tools/map_ambience/sources.py	tooling	66	66	tooling	pending
+tools/npc_reactions/reactions.rhai	tooling	183	183	tooling	pending
+tools/package_guides.py	tooling	92	92	tooling	pending
+tools/package_mac.sh	tooling	317	317	tooling	pending
+tools/package_playtest.ps1	tooling	453	453	tooling	pending
+tools/package_playtest.sh	tooling	342	342	tooling	pending
+tools/port_addon.py	tooling	589	589	tooling	pending
+tools/prepare_brick_audio.py	tooling	117	117	tooling	pending
+tools/prepare_map_ambience_audition.py	tooling	207	207	tooling	pending
+tools/prepare_map_ambience_details.py	tooling	107	107	tooling	pending
+tools/prepare_map_ambience_followup.py	tooling	100	100	tooling	pending
+tools/prepare_map_ambience_playtest.py	tooling	143	143	tooling	pending
+tools/prepare_tool_swishes.py	tooling	243	243	tooling	pending
+tools/publish_release.py	tooling	236	236	tooling	pending
+tools/rallypack/rallypack.rhai	tooling	208	208	tooling	pending
+tools/rallypack_bot_use.py	tooling	56	56	tooling	pending
+tools/rallypack_p90/p90.rhai	tooling	231	231	tooling	pending
+tools/regenerate_content.py	tooling	913	913	tooling	pending
+tools/release.py	tooling	166	166	tooling	pending
+tools/release_build.py	tooling	138	138	tooling	pending
+tools/release_credits.py	tooling	143	143	tooling	pending
+tools/render_bot_match.py	tooling	94	94	tooling	pending
+tools/rule_workshop_content.py	tooling	52	52	tooling	pending
+tools/setup_ci_gpu.ps1	tooling	25	25	tooling	pending
+tools/shader_compiler.ps1	tooling	50	50	tooling	pending
+tools/sky_shading_verify.py	tooling	114	114	tooling	pending
+tools/sync_release_record.py	tooling	112	112	tooling	pending
+tools/test_addon_closure.py	tooling	193	193	tooling	pending
+tools/test_analyze_bot_match.py	tooling	26	26	tooling	pending
+tools/test_check.py	tooling	122	122	tooling	pending
+tools/test_ci_content.py	tooling	112	112	tooling	pending
+tools/test_docs.py	tooling	119	119	tooling	pending
+tools/test_drive_route.py	tooling	61	61	tooling	pending
+tools/test_gate.py	tooling	594	594	tooling	pending
+tools/test_generated_addons.py	tooling	90	90	tooling	pending
+tools/test_imported_addons.py	tooling	175	175	tooling	pending
+tools/test_inspect_interior_lights.py	tooling	48	48	tooling	pending
+tools/test_map_ambience_approvals.py	tooling	58	58	tooling	pending
+tools/test_map_ambience_original_policy.py	tooling	38	38	tooling	pending
+tools/test_map_ambience_package.py	tooling	149	149	tooling	pending
+tools/test_map_ambience_sources.py	tooling	60	60	tooling	pending
+tools/test_package_mac.py	tooling	47	47	tooling	pending
+tools/test_port_addon.py	tooling	208	208	tooling	pending
+tools/test_preview_packaging_guard.py	tooling	39	39	tooling	pending
+tools/test_publish_release.py	tooling	168	168	tooling	pending
+tools/test_rallypack_bot_use.py	tooling	54	54	tooling	pending
+tools/test_regenerate_content.py	tooling	86	86	tooling	pending
+tools/test_release_build.py	tooling	61	61	tooling	pending
+tools/test_release_coordinator.py	tooling	53	53	tooling	pending
+tools/test_release_credits.py	tooling	98	98	tooling	pending
+tools/test_release_package_defaults.py	tooling	40	40	tooling	pending
+tools/test_tool_swishes.py	tooling	86	86	tooling	pending
+tools/tests/Test-PlaytestLauncher.ps1	test	43	43	-	out-of-scope (test)
+tools/tests/Test-PlaytestPackaging.ps1	test	183	183	-	out-of-scope (test)
+tools/verify_brick_conversion.py	tooling	108	108	tooling	pending
+tools/verify_brick_materials.py	tooling	107	107	tooling	pending
+tools/verify_effect_bindings.py	tooling	57	57	tooling	pending
+tools/verify_ui_pack.py	tooling	159	159	tooling	pending
+tools/verify_world_conversion.py	tooling	85	85	tooling	pending
