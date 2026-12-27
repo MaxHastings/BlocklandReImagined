@@ -588,6 +588,7 @@ impl Shot {
         let fine = eye.is_finite()
             && eye.abs().max_element() <= 1.0e6
             && forward.is_finite()
+            && forward.length().is_finite()
             && forward.length() > 0.001
             && roll.is_finite()
             && roll.abs() <= std::f32::consts::TAU
@@ -1141,8 +1142,10 @@ fn link(linker: &mut Linker<HostState>, declared: &BTreeSet<Capability>) -> wasm
     linker.func_wrap(m, "log", |mut caller: Host<'_>, ptr: i32, len: i32| {
         let line = text(&mut caller, ptr, len, 1024)?;
         let state = caller.data_mut();
-        if state.frame.log_bytes + line.len() <= state.budgets.log_bytes_per_frame {
-            state.frame.log_bytes += line.len();
+        // Even a blank line occupies a queued record; it must spend budget.
+        let bytes = line.len().max(1);
+        if state.frame.log_bytes + bytes <= state.budgets.log_bytes_per_frame {
+            state.frame.log_bytes += bytes;
             state.frame.log.push(line);
         }
         Ok(())
@@ -2028,7 +2031,18 @@ fn link_pose(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
             let limit = caller.data().budgets.poses_per_frame;
             let poses = &mut caller.data_mut().frame.poses;
             match poses.iter().position(|p| p.player == player) {
-                Some(i) => poses[i].nodes.extend(nodes),
+                Some(i) if poses[i].nodes.len() + nodes.len() <= bodies::MAX_NODES => {
+                    poses[i].nodes.extend(nodes);
+                }
+                Some(_) => {
+                    return Err(over(
+                        &mut caller,
+                        format!(
+                            "more than {} node records for one player a frame",
+                            bodies::MAX_NODES
+                        ),
+                    ));
+                }
                 None if poses.len() < limit => poses.push(PlayerPose { player, nodes }),
                 None => {
                     return Err(over(

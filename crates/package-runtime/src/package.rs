@@ -18,6 +18,46 @@ pub struct Asset {
     pub bytes: Vec<u8>,
 }
 
+/// Sparse byte index over a checked UTF-8 data asset. A query never clones
+/// all the rows. One address per 64 rows keeps storage small even for a
+/// 1 MiB file of blank lines.
+#[derive(Debug, Clone)]
+struct DataRows {
+    count: usize,
+    starts: Vec<u32>,
+}
+impl DataRows {
+    const STRIDE: usize = 64;
+    fn new(source: &str) -> Self {
+        let mut out = Self {
+            count: 0,
+            starts: Vec::new(),
+        };
+        let mut offset = 0;
+        for row in source.split_inclusive('\n') {
+            if out.count % Self::STRIDE == 0 {
+                out.starts.push(offset as u32);
+            }
+            offset += row.len();
+            out.count += 1;
+        }
+        out
+    }
+    fn line<'a>(&self, bytes: &'a [u8], index: usize) -> Option<&'a str> {
+        if index >= self.count {
+            return None;
+        }
+        let block = index / Self::STRIDE;
+        let start = self.starts[block] as usize;
+        let end = self
+            .starts
+            .get(block + 1)
+            .map_or(bytes.len(), |n| *n as usize);
+        let text = std::str::from_utf8(bytes.get(start..end)?).ok()?;
+        text.lines().nth(index % Self::STRIDE).map(str::trim_end)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Package {
     /// The folder it was read from, for reading its rules again
@@ -27,6 +67,7 @@ pub struct Package {
     pub manifest: Manifest,
     pub version: Version,
     pub assets: Vec<Asset>,
+    data_rows: BTreeMap<String, DataRows>,
     pub behaviour: Option<content::Behaviour>,
     pub worlds: BTreeMap<String, content::ChunkWorld>,
     pub entities: BTreeMap<String, content::EntityKind>,
@@ -85,7 +126,9 @@ impl Package {
     fn read(dir: &Path, entry: &PackageEntry) -> Result<Self, Rejected<Self>> {
         let manifest_bytes = bri_package::path::inside(dir, MANIFEST_FILE)
             .map_err(std::io::Error::other)
-            .and_then(|path| bri_files::read_file_bounded(&path, bri_package::library::MAX_MANIFEST_BYTES))
+            .and_then(|path| {
+                bri_files::read_file_bounded(&path, bri_package::library::MAX_MANIFEST_BYTES)
+            })
             .map_err(|e| {
                 (
                     None,
@@ -172,22 +215,34 @@ impl Package {
             // An alias must not amplify one physical file into unbounded owned
             // copies. Package paths have portable names across platforms.
             if !files.insert(provide.file.to_ascii_lowercase()) {
-                out.push(Diagnostic::error(
-                    "package.file.duplicate",
-                    format!("{} is provided more than once", provide.file),
-                ).at(at));
+                out.push(
+                    Diagnostic::error(
+                        "package.file.duplicate",
+                        format!("{} is provided more than once", provide.file),
+                    )
+                    .at(at),
+                );
                 continue;
             }
-            let limit = kind.max_bytes().min(MAX_PACKAGE_BYTES.saturating_sub(total));
+            let limit = kind
+                .max_bytes()
+                .min(MAX_PACKAGE_BYTES.saturating_sub(total));
             let bytes = match bri_files::read_file_bounded(&path, limit as u64) {
                 Ok(bytes) => bytes,
                 Err(e) => {
                     let code = if e.kind() == std::io::ErrorKind::InvalidData {
-                        if limit < kind.max_bytes() { "package.too_large" }
-                        else { "package.file.too_large" }
-                    } else { "package.file.missing" };
-                    out.push(Diagnostic::error(code,
-                        format!("cannot read `{}`: {e}", provide.file)).at(at));
+                        if limit < kind.max_bytes() {
+                            "package.too_large"
+                        } else {
+                            "package.file.too_large"
+                        }
+                    } else {
+                        "package.file.missing"
+                    };
+                    out.push(
+                        Diagnostic::error(code, format!("cannot read `{}`: {e}", provide.file))
+                            .at(at),
+                    );
                     continue;
                 }
             };
@@ -208,6 +263,7 @@ impl Package {
                 patch: 0,
             }),
             behaviour: None,
+            data_rows: BTreeMap::new(),
             worlds: BTreeMap::new(),
             entities: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -295,13 +351,16 @@ impl Package {
                         self.behaviour = Some(b);
                     }
                 }
-                Kind::Script | Kind::Data => {
-                    if std::str::from_utf8(&asset.bytes).is_err() {
-                        out.push(
-                            Diagnostic::error("content.script.utf8", "script is not UTF-8").at(at),
-                        );
+                Kind::Script | Kind::Data => match std::str::from_utf8(&asset.bytes) {
+                    Ok(source) if asset.kind == Kind::Data => {
+                        self.data_rows
+                            .insert(asset.id.clone(), DataRows::new(source));
                     }
-                }
+                    Ok(_) => {}
+                    Err(_) => out.push(
+                        Diagnostic::error("content.script.utf8", "script is not UTF-8").at(at),
+                    ),
+                },
                 Kind::World => {
                     if let Some(w) = parse::<content::ChunkWorld>(asset, &id, |w| w.validate(), out)
                     {
@@ -467,18 +526,20 @@ impl Package {
     pub fn asset(&self, file: &str) -> Option<&Asset> {
         self.assets.iter().find(|a| a.file == file)
     }
-    /// The lines of data file `id` (`Kind::Data`).
-    pub fn data_lines(&self, id: &str) -> Option<Vec<&str>> {
+    fn data_file(&self, id: &str) -> Option<(&Asset, &DataRows)> {
         let asset = self.assets.iter().find(|a| {
             a.kind == Kind::Data && (a.id == id || a.id.rsplit('/').next() == Some(id))
         })?;
-        Some(
-            std::str::from_utf8(&asset.bytes)
-                .ok()?
-                .lines()
-                .map(str::trim_end)
-                .collect(),
-        )
+        Some((asset, self.data_rows.get(&asset.id)?))
+    }
+    /// Number of rows of data file `id` (`Kind::Data`), without copying rows.
+    pub fn data_line_count(&self, id: &str) -> Option<usize> {
+        self.data_file(id).map(|(_, rows)| rows.count)
+    }
+    /// One row, using the same full or short id and trim_end semantics.
+    pub fn data_line(&self, id: &str, index: usize) -> Option<&str> {
+        let (asset, rows) = self.data_file(id)?;
+        rows.line(&asset.bytes, index)
     }
     /// Its rules script files with their text, the main `script` first and
     /// then the behaviour's `modules` in order.
@@ -516,7 +577,11 @@ impl Package {
     /// Swap in a new text for one rules script file (from
     /// [`Package::reread_scripts`]).
     pub fn set_script(&mut self, file: &str, source: String) {
-        if let Some(asset) = self.assets.iter_mut().find(|a| a.file == file) {
+        if let Some(asset) = self
+            .assets
+            .iter_mut()
+            .find(|a| a.kind == Kind::Script && a.file == file)
+        {
             asset.bytes = source.into_bytes();
         }
     }

@@ -307,7 +307,7 @@ fn write_setting(
 }
 fn score(player: &Dynamic, value: &Dynamic, add: bool) -> Fallible<INT> {
     let value = value.as_int().map_err(|_| "a score is a whole number")?;
-    if value.abs() > MAX_SCORE {
+    if !(-MAX_SCORE..=MAX_SCORE).contains(&value) {
         return fail(format!("a score is at most {MAX_SCORE} either way"));
     }
     push(Op::SetScore(ops::SetScore {
@@ -319,7 +319,7 @@ fn score(player: &Dynamic, value: &Dynamic, add: bool) -> Fallible<INT> {
 
 fn team_points(game: &Dynamic, team: &Dynamic, value: &Dynamic, add: bool) -> Fallible<INT> {
     let value = value.as_int().map_err(|_| "points are a whole number")?;
-    if value.abs() > MAX_SCORE {
+    if !(-MAX_SCORE..=MAX_SCORE).contains(&value) {
         return fail(format!("points are at most {MAX_SCORE} either way"));
     }
     push(Op::SetTeamPoints(ops::SetTeamPoints {
@@ -591,19 +591,15 @@ pub(super) fn register(engine: &mut Engine) {
     engine.register_fn("data_line_count", |file: &str| {
         with_world(|world, _| {
             Ok(world
-                .data_lines(file)
-                .map_or(Dynamic::UNIT, |lines| (lines.len() as i64).into()))
+                .data_line_count(file)
+                .map_or(Dynamic::UNIT, |count| (count as i64).into()))
         })
     });
     engine.register_fn("data_line", |file: &str, i: i64| {
         with_world(|world, _| {
-            Ok(world
-                .data_lines(file)
-                .and_then(|lines| {
-                    usize::try_from(i)
-                        .ok()
-                        .and_then(|i| lines.into_iter().nth(i))
-                })
+            Ok(usize::try_from(i)
+                .ok()
+                .and_then(|i| world.data_line(file, i))
                 .map_or(Dynamic::UNIT, Into::into))
         })
     });

@@ -315,6 +315,8 @@ needs the server's name typed on the prompt, and does not run yet. A package wit
 `shared` package; the trust prompt comes before its code runs, and is
 skipped when the player installed the same code themselves. Checks, host API, budgets and prompts:
 [client-sandbox.md](client-sandbox.md). Code: `crates/client-sandbox`.
+`input.focused` and `net.message` have host ABI implementations and standalone sandbox tests,
+but live panel-key delivery and the client/server message transport are not wired yet.
 
 ## Distribution: clients fetch what they lack
 

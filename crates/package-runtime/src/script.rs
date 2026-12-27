@@ -425,8 +425,12 @@ pub trait World {
     fn host_data(&self, _key: &str) -> Option<serde_json::Value> {
         None
     }
-    /// The lines of the calling package's data file `id`.
-    fn data_lines(&self, _id: &str) -> Option<Vec<String>> {
+    /// Count the lines of the calling package's data file `id`.
+    fn data_line_count(&self, _id: &str) -> Option<usize> {
+        None
+    }
+    /// Read one line without collecting the rest of the data file.
+    fn data_line(&self, _id: &str, _index: usize) -> Option<String> {
         None
     }
     /// The server setting standing for the v20 global `name`
@@ -1891,7 +1895,10 @@ fn register_api(engine: &mut Engine) {
                 let v = to_json(&value)?;
                 let vars = i.written.get_mut(&e).expect("inserted above");
                 if !vars.contains_key(key) && vars.len() >= ops::MAX_SPAWN_VARS {
-                    return fail(format!("an entity holds at most {} variables", ops::MAX_SPAWN_VARS));
+                    return fail(format!(
+                        "an entity holds at most {} variables",
+                        ops::MAX_SPAWN_VARS
+                    ));
                 }
                 vars.insert(key.into(), v);
                 Ok(())

@@ -153,9 +153,31 @@ impl AddOnCode {
                 .at(at("shaders")),
             );
         }
+        // A file can only contribute its bytes once, just as package provides.
+        // Compare portable names, even on case-sensitive filesystems.
+        let mut files = BTreeSet::new();
+        let before = problems.len();
+        for file in std::iter::once(&client.module)
+            .chain(&client.shaders)
+            .chain(&client.sounds)
+        {
+            if !files.insert(file.to_ascii_lowercase()) {
+                problems.push(
+                    Diagnostic::error(
+                        "client.file.duplicate",
+                        format!("`{file}` is listed more than once"),
+                    )
+                    .at(at("module")),
+                );
+            }
+        }
+        if problems.len() != before {
+            return Err(problems);
+        }
+        let mut remaining = bri_package::sync::MAX_PACKAGE_BYTES;
         let mut hash = Sha256::new();
         hash.update(b"bri-client-code-1\0");
-        let module = match read(dir, &client.module, MAX_MODULE_BYTES) {
+        let module = match read_budgeted(dir, &client.module, MAX_MODULE_BYTES, &mut remaining) {
             Ok(bytes) => bytes,
             Err(mut e) => {
                 problems.append(&mut e);
@@ -166,7 +188,7 @@ impl AddOnCode {
         hash.update(&module);
         let mut shaders = Vec::new();
         for file in &client.shaders {
-            let bytes = match read(dir, file, shader::MAX_SHADER_BYTES) {
+            let bytes = match read_budgeted(dir, file, shader::MAX_SHADER_BYTES, &mut remaining) {
                 Ok(bytes) => bytes,
                 Err(mut e) => {
                     problems.append(&mut e);
@@ -200,7 +222,7 @@ impl AddOnCode {
                 );
                 continue;
             }
-            match read(dir, sound, MAX_SOUND_BYTES) {
+            match read_budgeted(dir, sound, MAX_SOUND_BYTES, &mut remaining) {
                 Ok(bytes) if !bytes.is_empty() => sound_files.push((sound.clone(), bytes)),
                 Ok(_) => problems.push(
                     Diagnostic::error(
@@ -325,6 +347,18 @@ fn read(dir: &Path, relative: &str, limit: usize) -> Result<Vec<u8>, Vec<Diagnos
         };
         vec![Diagnostic::error(code, e.to_string()).at(relative)]
     })
+}
+
+/// Count each owned client asset against the package's shared byte ceiling.
+fn read_budgeted(
+    dir: &Path,
+    relative: &str,
+    limit: usize,
+    remaining: &mut u64,
+) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    let bytes = read(dir, relative, limit.min(*remaining as usize))?;
+    *remaining -= bytes.len() as u64;
+    Ok(bytes)
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

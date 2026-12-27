@@ -1563,10 +1563,7 @@ fn colours() {
 
 #[test]
 fn entity_variable_growth_is_bounded_across_successful_callbacks() {
-    let (_, rt) = runtime(
-        "fn add(key) { entity_set(42, key, 1); }",
-        json!([]),
-    );
+    let (_, rt) = runtime("fn add(key) { entity_set(42, key, 1); }", json!([]));
     let mut vars = BTreeMap::from([(42, BTreeMap::new())]);
     for n in 0..ops::MAX_SPAWN_VARS {
         let mut c = call("add", Budget::Think);
@@ -1582,11 +1579,125 @@ fn entity_variable_growth_is_bounded_across_successful_callbacks() {
     let mut c = call("add", Budget::Think);
     c.args.push(Dynamic::from("key_0"));
     c.entity_vars = Arc::new(vars);
-    assert_eq!(rt.call("probe", c).unwrap().entity_vars[&42].len(), ops::MAX_SPAWN_VARS);
+    assert_eq!(
+        rt.call("probe", c).unwrap().entity_vars[&42].len(),
+        ops::MAX_SPAWN_VARS
+    );
 }
 
 #[test]
 fn repeated_provides_cannot_amplify_one_file_into_owned_copies() {
     let spec = script_pkg("main.rhai").provide("script", "alias", "main.rhai", "fn f() { }");
     assert!(load_err(&[spec]).contains(&"package.file.duplicate".to_string()));
+}
+
+#[test]
+fn data_rows_preserve_line_semantics_across_sparse_blocks() {
+    use bri_package_runtime::{Package, script::World};
+    let source = format!("first  \r\n\n{}\r\nlast  ", "alpha\r\nbeta  \n".repeat(100));
+    let spec = Spec::server("probe", vec![])
+        .provide("data", "names", "names.txt", source.as_bytes())
+        .provide("data", "empty", "empty.txt", b"")
+        .provide("data", "trailing", "trailing.txt", b"one\r\n\n".as_slice())
+        .behaviour(json!({"schema_version":1,"script":"main.rhai"}),
+            "fn read() { [data_line_count(\"names\"), data_line(\"probe:data/names\", 64), data_line(\"names\", -1) == (), data_line(\"missing\", 0) == ()] }");
+    let (_root, catalog) = load(&[spec]);
+    let catalog = catalog.unwrap_or_else(|e| panic!("{e:#?}"));
+    let p = &catalog.packages["probe"];
+    let expected: Vec<_> = source.lines().map(str::trim_end).collect();
+    assert_eq!(p.data_line_count("names"), Some(expected.len()));
+    assert_eq!(p.data_line_count("probe:data/names"), Some(expected.len()));
+    for (i, line) in expected.iter().enumerate() {
+        assert_eq!(p.data_line("names", i), Some(*line), "line {i}");
+    }
+    assert_eq!(p.data_line("names", expected.len()), None);
+    assert_eq!(p.data_line_count("empty"), Some(0));
+    assert_eq!(p.data_line("empty", 0), None);
+    assert_eq!(p.data_line_count("trailing"), Some(2));
+    assert_eq!(p.data_line("trailing", 1), Some(""));
+    assert_eq!(p.data_line("trailing", 2), None);
+    assert_eq!(p.data_line_count("missing"), None);
+    struct DataWorld<'a>(&'a Package);
+    impl World for DataWorld<'_> {
+        fn raycast(
+            &self,
+            _: [f32; 3],
+            _: [f32; 3],
+            _: f32,
+            _: Option<u64>,
+        ) -> Option<bri_package_runtime::script::RayHit> {
+            None
+        }
+        fn can_damage(&self, _: u64, _: ObjectRef) -> bool {
+            false
+        }
+        fn brick_box(&self, _: u64) -> Option<([f32; 3], [f32; 3])> {
+            None
+        }
+        fn voxel(&self, _: u64) -> Option<([i64; 3], String)> {
+            None
+        }
+        fn can_place_voxel(&self, _: [i64; 3]) -> bool {
+            false
+        }
+        fn data_line_count(&self, id: &str) -> Option<usize> {
+            self.0.data_line_count(id)
+        }
+        fn data_line(&self, id: &str, index: usize) -> Option<String> {
+            self.0.data_line(id, index).map(str::to_owned)
+        }
+    }
+    let world = DataWorld(p);
+    let mut input = call("read", Budget::Command);
+    input.world = Some(&world);
+    let rt = Runtime::compile(&catalog).unwrap_or_else(|e| panic!("{e:#?}"));
+    let result = rt.call("probe", input).unwrap().returned;
+    let values: serde_json::Value = rhai::serde::from_dynamic(&result).unwrap();
+    assert_eq!(values, json!([expected.len(), expected[64], true, true]));
+}
+
+#[test]
+fn signed_score_extremes_are_refused_in_rhai_and_authorization() {
+    let (_, rt) = runtime(
+        "fn score(v) { set_score(1, v) } fn team(v) { set_team_points(1, 1, v) }",
+        json!([]),
+    );
+    for value in [
+        i64::MIN,
+        -ops::MAX_SCORE - 1,
+        -ops::MAX_SCORE,
+        ops::MAX_SCORE,
+        ops::MAX_SCORE + 1,
+        i64::MAX,
+    ] {
+        let ok = (-ops::MAX_SCORE..=ops::MAX_SCORE).contains(&value);
+        for (name, op) in [
+            (
+                "score",
+                Op::SetScore(ops::SetScore {
+                    player: 1,
+                    value,
+                    add: false,
+                }),
+            ),
+            (
+                "team",
+                Op::SetTeamPoints(ops::SetTeamPoints {
+                    game: 1,
+                    team: 1,
+                    value,
+                    add: false,
+                }),
+            ),
+        ] {
+            let mut input = call(name, Budget::Command);
+            input.args.push(Dynamic::from_int(value));
+            assert_eq!(rt.call("probe", input).is_ok(), ok, "Rhai {name} {value}");
+            assert_eq!(
+                authorize("probe", &["minigame".into()], &op).is_ok(),
+                ok,
+                "op {name} {value}"
+            );
+        }
+    }
 }
