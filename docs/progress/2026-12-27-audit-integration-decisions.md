@@ -76,6 +76,47 @@ vehicle_power, net lib, ui runtime_input).
   `audit-five-lens-checkpoint.md`). A matched check on the final combined
   candidate is pending; `perf_probe` is the harness.
 
+## Adversarial re-review and its response
+
+A fresh reviewer challenged the combined result
+(`review/merge-reconciliation.md`). Outcomes:
+
+- **Voice refresh cut bug (medium) — fixed (`88c84609e`).** The cut keyed on
+  `sources.is_empty()`, which is true whenever nobody speaks; a peer whose
+  held metadata still said voice-on (or stale mute/conversation) would be
+  treated as settled and never told voice is off. The cut now checks each
+  peer's stored metadata against the current state (enabled, source epoch,
+  mute set, conversation — all cheap, no `voice_context`), so the perf goal
+  survives and no peer is stranded. Reachability note, recorded honestly:
+  `voice_chat()` is catalog-derived and constant for a server session's life
+  in current shipping code, so the on→off flip is latent rather than active;
+  the per-peer check future-proofs map-change re-hosting and any runtime
+  toggle. The new test proves the contract that is reachable: a voiceless
+  host announces off to the first peer, the settled cut stops redundant
+  announcements, and a peer joining after the cut engages is still told.
+- **Prone rider untested (gap) — closed (`d7a4b1ecb`).** `place_tests` now has
+  `a_prone_rider_keeps_the_prone_collider_in_a_seat`: the seat holds the
+  prone box, the merged rule's actual line.
+- **Tick-hook caller-less rejection untested (gap) — closed (`d7a4b1ecb`).**
+  `a_tick_hook_cannot_freeze_a_strangers_vehicle`: an `on_tick` Add-On with
+  a `fired` counter (proving the hook ran) and an `armed` gate attempts the
+  freeze every tick; the ownership gate refuses, the stranger's car keeps
+  its engine. The vehicle id is pinned so a missing vehicle cannot pass for
+  the wrong reason. The `may_move`-mirror comment is softened to name the
+  divergences (minigame damage decisions, spawn-brick owner mapping).
+- **Stale emitter references (gap) — retired (`d7a4b1ecb`).** `seams.md`'s
+  Emitters row now describes what `bri-emitters` actually is; the deleted
+  test-target entries left `tools/ci-timings.json`.
+- **glTF test ordering (note) — pinned (`d7a4b1ecb`).** The crafted
+  count=2^24 accessor now asserts the decoded-byte-budget message (the check
+  that runs before materialization), and a sparse-only accessor with no base
+  buffer proves its index range is bounds-checked before any row exists.
+- **JoinReply boxing, settings atomicity** — verified sound by the reviewer.
+- **host_setup encoding residuals (note)** — accepted: Windows-invalid chars
+  and case-insensitive-volume collisions are possible in principle; the
+  encoding is injective for the map ids and mode keys that occur in practice.
+  Recorded, not changed.
+
 ## Commands run
 
 `cargo check --workspace` (after merge and after each batch), scoped clippy and
