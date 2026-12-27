@@ -992,9 +992,10 @@ def perf_budget(cwd, log, env, target=(), dry_run=False):
 
 
 def already_passed(root, sha, inputs, needs_corpus):
-    if (root / "passed" / sha).exists():
-        say(f"{sha[:9]} already passed the gate")
-        return True
+    # Only the keyed record counts: a pass is reusable when it ran with the
+    # same toolchain and content (PASSED_TREES). A bare `passed/<sha>` receipt
+    # is keyed by nothing, so a content change would let a commit reuse a stale
+    # pass; the fast path is gone.
     earlier = reusable_pass(root, sha, inputs, needs_corpus)
     if earlier:
         commit, same_tree = earlier
@@ -1026,7 +1027,6 @@ def shader_compiler_commands(worktree, target, *, windows, archive=None):
 
 def full_gate(sha, root, changed=()):
     root.mkdir(parents=True, exist_ok=True)
-    passed = root / "passed" / sha
     content = gate_content()
     needs_corpus = touches_saves(changed)
     inputs = gate_inputs(sha, content)
@@ -1199,8 +1199,10 @@ def full_gate(sha, root, changed=()):
         if SKIP_PERF or os.environ.get("BRI_GATE_SKIP_PERF"):
             say(f"PASSED {sha[:9]} without the performance budget; not recorded as a pass")
             return True
-        passed.parent.mkdir(exist_ok=True)
-        passed.write_text(time.strftime("%Y-%m-%d %H:%M:%S"), encoding="utf-8")
+        # Only the keyed record is written: a bare `passed/<sha>` receipt is
+        # keyed by nothing, so a content change would let a commit reuse a
+        # stale pass. The record below is written only while the inputs are
+        # stable, so it names the toolchain and content it passed under.
         # Content regenerated during the run leaves the tree unrecorded.
         if gate_inputs(sha, content) == inputs:
             record_pass(root, sha, inputs, needs_corpus)
