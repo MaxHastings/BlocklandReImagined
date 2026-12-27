@@ -204,7 +204,8 @@ async fn main() -> Result<()> {
     {
         eprintln!("Not listed on the LAN: {error:#}");
     }
-    server.keep_recovery(server::Recovery::new(dedicated::recovery_path(&state_dir)))?;
+    server
+        .keep_recovery_until_saved(server::Recovery::new(dedicated::recovery_path(&state_dir)))?;
     std::fs::write(state_dir.join("server-cert.der"), &server.certificate)?;
     std::fs::write(
         state_dir.join("host.json"),

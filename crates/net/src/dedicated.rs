@@ -381,12 +381,25 @@ impl ServerConfig {
     /// it is missing so the owner has a file to edit.
     pub fn load_or_create(state_dir: &Path) -> Result<Self> {
         let path = state_dir.join(Self::FILE);
-        if !path.exists() {
-            std::fs::create_dir_all(state_dir)?;
-            std::fs::write(&path, serde_json::to_vec_pretty(&Self::default())?)?;
-        }
-        let bytes = std::fs::read(&path)?;
-        anyhow::ensure!(bytes.len() <= 1 << 20, "{} is too large", path.display());
+        const CONFIG_LIMIT: u64 = 1 << 20;
+        let bytes = match bri_files::read_file_bounded(&path, CONFIG_LIMIT) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir_all(state_dir)?;
+                // A simultaneous owner/editor may have created it already.
+                // Never replace their credentials with empty defaults.
+                match bri_files::create_new_private(
+                    &path,
+                    &serde_json::to_vec_pretty(&Self::default())?,
+                ) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error.into()),
+                }
+                bri_files::read_file_bounded(&path, CONFIG_LIMIT)?
+            }
+            Err(error) => return Err(error.into()),
+        };
         let config: Self = serde_json::from_slice(&bytes)
             .with_context(|| format!("Reading {}", path.display()))?;
         anyhow::ensure!(
@@ -451,9 +464,23 @@ pub fn save_stopped(
     let millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_millis();
-    let path = state_dir.join(format!("world-{millis}.json"));
-    bri_files::create_new(&path, &bytes)?;
-    Ok(path)
+    for stamp in millis.. {
+        let path = state_dir.join(format!("world-{stamp}.json"));
+        match bri_files::create_new(&path, &bytes) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                // Retain the last periodic snapshot until this commit; if
+                // another path is writable, preserve the complete final
+                // world there instead. Never erase the old slot on failure.
+                if let Err(also) = bri_files::replace(&recovery_path(state_dir), &bytes) {
+                    eprintln!("Could not keep the final world for recovery: {also:#}");
+                }
+                return Err(error.into());
+            }
+        }
+    }
+    anyhow::bail!("No free world save name")
 }
 
 /// What asks the server to stop: Ctrl+C; SIGTERM (a service manager,

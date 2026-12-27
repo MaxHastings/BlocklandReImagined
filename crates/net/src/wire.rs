@@ -74,18 +74,10 @@ impl Upload {
             build.world.bricks.is_empty() && build.world.unloaded.is_empty(),
             "An uploaded build also carries bricks of its own"
         );
-        let bricks = self
+        let (bricks, unloaded) = self
             .bricks
-            .unpack(bri_world::MAX_BRICKS)
+            .unpack_pair(self.unloaded, bri_world::MAX_BRICKS)
             .map_err(anyhow::Error::msg)?;
-        let unloaded = self
-            .unloaded
-            .unpack(bri_world::MAX_BRICKS)
-            .map_err(anyhow::Error::msg)?;
-        anyhow::ensure!(
-            bricks.len() + unloaded.len() <= bri_world::MAX_BRICKS,
-            "Uploaded build exceeds the world brick limit"
-        );
         for (id, brick) in bricks {
             let brick = brick.ok_or_else(|| anyhow::anyhow!("Removal in an uploaded build"))?;
             anyhow::ensure!(

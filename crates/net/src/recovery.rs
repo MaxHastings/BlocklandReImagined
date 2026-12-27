@@ -93,15 +93,17 @@ pub(crate) struct Keeper {
     path: PathBuf,
     schedule: Schedule,
     writing: Option<tokio::task::JoinHandle<Result<Fingerprint>>>,
+    retain_until_saved: bool,
 }
 impl Keeper {
-    pub(crate) fn new(recovery: Recovery, session: &Session) -> Self {
+    pub(crate) fn new(recovery: Recovery, session: &Session, retain_until_saved: bool) -> Self {
         // A writer killed mid-snapshot leaves its staging file behind.
         bri_files::sweep_stale(&recovery.path, STALE_STAGING);
         Self {
             schedule: Schedule::new(recovery.every, Instant::now(), &session.recovery_snapshot()),
             path: recovery.path,
             writing: None,
+            retain_until_saved,
         }
     }
     /// Called each tick: on schedule, hands a changed snapshot to a
@@ -160,6 +162,12 @@ impl Keeper {
             }
         }
         let Some(last) = last else {
+            if self.retain_until_saved {
+                // Dedicated hosts save the final World from ServerReport
+                // after the session stops. Only the caller can retire the
+                // periodic slot once that durable commit succeeds.
+                return self.path.is_file().then_some(self.path);
+            }
             match std::fs::remove_file(&self.path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -196,6 +204,27 @@ mod tests {
         world.revision = revision;
         world
     }
+    #[tokio::test]
+    async fn dedicated_recovery_survives_a_clean_stop_until_final_save() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("slot.json");
+        std::fs::write(&path, b"kept snapshot")?;
+        let keeper = |retain_until_saved| Keeper {
+            path: path.clone(),
+            schedule: Schedule::new(Duration::from_secs(60), Instant::now(), &(world(1), None)),
+            writing: None,
+            retain_until_saved,
+        };
+        assert_eq!(
+            keeper(true).finish_with(None).await.as_deref(),
+            Some(path.as_path())
+        );
+        assert_eq!(std::fs::read(&path)?, b"kept snapshot");
+        assert!(keeper(false).finish_with(None).await.is_none());
+        assert!(!path.exists());
+        Ok(())
+    }
+
     #[test]
     fn a_snapshot_is_taken_on_schedule_and_only_when_the_world_changed() {
         let start = Instant::now();

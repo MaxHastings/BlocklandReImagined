@@ -464,8 +464,17 @@ pub fn kind_providers(
 ) -> Result<Vec<(String, PathBuf)>> {
     let mut out = Vec::new();
     for entry in packages.packages.iter().filter(|p| p.role.is_none()) {
-        let dir = bri_package::packages::package_dir(content_root, entry)?.join("assets");
-        if dir.join(file).is_file() {
+        let package = bri_package::packages::package_dir(content_root, entry)?;
+        let assets = package.join("assets");
+        if assets.join(file).is_file() {
+            // The directory itself may be redirected outside the package.
+            let dir = assets.canonicalize()?;
+            ensure!(
+                dir.starts_with(&package),
+                "Native assets escape package {}",
+                entry.dir
+            );
+            contained(&dir, file)?;
             out.push((format!("{}/assets", entry.dir), dir));
         }
     }
@@ -501,7 +510,9 @@ pub fn package_body_grips(
             Vec<(bri_content::body::Sockets, bri_content::body::Animations)>,
         > = BTreeMap::new();
         for file in files.flatten() {
-            let Ok(bytes) = bounded_bytes(&file.path(), bri_package::library::MAX_MANIFEST_BYTES)
+            let name = format!("assets/archetypes/{}", file.file_name().to_string_lossy());
+            let Ok(bytes) = contained(&dir, &name)
+                .and_then(|p| bounded_bytes(&p, bri_package::library::MAX_MANIFEST_BYTES))
             else {
                 continue;
             };
@@ -690,7 +701,10 @@ pub fn brick_geometry_assets(
                 .as_str()
                 .context("Geometry asset has no file")?;
             let package = assets.parent().context("Missing geometry package")?;
-            let bytes = bounded_bytes(&contained(package, file)?, WEAPON_RESOURCE_LIMIT)?;
+            let bytes = bounded_bytes(
+                &contained(package, file)?,
+                WEAPON_RESOURCE_LIMIT.min(WEAPON_TOTAL_LIMIT - total),
+            )?;
             total += bytes.len() as u64;
             ensure!(
                 total <= WEAPON_TOTAL_LIMIT,
@@ -829,12 +843,9 @@ pub fn bot_kinds_from_files(
     }
     bri_sim::bot_kind::BotPack::merge(packs)
 }
-fn read_weapons(root: &Path) -> Result<(PathBuf, Vec<u8>, bri_weapons::Pack)> {
+fn read_weapons(root: &Path, remaining: u64) -> Result<(PathBuf, Vec<u8>, bri_weapons::Pack)> {
     let manifest = contained(root, "weapons.json")?;
-    let mut bytes = Vec::new();
-    std::fs::File::open(&manifest)?
-        .take(WEAPON_INDEX_LIMIT + 1)
-        .read_to_end(&mut bytes)?;
+    let bytes = bounded_bytes(&manifest, WEAPON_INDEX_LIMIT.min(remaining))?;
     let pack = bri_weapons::Pack::from_json(&bytes).inspect_err(|error| {
         // Players see the plain line; the log and `--check` say how to
         // rebuild it.
@@ -856,7 +867,7 @@ impl WeaponContent {
     /// [`kind_providers`]). Without extras this is exactly [`Self::load`].
     pub fn load_with(root: &Path, extras: &[(String, PathBuf)]) -> Result<Self> {
         let root = root.canonicalize()?;
-        let (manifest, bytes, pack) = read_weapons(&root)?;
+        let (manifest, bytes, pack) = read_weapons(&root, WEAPON_TOTAL_LIMIT)?;
         let base_items = pack.items.keys().cloned().collect();
         let mut files = BTreeMap::from([("weapons.json".into(), manifest)]);
         let mut expected = BTreeMap::from([(
@@ -873,7 +884,8 @@ impl WeaponContent {
                 )
             };
             let abs = abs.canonicalize().with_context(add_on)?;
-            let (manifest, part_bytes, part) = read_weapons(&abs).with_context(add_on)?;
+            let (manifest, part_bytes, part) =
+                read_weapons(&abs, WEAPON_TOTAL_LIMIT - total).with_context(add_on)?;
             let key = format!("{dir}/weapons.json");
             expected.insert(key.clone(), format!("{:x}", Sha256::digest(&part_bytes)));
             files.insert(key, manifest);
@@ -1154,21 +1166,12 @@ fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 fn bounded_bytes(path: &Path, limit: u64) -> Result<Vec<u8>> {
-    let file = std::fs::File::open(path)?;
-    let size = file.metadata()?.len();
-    ensure!(
-        size <= limit,
-        "Oversized native item metadata: {} is {size} bytes, over the limit of {limit}",
-        path.display()
-    );
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= limit,
-        "{} grew past the limit of {limit} bytes while it was read",
-        path.display()
-    );
-    Ok(bytes)
+    bri_files::read_file_bounded(path, limit).with_context(|| {
+        format!(
+            "Oversized or unreadable native item metadata: {}",
+            path.display()
+        )
+    })
 }
 impl ItemPhysicsContent {
     /// [`Self::load`] plus the drop bounds other weapon packages provide in
@@ -1832,6 +1835,14 @@ mod tests {
                 .ensure_same(&WeaponContent::load(&root).unwrap())
                 .is_err()
         );
+    }
+    #[test]
+    fn manifest_consumes_remaining_catalog_budget_before_decode() {
+        let (root, _) = weapon_fixture();
+        let root = root.canonicalize().unwrap();
+        let size = std::fs::metadata(root.join("weapons.json")).unwrap().len();
+        assert!(read_weapons(&root, size - 1).is_err());
+        read_weapons(&root, size).unwrap();
     }
     #[test]
     fn weapons_resources_are_contained_and_have_count_file_and_total_budgets() {

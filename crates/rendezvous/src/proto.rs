@@ -199,15 +199,43 @@ impl ServiceAddress {
             .rsplit_once('/')
             .context("A join code service address looks like host:28100/key")?;
         let key = decode_key(key).context("The join code service key is not valid")?;
-        let (host, port) = match address.rsplit_once(':') {
-            Some((host, port)) if !host.ends_with(':') => (
+        let (host, port) = if let Some(bracketed) = address.strip_prefix('[') {
+            let (host, suffix) = bracketed
+                .split_once(']')
+                .context("Unclosed service address")?;
+            host.parse::<std::net::Ipv6Addr>()
+                .context("Invalid IPv6 join code service address")?;
+            let port = if suffix.is_empty() {
+                DEFAULT_PORT
+            } else {
+                suffix
+                    .strip_prefix(':')
+                    .context("Invalid service address suffix")?
+                    .parse()
+                    .context("Invalid join code service port")?
+            };
+            (host, port)
+        } else if address.parse::<std::net::IpAddr>().is_ok() {
+            (address, DEFAULT_PORT)
+        } else if let Some((host, port)) = address.rsplit_once(':') {
+            ensure!(
+                !host.contains(':'),
+                "Bracket an IPv6 service address with an explicit port"
+            );
+            (
                 host,
                 port.parse().context("Invalid join code service port")?,
-            ),
-            _ => (address, DEFAULT_PORT),
+            )
+        } else {
+            (address, DEFAULT_PORT)
         };
-        let host = host.trim_start_matches('[').trim_end_matches(']');
-        ensure!(!host.is_empty(), "A join code service address needs a host");
+        ensure!(
+            !host.is_empty()
+                && !host.chars().any(|c| c.is_control() || c.is_whitespace())
+                && !host.contains(['[', ']', '/'])
+                && port != 0,
+            "Invalid join code service host or port"
+        );
         Ok(Self {
             host: host.to_ascii_lowercase(),
             port,
@@ -243,6 +271,17 @@ mod tests {
         );
         let bare = ServiceAddress::parse(&format!("203.0.113.5/{}", encode_key(&key))).unwrap();
         assert_eq!(bare.port, DEFAULT_PORT);
+        for host in ["[2001:db8:0:1:2:3:4:5]", "2001:db8::1"] {
+            let address = ServiceAddress::parse(&format!("{host}/{}", encode_key(&key))).unwrap();
+            assert_eq!(address.port, DEFAULT_PORT);
+            assert_eq!(
+                ServiceAddress::parse(&address.to_string()).unwrap(),
+                address
+            );
+        }
+        assert!(
+            ServiceAddress::parse(&format!("codes.example.com:0/{}", encode_key(&key))).is_err()
+        );
         assert!(ServiceAddress::parse("codes.example.com:28100").is_err());
         assert!(ServiceAddress::parse("codes.example.com:28100/short").is_err());
     }

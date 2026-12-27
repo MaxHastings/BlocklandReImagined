@@ -187,7 +187,7 @@ pub struct ServerHandle {
     /// The join code held while this host runs.
     code: Option<CodeSlot>,
     stop: Option<oneshot::Sender<()>>,
-    recovery: mpsc::Sender<crate::recovery::Recovery>,
+    recovery: mpsc::Sender<(crate::recovery::Recovery, bool)>,
     task: tokio::task::JoinHandle<ServerReport>,
 }
 /// Add-On problems a host holds for the game to take
@@ -286,8 +286,8 @@ pub struct ServerReport {
     /// Why the host stopped by itself (it kept failing), when it did. The
     /// final world above is kept either way.
     pub failure: Option<String>,
-    /// The recovery snapshot the host wrote of its final world after a
-    /// failure ([`ServerHandle::keep_recovery`]).
+    /// The recovery snapshot the host wrote after a failure, or retained
+    /// for a caller that will commit a separate final save.
     pub recovery: Option<std::path::PathBuf>,
     pub notices: Vec<String>,
     /// Durable package state and world edits for the host to save.
@@ -310,7 +310,14 @@ impl ServerHandle {
     /// while it changes; a clean stop deletes it ([`crate::recovery`]).
     pub fn keep_recovery(&self, recovery: crate::recovery::Recovery) -> Result<()> {
         self.recovery
-            .try_send(recovery)
+            .try_send((recovery, false))
+            .map_err(|_| anyhow::anyhow!("The host is not running"))
+    }
+    /// Like keep_recovery, but a caller that commits a final world save
+    /// after finish owns deletion of the periodic slot.
+    pub fn keep_recovery_until_saved(&self, recovery: crate::recovery::Recovery) -> Result<()> {
+        self.recovery
+            .try_send((recovery, true))
             .map_err(|_| anyhow::anyhow!("The host is not running"))
     }
     /// Answer LAN discovery queries for this host until it stops.
@@ -739,6 +746,12 @@ enum Event {
         owner: OwnerId,
         generation: usize,
         request: Request,
+        _body_permit: codec::RequestPermit,
+    },
+    RejectedRequest {
+        owner: OwnerId,
+        generation: usize,
+        sequence: u64,
         _body_permit: codec::RequestPermit,
     },
     Move {
@@ -1249,6 +1262,20 @@ async fn connection_task(
                 })
             })
             .await?;
+            // The authority still checks LoadBuild at execution time.
+            // Do not expand a packed build for a client that currently
+            // lacks bulk authority, regardless of compressed frame length.
+            if request.upload.is_some() && !bulk.load(Ordering::Relaxed) {
+                events
+                    .send(Event::RejectedRequest {
+                        owner,
+                        generation,
+                        sequence: request.sequence,
+                        _body_permit: permit,
+                    })
+                    .await?;
+                continue;
+            }
             // An uploaded build's bricks rejoin it here, off the authority loop.
             let (request, permit) = tokio::task::spawn_blocking(move || {
                 request.restore()?;
@@ -2154,7 +2181,7 @@ async fn run(
     require_identity: bool,
     mut admin_store: Option<AdminStore>,
     mut stop: oneshot::Receiver<()>,
-    mut recovery: mpsc::Receiver<crate::recovery::Recovery>,
+    mut recovery: mpsc::Receiver<(crate::recovery::Recovery, bool)>,
     step: fn(&mut Session) -> Result<()>,
     mut recorder: Recorder,
 ) -> ServerReport {
@@ -2244,7 +2271,7 @@ async fn run(
     // the session, owned out here, is still saved.
     let outcome:std::thread::Result<Result<()>>=CatchUnwind(Box::pin(async {loop {tokio::select!{
         _=&mut stop=>break,
-        Some(slot)=recovery.recv()=>keeper=Some(crate::recovery::Keeper::new(slot,&session)),
+        Some((slot, retain))=recovery.recv()=>keeper=Some(crate::recovery::Keeper::new(slot,&session,retain)),
         accepted=endpoint.accept()=>{
             // A closed endpoint (its driver dropped with the runtime) answers
             // `None` at once, every time, and never yields: looping on it held
@@ -2373,6 +2400,12 @@ async fn run(
             },
             Event::LobbyLost{owner,generation}=>{if lobbies.get(&owner).is_some_and(|l|l.peer.generation==generation){lobbies.remove(&owner);let _=recorder.disconnect(&mut session,owner);broadcast_admin_snapshots(&session,&peers);}},
             Event::Lost{owner,generation}=>{if peers.get(&owner).is_some_and(|p|p.generation==generation){peers.remove(&owner);package_views.sent.remove(&owner);let _=recorder.disconnect(&mut session,owner);broadcast_admin_snapshots(&session,&peers);}},
+            Event::RejectedRequest{owner,generation,sequence,_body_permit}=>{
+                if let Some(peer)=peers.get(&owner).filter(|p|p.generation==generation){
+                    commands+=1; rejected+=1;
+                    peer.send_message(Kind::Reply,&Message::Reply{sequence,result:Err(bri_sim::session::Rejection::message("Only the host/administrator may load builds"))});
+                }
+            },
             Event::Command{owner,generation,request,_body_permit}=>{
                 if let Some(peer)=peers.get(&owner).filter(|p|p.generation==generation){
                     commands+=1;

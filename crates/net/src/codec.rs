@@ -45,23 +45,28 @@ use crate::protocol::MAX_DATAGRAM;
 /// Server frame: bounded MessagePack, then zstd.
 pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>> {
     let raw = encode_request(message, MAX_DECODED).context("Outgoing state exceeds budget")?;
-    let packed = zstd::stream::encode_all(raw.as_slice(), 1)?;
+    let packed = zstd::bulk::compress(&raw, 1)?;
     ensure!(packed.len() <= MAX_FRAME, "Outgoing frame exceeds budget");
     Ok(packed)
 }
 pub fn decode<T: DeserializeOwned>(frame: &[u8]) -> Result<T> {
-    ensure!(frame.len() <= MAX_FRAME, "Oversized compressed frame");
-    let mut decoded = Vec::new();
+    from_bytes(&expand_server_frame(frame, MAX_DECODED)?)
+}
+/// Bound a server frame's decompression before allocating. Unknown-length
+/// frames from an older host reserve the existing full decoded-frame limit.
+pub(crate) fn server_frame_bound(frame: &[u8]) -> Result<usize> {
+    expansion_bound(frame, MAX_DECODED)
+}
+pub(crate) fn expand_server_frame(frame: &[u8], bound: usize) -> Result<Vec<u8>> {
+    ensure!(
+        frame.len() <= MAX_FRAME && bound <= MAX_DECODED,
+        "Oversized compressed frame"
+    );
     let mut decoder = zstd::stream::read::Decoder::new(frame)?;
     decoder.window_log_max(27)?;
-    decoder
-        .take(MAX_DECODED as u64 + 1)
-        .read_to_end(&mut decoded)?;
-    ensure!(
-        decoded.len() <= MAX_DECODED,
-        "Expanded frame exceeds budget"
-    );
-    from_bytes(&decoded)
+    let decoded = bri_files::read_bounded(&mut decoder, bound as u64)
+        .context("Expanded frame exceeds budget")?;
+    Ok(decoded)
 }
 /// One unreliable datagram in the compact form, bounded so it always fits a
 /// QUIC datagram frame.

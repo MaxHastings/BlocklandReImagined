@@ -53,6 +53,7 @@ pub struct Replica {
     pub cursor: u64,
     pub tick: u64,
     pub world: PublicWorld,
+    pub(crate) world_storage: u64,
     pub names: BTreeMap<OwnerId, String>,
     /// Players still loading ([`Checkpoint::loading`]).
     pub loading: BTreeMap<OwnerId, String>,
@@ -195,7 +196,7 @@ fn validate_vehicles(vehicles: &[bri_sim::session::VehicleInfo]) -> Result<()> {
     );
     Ok(())
 }
-fn validate_vehicle_pose(pose: &bri_sim::session::VehiclePose) -> Result<()> {
+fn validate_vehicle_pose(pose: &bri_sim::session::VehiclePose, viewed: bool) -> Result<()> {
     ensure!(
         pose.id > 0
             && pose.passage_frame.valid()
@@ -212,8 +213,13 @@ fn validate_vehicle_pose(pose: &bri_sim::session::VehiclePose) -> Result<()> {
                 .all(|v| v.is_finite())
             && pose.steering.is_finite()
             && pose.wheel_suspension.len() <= 16
-            && pose.wheel_rotation.len() <= 16
-            && pose.wheel_tire.len() <= 16
+            && pose.wheel_rotation.len() == pose.wheel_suspension.len()
+            && pose.wheel_contact.len() == pose.wheel_suspension.len()
+            && if viewed {
+                pose.wheel_tire.is_empty()
+            } else {
+                pose.wheel_tire.len() == pose.wheel_suspension.len()
+            }
             && pose.wheel_tire.iter().all(|t| t.is_finite())
             && pose.actor.as_ref().is_none_or(|a| {
                 a.feet.iter().chain(&a.velocity).all(|v| v.is_finite())
@@ -294,24 +300,12 @@ impl Replica {
     }
     pub fn new(checkpoint: Checkpoint) -> Result<Self> {
         ensure!(
-            checkpoint.world.bricks.len() <= bri_world::MAX_BRICKS
-                && !checkpoint.world.palette.is_empty()
-                && checkpoint.world.palette.len() <= 256
-                && checkpoint
-                    .world
-                    .palette
-                    .iter()
-                    .flatten()
-                    .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
-                && checkpoint.names.len() <= MAX_PARTICIPANTS
+            checkpoint.names.len() <= MAX_PARTICIPANTS
                 && checkpoint.loading.len() <= MAX_PARTICIPANTS
                 && checkpoint.chat.len() <= 100,
             "Invalid checkpoint bounds"
         );
-        for (id, b) in &checkpoint.world.bricks {
-            ensure!(*id > 0, "Invalid brick identity");
-            b.validate(checkpoint.world.palette.len())?;
-        }
+        let world_storage = initial_world_storage(&checkpoint.world)?;
         validate_roster(&checkpoint.names, &checkpoint.loading)?;
         validate_avatars(&checkpoint.avatars, &checkpoint.names)?;
         validate_tools(&checkpoint.tools, &checkpoint.names)?;
@@ -351,7 +345,7 @@ impl Replica {
         let vehicle_ids: BTreeSet<_> = checkpoint.vehicles.iter().map(|v| v.id).collect();
         let mut poses = BTreeSet::new();
         for pose in &checkpoint.vehicle_poses {
-            validate_vehicle_pose(pose)?;
+            validate_vehicle_pose(pose, false)?;
             ensure!(
                 vehicle_ids.contains(&pose.id) && poses.insert(pose.id),
                 "Invalid vehicle pose ownership"
@@ -380,6 +374,7 @@ impl Replica {
             cursor: checkpoint.cursor,
             tick: checkpoint.tick,
             world: checkpoint.world,
+            world_storage,
             names: checkpoint.names,
             loading: checkpoint.loading,
             avatars: checkpoint.avatars,
@@ -423,6 +418,11 @@ impl Replica {
         }
         Ok(out)
     }
+    /// Current conservative stored-byte charge, shared by live updates and
+    /// the distant transfer that can still be arriving during play.
+    pub fn world_stored_bytes(&self) -> u64 {
+        self.world_storage
+    }
     pub fn update(&mut self, delta: Delta) -> Result<()> {
         ensure!(
             delta.base == self.cursor
@@ -464,12 +464,14 @@ impl Replica {
             missing <= delta.dropped_cues - self.dropped_cues,
             "Unreported presentation gap"
         );
-        for (id, b) in &delta.bricks {
-            ensure!(*id > 0, "Invalid brick identity");
-            if let Some(b) = b {
-                b.validate(delta.palette.as_ref().unwrap_or(&self.world.palette).len())?;
-            }
-        }
+        let world_storage = changed_world_storage(
+            self.world_storage,
+            delta.palette.as_ref().unwrap_or(&self.world.palette).len(),
+            delta
+                .bricks
+                .iter()
+                .map(|(id, brick)| (*id, self.world.bricks.get(id), brick.as_ref())),
+        )?;
         let names = delta.names.as_ref().unwrap_or(&self.names);
         validate_roster(names, delta.loading.as_ref().unwrap_or(&self.loading))?;
         let avatars = merged(&self.avatars, &delta.avatars, names);
@@ -597,6 +599,7 @@ impl Replica {
                 self.world.bricks.remove(&id);
             }
         }
+        self.world_storage = world_storage;
         if let Some(loading) = delta.loading {
             self.loading = loading;
         }
@@ -700,7 +703,7 @@ impl Replica {
         self.vehicle(view.into_pose(), true)
     }
     fn vehicle(&mut self, pose: bri_sim::session::VehiclePose, viewed: bool) -> Result<()> {
-        validate_vehicle_pose(&pose)?;
+        validate_vehicle_pose(&pose, viewed)?;
         // Reliable vehicle listings own existence. Late datagrams from
         // removed vehicles must not recreate a ghost or retain state forever.
         if !self.vehicles.contains_key(&pose.id) {

@@ -887,6 +887,7 @@ name = "bri-rendezvous"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bri-files",
  "getrandom 0.4.3",
  "quinn",
  "rcgen",

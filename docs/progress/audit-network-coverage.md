@@ -178,15 +178,15 @@ Native Rust recreation of v20-style building and social multiplayer: authoritati
 | `crates/net/src/bin/bri-server.rs` | 242 | 23 | R - validate before mutating state; shared timed/signal shutdown |
 | `crates/net/src/bin/build_load_probe.rs` | 152 | 2 | I — inventory only; manual audit pending |
 | `crates/net/src/bin/network_probe.rs` | 137 | 1 | I — inventory only; manual audit pending |
-| `crates/net/src/client.rs` | 1783 | 100 | P - join/fetch/arrival/open, partial-world/replica/map transition, command entry |
+| `crates/net/src/client.rs` | 1783 | 100 | P - normal join, raw/restore queue, map transition, commands and loading-screen state; TLS tail still pending |
 | `crates/net/src/client/control_tests.rs` | 330 | 6 | I — inventory only; manual audit pending |
 | `crates/net/src/codec.rs` | 799 | 22 | R — Wire read/encode, compressed size admission, stop-cancellation ownership, cap and compression fallback; direct QUIC tests. |
-| `crates/net/src/codes.rs` | 284 | 12 | P — provider config, rendezvous connection/auth and host setup inspected; remainder pending. |
+| `crates/net/src/codes.rs` | 284 | 12 | R - complete join code provider, race/relay, endpoint and punch ownership; service intentionally IPv4 by current endpoints |
 | `crates/net/src/content_identity.rs` | 2401 | 112 | R - shipping body read: asset providers, contained reads, material/catalog identity/merge, runtime bindings, item physics and animation |
 | `crates/net/src/dedicated.rs` | 635 | 17 | P - config/startup, server options, recovery/final-save and reporting |
 | `crates/net/src/discovery.rs` | 239 | 12 | R — Bounded antireflection query, listing admission/port/max-player/cert validation; corrected malformed/truncated listing handling. |
 | `crates/net/src/host_setup.rs` | 468 | 33 | R - host startup/save read authority and persistence limits |
-| `crates/net/src/impair.rs` | 425 | 23 | I — inventory only; manual audit pending |
+| `crates/net/src/impair.rs` | 425 | 23 | R - test-only simulated link: bounded queues, shared ordering, task teardown; preserve explicit synthetic limitations |
 | `crates/net/src/invite.rs` | 292 | 21 | R - address selection and invitation validation; IPv6-only resolution corrected |
 | `crates/net/src/lag.rs` | 121 | 2 | R - deliberate simulated transport delay/loss controls |
 | `crates/net/src/lib.rs` | 34 | 0 | I — module inventory only. |
@@ -197,7 +197,7 @@ Native Rust recreation of v20-style building and social multiplayer: authoritati
 | `crates/net/src/reach.rs` | 482 | 40 | R — inspected report/verdict, masking and open/forward selection; corrected public verdict description and grant-specific renewal. |
 | `crates/net/src/recovery.rs` | 228 | 16 | R - single-slot keeper and final-save handoff |
 | `crates/net/src/replay.rs` | 385 | 16 | R - recording creation/open/host recipe/retention; bounded transactional setup corrected |
-| `crates/net/src/replica.rs` | 802 | 59 | P — prior read of checkpoint and delta validation, roster merge, cue recovery, weapon corrections; full lifecycle pending. |
+| `crates/net/src/replica.rs` | 802 | 59 | R - shipping admission/update/pose interpolation and life-cycle body traced with independent reviewer; cumulative storage and atomic transfer changes pending exact tests |
 | `crates/net/src/server.rs` | 2963 | 271 | P — inspected connection/handshake/bulk read, ticket, router renewal, package view, join/resume/disconnect, and relevant tests; remaining server paths pending. |
 | `crates/net/src/stream.rs` | 1349 | 68 | R - shipping interval+weapon stream; join corrections and intentional rate gates traced |
 | `crates/net/src/stun.rs` | 174 | 8 | R — Transaction, magic cookie and declared attribute/padding boundaries; corrected parser, no real STUN calls. |
@@ -261,9 +261,9 @@ Native Rust recreation of v20-style building and social multiplayer: authoritati
 | `crates/package/src/id.rs` | 412 | 38 | I — inventory only; manual audit pending |
 | `crates/package/src/json_edit.rs` | 318 | 23 | I — inventory only; manual audit pending |
 | `crates/package/src/lib.rs` | 32 | 0 | I — inventory only; manual audit pending |
-| `crates/package/src/library.rs` | 2185 | 174 | I — inventory only; manual audit pending |
+| `crates/package/src/library.rs` | 2185 | 174 | P - library discovery, companion graph, plan, staging/move/uninstall, read_info and list publication; replacement transaction follow-up |
 | `crates/package/src/music_folder.rs` | 493 | 39 | I — inventory only; manual audit pending |
-| `crates/package/src/packages.rs` | 410 | 26 | I — inventory only; manual audit pending |
+| `crates/package/src/packages.rs` | 410 | 26 | R - complete shipping list validation/default/companion path, shared confined animation scan |
 | `crates/package/src/path.rs` | 124 | 15 | I — inventory only; manual audit pending |
 | `crates/package/src/setting.rs` | 730 | 76 | I — inventory only; manual audit pending |
 | `crates/package/src/sync.rs` | 1054 | 67 | P - listing validation, cache install/missing/prune, repeated object size conflicts |
@@ -449,3 +449,9 @@ Additional source review: `net/src/client.rs` join/fetch/arrival/open, partial-w
 - Read complete shipping body of `net/src/content_identity.rs` (through item presentation binding), including actual native manifest/identity hash and body/asset provider paths: shared byte reader replaces duplicate local implementation; remaining total applies before reading each catalog or geometry asset; assets and archetype paths cannot redirect outside their package. Deliberate authored image/provider selection, imported aliases, missing animation diagnostics and compatibility fallback maintained. `net/src/voice.rs` read complete shipping body, verified fixed-size payload, route revision, close lifecycle and expiry; no changes on this pass absent reproduced concern.
 - Current additional changes are not yet a certified combined candidate; local tests to follow.
 
+### Overnight cross-boundary re-review
+
+- `net/src/client.rs` actual reliable reader, forwarder, receive/map transition and loading lobby path: count-only reliable queue could keep many decoded giant graphs. Reserve announced/raw decompression before allocation, retain bounded raw pool, parallel decompress then ordered serial restoration; queued decoded messages carry the existing frame-byte budget charged by max(raw bytes, expanded brick storage). A single over-budget world message occupies the whole queue instead of arbitrary rejection. This is not a 128 MiB hard process RSS cap: decoder windows, one graph awaiting space and one oversized message may coexist. Initial near chunks are still count-bounded pending matched load test. Independent re-review found no cyclic semaphore dependency; final integration still required. Lobby roster and typing are coalesced watch snapshots, transient history drops oldest so stalled loading does not permanently retain stale roster.
+- `net/src/protocol.rs` WorldAssembly/WorldRest and `net/src/replica.rs`: independent review found cumulative world storage not enforced despite each chunk/update individually checked. Shared incremental transaction admission, count/ID/palette validation before any mutation; separate actual integration tests in progress.
+- `package/src/packages.rs` complete shipping read, `package/src/library.rs` companion graph/scan/plan/staging/move/uninstall/read_info/write_lists sections: cycle A->B->A could reorder forever; reject only impossible companion graph edges and preserve ordinary ordering. Package list bytes bounded before direct parse/read; animation metadata reads use shared confined bounded reader. All 92 package and 22 world units passed before next larger candidate. Further confirmed linked staging/uninstall/rename boundary now preflights owned paths and paired rules identity before mutation; fixture uses actual Windows junction and outside sentinel. Same-ID swap backup is currently deleted before relist; changed-ID replacement removes old conversion before new move; stronger transactional replacement semantics remain an open concrete task, not claimed fixed.
+- Fresh re-review of source and prior commits is ongoing. Whole network GUI/manual playtest remains a final user gate.

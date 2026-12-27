@@ -26,6 +26,29 @@ use std::{
 /// Most a client downloads for one server before asking its player: a
 /// hostile server must not be able to fill a disk with valid packages.
 pub const MAX_FETCH_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Installing packages copies objects into every authored destination.
+/// With the same per-host budget, downloaded objects plus installed files
+/// fit the cache's ordinary 8 GiB target (apart from other/in-flight entries).
+const MAX_INSTALL_BYTES: u64 = MAX_FETCH_BYTES;
+
+fn bounded_fetch_bytes(
+    prior: u64,
+    sizes: impl IntoIterator<Item = u64>,
+    limit: u64,
+) -> Result<u64> {
+    let total = sizes
+        .into_iter()
+        .try_fold(prior, u64::checked_add)
+        .context("Add-On byte total overflows")?;
+    ensure!(
+        total <= limit,
+        "This server's Add-Ons need {} MB, over the {} MB limit",
+        total / (1024 * 1024),
+        limit / (1024 * 1024)
+    );
+    Ok(total - prior)
+}
+
 /// A download connection that sends no request for this long is closed.
 pub const DOWNLOAD_IDLE: Duration = Duration::from_secs(15);
 
@@ -347,7 +370,16 @@ pub async fn fetch_missing_pinned(
             }
         }
         offered.retain(|p| !skipped.contains(p));
+        // Deduplicated downloads can otherwise materialize many copies of
+        // a single object. Charge only validated new installs; a warm
+        // package is not newly materialized by this join.
+        bounded_fetch_bytes(
+            0,
+            listings.iter().map(|l| l.package.size),
+            MAX_INSTALL_BYTES,
+        )?;
         let mut downloaded = BTreeMap::<String, u64>::new();
+        let mut downloaded_bytes = 0_u64;
         let mut installs = BTreeMap::<String, Result<std::path::PathBuf>>::new();
         let mut pending: Vec<&Listing> = listings.iter().collect();
         // Installing re-hashes every file and discards a cached object that
@@ -356,19 +388,18 @@ pub async fn fetch_missing_pinned(
         // join instead of leaving the Add-On out.
         for round in 0..2 {
             // Objects are shared between packages; each downloads once.
-            let total: u64 = pending
-                .iter()
-                .flat_map(|l| cache.missing(l))
-                .map(|f| (&f.sha256, f.size))
-                .collect::<BTreeMap<_, _>>()
-                .values()
-                .sum();
-            ensure!(
-                total <= MAX_FETCH_BYTES,
-                "This server's Add-Ons need {} MB of downloads, over the {} MB limit",
-                total / (1024 * 1024),
-                MAX_FETCH_BYTES / (1024 * 1024)
-            );
+            let mut missing = BTreeMap::new();
+            for file in pending.iter().flat_map(|l| cache.missing(l)) {
+                ensure!(
+                    missing
+                        .insert(&file.sha256, file.size)
+                        .is_none_or(|size| size == file.size),
+                    "The same Add-On object has inconsistent sizes"
+                );
+            }
+            // A repair retry consumes the same budget, not another 4 GiB.
+            let total =
+                bounded_fetch_bytes(downloaded_bytes, missing.into_values(), MAX_FETCH_BYTES)?;
             progress.begin(Stage::DownloadingPackages, Unit::Bytes, Some(total));
             let mut done = 0_u64;
             for listing in &pending {
@@ -390,6 +421,12 @@ pub async fn fetch_missing_pinned(
                             "{}: the server sent the wrong range",
                             file.path
                         );
+                        bounded_fetch_bytes(
+                            downloaded_bytes,
+                            [bytes.len() as u64],
+                            MAX_FETCH_BYTES,
+                        )?;
+                        downloaded_bytes += bytes.len() as u64;
                         writer.write(&bytes).with_context(|| {
                             format!("Package {} file {}", listing.package, file.path)
                         })?;
@@ -523,7 +560,7 @@ pub async fn stream_file_to(
                 .find(|file| file.path == path)
                 .with_context(|| format!("This server does not stream {path} of {package}"))?;
             ensure!(
-                (file.size as usize) <= pipe.cap(),
+                file.size <= pipe.cap() as u64,
                 "{path} is larger than the {} bytes a streamed track may have",
                 pipe.cap()
             );
@@ -573,5 +610,20 @@ pub async fn stream_file_to(
     match streamed {
         Ok(()) => pipe.finish(),
         Err(error) => pipe.fail(format!("{error:#}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repair_rounds_and_materialized_copies_share_bounded_admission() {
+        assert_eq!(bounded_fetch_bytes(5, [2, 3], 10).unwrap(), 5);
+        assert!(bounded_fetch_bytes(6, [2, 3], 10).is_err());
+        assert!(bounded_fetch_bytes(0, [u64::MAX, 1], u64::MAX).is_err());
+        // One download can represent many copied files/packages.
+        let repeated = MAX_INSTALL_BYTES / 4;
+        assert!(bounded_fetch_bytes(0, [repeated; 5], MAX_INSTALL_BYTES).is_err());
     }
 }

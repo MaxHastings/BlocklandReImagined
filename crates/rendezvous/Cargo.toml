@@ -7,6 +7,7 @@ description = "Join codes, NAT hole punching and relay for Blockland ReImagined 
 
 [dependencies]
 anyhow.workspace = true
+bri-files.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }

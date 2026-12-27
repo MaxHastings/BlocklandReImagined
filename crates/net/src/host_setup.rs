@@ -12,7 +12,11 @@ use bri_sim::{
     tutorial::TutorialMap,
 };
 use glam::Vec3;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// The content every session of a host is built from, whatever the map.
 /// Every field is required: a new kind of content is added here once and
@@ -210,6 +214,16 @@ pub struct HostSetup {
     pub world_saves: Option<std::path::PathBuf>,
 }
 
+/// Only a genuinely absent save starts fresh. An unreadable or oversized
+/// existing file must not be mistaken for empty progress and overwritten.
+fn read_package_save(path: &Path) -> Result<Option<Vec<u8>>> {
+    match bri_files::read_file_bounded(path, PackageSave::MAX_BYTES) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("Reading {}", path.display())),
+    }
+}
+
 impl HostSetup {
     /// What runs when `map` (a base map or a package world) is played.
     pub fn hosted(&self, map: &str) -> Result<Hosted> {
@@ -238,7 +252,7 @@ impl HostSetup {
             .add_ons
             .as_ref()
             .and_then(|a| a.save_path(&hosted.save_key));
-        Ok(path.and_then(|path| std::fs::read(path).ok()))
+        path.map_or(Ok(None), |path| read_package_save(&path))
     }
 
     /// [`Self::session`] with the Add-On state `save` (see
@@ -465,4 +479,28 @@ fn playable_with(
         })
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn package_save_reads_distinguish_absence_from_invalid_existing_state() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("package.save.json");
+        assert_eq!(read_package_save(&path)?, None);
+        std::fs::write(&path, b"existing bytes")?;
+        assert_eq!(
+            read_package_save(&path)?.as_deref(),
+            Some(&b"existing bytes"[..])
+        );
+        let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+        file.set_len(PackageSave::MAX_BYTES + 1)?;
+        drop(file);
+        assert!(read_package_save(&path).is_err());
+        assert_eq!(std::fs::metadata(&path)?.len(), PackageSave::MAX_BYTES + 1);
+        assert!(read_package_save(dir.path()).is_err());
+        Ok(())
+    }
 }
