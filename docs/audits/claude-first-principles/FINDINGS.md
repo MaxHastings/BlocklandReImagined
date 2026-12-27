@@ -271,6 +271,12 @@ with the exact location and the smallest correct fix. Full detail in each
   `ClientContent`. Against the 5s/3s load targets this is megabytes per load.
 - client-core-2 #3 `item_ui.rs:161`: each arriving icon flips `uploaded=false`
   so every icon re-uploads (O(n²) at startup); upload only newly drawn keys.
+  — **Already fixed in the current branch**: `ItemUi` carries a `pending:
+  BTreeSet<u64>` (item_ui.rs:25); `take_drawn` inserts only the newly-drawn key
+  (item_ui.rs:170) and `register_icons` iterates `std::mem::take(&mut pending)`
+  (item_ui.rs:181), uploading only changed keys. The test
+  `a_drawn_icon_replaces_its_stand_in` (item_ui.rs:230) pins that one changed key
+  re-uploads, not the whole map. No `uploaded` field remains.
 - package-runtime #1 `package.rs:1130`: `Catalog::only` deep-clones every
   retained package's asset bytes (up to 2 GiB each) on every host creation /
   map load; `Arc<Package>`. — **Deferred**: the heavy fields are several
