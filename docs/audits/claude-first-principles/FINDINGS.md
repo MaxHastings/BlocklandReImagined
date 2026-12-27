@@ -126,12 +126,19 @@ with the exact location and the smallest correct fix. Full detail in each
    above. A test that pins the surviving-keeps behaviour needs a fixture whose
    plane fits fewer cascades than the player (or draws no map) — the harness
    cannot force that yet; recorded as the test gap, not a behaviour gap.
-3. **Render full vertex re-upload every frame (render #2).** — **Deferred.**
-   `scene.rs:1970-2010` re-uploads every float of every posed scene per frame
-   (avatars, items, vehicles, fades, contrails) plus a finite scan and extent
-   recomputation. Fix: dirty flags at the callers, extent per revision. Needs
-   its own pass: the dirty flags touch every posed-scene caller, and the extent
-   per revision changes the upload contract.
+3. **Render full vertex re-upload every frame (render #2).** — **Largely already
+   addressed in the current branch; the rest is inherent.** Traced every posed
+   caller: avatar (`avatar.rs:3234-3242` early-returns on `same_pose` without
+   setting `vertices_dirty`), world items (`world_items.rs:1322-1339` sets
+   `vertices_dirty` only when `slot.pose != pose`, and `register`/upload skips
+   the clean slot at `:1479`), and brick fade (gated on `FadeWork::Vertices`,
+   `brick_fade.rs:495`) all skip the re-upload when their pose/work is unchanged.
+   The remaining per-frame uploads — vehicles, contrails, body shell/flash — are
+   genuinely animated geometry whose vertices change every frame, so a dirty flag
+   cannot skip them. The finding's "stationary player, idle item, settled fade"
+   cases are already gated; no further caller dirty flags are warranted without a
+   profile showing a stationary posed scene still uploading. The finite scan and
+   extent recompute run only on an actual upload, which is inherent to the write.
 4. **Quota scans at million-brick scale (sim-session-2 #1).** — **Deferred.**
    `crates/sim/src/session/quotas.rs:34-68` full-brick scans per event row /
    wrench send / copied brick; a copy job in a 1M-brick world is ~10^9 visits.
