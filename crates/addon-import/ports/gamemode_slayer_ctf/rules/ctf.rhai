@@ -258,6 +258,13 @@ fn on_tick() {
             // `serverCmdSetWrenchData`, packaged: the wrench does not take
             // a standing flag off its stand.
             flags.send_home(b);
+        } else if f.state == "carried" && player(f.carrier) == () {
+            // `onClientLeaveGame` dropped the flag at the carrier's spot. A
+            // carrier who is gone (a removed bot, a peer removed before the
+            // `left` event drains) never drops, so the flag would stay
+            // "carried" forever: its stand has no item, no drop exists, and
+            // nothing else reclaims it. Send it home.
+            flags.send_home(b);
         } else if (f.state == "dropped" || f.state == "waiting") && tick() >= f.respawn_at {
             // `Slayer_CTF::flagRespawnTick`.
             tell_game(g, `${magenta()}The ${flag_name(g, b)} ${magenta()}flag was respawned.`);

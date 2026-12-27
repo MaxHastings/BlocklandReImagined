@@ -814,6 +814,43 @@ fn flags_follow_the_mode_and_stay_on_their_stands_and_backs() {
     assert_eq!(g.score(red), 0);
 }
 
+/// A flag carried by a player who disappears never stays "carried" forever:
+/// when the carrier is gone (a removed bot, a peer removed before the `left`
+/// event drains), `on_tick` sends the flag home instead of leaving it stuck
+/// with no item on its stand and no drop in the world.
+#[test]
+fn a_carrier_who_disappears_sends_their_flag_home() {
+    let mut g = Game::new("gone-carrier");
+    let (_, blue) = two_teams(&mut g);
+    let owner = g.s.minigame_views()[0].owner;
+    g.set(
+        owner,
+        &[(&key(SLAYER, "mode"), Value::Text(CTF_MODE.into()))],
+    );
+    let red_flag = g.plant(owner, FLAG, -8.5, 0.0, RED);
+    g.plant(owner, FLAG, 8.5, 0.0, BLUE);
+    g.steps(31);
+    assert_eq!(g.flag_on(red_flag), Some(Some(RED)));
+
+    // Blue takes Red's flag, then disappears before any drop is heard.
+    g.goto(blue, Vec3::new(-8.5, 0.25, 0.25));
+    g.settle();
+    assert_eq!(g.carried(blue), Some(Some(RED)), "carrying the red flag");
+    assert_eq!(g.flag_on(red_flag), None, "the stand is empty while carried");
+
+    // The carrier leaves for good.
+    g.s.disconnect(blue).unwrap();
+    g.steps(31);
+
+    // The flag is back on its stand, not stuck "carried".
+    assert_eq!(
+        g.flag_on(red_flag),
+        Some(Some(RED)),
+        "the gone carrier's flag went home"
+    );
+    g.quiet();
+}
+
 #[test]
 fn a_dropped_flag_falls_in_its_colour_and_its_team_recovers_it() {
     let mut g = Game::new("drop");
