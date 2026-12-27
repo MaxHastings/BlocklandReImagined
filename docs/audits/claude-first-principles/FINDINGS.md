@@ -268,26 +268,39 @@ carry a matched measurement on the representative workloads (million-brick map,
 mirror-heavy scene, ball-heavy minigame, 64-player+bot server) per the audit
 brief. No perf number in this branch is claimed as measured.
 
-**The matched Golden Gate Bridge check on the final candidate is blocked.** The
-`perf_probe` diagnostic is stale against the current content model:
+**The matched Golden Gate Bridge check ran on the final candidate; the probe
+was re-wired to the authoritative content mechanism first.** `perf_probe` now
+loads content the way the game does: weapons are the base pack merged with every
+Add-On's (`paths.weapon_content()` — the default mini-game loadout names Add-On
+weapons `gunitem`/`rocketlauncheritem` that a base-only load lacks), and the map
+resolves through the `MapCatalog` (the world entry's v20 mission id maps to its
+catalog id and bundle root — the same resolution the simulation and loaders
+use), instead of the removed `map_bundle` role. The measurement protocol
+(2560x1440, 180 frames/view) is pinned in the probe so the baseline is one
+command.
 
-- Its GPU map load depends on the removed `map_bundle` role (`scene.rs` context
-  "The perf probe needs the base map bundle"); Add-On maps now live in Add-On
-  folders and the world-entry map id (`v20/add-ons/map_slate/slate.mis`) does
-  not resolve to the native bundle's canonical map id (`map_slate:map/map_slate`).
-- Its weapon load is base-only (`WeaponContent::load`), so the default
-  mini-game loadout's Add-On weapons (`gunitem`, `rocketlauncheritem`) are
-  absent and creating a default game fails with "Unknown item or player type".
-  (The game loads base + Add-On via `paths.weapon_content()`; the probe does
-  not.)
+**Frozen baseline** (`baseline-bridge-perf.json`, commit `b6852a87a`): Golden
+Gate Bridge, 44,465 bricks, RTX 4070 SUPER (Vulkan), 2560x1440, 170 samples/view.
 
-Both are symptoms of the content pipeline re-wire (High #1): the probe's map and
-weapon loading must be re-wired with the content model, in its own verified run.
-The Codex thread's recorded bridge baseline (44,481 bricks, 16 bots, 2560x1440,
-180 frames/view, quiet RTX4070 SUPER; candidate p95 3.703/4.515/7.179 ms, "not
-faster on whole frames") stands as the reference; this candidate's changes
-(voice cut, kept-layers eviction, edit collision gate) do not claim frame gains,
-and none is measured here. Re-running the matched check needs the probe re-wired.
+- Server tick step: p50 1.43 / p95 4.43 / p99 6.34 / max 23.36 ms (2400 samples,
+  8.33 ms budget, 5 ticks over).
+- GPU main-loop frames p95: spawn_eye 1.11 / overview 0.55 / near 0.50 ms.
+- Quality variants p95 (msaa4-shadows-best): spawn 33.49 / overview 15.33 /
+  near 27.27 ms; shadow casters only p95: 0.50 / 0.43 / 0.41 ms.
+- Load: server map+world 10.27 s, whole probe 42.1 s; map+world GPU upload
+  2.49 s; one-brick chunk upload 1.54 ms.
+- Replication: pose encode p95 0.045 ms/interval, 720 datagrams/s/peer,
+  150 KB/s/peer pose bytes.
+- Client: world mesh build p95 160 ms; one-brick rebuild 19.09 ms vs full
+  146.37 ms; world vertex bytes 65 MB.
+
+The Codex thread's earlier bridge numbers are **not comparable**: the probe and
+renderer changed since (per-lighting-mode shader programs, pipeline
+specialization), and that run placed 44,481 bricks vs this one's 44,465. This
+baseline is the reference for matched before/after work from here; no frame-gain
+claim is made. Population note: the report's population (8 bots, 8 players, 2
+vehicles) is counted at mini-game creation before the remaining spawn bricks
+populate; the run's bot warnings show ids up to 16 active.
 
 ## Coverage
 

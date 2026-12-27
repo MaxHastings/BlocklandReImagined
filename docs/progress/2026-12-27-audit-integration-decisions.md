@@ -158,20 +158,20 @@ exit 0 on both (227 known fallbacks).
 
 ## Next
 
-1. ~~Matched perf verification on the final candidate~~ — **blocked**: the
-   `perf_probe` diagnostic is stale against the current content model (its GPU
-   map load needs the removed `map_bundle` role; its weapon load is base-only,
-   so the default mini-game loadout's Add-On weapons are absent). Both are
-   symptoms of the content pipeline re-wire (High #1); the probe must be re-wired
-   with the content model in its own verified run. The Codex thread's recorded
-   bridge baseline stands as the reference; this candidate claims no frame gains.
-   Full detail in FINDINGS.md "Performance phase status".
-2. Playable candidate handoff: stage `tools/package_playtest.ps1` with the
-   stamped preview version, launch via the staged `Launch-Playtest.cmd`, hand
-   Maxwell the launch steps and a compact checklist; human playtest gate
-   remains his.
-3. Remaining follow-ups from `docs/audits/claude-first-principles/FINDINGS.md`
-   (the deferred items above and the medium list) and the Codex lenses' open
-   residuals.
-4. Content pipeline re-wire (maps as Add-Ons, and the perf probe with it) — its
-   own verified v20 run.
+1. ~~Matched perf verification on the final candidate~~ — **done**. The probe
+   was re-wired to the authoritative content mechanism (Add-On weapons via
+   `paths.weapon_content()`, map via the `MapCatalog` resolution the sim and
+   loaders use) and the audit protocol (2560x1440, 180 frames/view) pinned. The
+   frozen bridge baseline is `baseline-bridge-perf.json` (`b6852a87a`); the Codex
+   thread's earlier numbers are not comparable (probe/renderer changed since,
+   44,481 vs 44,465 bricks). No frame-gain claim. FINDINGS.md "Performance phase
+   status" carries the numbers.
+2. Content pipeline re-wire (one-command bootstrap against the modern
+   maps-as-Add-Ons model, verified against isolated v20 inputs) — next.
+3. Playable candidate handoff: staged `dist/BlocklandReImagined-v0.5.2-preview.1-windows`
+   (checkpoint); the final candidate gets re-staged and re-verified against the
+   exact final SHA before handoff. Launch steps and checklist:
+   `playtest-handoff.md`; human playtest gate remains Maxwell's.
+4. Remaining follow-ups from `docs/audits/claude-first-principles/FINDINGS.md`
+   (the deferred items and the medium list) and the Codex lenses' open
+   residuals — triage and fix, not park.
