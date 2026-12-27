@@ -842,11 +842,10 @@ impl Choice {
                 // front of it on the way it delivers: it jumps into it, as
                 // a player meets a bounce with its head or chest.
                 let tuning = peer.player.tuning();
-                let scale = peer.player.state().scale;
                 let up = centre.y - extents.y - feet.y;
                 out.jump = approach.pushing
-                    && up > tuning.step_height * scale
-                    && up < tuning.stand_height * scale
+                    && up > tuning.step_height
+                    && up < tuning.stand_height
                     && flat(centre - feet).length() < arc + width;
                 if let Method::Hammer { slot, image } = &self.method {
                     let live = session

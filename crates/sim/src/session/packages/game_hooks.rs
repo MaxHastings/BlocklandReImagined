@@ -433,20 +433,8 @@ impl Session {
             .iter()
             .filter(|(o, p)| p.combat.alive && self.package_participant(**o))
             .map(|(o, p)| {
-                let state = p.player.state();
-                let tuning = p.player.tuning();
-                let half = tuning.width * 0.5 * state.scale;
-                let height = if state.crouched {
-                    tuning.crouch_height
-                } else {
-                    tuning.stand_height
-                } * state.scale;
-                let feet = Vec3::from(state.feet);
-                (
-                    *o,
-                    feet - Vec3::new(half, 0.0, half),
-                    feet + Vec3::new(half, height, half),
-                )
+                let (lo, hi) = p.player.world_bounds();
+                (*o, Vec3::from(lo), Vec3::from(hi))
             })
             .collect();
         let objects = if zones.iter().any(|(_, _, z)| z.objects) {

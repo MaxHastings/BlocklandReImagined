@@ -562,10 +562,14 @@ impl NativeMap {
                         bri_gltf::read_model(&std::fs::read(path)?)?;
                     let first = colliders.len();
                     if def.collide {
+                        // Keyed poses are rigid; scale belongs to the local
+                        // collision mesh, exactly as the rendered placement's
+                        // scale stays fixed across the mover's motion.
+                        let (scale, _, _) = transform.to_scale_rotation_translation();
                         for (collider, materials, shot) in
                             bri_physics::content::static_shape_collider_materials(
                                 &shape,
-                                glam::Mat4::IDENTITY,
+                                glam::Mat4::from_scale(scale),
                             )?
                         {
                             let kept = collider
@@ -931,6 +935,159 @@ mod tests {
     use crate::player::{MoveInput, Player, PlayerTuning};
     use bri_content::{TerrainLayer, terrain_field::*};
     use bri_vehicles::SurfaceResolver;
+
+    #[test]
+    fn authored_scaled_mover_collision_follows_rendered_geometry_on_host_and_mirror() -> Result<()>
+    {
+        use bri_content::{
+            mover::{Encroach, Glide, MoverDef, MoverKey},
+            scene::Node,
+            shape::{Detail, Mesh, Object, Primitive, Shape},
+        };
+        use glam::{Mat4, Quat};
+        let mesh = Mesh {
+            frame_vertices: 3,
+            positions: vec![[0., 0., 0.5], [2., 0., 0.5], [0., 2., 0.5]],
+            normals: vec![[0., 0., 1.]; 3],
+            uv: vec![[0.; 2]; 3],
+            primitives: vec![Primitive {
+                zone: None,
+                material: None,
+                triangles: vec![[0, 1, 2]],
+            }],
+            skin: None,
+            billboard: false,
+            billboard_y: false,
+            uv1: Vec::new(),
+            colors: Vec::new(),
+            vertex_rig: None,
+        };
+        let shape = Shape {
+            schema_version: 1,
+            id: "fixture".into(),
+            nodes: vec![],
+            objects: vec![Object {
+                name: "door".into(),
+                node: None,
+                meshes: vec![0],
+                visibility: 1.,
+                frame: 0,
+                material_frame: 0,
+                live: None,
+            }],
+            details: vec![Detail {
+                name: "collision".into(),
+                pixel_threshold: -1.,
+                object_start: 0,
+                object_count: 1,
+                mesh_offset: 0,
+                collision: true,
+                blocks: None,
+                two_sided: true,
+                shot: None,
+            }],
+            meshes: vec![Some(mesh)],
+            materials: vec![],
+            animations: vec![],
+        };
+        let def = MoverDef {
+            id: "door".into(),
+            keys: vec![
+                MoverKey::default(),
+                MoverKey {
+                    translation: [3., 1., -4.],
+                    rotation: [0., 1.2, 0.],
+                },
+            ],
+            glide: Glide::Linear,
+            encroach: Encroach::Ignore,
+            spin: None,
+            collide: true,
+            params: Default::default(),
+            sounds: None,
+            hidden: false,
+        };
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("door.model"),
+            bri_gltf::encode_model(&shape)?,
+        )?;
+        std::fs::write(
+            dir.path().join("bundle.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "maps": [{"id":"fixture", "file":"fixture.scene"}], "assets":{"door":"door.model"}, "terrains":{}
+            }))?,
+        )?;
+        for scale in [Vec3::new(2., 3., 4.), Vec3::new(-2., 3., 4.)] {
+            let placement = Mat4::from_scale_rotation_translation(
+                scale,
+                Quat::from_rotation_y(0.4),
+                Vec3::new(8., 3., 5.),
+            );
+            let scene = Scene {
+                schema_version: 1,
+                id: "fixture".into(),
+                name: "Door".into(),
+                pending_scripts: vec![],
+                nodes: vec![Node {
+                    name: "door".into(),
+                    parent: None,
+                    kind: Kind::StaticModel,
+                    transform: placement.to_cols_array(),
+                    asset: Some("door".into()),
+                    properties: BTreeMap::from([("mover".into(), serde_json::to_string(&def)?)]),
+                }],
+            };
+            std::fs::write(
+                dir.path().join("fixture.scene"),
+                serde_json::to_vec(&scene)?,
+            )?;
+            let native = NativeMap::load(dir.path(), "fixture")?;
+            let mirrored = NativeMap::load(dir.path(), "fixture")?;
+            assert_eq!(native.colliders.len(), 1);
+            let rendered = native.movers[0].clone();
+            let mut session = crate::session::Session::new(crate::simulation::Simulation::new(
+                bri_world::World::new("Door".into(), "fixture".into(), vec![[1.; 4]]),
+                crate::definitions::Definitions::default(),
+                native.colliders,
+            )?);
+            session.set_map_movers(native.movers)?;
+            let mut mirror = crate::prediction::CollisionMirror::new(
+                crate::definitions::Definitions::default(),
+                mirrored.colliders,
+                mirrored.waters,
+            );
+            mirror.set_movers(&mirrored.movers);
+            for arrived in [false, true] {
+                if arrived {
+                    assert!(session.mover_goto("door", 1, 0.)?);
+                    for _ in 0..3 {
+                        session.step()?;
+                    }
+                    assert_eq!(session.mover_views()[0].key, Some(1));
+                }
+                let tick = session.simulation().state().tick;
+                let states = session.map_mover_states();
+                mirror.set_map_movers(&states, tick);
+                let transform = rendered.transform(&states[0], tick);
+                let at = transform.transform_point3(Vec3::new(1.2, 0.5, 0.5));
+                assert!(at.is_finite());
+                for physics in [&session.simulation().physics, mirror.physics()] {
+                    let (_, collider) = physics.colliders.iter().next().unwrap();
+                    let gap = collider.shape().distance_to_point(
+                        collider.position(),
+                        rapier3d::prelude::Vector::from_array(at.to_array()),
+                        true,
+                    );
+                    assert!(
+                        gap < 0.001,
+                        "scale {scale:?}, moved {arrived}: expected rendered surface, gap {gap}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
 
     fn field(repeat: bool) -> Arc<TerrainField> {
         let side = 128u32;

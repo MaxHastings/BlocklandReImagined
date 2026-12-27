@@ -49,9 +49,12 @@ impl Session {
             veer: 0,
         };
         let driving = self.bot_vehicle_body(bot);
-        let (feet, mut body) = driving
-            .clone()
-            .unwrap_or_else(|| (own_feet, Body::of(peer.player.tuning(), 1.0)));
+        let (feet, mut body) = driving.clone().unwrap_or_else(|| {
+            (
+                own_feet,
+                Body::of_effective(peer.player.tuning(), state.scale),
+            )
+        });
         // Jets that break a fall make a high edge a way down, as for a
         // player: walked off, braked near the floor (`route::brake_fall`).
         if driving.is_none()

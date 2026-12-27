@@ -113,16 +113,24 @@ pub struct Body {
     pub leaps: std::sync::Arc<crate::reach::Leaps>,
 }
 impl Body {
+    /// Build a navigation body from unscaled archetype tuning.
     pub fn of(tuning: &bri_motor::player::PlayerTuning, scale: f32) -> Self {
-        let reach = if scale == 1.0 {
-            crate::reach::Reach::of(tuning)
+        if scale == 1.0 {
+            Self::of_effective(tuning, scale)
         } else {
-            crate::reach::Reach::of(&tuning.clone().scaled(scale))
-        };
+            Self::of_effective(&tuning.clone().scaled(scale), scale)
+        }
+    }
+
+    /// Build from the motor's already scaled, posed tuning. Geometry and
+    /// measured reach are effective; only the unscaled fall law still needs
+    /// the body's scale, just as authoritative falling damage does.
+    pub fn of_effective(tuning: &bri_motor::player::PlayerTuning, body_scale: f32) -> Self {
+        let reach = crate::reach::Reach::of(tuning);
         Self {
-            width: tuning.width * scale,
-            height: tuning.stand_height * scale,
-            crouch_height: tuning.crouch_height * scale,
+            width: tuning.width,
+            height: tuning.stand_height,
+            crouch_height: tuning.crouch_height,
             step: tuning.step_height,
             // As high as its own motor was measured to jump on.
             jump: reach.ledge.max(tuning.step_height),
@@ -132,7 +140,7 @@ impl Body {
             // law (the landing speed of the fall stays under the harm
             // threshold); one that takes no harm walks off four.
             drop: tuning.fall.map_or(4.0, |fall| {
-                let safe = (fall.threshold * scale).powi(2) / (2.0 * tuning.gravity.max(1.0));
+                let safe = (fall.threshold * body_scale).powi(2) / (2.0 * tuning.gravity.max(1.0));
                 (safe * 0.95).max(4.0)
             }),
             floor_cos: tuning.slope_degrees.to_radians().cos(),
@@ -4960,5 +4968,32 @@ mod tests {
         };
         assert!(!leaps(&path(found)).is_empty());
         assert!(nav.swept > 0);
+    }
+}
+
+#[cfg(test)]
+mod effective_body_tests {
+    use super::*;
+    #[test]
+    fn navigation_uses_scaled_geometry_once_and_keeps_scaled_fall_law() {
+        let mut raw = bri_motor::player::PlayerTuning::default();
+        raw.fall = Some(bri_motor::player::Fall {
+            threshold: 40.,
+            per_speed: 1.,
+            base: 0.,
+            max: None,
+        });
+        for scale in [0.5_f32, 2.0] {
+            let effective = raw.clone().scaled(scale);
+            let body = Body::of_effective(&effective, scale);
+            let from_raw = Body::of(&raw, scale);
+            assert_eq!(body, from_raw);
+            assert_eq!(body.width, effective.width);
+            assert_eq!(body.height, effective.stand_height);
+            assert_eq!(body.crouch_height, effective.crouch_height);
+            assert_eq!(body.step, effective.step_height);
+            let safe = ((40. * scale).powi(2) / (2. * effective.gravity.max(1.)) * 0.95).max(4.);
+            assert_eq!(body.drop, safe);
+        }
     }
 }

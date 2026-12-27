@@ -1608,7 +1608,7 @@ impl Session {
         if !taken(wanted) {
             return wanted.to_string();
         }
-        (2..=65u32)
+        (2..=MAX_PARTICIPANTS)
             .map(|n| {
                 let suffix = format!(" {n}");
                 let mut base = wanted.to_string();
@@ -4020,6 +4020,45 @@ mod input_drain_tests {
 pub use voice::{
     VoiceContext, VoiceConversation, VoiceEffects, VoicePlayback, VoiceRoute, VoiceSelection,
 };
+
+#[cfg(test)]
+mod participant_name_tests {
+    use super::*;
+
+    #[test]
+    fn names_remain_unique_at_full_participant_capacity() {
+        let simulation = Simulation::new(
+            World::new("names".into(), "fixture".into(), vec![[1.0; 4]]),
+            crate::definitions::Definitions::default(),
+            vec![],
+        )
+        .unwrap();
+        let mut s = Session::new(simulation);
+        let wanted = "A".repeat(MAX_PLAYER_NAME);
+        for n in 0..MAX_PARTICIPANTS {
+            // Active and loading participants share one name vocabulary.
+            if n == 0 {
+                s.join(wanted.clone(), Vec3::ZERO, true).unwrap();
+            } else {
+                let name = if n % 2 == 0 {
+                    wanted.clone()
+                } else {
+                    wanted.to_ascii_lowercase()
+                };
+                s.arrive(name, &Clan::default(), false, None).unwrap();
+            }
+        }
+        let names = s.connected_players();
+        assert_eq!(names.len(), MAX_PARTICIPANTS);
+        let distinct: BTreeSet<_> = names.iter().map(|p| p.name.to_ascii_lowercase()).collect();
+        assert_eq!(distinct.len(), MAX_PARTICIPANTS);
+        assert!(
+            names
+                .iter()
+                .all(|p| p.name.chars().count() <= MAX_PLAYER_NAME)
+        );
+    }
+}
 
 #[cfg(test)]
 mod recorder_start_tests {

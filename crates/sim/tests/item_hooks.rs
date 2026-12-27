@@ -800,7 +800,12 @@ fn placing_on_an_unknown_mover_never_publishes_a_loose_drop() {
     let a = g.join(Vec3::new(0.0, 0.05, 0.0));
     g.steps(2);
     let before = g.s.weapon_view().drops.len();
-    assert!(g.run(a, "require_missing_mover", vec![]).unwrap_err().to_string().contains("No map mover"));
+    assert!(
+        g.run(a, "require_missing_mover", vec![])
+            .unwrap_err()
+            .to_string()
+            .contains("No map mover")
+    );
     assert_eq!(g.s.weapon_view().drops.len(), before);
     g.run(a, "place_missing_mover", vec![]).unwrap();
     assert_eq!(g.s.weapon_view().drops.len(), before);

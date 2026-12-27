@@ -23,6 +23,7 @@ use std::{
 const TEAMS: &str = r#"
 fn cmd_team(p, group) { for q in players() { set_pass_group(q.id, group); } }
 fn cmd_solo(p, group) { set_pass_group(p, group); }
+fn cmd_scale(p, scale) { for q in players() { set_scale(q.id, scale); } }
 fn on_contact(info) {
     if info.kind != "body" { return; }
     set("touches", get("touches") + 1);
@@ -50,7 +51,7 @@ fn catalog() -> Arc<Catalog> {
         "package.json",
         json!({
             "schema_version": 1, "id": "teams", "version": "1.0.0", "api": 1,
-            "name": "teams", "license": "CC0-1.0", "capabilities": ["physics"],
+            "name": "teams", "license": "CC0-1.0", "capabilities": ["physics", "player"],
             "provides": [
                 { "kind": "behaviour", "id": "teams:behaviour/main", "file": "behaviour.json" },
                 { "kind": "script", "id": "teams:script/main", "file": "main.rhai" }
@@ -64,7 +65,7 @@ fn catalog() -> Arc<Catalog> {
         json!({
             "schema_version": 1, "script": "main.rhai", "on_contact": true,
             "state": { "global": { "touches": { "default": 0, "visible": "everyone" } } },
-            "commands": [{ "name": "team", "args": group }, { "name": "solo", "args": group }]
+            "commands": [{ "name": "team", "args": group }, { "name": "solo", "args": group }, { "name":"scale", "args":["float"] }]
         })
         .to_string(),
     );
@@ -243,4 +244,33 @@ fn prediction_walks_through_the_same_bodies_the_host_does() {
     }
     assert!(g.state(g.a).feet[2] < -4.0, "the host let A through");
     assert!(worst < 0.05, "prediction parted from the host by {worst}");
+}
+
+#[test]
+fn body_contact_hooks_follow_actual_small_and_large_collision_boxes() {
+    for scale in [0.5_f64, 2.0] {
+        let mut g = Game::new();
+        g.seq += 1;
+        g.s.command(
+            g.a,
+            g.seq,
+            Command::Package(PackageCommand {
+                package: "teams".into(),
+                command: "scale".into(),
+                args: vec![PackageArg::Float(scale)],
+            }),
+        )
+        .unwrap();
+        for _ in 0..5 {
+            g.s.step().unwrap();
+        }
+        assert_eq!(g.state(g.a).scale, scale as f32);
+        assert_eq!(g.state(g.b).scale, scale as f32);
+        assert_eq!(touches(&g.s), 0, "separated bodies at scale {scale}");
+        g.walk(240);
+        assert!(
+            touches(&g.s) > 0,
+            "a real contact must be heard at scale {scale}"
+        );
+    }
 }

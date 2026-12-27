@@ -667,18 +667,27 @@ fn cmd_materials(p) {
 #[test]
 fn addon_event_work_is_deferred_per_listener_without_reordering_or_starving_others() {
     let root = temp_root();
-    package(&root, "sender", json!({}),
+    package(
+        &root,
+        "sender",
+        json!({}),
         json!({"commands": [{"name": "flood"}], "events": ["notice"]}),
-        r#"fn cmd_flood(p) { for n in 0..64 { emit("notice", n); } }"#);
+        r#"fn cmd_flood(p) { for n in 0..64 { emit("notice", n); } }"#,
+    );
     let listener = |id: &str, work: &str| {
         let source = format!(
             r#"fn on_addon_event(from, name, n) {{ {work} if n != get("heard") {{ set("wrong", true); }} set("heard", get("heard") + 1); }}"#
         );
-        package(&root, id, json!({"dependencies": {"sender":"*"}}),
+        package(
+            &root,
+            id,
+            json!({"dependencies": {"sender":"*"}}),
             json!({"listens":["sender:notice"],"state":{"global":{
                 "heard":{"default":0,"visible":"everyone"},
                 "wrong":{"default":false,"visible":"everyone"}
-            }}}), &source);
+            }}}),
+            &source,
+        );
     };
     listener("slow", "let sum = 0; for i in 0..10000 { sum += i; }");
     listener("fast", "");
@@ -686,10 +695,15 @@ fn addon_event_work_is_deferred_per_listener_without_reordering_or_starving_othe
     g.send("sender", "flood", vec![]).unwrap();
     g.steps(1);
     let first = g.global("slow", "heard").as_u64().unwrap();
-    assert!((1..64).contains(&first), "slow listener did {first} callbacks in a single tick");
+    assert!(
+        (1..64).contains(&first),
+        "slow listener did {first} callbacks in a single tick"
+    );
     assert_eq!(g.global("fast", "heard"), json!(64));
     for _ in 0..300 {
-        if g.global("slow", "heard") == json!(64) { break; }
+        if g.global("slow", "heard") == json!(64) {
+            break;
+        }
         g.steps(1);
     }
     assert_eq!(g.global("slow", "heard"), json!(64));
@@ -701,7 +715,12 @@ fn addon_event_work_is_deferred_per_listener_without_reordering_or_starving_othe
 fn repeated_addon_exports_share_one_event_budget_and_rollback_only_failed_nested_call() {
     let mut g = Game::new();
     g.shop("flood", vec![]).unwrap();
-    assert!(g.global("shop", "refused").as_str().unwrap().contains("64 events"));
+    assert!(
+        g.global("shop", "refused")
+            .as_str()
+            .unwrap()
+            .contains("64 events")
+    );
     g.steps(2);
     assert_eq!(g.global("shop", "heard"), json!(40));
 }

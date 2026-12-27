@@ -304,7 +304,10 @@ impl Session {
     }
 
     fn breach_exit_clear(&self, bot: OwnerId, exit: Vec3, through: bool) -> bool {
-        let body = Body::of(self.peers[&bot].player.tuning(), 1.0);
+        let body = Body::of_effective(
+            self.peers[&bot].player.tuning(),
+            self.peers[&bot].player.state().scale,
+        );
         let s = &self.simulation;
         let terrain = |o, d, r| s.terrain_ray(o, d, r);
         let waters = s.liquids();

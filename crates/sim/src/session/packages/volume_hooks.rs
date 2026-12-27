@@ -34,7 +34,7 @@ impl Session {
                 continue;
             }
             let state = peer.player.state();
-            let height = crate::water::body_height(state, peer.player.tuning()) * state.scale;
+            let height = crate::water::body_height(state, peer.player.tuning());
             let centre = [state.feet[0], state.feet[1] + height * 0.5, state.feet[2]];
             let held: BTreeSet<usize> = self
                 .map_volumes

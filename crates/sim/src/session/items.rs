@@ -205,8 +205,17 @@ impl Session {
                 // `on_collected` fire only once the item is really gone from
                 // its brick, so a builder's reward row runs once per take.
                 if picked.is_ok() {
-                    // A spawner the rule removed has no respawn to start.
-                    if let Some(brick) = self.simulation.state().bricks.get(&id) {
+                    // A hook can remove or replace the offered item without
+                    // deleting its brick. Only the item actually collected
+                    // starts its own respawn timer.
+                    if self.item_spawners.available(id, tick)
+                        && self
+                            .item_spawners
+                            .items
+                            .get(&id)
+                            .is_some_and(|current| current.item == item)
+                        && let Some(brick) = self.simulation.state().bricks.get(&id)
+                    {
                         let again = brick.item_spawn.available_again(tick);
                         self.item_spawners.picked_up(id, tick, again)?;
                     }

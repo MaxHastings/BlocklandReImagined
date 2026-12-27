@@ -1301,6 +1301,26 @@ impl VehiclesWorld {
             bri_physics::detect_collisions(world);
             return Ok(());
         }
+        let d = &self.catalog[&v.spawn.definition];
+        let count = v.wheels.len();
+        let all_empty = motion.wheel_suspension.is_empty()
+            && motion.wheel_contact.is_empty()
+            && motion.wheel_rotation.is_empty()
+            && motion.wheel_tire.is_empty();
+        let complete = motion.wheel_suspension.len() == count
+            && motion.wheel_contact.len() == count
+            && motion.wheel_rotation.len() == count
+            && motion.wheel_tire.len() == count;
+        // An empty set is the explicit pose-only bootstrap. Once wheel
+        // state is provided, all four columns describe the same vehicle.
+        ensure!(
+            all_empty
+                || (complete
+                    && motion.wheel_tire.iter().all(TireState::is_finite)
+                    && motion.wheel_suspension.iter().all(|x| x.is_finite())
+                    && motion.wheel_rotation.iter().all(|x| x.is_finite())),
+            "invalid vehicle wheel motion"
+        );
         let b = world
             .bodies
             .get_mut(v.body)
@@ -1312,19 +1332,7 @@ impl VehiclesWorld {
         v.mouse_steering = motion.mouse_steering;
         v.steering = motion.steering;
         v.steering_quiet = motion.steering_quiet.min(AUTO_RETURN_QUIET);
-        let d = &self.catalog[&v.spawn.definition];
-        let count = v.wheels.len();
-        if motion.wheel_suspension.len() == count
-            && motion.wheel_contact.len() == count
-            && motion.wheel_rotation.len() == count
-            && motion.wheel_tire.len() == count
-        {
-            ensure!(
-                motion.wheel_tire.iter().all(TireState::is_finite)
-                    && motion.wheel_suspension.iter().all(|x| x.is_finite())
-                    && motion.wheel_rotation.iter().all(|x| x.is_finite()),
-                "invalid vehicle motion"
-            );
+        if complete {
             for (i, (w, def)) in v.wheels.iter_mut().zip(&d.wheels).enumerate() {
                 *w = WheelState {
                     extension: (motion.wheel_suspension[i] / (def.rest_length * v.spawn.scale))

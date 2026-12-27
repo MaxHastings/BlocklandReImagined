@@ -3556,7 +3556,7 @@ impl Session {
         let mut burned = Vec::new();
         for (&owner, peer) in self.peers.iter_mut() {
             let state = peer.player.state();
-            let height = crate::water::body_height(state, peer.player.tuning()) * state.scale;
+            let height = crate::water::body_height(state, peer.player.tuning());
             let in_lava = peer.combat.alive
                 && self
                     .simulation
@@ -3868,6 +3868,37 @@ mod tests {
             vec![ColliderBuilder::cuboid(100., 0.5, 100.).translation(Vector::new(0., -0.5, 0.))],
         )?;
         Ok(Session::new(simulation))
+    }
+
+    #[test]
+    fn lava_uses_the_actual_top_of_small_and_large_bodies() -> Result<()> {
+        for (scale, touches) in [(0.5, true), (2.0, false)] {
+            let mut s = session()?;
+            let who = s.join("Swimmer".into(), Vec3::new(0., 0.1, 0.), false)?;
+            s.set_player_scale(who, scale)?;
+            let peer = s.peers.get_mut(&who).unwrap();
+            peer.combat.shot_once = true;
+            let feet = peer.player.state().feet;
+            let height = crate::water::body_height(peer.player.state(), peer.player.tuning());
+            let before = peer.combat.health;
+            // Small: a layer intersects actual body, above the old squared
+            // height. Large: a layer above actual top but inside the old one.
+            let (low, high) = if touches { (0.75, 0.9) } else { (1.2, 1.5) };
+            let mut lava = bri_content::water::Water::volume(
+                [-5., feet[1] + low * height, -5.],
+                [5., feet[1] + high * height, 5.],
+            );
+            lava.liquid_type = bri_content::environment_pack::LAVA.into();
+            s.simulation
+                .set_map_waters(vec![lava], None, std::sync::Arc::new(Default::default()));
+            s.step_lava()?;
+            assert_eq!(
+                s.peers[&who].combat.health < before,
+                touches,
+                "scale {scale}"
+            );
+        }
+        Ok(())
     }
 
     /// A client still loading its world cannot be hurt (a hazard that fires while a slow machine compiles its

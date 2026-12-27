@@ -31,7 +31,11 @@ impl AddOnEvents {
         if self.pending.len() + self.in_flight >= MAX_PENDING {
             return false;
         }
-        self.pending.push_back(Pending { from: package.to_owned(), event, recipients: None });
+        self.pending.push_back(Pending {
+            from: package.to_owned(),
+            event,
+            recipients: None,
+        });
         true
     }
 }
@@ -68,16 +72,24 @@ impl Session {
         let mut deferred = VecDeque::new();
         while let Some(mut pending) = due.pop_front() {
             let recipients = pending.recipients.take().unwrap_or_else(|| {
-                listeners.iter()
-                    .filter(|(_, listens)| listens.iter().any(|l| hears(l, &pending.from, &pending.event.name)))
+                listeners
+                    .iter()
+                    .filter(|(_, listens)| {
+                        listens
+                            .iter()
+                            .any(|l| hears(l, &pending.from, &pending.event.name))
+                    })
                     .map(|(package, _)| package.clone())
                     .collect()
             });
             let data = rhai_value(&pending.event.data);
             let mut remaining = Vec::new();
             for package in recipients {
-                let Some(host) = self.packages.as_mut() else { return; };
-                if delivered >= MAX_A_TICK || blocked.contains(&package)
+                let Some(host) = self.packages.as_mut() else {
+                    return;
+                };
+                if delivered >= MAX_A_TICK
+                    || blocked.contains(&package)
                     || host.shares.work.available(&package, tick) <= 0
                 {
                     // Do not let a later event overtake this one for the
