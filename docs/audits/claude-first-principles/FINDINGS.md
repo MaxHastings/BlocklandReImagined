@@ -94,14 +94,33 @@ with the exact location and the smallest correct fix. Full detail in each
 ### High
 
 1. **Content pipeline re-wire (tooling #1/#2).** `tools/regenerate_content.py`
-   still targets the removed `map_bundle` pack: the step/package check fails at
-   startup, and `bind()`/`worlds()`/`tutorial()` would `KeyError` on a
-   `vehicles` pack no package fills (`bind_world_events` still demands 7 args).
+   still targets the removed `map_bundle` pack. Traced concretely (2026-12-27):
+   `STEP_INPUTS` lists `map_bundle` but `crates/package/base-packages.json`
+   (15 base packs) dropped it, so `regenerate()` fails its step/pack agreement
+   check and `--plan` crashes with `KeyError: 'map_bundle'` in `make_plan`.
    `docs/content-regeneration.md` documents the pause; `AGENTS.md`'s one-command
-   bootstrap promise is false until the re-wire lands. Fix: import the 14 maps
-   as Add-On folders (`bri-import-addon map`), enrich/bake lighting per folder,
-   drop the `vehicles` argument, re-stamp. Needs its own verified run against
-   the v20 reference — not a casual edit.
+   bootstrap promise is false until the re-wire lands.
+   - **Fixed this pass (`eccf37124`):** `regenerate()` validated the step/pack
+     agreement *after* moving `content/packages.json` aside, so a failed run
+     would disable the content's 173-package Add-On selection before failing.
+     The check now runs before any mutation; verified a mismatched run fails with
+     the actionable message and leaves `packages.json` intact (no `.disabled`).
+   - **v20 proven unchanged:** `reference_view` SHA-256-checks all 1045 reference
+     files against `docs/vanilla-reference.md` before any importer reads them; the
+     `--plan` trace passed that check, and nothing in this work wrote to the v20
+     folder (the pipeline treats it read-only).
+   - **Remaining re-wire (needs its own verified v20 run, not a casual edit):**
+     the authoritative map path is `bri-import-addon map MAP_ADDON FRESH_OUTPUT
+     [--v20 ROOT --mission NAME]` (the tool that produced the current map
+     Add-On folders, e.g. `map_forest`'s `import-generation.json`); the pipeline
+     must orchestrate it for the reference maps, enrich/bake lighting per folder,
+     list the folders in the generated `packages.json` as Add-On rows, drop the
+     dead `vehicles` argument (`Pipeline.vehicles()` is unused; the runtime merges
+     Add-Ons' `assets/vehicles.json`), and reconcile the other in-place
+     restructures (audio clip names, avatar/environment catalogs, geometry slugs,
+     the V20-style base tree) the generators still diverge from. Verification
+     means real v20 runs (map imports + lighting bakes), which is why this is not
+     rushed over the playtest candidate.
 2. ~~**Render kept-layers cache cleared every frame (render #1).**~~ **Fixed
    `401cf0207`.** The plane evicts only the layers it writes; see the table
    above. A test that pins the surviving-keeps behaviour needs a fixture whose
