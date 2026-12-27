@@ -1834,6 +1834,21 @@ fn voice_moderation_follows_verified_identity_through_reconnect_and_rename() {
     assert!(!session.is_voice_muted(heard_again));
 }
 
+/// A map change carries the admin's decisions over: a voice mute set on the
+/// old map stays in force on the new one, so the panel and the relay agree.
+#[test]
+fn a_map_change_keeps_admin_voice_mutes() {
+    let mut old = voice();
+    let speaker = verified(&mut old, "Guest", B_SPAWN, 2);
+    old.mute_voice(speaker).unwrap();
+    let mut next = plain();
+    next.adopt(old, speaker).unwrap();
+    assert!(
+        next.is_voice_muted(speaker),
+        "the mute survives the map change"
+    );
+}
+
 /// Requests (host): Admin(VoiceMute guest); Admin(VoiceUnmute guest).
 #[test]
 fn an_admin_mutes_a_players_voice_and_the_snapshot_says_so() {
