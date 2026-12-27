@@ -82,11 +82,75 @@ fn parse() -> Result<Args, String> {
 const USAGE: &str = "usage: bri-audio-import --v20 <install> --decompiled <dir> (--out <new dir> | --out-root <dir>) \
 [--evidence <dir>] [--coverage <file.md>] [--label <text>] [--decompiled-label <text>]";
 
-fn next_pack(root: &Path) -> PathBuf {
+fn next_pack(root: &Path) -> Result<PathBuf, String> {
     (1..1000)
         .map(|n| root.join(format!("audio-pack-{n:03}")))
-        .find(|p| !p.exists())
-        .unwrap_or_else(|| root.join("audio-pack-overflow"))
+        .find(|p| {
+            std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+        .ok_or_else(|| "no fresh numbered audio pack; choose an explicit output".into())
+}
+
+/// Resolve existing ancestors before creating any directory. Explicit evidence
+/// and coverage destinations may replace ordinary generated files, but never
+/// the original or recovered input tree (including a linked alias).
+fn destination(path: &Path, protected: &[PathBuf]) -> Result<PathBuf, String> {
+    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+    let mut current = absolute.as_path();
+    let mut missing = Vec::new();
+    let mut resolved = loop {
+        match std::fs::symlink_metadata(current) {
+            Ok(meta) => {
+                if bri_files::is_link(&meta) {
+                    return Err(format!("linked output: {}", current.display()));
+                }
+                for ancestor in current.ancestors().skip(1) {
+                    let meta = std::fs::symlink_metadata(ancestor)
+                        .map_err(|e| format!("{}: {e}", ancestor.display()))?;
+                    if bri_files::is_link(&meta) {
+                        return Err(format!("linked output parent: {}", ancestor.display()));
+                    }
+                }
+                break current
+                    .canonicalize()
+                    .map_err(|e| format!("{}: {e}", current.display()))?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let name = current
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| "invalid output name".to_string())?;
+                missing.push(name);
+                current = current
+                    .parent()
+                    .ok_or_else(|| "output has no parent".to_string())?;
+            }
+            Err(e) => return Err(format!("{}: {e}", current.display())),
+        }
+    };
+    for name in missing.into_iter().rev() {
+        resolved = bri_package::path::inside(&resolved, name)?;
+    }
+    let compare = |p: &Path| {
+        #[cfg(windows)]
+        {
+            PathBuf::from(p.to_string_lossy().to_lowercase())
+        }
+        #[cfg(not(windows))]
+        {
+            p.to_path_buf()
+        }
+    };
+    if protected
+        .iter()
+        .any(|p| compare(&resolved).starts_with(compare(p)))
+    {
+        return Err(format!(
+            "refusing output inside read-only input: {}",
+            resolved.display()
+        ));
+    }
+    Ok(resolved)
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -98,6 +162,13 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn run() -> Result<(), String> {
     let args = parse()?;
+    let protected = [&args.v20, &args.decompiled]
+        .into_iter()
+        .map(|path| {
+            path.canonicalize()
+                .map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let out = match (&args.out, &args.out_root) {
         (Some(o), _) => {
             if o.exists() {
@@ -105,14 +176,24 @@ fn run() -> Result<(), String> {
                 return Err(format!(
                     "{} already exists; use a fresh pack such as {}",
                     o.display(),
-                    next_pack(root).display()
+                    next_pack(root)?.display()
                 ));
             }
             o.clone()
         }
-        (None, Some(root)) => next_pack(root),
+        (None, Some(root)) => next_pack(root)?,
         _ => unreachable!(),
     };
+    let out = destination(&out, &protected)?;
+    if std::fs::symlink_metadata(&out).is_ok() {
+        return Err(format!("{} already exists", out.display()));
+    }
+    if let Some(ev) = &args.evidence {
+        destination(ev, &protected)?;
+    }
+    if let Some(c) = &args.coverage {
+        destination(c, &protected)?;
+    }
     let pack_id = out
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -129,15 +210,24 @@ fn run() -> Result<(), String> {
     let conv = convert::convert(&opts)?;
 
     // Stage into a temporary sibling, then rename, so a failed run leaves nothing half-written.
-    let tmp = out.with_file_name(format!(".{pack_id}.partial"));
-    if tmp.exists() {
+    let tmp = destination(
+        &out.with_file_name(format!(".{pack_id}.partial")),
+        &protected,
+    )?;
+    if std::fs::symlink_metadata(&tmp).is_ok() {
         return Err(format!(
             "{} exists from an interrupted run; remove it first",
             tmp.display()
         ));
     }
+    let parent = tmp
+        .parent()
+        .ok_or_else(|| "stage parent missing".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     for c in &conv.clips {
-        write(&tmp.join(&c.file), &c.bytes)?;
+        let path = bri_package::path::inside(&tmp, &c.file)?;
+        write(&path, &c.bytes)?;
     }
     let json = |v: &dyn erased::Json| v.to_pretty();
     write(&tmp.join("manifest.json"), json(&conv.manifest).as_bytes())?;
@@ -172,7 +262,10 @@ fn run() -> Result<(), String> {
 
     if let Some(ev) = &args.evidence {
         write(
-            &ev.join(format!("{pack_id}-clip-validation.json")),
+            &destination(
+                &ev.join(format!("{pack_id}-clip-validation.json")),
+                &protected,
+            )?,
             json(&conv.validation).as_bytes(),
         )?;
         let ready: std::collections::HashSet<&str> = conv
@@ -217,14 +310,20 @@ fn run() -> Result<(), String> {
             },
         });
         write(
-            &ev.join(format!("{pack_id}-import-summary.json")),
+            &destination(
+                &ev.join(format!("{pack_id}-import-summary.json")),
+                &protected,
+            )?,
             serde_json::to_string_pretty(&summary)
                 .unwrap_or_default()
                 .as_bytes(),
         )?;
     }
     if let Some(c) = &args.coverage {
-        write(c, conv.coverage_markdown.as_bytes())?;
+        write(
+            &destination(c, &protected)?,
+            conv.coverage_markdown.as_bytes(),
+        )?;
     }
     let s = &conv.inventory.summary;
     println!(
@@ -265,6 +364,28 @@ mod erased {
         fn to_pretty(&self) -> String {
             serde_json::to_string_pretty(self).unwrap_or_default()
         }
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+    #[test]
+    fn output_is_refused_under_inputs_before_creation() {
+        let input =
+            std::env::temp_dir().join(format!("bri-audio-destination-{}", std::process::id()));
+        std::fs::create_dir_all(&input).unwrap();
+        let canonical = input.canonicalize().unwrap();
+        let target = input.join("missing/pack");
+        assert!(destination(&target, &[canonical.clone()]).is_err());
+        assert!(!target.exists());
+        let sibling = input.with_file_name(format!("bri-audio-new-{}", std::process::id()));
+        assert_eq!(
+            destination(&sibling, &[canonical]).unwrap().file_name(),
+            sibling.file_name()
+        );
+        assert!(!sibling.exists());
+        std::fs::remove_dir(&input).unwrap();
     }
 }
 

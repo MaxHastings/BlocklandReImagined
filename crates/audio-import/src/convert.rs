@@ -138,9 +138,13 @@ fn side_of(vpath: &str) -> &'static str {
 fn walk_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for e in std::fs::read_dir(dir)? {
         let e = e?;
-        if e.file_type()?.is_dir() {
+        let meta = std::fs::symlink_metadata(e.path())?;
+        if bri_files::is_link(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
             walk_files(&e.path(), out)?;
-        } else {
+        } else if meta.is_file() {
             out.push(e.path());
         }
     }
@@ -230,7 +234,8 @@ pub fn convert(opts: &Options) -> Result<Converted, String> {
         if !(l.ends_with(".cs") || l.ends_with(".gui")) {
             continue;
         }
-        let bytes = std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let bytes = bri_files::read_file_bounded(f, 64 * 1024 * 1024)
+            .map_err(|e| format!("{}: {e}", f.display()))?;
         let vpath = format!("base/{rel}");
         let install_dso = vfs.get(&format!("{vpath}.dso"));
         let install_sha = install_dso
@@ -240,7 +245,15 @@ pub fn convert(opts: &Options) -> Result<Converted, String> {
             "{}.dso",
             f.file_name().unwrap_or_default().to_string_lossy()
         ));
-        let research_sha = std::fs::read(&research_dso).ok().map(|b| sha256_hex(&b));
+        let research_sha = match std::fs::symlink_metadata(&research_dso) {
+            Ok(meta) if !bri_files::is_link(&meta) => Some(sha256_hex(
+                &bri_files::read_file_bounded(&research_dso, 64 * 1024 * 1024)
+                    .map_err(|e| format!("{}: {e}", research_dso.display()))?,
+            )),
+            Ok(_) => return Err(format!("linked DSO evidence {}", research_dso.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{}: {e}", research_dso.display())),
+        };
         let identical = match (&install_sha, &research_sha) {
             (Some(a), Some(b)) => Some(a == b),
             _ => None,

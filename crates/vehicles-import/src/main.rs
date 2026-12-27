@@ -7,9 +7,58 @@ use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fs,
-    io::Read,
     path::{Path, PathBuf},
 };
+
+const MAX_MEMBER_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_IMPORT_BYTES: usize = 256 * 1024 * 1024;
+
+/// All manifest references are literal portable paths, before any read or
+/// write. The same package path policy rejects Windows device/ADS aliases.
+fn mapped_asset(maps: &Path, file: &str) -> Result<(PathBuf, String)> {
+    let input = bri_package::path::inside(maps, file).map_err(anyhow::Error::msg)?;
+    let output = format!("models/{file}");
+    if let Some(problem) = bri_package::path::problem(&output) {
+        anyhow::bail!("unsafe output asset {output}: {problem}");
+    }
+    Ok((input, output))
+}
+
+fn fresh_output(out: &Path, sources: &[&Path]) -> Result<PathBuf> {
+    let absolute = std::path::absolute(out)?;
+    let raw_parent = absolute.parent().context("output parent")?;
+    for ancestor in raw_parent.ancestors() {
+        ensure!(
+            !bri_files::is_link(&std::fs::symlink_metadata(ancestor)?),
+            "linked output parent {}",
+            ancestor.display()
+        );
+    }
+    let parent = raw_parent.canonicalize()?;
+    let name = absolute
+        .file_name()
+        .and_then(|n| n.to_str())
+        .context("output name")?;
+    let out = bri_package::path::inside(&parent, name).map_err(anyhow::Error::msg)?;
+    let compare = |p: &Path| {
+        #[cfg(windows)]
+        {
+            PathBuf::from(p.to_string_lossy().to_lowercase())
+        }
+        #[cfg(not(windows))]
+        {
+            p.to_path_buf()
+        }
+    };
+    for source in sources {
+        ensure!(
+            !compare(&out).starts_with(compare(source)),
+            "output must stay outside source roots"
+        );
+    }
+    ensure!(!out.exists(), "output already exists; use fresh version");
+    Ok(out)
+}
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
@@ -17,10 +66,9 @@ fn main() -> Result<()> {
         args.len() == 4,
         "usage: bri-vehicles-import VANILLA_ROOT MAPS_PASS OUTPUT_NEW_DIRECTORY"
     );
-    let root = Path::new(&args[1]);
-    let maps = Path::new(&args[2]);
-    let out = Path::new(&args[3]);
-    ensure!(!out.exists(), "output already exists; use fresh version");
+    let root = Path::new(&args[1]).canonicalize()?;
+    let maps = Path::new(&args[2]).canonicalize()?;
+    let out = fresh_output(Path::new(&args[3]), &[&root, &maps])?;
     let packages = [
         "Vehicle_Ball",
         "Vehicle_Flying_Wheeled_Jeep",
@@ -37,19 +85,32 @@ fn main() -> Result<()> {
     let comments = Regex::new(r"//[^\n]*")?;
     let mut blocks = BTreeMap::new();
     let mut files = BTreeMap::new();
+    let mut imported_bytes = 0usize;
     for package in packages {
-        let archive_path = root.join("Add-Ons").join(format!("{package}.zip"));
+        let archive_path = bri_package::path::inside(&root, &format!("Add-Ons/{package}.zip"))
+            .map_err(anyhow::Error::msg)?;
         let mut zip = zip::ZipArchive::new(fs::File::open(&archive_path)?)?;
+        ensure!(zip.len() <= 65536, "archive entry budget exceeded");
         for i in 0..zip.len() {
-            let mut entry = zip.by_index(i)?;
+            let entry = zip.by_index(i)?;
             if entry.is_dir() {
                 continue;
             }
-            ensure!(entry.size() < 64 * 1024 * 1024, "oversized archive member");
-            let name = entry.name().to_string();
-            let mut bytes = vec![];
-            entry.read_to_end(&mut bytes)?;
+            ensure!(entry.size() <= MAX_MEMBER_BYTES, "oversized archive member");
+            let name = entry.name().replace('\\', "/");
             let virtual_name = format!("Add-Ons/{package}/{name}");
+            ensure!(
+                bri_package::path::problem(&virtual_name).is_none(),
+                "unsafe archive member {virtual_name}"
+            );
+            let bytes = bri_files::read_bounded(entry, MAX_MEMBER_BYTES)?;
+            imported_bytes = imported_bytes
+                .checked_add(bytes.len())
+                .context("import size overflow")?;
+            ensure!(
+                imported_bytes <= MAX_IMPORT_BYTES,
+                "aggregate archive byte budget exceeded"
+            );
             if name.to_lowercase().ends_with(".cs") {
                 let text = String::from_utf8_lossy(&bytes).replace('\r', "");
                 let clean = comments.replace_all(&text, "");
@@ -82,14 +143,24 @@ fn main() -> Result<()> {
                     );
                 }
             }
-            files.insert(virtual_name.to_lowercase(), (virtual_name, bytes));
+            let key = virtual_name.to_ascii_lowercase();
+            ensure!(
+                !files.contains_key(&key),
+                "duplicate archive member {virtual_name}"
+            );
+            files.insert(key, (virtual_name, bytes));
         }
     }
-    let manifest: Value = serde_json::from_slice(&fs::read(maps.join("manifest.json"))?)?;
+    let manifest_path =
+        bri_package::path::inside(&maps, "manifest.json").map_err(anyhow::Error::msg)?;
+    let manifest: Value = serde_json::from_slice(&bri_files::read_file_bounded(
+        &manifest_path,
+        MAX_MEMBER_BYTES,
+    )?)?;
     let records = manifest["records"].as_array().context("records")?;
     let mut assets = vec![];
     let mut models = BTreeMap::<String, (String, Shape)>::new();
-    let mut pending = Vec::<(PathBuf, Vec<u8>)>::new();
+    let mut pending = Vec::<(String, Vec<u8>)>::new();
     for r in records {
         let Some(v) = r["virtual_path"].as_str() else {
             continue;
@@ -104,8 +175,15 @@ fn main() -> Result<()> {
             continue;
         };
         if bri_gltf::is_model_file(file) || file.ends_with(".clips.json") {
-            let bytes = fs::read(maps.join(file))?;
-            let path = format!("models/{file}");
+            let (input, path) = mapped_asset(&maps, file)?;
+            let bytes = bri_files::read_file_bounded(&input, MAX_MEMBER_BYTES)?;
+            imported_bytes = imported_bytes
+                .checked_add(bytes.len())
+                .context("import size overflow")?;
+            ensure!(
+                imported_bytes <= MAX_IMPORT_BYTES,
+                "aggregate import byte budget exceeded"
+            );
             if bri_gltf::is_model_file(file) {
                 let shape: Shape = bri_gltf::read_model(&bytes)?;
                 models.insert(v.to_lowercase(), (path.clone(), shape));
@@ -123,7 +201,7 @@ fn main() -> Result<()> {
                 }
                 .into(),
             });
-            pending.push((path.into(), bytes));
+            pending.push((path, bytes));
         }
     }
     for (v, bytes) in files.values() {
@@ -141,7 +219,7 @@ fn main() -> Result<()> {
                 sha256: hash(bytes),
                 kind: "texture".into(),
             });
-            pending.push((path.into(), bytes.clone()));
+            pending.push((path, bytes.clone()));
         }
     }
     let entries = [
@@ -183,13 +261,33 @@ fn main() -> Result<()> {
     }
     let pack=Pack{schema_version:SCHEMA_VERSION,animation_aliases,definitions,assets,evidence:blocks.values().map(|b|b.evidence.clone()).collect(),unresolved:vec!["Exact original physics solver parity requires Maxwell playtest; native Rapier adaptation preserves authored inputs, not engine numerical equivalence".into(),"Native material asset index preserves all package textures; renderer must resolve material names against virtual paths, colorShift sentinels and default base textures".into(),"Horse external DSQ clips are included; host animation adapter must bind authored sequence aliases".into()]};
     pack.validate()?;
+    // Preflight every output before creating any directory, and coalesce
+    // repeated content-addressed textures only when the bytes agree.
+    let mut unique = BTreeMap::<String, (String, Vec<u8>)>::new();
     for (path, bytes) in pending {
-        let dst = out.join(path);
-        fs::create_dir_all(dst.parent().unwrap())?;
-        fs::write(dst, bytes)?;
+        bri_package::path::inside(&out, &path).map_err(anyhow::Error::msg)?;
+        let key = path.to_ascii_lowercase();
+        if let Some((existing, data)) = unique.get(&key) {
+            ensure!(
+                existing == &path && data == &bytes,
+                "conflicting output asset {path}"
+            );
+        } else {
+            unique.insert(key, (path, bytes));
+        }
     }
-    fs::write(out.join("vehicles.json"), serde_json::to_vec_pretty(&pack)?)?;
-    pack.verify_assets(out)?;
+    // Atomic create of the fresh root defeats pre-existing output aliases;
+    // the data files are also created without overwrite.
+    fs::create_dir(&out)?;
+    for (_, (path, bytes)) in unique {
+        let dst = bri_package::path::inside(&out, &path).map_err(anyhow::Error::msg)?;
+        bri_files::create_new(&dst, &bytes)?;
+    }
+    pack.verify_assets(&out)?;
+    bri_files::create_new(
+        &out.join("vehicles.json"),
+        &serde_json::to_vec_pretty(&pack)?,
+    )?;
     println!(
         "Converted {} definitions, {} assets, {} source datablocks",
         pack.definitions.len(),
@@ -197,4 +295,25 @@ fn main() -> Result<()> {
         pack.evidence.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn manifest_paths_are_checked_before_io() {
+        let root = Path::new("maps");
+        assert!(mapped_asset(root, "nested/model.glb").is_ok());
+        for path in [
+            "../outside.glb",
+            "models/../../outside.glb",
+            "C:/outside.glb",
+            "file:stream.glb",
+            "/absolute.glb",
+            "models/NUL.glb",
+            "nested\\outside.glb",
+        ] {
+            assert!(mapped_asset(root, path).is_err(), "{path}");
+        }
+    }
 }

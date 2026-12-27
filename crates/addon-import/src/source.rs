@@ -2,11 +2,52 @@
 //! `Add-Ons/<Name>/<member>`, the way Blockland mounts it. Bounded, read-only.
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, io::Read, path::Path};
+use std::{
+    collections::BTreeMap,
+    io::{Read, Seek},
+    path::Path,
+};
 
 pub const MAX_MEMBERS: usize = 4096;
 pub const MAX_MEMBER_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+// Allow archive headers and compressed-stream overhead without holding a second
+// entire compressed archive in memory while expanding its members.
+const MAX_ARCHIVE_BYTES: u64 = MAX_TOTAL_BYTES as u64 + (16 << 20);
+
+fn archive_file(path: &Path) -> Result<(std::fs::File, String)> {
+    let mut file = std::fs::File::open(path)?;
+    ensure!(
+        file.metadata()?.is_file() && file.metadata()?.len() <= MAX_ARCHIVE_BYTES,
+        "Archive exceeds input byte budget"
+    );
+    let mut digest = Sha256::new();
+    let mut count = 0u64;
+    let mut block = [0u8; 65536];
+    loop {
+        let n = file.read(&mut block)?;
+        if n == 0 {
+            break;
+        }
+        count += n as u64;
+        ensure!(
+            count <= MAX_ARCHIVE_BYTES,
+            "Archive exceeds input byte budget"
+        );
+        digest.update(&block[..n]);
+    }
+    file.rewind()?;
+    Ok((file, format!("{:x}", digest.finalize())))
+}
+
+fn remaining(total: usize, size: u64) -> Result<u64> {
+    ensure!(size <= MAX_MEMBER_BYTES, "Oversized member");
+    let budget = MAX_TOTAL_BYTES
+        .checked_sub(total)
+        .context("Aggregate byte budget exceeded")? as u64;
+    ensure!(size <= budget, "Aggregate byte budget exceeded");
+    Ok(budget.min(MAX_MEMBER_BYTES))
+}
 
 #[derive(Debug, Clone)]
 pub struct File {
@@ -49,44 +90,66 @@ fn safe(member: &str) -> Result<String, String> {
     if m.starts_with('/') || m.contains(':') || m.split('/').any(|p| p == "..") {
         return Err("path escapes the Add-On".into());
     }
-    Ok(m)
+    let normalized = m
+        .split('/')
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect::<Vec<_>>()
+        .join("/");
+    if normalized.is_empty() {
+        return Err("empty member".into());
+    }
+    Ok(normalized)
 }
 
 pub fn read(path: &Path) -> Result<Source> {
-    let name = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .context("Add-On path has no name")?
-        .to_owned();
+    let meta = std::fs::metadata(path)?;
+    ensure!(
+        meta.is_dir() || meta.is_file(),
+        "Add-On path is not a regular file or folder"
+    );
+    let directory = meta.is_dir();
+    let name = if directory {
+        path.file_name()
+    } else {
+        path.file_stem()
+    }
+    .and_then(|s| s.to_str())
+    .context("Add-On path has no name")?
+    .to_owned();
     let mut members: Vec<(String, Vec<u8>)> = vec![];
     let mut refused = vec![];
     let mut total = 0usize;
-    let (format, sha256) = if path.is_dir() {
+    let (format, sha256) = if directory {
+        let mut count = 0usize;
         let mut stack = vec![path.to_path_buf()];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir)? {
                 let entry = entry?;
-                let kind = entry.file_type()?;
-                if kind.is_symlink() {
+                count += 1;
+                ensure!(count <= MAX_MEMBERS, "Member budget exceeded");
+                let meta = std::fs::symlink_metadata(entry.path())?;
+                if bri_files::is_link(&meta) {
                     refused.push((entry.path().display().to_string(), "symlink".into()));
-                } else if kind.is_dir() {
+                } else if meta.is_dir() {
                     stack.push(entry.path());
-                } else {
+                } else if meta.is_file() {
                     let rel = entry
                         .path()
                         .strip_prefix(path)?
                         .to_string_lossy()
                         .replace('\\', "/");
-                    ensure!(
-                        entry.metadata()?.len() <= MAX_MEMBER_BYTES,
-                        "Oversized member {rel}"
-                    );
-                    let bytes = std::fs::read(entry.path())?;
+                    let limit = remaining(total, meta.len()).with_context(|| rel.clone())?;
+                    let bytes = bri_files::read_file_bounded(&entry.path(), limit)
+                        .with_context(|| format!("Reading member {rel}"))?;
                     total += bytes.len();
                     members.push((rel, bytes));
+                } else {
+                    refused.push((
+                        entry.path().display().to_string(),
+                        "not a regular file".into(),
+                    ));
                 }
             }
-            ensure!(members.len() <= MAX_MEMBERS, "Member budget exceeded");
         }
         members.sort();
         let mut h = Sha256::new();
@@ -97,17 +160,18 @@ pub fn read(path: &Path) -> Result<Source> {
         ("folder", format!("{:x}", h.finalize()))
     } else if bri_convert::archive::is_rar(path)? {
         // Some community ".zip" files are RAR archives; read through 7z.
+        let (_, digest) = archive_file(path)?;
         for (member, data) in bri_convert::archive::rar_assets(path)? {
+            remaining(total, data.len() as u64)?;
             total += data.len();
             members.push((member, data));
         }
         ensure!(members.len() <= MAX_MEMBERS, "Member budget exceeded");
-        ("rar", hash(&std::fs::read(path)?))
+        ("rar", digest)
     } else {
-        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-        let digest = hash(&bytes);
-        let mut zip =
-            zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("not a zip archive")?;
+        let (file, digest) =
+            archive_file(path).with_context(|| format!("reading {}", path.display()))?;
+        let mut zip = zip::ZipArchive::new(file).context("not a zip archive")?;
         ensure!(zip.len() <= MAX_MEMBERS, "Member budget exceeded");
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i)?;
@@ -115,25 +179,34 @@ pub fn read(path: &Path) -> Result<Source> {
                 continue;
             }
             let member = entry.name().to_owned();
-            ensure!(
-                entry.size() <= MAX_MEMBER_BYTES,
-                "Oversized member {member}"
-            );
-            let mut data = vec![];
-            entry
-                .by_ref()
-                .take(MAX_MEMBER_BYTES + 1)
-                .read_to_end(&mut data)?;
-            ensure!(
-                data.len() as u64 <= MAX_MEMBER_BYTES,
-                "Oversized member {member}"
-            );
+            if entry
+                .unix_mode()
+                .is_some_and(|mode| mode & 0o170000 == 0o120000)
+            {
+                refused.push((member, "symlink".into()));
+                continue;
+            }
+            let limit = remaining(total, entry.size()).with_context(|| member.clone())?;
+            let data = bri_files::read_bounded(&mut entry, limit)
+                .with_context(|| format!("Reading member {member}"))?;
             total += data.len();
             members.push((member, data));
         }
         ("zip", digest)
     };
     ensure!(total <= MAX_TOTAL_BYTES, "Aggregate byte budget exceeded");
+    // Normalize virtual spelling before detecting an archive wrapper or
+    // duplicate. The hash above still records the original source identity.
+    let members: Vec<_> = members
+        .into_iter()
+        .filter_map(|(member, bytes)| match safe(&member) {
+            Ok(name) => Some((name, bytes)),
+            Err(why) => {
+                refused.push((member, why));
+                None
+            }
+        })
+        .collect();
     // Some zips wrap everything in one folder named after the Add-On.
     let wrapper = format!("{}/", name.to_ascii_lowercase());
     let wrapped = !members.is_empty()
@@ -147,25 +220,19 @@ pub fn read(path: &Path) -> Result<Source> {
         } else {
             member
         };
-        match safe(&member) {
-            Ok(m) => {
-                let path = format!("Add-Ons/{name}/{m}");
-                if files
-                    .insert(
-                        path.to_ascii_lowercase(),
-                        File {
-                            path: path.clone(),
-                            bytes,
-                        },
-                    )
-                    .is_some()
-                {
-                    refused.push((path, "duplicate path differing only in case".into()));
-                }
+        let path = format!("Add-Ons/{name}/{member}");
+        // Keep the first accepted identity. Never silently replace
+        // a previously reviewed case-insensitive virtual path.
+        match files.entry(path.to_ascii_lowercase()) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(File { path, bytes });
             }
-            Err(why) => refused.push((member, why)),
+            std::collections::btree_map::Entry::Occupied(_) => {
+                refused.push((path, "duplicate normalized virtual path".into()));
+            }
         }
     }
+
     Ok(Source {
         name,
         origin: path.display().to_string(),
@@ -194,6 +261,45 @@ pub fn resolve(script: &str, value: &str) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn budgets_apply_before_decoding_next_member() {
+        assert_eq!(remaining(MAX_TOTAL_BYTES - 5, 5).unwrap(), 5);
+        assert!(remaining(MAX_TOTAL_BYTES - 5, 6).is_err());
+        assert!(remaining(0, MAX_MEMBER_BYTES + 1).is_err());
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Addon.v2");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("data.txt"), b"payload").unwrap();
+        let imported = read(&folder).unwrap();
+        assert_eq!(imported.name, "Addon.v2");
+        assert_eq!(
+            imported.get("Add-Ons/Addon.v2/data.txt").unwrap().bytes,
+            b"payload"
+        );
+    }
+
+    #[test]
+    fn zip_aliases_do_not_overwrite_the_first_virtual_member() {
+        use std::io::Write;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Alias.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for (member, data) in [
+            ("./Alias/data.txt", b"first".as_slice()),
+            ("alias/DATA.txt", b"second".as_slice()),
+        ] {
+            zip.start_file(member, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap();
+        let src = read(&path).unwrap();
+        assert_eq!(src.files.len(), 1);
+        assert_eq!(src.get("Add-Ons/Alias/data.txt").unwrap().bytes, b"first");
+        assert_eq!(src.refused.len(), 1);
+        assert_eq!(src.sha256, hash(&std::fs::read(&path).unwrap()));
+    }
+
+    #[test]
     fn torque_paths() {
         assert_eq!(resolve("Add-Ons/A/b/c.cs", "./x.dts"), "Add-Ons/A/b/x.dts");
         assert_eq!(resolve("Add-Ons/A/c.cs", "~/data/x"), "base/data/x");
@@ -202,5 +308,7 @@ mod tests {
             "Add-ons/B/y.blb"
         );
         assert!(safe("../x").is_err() && safe("a/b").is_ok());
+        assert_eq!(safe("./a//b").unwrap(), "a/b");
+        assert!(safe("./").is_err());
     }
 }

@@ -21,13 +21,7 @@ struct Record {
 }
 
 fn bounded_read(input: impl Read) -> Result<Vec<u8>> {
-    let mut data = Vec::new();
-    input.take(MAX_ASSET + 1).read_to_end(&mut data)?;
-    ensure!(
-        data.len() as u64 <= MAX_ASSET,
-        "Asset exceeds {MAX_ASSET}-byte limit"
-    );
-    Ok(data)
+    Ok(bri_files::read_bounded(input, MAX_ASSET)?)
 }
 
 fn normalize(value: &str) -> Result<String> {

@@ -17,15 +17,12 @@ impl Document {
     /// Read a `.glb` or a `.gltf` (whose buffers and images may be files
     /// beside it, never outside its folder).
     pub fn open(path: &Path) -> Result<Self> {
-        let meta =
-            std::fs::metadata(path).with_context(|| format!("{} does not open", path.display()))?;
-        ensure!(
-            meta.len() <= MAX_BYTES,
-            "{} is larger than 256 MB",
-            path.display()
-        );
-        let bytes = std::fs::read(path)?;
-        let folder = path.parent().unwrap_or(Path::new("."));
+        let bytes = bri_files::read_file_bounded(path, MAX_BYTES)
+            .with_context(|| format!("Reading {}", path.display()))?;
+        let folder = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
         Self::from_bytes(&bytes, Some(folder))
     }
 
@@ -52,19 +49,32 @@ impl Document {
             }
         }
         let mut buffers = Vec::new();
+        let mut remaining = MAX_BYTES;
         for (i, buffer) in array(&json, "buffers").iter().enumerate() {
+            let length = buffer["byteLength"]
+                .as_u64()
+                .context("Buffer lacks byteLength")?;
+            ensure!(length <= remaining, "glTF aggregate buffer budget exceeded");
             let data = match buffer["uri"].as_str() {
                 None => bin
                     .take()
+                    .filter(|data| data.len() as u64 <= remaining)
                     .map(<[u8]>::to_vec)
                     .with_context(|| format!("buffer {i} has no data: export a .glb"))?,
-                Some(uri) => resource(uri, folder).with_context(|| format!("buffer {i}"))?,
+                Some(uri) => {
+                    resource(uri, folder, remaining).with_context(|| format!("buffer {i}"))?
+                }
             };
-            let length = buffer["byteLength"].as_u64().unwrap_or(0) as usize;
             ensure!(
-                data.len() >= length,
+                data.len() as u64 >= length,
                 "buffer {i} is shorter than its byteLength"
             );
+            remaining = remaining
+                .checked_sub(data.len() as u64)
+                .context("glTF aggregate buffer budget exceeded")?;
+            // GLB may pad the final chunk; no view may address padding.
+            let mut data = data;
+            data.truncate(usize::try_from(length)?);
             buffers.push(data);
         }
         Ok(Self { json, buffers })
@@ -82,7 +92,7 @@ impl Document {
         let uri = image["uri"]
             .as_str()
             .with_context(|| format!("image {index} has no data"))?;
-        resource(uri, folder)
+        resource(uri, folder, MAX_BYTES)
     }
 
     fn view(&self, index: usize) -> Result<(&[u8], Option<usize>)> {
@@ -172,7 +182,7 @@ impl Document {
     /// Accessor `index` as rows of floats (normalized integers scaled to
     /// 0..1 or -1..1, plain integers as their values).
     pub fn floats(&self, index: usize) -> Result<Vec<Vec<f32>>> {
-        self.read(index, |c, n| match (c, n) {
+        let rows = self.read(index, |c, n| match (c, n) {
             (Component::F32(v), _) => v,
             (Component::U8(v), true) => v as f32 / 255.0,
             (Component::I8(v), true) => (v as f32 / 127.0).max(-1.0),
@@ -184,38 +194,44 @@ impl Document {
             (Component::U16(v), false) => v as f32,
             (Component::I16(v), false) => v as f32,
             (Component::U32(v), false) => v as f32,
+        })?;
+        ensure!(
+            rows.iter().flatten().all(|v| v.is_finite()),
+            "accessor {index} holds non-finite numbers"
+        );
+        Ok(rows)
+    }
+
+    /// Read real unsigned integer accessors without rounding through f32.
+    pub fn uints(&self, index: usize) -> Result<Vec<Vec<u32>>> {
+        let accessor = array(&self.json, "accessors")
+            .get(index)
+            .context("Missing accessor")?;
+        ensure!(
+            matches!(accessor["componentType"].as_u64(), Some(5121 | 5123 | 5125)),
+            "accessor {index} must use unsigned integer components"
+        );
+        self.read(index, |c, _| match c {
+            Component::U8(v) => u32::from(v),
+            Component::U16(v) => u32::from(v),
+            Component::U32(v) => v,
+            _ => unreachable!("validated unsigned component"),
         })
     }
 
-    /// Accessor `index` as rows of unsigned integers (indices, joints).
-    pub fn uints(&self, index: usize) -> Result<Vec<Vec<u32>>> {
-        let rows = self.read(index, |c, _| match c {
-            Component::U8(v) => v as f32,
-            Component::U16(v) => v as f32,
-            Component::U32(v) => v as f32,
-            Component::I8(v) => v.max(0) as f32,
-            Component::I16(v) => v.max(0) as f32,
-            Component::F32(v) => v,
-        });
-        // f32 holds every u16 exactly, and u32 indices up to 2^24, far more
-        // vertices than a model the game draws.
-        Ok(rows?
-            .into_iter()
-            .map(|r| r.into_iter().map(|v| v as u32).collect())
-            .collect())
-    }
-
-    fn read(
+    fn read<T: Copy + Default>(
         &self,
         index: usize,
-        convert: impl Fn(Component, bool) -> f32,
-    ) -> Result<Vec<Vec<f32>>> {
+        convert: impl Fn(Component, bool) -> T,
+    ) -> Result<Vec<Vec<T>>> {
         let accessor = array(&self.json, "accessors")
             .get(index)
             .with_context(|| format!("accessor {index} does not exist"))?;
-        let count = accessor["count"]
-            .as_u64()
-            .context("accessor without count")? as usize;
+        let count = usize::try_from(
+            accessor["count"]
+                .as_u64()
+                .context("accessor without count")?,
+        )?;
         ensure!(count <= 1 << 24, "accessor {index} is too large");
         let width = match accessor["type"].as_str() {
             Some("SCALAR") => 1,
@@ -229,56 +245,110 @@ impl Document {
         let size = component_size(kind)
             .with_context(|| format!("accessor {index} has unknown componentType {kind}"))?;
         let normalized = accessor["normalized"].as_bool().unwrap_or(false);
-        let mut rows = vec![vec![0.0; width]; count];
-        if let Some(view) = accessor["bufferView"].as_u64() {
-            let (bytes, stride) = self.view(view as usize)?;
-            let offset = accessor["byteOffset"].as_u64().unwrap_or(0) as usize;
+        // A row Vec is substantially larger than a packed byte. Bound the
+        // actual materialized allocation, not only encoded row count.
+        let decoded = count
+            .checked_mul(std::mem::size_of::<Vec<T>>() + width * std::mem::size_of::<T>())
+            .context("accessor decoded size overflow")?;
+        ensure!(
+            decoded as u64 <= MAX_BYTES,
+            "accessor {index} exceeds decoded byte budget"
+        );
+
+        // Validate every range before materializing rows, including sparse
+        // attributes that have no base buffer at all.
+        let base = if let Some(view) = accessor["bufferView"].as_u64() {
+            let (bytes, stride) = self.view(usize::try_from(view)?)?;
+            let offset = usize::try_from(accessor["byteOffset"].as_u64().unwrap_or(0))?;
             let stride = stride.unwrap_or(size * width);
+            let bytes =
+                accessed(bytes, offset, stride, count, size * width).with_context(|| {
+                    format!("accessor {index} runs past its buffer view or has invalid stride")
+                })?;
+            Some((bytes, stride))
+        } else {
+            None
+        };
+        let sparse = if let Some(sparse) = accessor.get("sparse") {
+            let n = usize::try_from(
+                sparse["count"]
+                    .as_u64()
+                    .context("sparse accessor lacks count")?,
+            )?;
+            ensure!(n <= count, "sparse count exceeds accessor count");
+            let (ib, _) = self.view(usize::try_from(
+                sparse["indices"]["bufferView"]
+                    .as_u64()
+                    .context("sparse index view")?,
+            )?)?;
+            let ikind = sparse["indices"]["componentType"].as_u64().unwrap_or(0);
+            ensure!(
+                matches!(ikind, 5121 | 5123 | 5125),
+                "sparse indices must be unsigned"
+            );
+            let isize = component_size(ikind).context("sparse index type")?;
+            let ioff = usize::try_from(sparse["indices"]["byteOffset"].as_u64().unwrap_or(0))?;
+            let (vb, _) = self.view(usize::try_from(
+                sparse["values"]["bufferView"]
+                    .as_u64()
+                    .context("sparse values view")?,
+            )?)?;
+            let voff = usize::try_from(sparse["values"]["byteOffset"].as_u64().unwrap_or(0))?;
+            let ib = accessed(ib, ioff, isize, n, isize).context("sparse indices")?;
+            let vb = accessed(vb, voff, size * width, n, size * width).context("sparse values")?;
+            Some((ib, ikind, isize, vb))
+        } else {
+            None
+        };
+        let mut rows = vec![vec![T::default(); width]; count];
+        if let Some((bytes, stride)) = base {
             for (i, row) in rows.iter_mut().enumerate() {
                 for (j, value) in row.iter_mut().enumerate() {
-                    let at = offset + i * stride + j * size;
-                    let raw = bytes
-                        .get(at..at + size)
-                        .with_context(|| format!("accessor {index} runs past its buffer view"))?;
-                    *value = convert(component(kind, raw), normalized);
+                    let at = i * stride + j * size;
+                    *value = convert(component(kind, &bytes[at..at + size]), normalized);
                 }
             }
         }
-        if let Some(sparse) = accessor.get("sparse") {
-            let n = sparse["count"].as_u64().unwrap_or(0) as usize;
-            let (ib, _) =
-                self.view(sparse["indices"]["bufferView"].as_u64().unwrap_or(u64::MAX) as usize)?;
-            let ikind = sparse["indices"]["componentType"].as_u64().unwrap_or(0);
-            let isize = component_size(ikind).context("sparse index type")?;
-            let ioff = sparse["indices"]["byteOffset"].as_u64().unwrap_or(0) as usize;
-            let (vb, _) =
-                self.view(sparse["values"]["bufferView"].as_u64().unwrap_or(u64::MAX) as usize)?;
-            let voff = sparse["values"]["byteOffset"].as_u64().unwrap_or(0) as usize;
-            for k in 0..n {
-                let at = ioff + k * isize;
-                let target =
-                    match component(ikind, ib.get(at..at + isize).context("sparse indices")?) {
-                        Component::U8(v) => v as usize,
-                        Component::U16(v) => v as usize,
-                        Component::U32(v) => v as usize,
-                        _ => bail!("sparse indices must be unsigned"),
-                    };
+        if let Some((ib, ikind, isize, vb)) = sparse {
+            let mut previous = None;
+            for (k, raw) in ib.chunks_exact(isize).enumerate() {
+                let target = match component(ikind, raw) {
+                    Component::U8(v) => v as usize,
+                    Component::U16(v) => v as usize,
+                    Component::U32(v) => usize::try_from(v)?,
+                    _ => unreachable!("validated sparse index type"),
+                };
+                ensure!(
+                    previous.is_none_or(|old| old < target),
+                    "sparse indices are not strictly increasing"
+                );
+                previous = Some(target);
                 let row = rows.get_mut(target).context("sparse index out of range")?;
                 for (j, value) in row.iter_mut().enumerate() {
-                    let at = voff + (k * width + j) * size;
-                    *value = convert(
-                        component(kind, vb.get(at..at + size).context("sparse values")?),
-                        normalized,
-                    );
+                    let at = (k * width + j) * size;
+                    *value = convert(component(kind, &vb[at..at + size]), normalized);
                 }
             }
         }
-        ensure!(
-            rows.iter().flatten().all(|v| v.is_finite()),
-            "accessor {index} holds non-finite numbers"
-        );
         Ok(rows)
     }
+}
+
+/// Slice a validated strided range, including the final row but not the
+/// padding after it. All calculations are checked before allocation/indexing.
+fn accessed(bytes: &[u8], offset: usize, stride: usize, count: usize, row: usize) -> Result<&[u8]> {
+    ensure!(stride >= row, "stride is shorter than row");
+    let span = if count == 0 {
+        0
+    } else {
+        (count - 1)
+            .checked_mul(stride)
+            .and_then(|n| n.checked_add(row))
+            .context("accessor span overflow")?
+    };
+    bytes
+        .get(offset..offset.checked_add(span).context("accessor end overflow")?)
+        .context("accessor exceeds view")
 }
 
 pub fn array<'a>(json: &'a Value, key: &str) -> &'a [Value] {
@@ -341,28 +411,32 @@ fn glb(bytes: &[u8]) -> Result<(&[u8], Option<&[u8]>)> {
 }
 
 /// A buffer or image URI: embedded base64 data, or a file in `folder`.
-fn resource(uri: &str, folder: Option<&Path>) -> Result<Vec<u8>> {
+fn resource(uri: &str, folder: Option<&Path>, limit: u64) -> Result<Vec<u8>> {
     if let Some(rest) = uri.strip_prefix("data:") {
         let (_, data) = rest
             .split_once(";base64,")
             .context("only base64 data URIs are read")?;
-        return base64(data);
+        return base64(data, limit);
     }
     let folder = folder.context("an embedded model cannot name outside files")?;
-    let name = percent_decode(uri);
+    let name = percent_decode(uri).replace('\\', "/");
     ensure!(
-        !name.contains("..") && !Path::new(&name).is_absolute() && !name.contains(':'),
+        !name.is_empty()
+            && !name.starts_with('/')
+            && !name.contains(':')
+            && name.split('/').all(|part| part != ".."),
         "{uri} is outside the model's folder"
     );
-    let path = folder.join(&name);
-    let meta =
-        std::fs::metadata(&path).with_context(|| format!("{} is missing", path.display()))?;
+    let root = folder.canonicalize()?;
+    let path = root
+        .join(&name)
+        .canonicalize()
+        .with_context(|| format!("{uri} is missing"))?;
     ensure!(
-        meta.len() <= MAX_BYTES,
-        "{} is larger than 256 MB",
-        path.display()
+        path.starts_with(&root),
+        "{uri} resolves outside the model's folder"
     );
-    Ok(std::fs::read(path)?)
+    Ok(bri_files::read_file_bounded(&path, limit)?)
 }
 
 fn percent_decode(s: &str) -> String {
@@ -385,8 +459,9 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn base64(data: &str) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(data.len() * 3 / 4);
+fn base64(data: &str, limit: u64) -> Result<Vec<u8>> {
+    let mut out =
+        Vec::with_capacity((data.len() * 3 / 4).min(usize::try_from(limit).unwrap_or(usize::MAX)));
     let (mut acc, mut bits) = (0u32, 0);
     for c in data
         .bytes()
@@ -404,6 +479,10 @@ fn base64(data: &str) -> Result<Vec<u8>> {
         bits += 6;
         if bits >= 8 {
             bits -= 8;
+            ensure!(
+                (out.len() as u64) < limit,
+                "glTF resource exceeds byte budget"
+            );
             out.push((acc >> bits) as u8);
         }
     }
@@ -416,9 +495,32 @@ mod tests {
 
     #[test]
     fn base64_and_percent_decoding() {
-        assert_eq!(base64("aGVsbG8gd29ybGQ=").unwrap(), b"hello world");
-        assert_eq!(base64("AAEC/w==").unwrap(), [0, 1, 2, 255]);
+        assert_eq!(
+            base64("aGVsbG8gd29ybGQ=", MAX_BYTES).unwrap(),
+            b"hello world"
+        );
+        assert_eq!(base64("AAEC/w==", MAX_BYTES).unwrap(), [0, 1, 2, 255]);
         assert_eq!(percent_decode("my%20tex.png"), "my tex.png");
+        assert!(base64("AAEC/w==", 3).is_err());
+        assert!(accessed(&[0; 8], usize::MAX, 4, 2, 4).is_err());
+        assert!(accessed(&[0; 8], 0, 2, 2, 4).is_err());
+    }
+
+    #[test]
+    fn unsigned_indices_keep_bits_and_bad_ranges_fail_before_allocation() {
+        let json = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,AQAAAg=="}],"bufferViews":[{"buffer":0,"byteLength":4}],"accessors":[{"bufferView":0,"count":1,"componentType":5125,"type":"SCALAR"},{"bufferView":0,"count":16777216,"componentType":5126,"type":"MAT4"},{"bufferView":0,"byteOffset":18446744073709551615,"count":1,"componentType":5125,"type":"SCALAR"}]}"#;
+        let doc = Document::from_bytes(json, None).unwrap();
+        assert_eq!(doc.uints(0).unwrap(), vec![vec![33_554_433]]);
+        assert!(doc.floats(1).is_err());
+        assert!(doc.uints(2).is_err());
+        assert!(doc.uints(1).is_err());
+    }
+
+    #[test]
+    fn aggregate_buffer_budget_checks_declared_length() {
+        let json = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":1,"uri":"data:application/octet-stream;base64,AA=="},{"byteLength":268435456,"uri":"data:application/octet-stream;base64,AA=="}]}"#;
+        let error = Document::from_bytes(json, None).err().unwrap().to_string();
+        assert!(error.contains("aggregate buffer budget"), "{error}");
     }
 
     #[test]
