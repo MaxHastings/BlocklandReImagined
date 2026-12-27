@@ -41,7 +41,10 @@ pub struct Stamp {
 
 /// The [`Stamp`] of the zip or folder at `path`.
 pub fn stamp(path: &Path) -> Option<Stamp> {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if bri_files::is_link(&meta) {
+        return None;
+    }
     let time = |m: &std::fs::Metadata| {
         m.modified()
             .ok()
@@ -60,19 +63,33 @@ pub fn stamp(path: &Path) -> Option<Stamp> {
         files: 0,
         modified_ns: 0,
     };
+    if !meta.is_dir() {
+        return None;
+    }
     let mut stack = vec![path.to_path_buf()];
+    let mut dirs = 1;
     while let Some(dir) = stack.pop() {
-        for e in std::fs::read_dir(&dir).ok()?.flatten() {
-            let Ok(meta) = e.metadata() else { continue };
+        for entry in std::fs::read_dir(&dir).ok()? {
+            let entry = entry.ok()?;
+            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
+            if bri_files::is_link(&meta) {
+                return None;
+            }
             if meta.is_dir() {
-                stack.push(e.path());
-            } else {
-                out.bytes += meta.len();
+                dirs += 1;
+                if dirs > MAX_STAMP_FILES {
+                    return None;
+                }
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                out.bytes = out.bytes.checked_add(meta.len())?;
                 out.files += 1;
                 out.modified_ns = out.modified_ns.max(time(&meta));
-                if out.files >= MAX_STAMP_FILES {
-                    return Some(out);
+                if out.files > MAX_STAMP_FILES {
+                    return None;
                 }
+            } else {
+                return None;
             }
         }
     }
@@ -117,7 +134,7 @@ impl State {
     /// The root's state; empty when there is none or it does not read (the
     /// next sync then adopts what is already converted).
     pub fn load(root: &Path) -> Self {
-        std::fs::read(root.join(STATE_FILE))
+        bri_files::read_file_bounded(&root.join(STATE_FILE), crate::library::MAX_MANIFEST_BYTES)
             .ok()
             .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
             .filter(|s| s.schema_version == STATE_SCHEMA)
@@ -129,10 +146,12 @@ impl State {
 
     pub fn save(&self, root: &Path) -> Result<()> {
         let path = root.join(STATE_FILE);
-        let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)
-            .with_context(|| format!("Writing {}", tmp.display()))?;
-        std::fs::rename(&tmp, &path).with_context(|| format!("Replacing {}", path.display()))
+        let bytes = serde_json::to_vec_pretty(self)?;
+        anyhow::ensure!(
+            bytes.len() as u64 <= crate::library::MAX_MANIFEST_BYTES,
+            "Classic import state exceeds byte budget"
+        );
+        bri_files::replace(&path, &bytes).with_context(|| format!("Replacing {}", path.display()))
     }
 
     pub fn get(&self, name: &str) -> Option<&Record> {
@@ -162,10 +181,22 @@ impl State {
     /// record is what ties it to its package. None once it changes.
     pub fn installed_as<'a>(&'a self, legacy: &LegacyAddOn, library: &Library) -> Option<&'a str> {
         let record = self.get(&legacy.name)?;
+        (record.error.is_none() && Some(record.stamp) == stamp(&legacy.path))
+            .then(|| Self::owned_conversion(record, library))
+            .flatten()
+    }
+
+    // The record's directory is part of its authority, not just a matching
+    // ID that might now belong to some unrelated installation. The previous
+    // native conversion remains owned even after the dropped ZIP changes.
+    fn owned_conversion<'a>(record: &'a Record, library: &Library) -> Option<&'a str> {
         let id = record.id.as_deref()?;
-        (record.error.is_none()
-            && Some(record.stamp) == stamp(&legacy.path)
-            && library.get(id).is_some())
+        let dir = record.dir.as_deref()?;
+        (dir.starts_with(&format!("{IMPORT_DIR}/"))
+            && library
+                .get(id)
+                .is_some_and(|entry| entry.package.dir == dir)
+            && !library.shipped(id))
         .then_some(id)
     }
 }
@@ -242,7 +273,11 @@ pub fn plan(library: &Library, state: &State, importer: &str) -> Vec<Step> {
                 name: legacy.name.clone(),
                 path: legacy.path.clone(),
                 stamp: now,
-                replaces: imported.clone(),
+                replaces: imported.clone().or_else(|| {
+                    record
+                        .and_then(|r| State::owned_conversion(r, library))
+                        .map(str::to_owned)
+                }),
             }),
         }
     }
@@ -319,7 +354,8 @@ pub fn unpack_native_zip(zip_path: &Path, out: &Path) -> Result<()> {
     );
     let mut tops: BTreeMap<String, bool> = BTreeMap::new();
     let mut total = 0u64;
-    let mut paths = std::collections::BTreeSet::new();
+    let mut paths = BTreeMap::<String, usize>::new();
+    let mut prefixes = BTreeMap::<String, (String, bool)>::new();
     for i in 0..archive.len() {
         let entry = archive.by_index(i).context("Reading the zip")?;
         if entry.is_dir() {
@@ -328,7 +364,8 @@ pub fn unpack_native_zip(zip_path: &Path, out: &Path) -> Result<()> {
         let name = entry.name().replace('\\', "/");
         let parts: Vec<&str> = name.split('/').collect();
         anyhow::ensure!(
-            crate::path::problem(&name).is_none() && paths.insert(name.to_ascii_lowercase()),
+            crate::path::problem(&name).is_none()
+                && paths.insert(name.to_ascii_lowercase(), i).is_none(),
             "The zip holds an unsafe path or duplicate: {name}"
         );
         anyhow::ensure!(
@@ -343,6 +380,23 @@ pub fn unpack_native_zip(zip_path: &Path, out: &Path) -> Result<()> {
             parts.len() >= 2,
             "The zip holds a file outside its Add-On folders: {name}"
         );
+        anyhow::ensure!(
+            entry
+                .unix_mode()
+                .is_none_or(|mode| mode & 0o170000 != 0o120000),
+            "The zip holds a linked member: {name}"
+        );
+        for len in 1..=parts.len() {
+            let prefix = parts[..len].join("/");
+            let file = len == parts.len();
+            let key = prefix.to_ascii_lowercase();
+            if let Some((old, old_file)) = prefixes.insert(key, (prefix.clone(), file)) {
+                anyhow::ensure!(
+                    old == prefix && !old_file && !file,
+                    "The zip holds an aliased or file/directory path: {prefix}"
+                );
+            }
+        }
         total = total
             .checked_add(entry.size())
             .context("Zip size overflow")?;
@@ -350,10 +404,14 @@ pub fn unpack_native_zip(zip_path: &Path, out: &Path) -> Result<()> {
         let manifest = tops.entry(parts[0].to_string()).or_default();
         *manifest |= parts.len() == 2 && matches!(parts[1], "package.json" | "addon.json");
     }
+    let out = crate::path::fresh_destination(out, &[zip_path]).map_err(anyhow::Error::msg)?;
+    let rules = crate::addon::rules_path(&out);
+    let rules = crate::path::fresh_destination(&rules, &[zip_path]).map_err(anyhow::Error::msg)?;
+    let mut copied = 0_u64;
     // Co-located authoring container: validate both manifests before staging.
     let containers: Vec<_> = tops
         .keys()
-        .filter(|top| paths.contains(&format!("{top}/addon.json").to_ascii_lowercase()))
+        .filter(|top| paths.contains_key(&format!("{top}/addon.json").to_ascii_lowercase()))
         .cloned()
         .collect();
     if let Some(top) = containers.first() {
@@ -365,14 +423,12 @@ pub fn unpack_native_zip(zip_path: &Path, out: &Path) -> Result<()> {
                     name: &str,
                     limit: u64|
          -> Result<Vec<u8>> {
-            use std::io::Read;
-            let mut entry = archive
-                .by_name(name)
+            let index = paths
+                .get(&name.to_ascii_lowercase())
                 .with_context(|| format!("Missing {name}"))?;
+            let entry = archive.by_index(*index)?;
             anyhow::ensure!(entry.size() <= limit, "{name} exceeds its size limit");
-            let mut bytes = Vec::new();
-            entry.read_to_end(&mut bytes)?;
-            Ok(bytes)
+            Ok(bri_files::read_bounded(entry, limit)?)
         };
         let layout =
             crate::addon::Layout::parse(&read(&mut archive, &format!("{top}/addon.json"), 4096)?)?;
@@ -393,7 +449,8 @@ pub fn unpack_native_zip(zip_path: &Path, out: &Path) -> Result<()> {
             })
             .transpose()?;
         layout.validate_manifests(&content, server.as_deref())?;
-        let components = layout.components(out);
+        let components = layout.components(&out);
+        crate::addon::create_stages(components.iter().map(|(_, path)| path.as_path()))?;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
             if entry.is_dir() {
@@ -413,17 +470,20 @@ pub fn unpack_native_zip(zip_path: &Path, out: &Path) -> Result<()> {
                 .context("File in an undeclared Add-On component")?;
             let target = crate::path::inside(target, relative).map_err(anyhow::Error::msg)?;
             std::fs::create_dir_all(target.parent().context("Missing target parent")?)?;
-            let mut written = std::fs::File::create(target)?;
-            std::io::copy(&mut entry, &mut written)?;
+            let mut written = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(target)?;
+            copied += bri_files::copy_bounded(&mut entry, &mut written, NATIVE_MAX_BYTES - copied)?;
         }
         return Ok(());
     }
     let mut main = None;
-    let mut rules = None;
+    let mut rules_top = None;
     for (top, has_manifest) in &tops {
         anyhow::ensure!(*has_manifest, "{top} in the zip has no package.json");
         let slot = if top.ends_with("-rules") {
-            &mut rules
+            &mut rules_top
         } else {
             &mut main
         };
@@ -433,6 +493,10 @@ pub fn unpack_native_zip(zip_path: &Path, out: &Path) -> Result<()> {
         );
     }
     let main = main.context("The zip holds no Add-On folder with a package.json")?;
+    let has_rules = rules_top.is_some();
+    crate::addon::create_stages(
+        std::iter::once(out.as_path()).chain(has_rules.then_some(rules.as_path())),
+    )?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).context("Reading the zip")?;
         if entry.is_dir() {
@@ -440,20 +504,17 @@ pub fn unpack_native_zip(zip_path: &Path, out: &Path) -> Result<()> {
         }
         let name = entry.name().replace('\\', "/");
         let (top, rest) = name.split_once('/').expect("checked above");
-        let base = if top == main {
-            out.to_path_buf()
-        } else {
-            let mut os = out.as_os_str().to_owned();
-            os.push("-rules");
-            std::path::PathBuf::from(os)
-        };
-        let target = crate::path::inside(&base, rest).map_err(anyhow::Error::msg)?;
+        let base = if top == main { &out } else { &rules };
+        let target = crate::path::inside(base, rest).map_err(anyhow::Error::msg)?;
         if let Some(dir) = target.parent() {
             std::fs::create_dir_all(dir).with_context(|| format!("Creating {}", dir.display()))?;
         }
-        let mut written = std::fs::File::create(&target)
+        let mut written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
             .with_context(|| format!("Writing {}", target.display()))?;
-        std::io::copy(&mut entry, &mut written)
+        copied += bri_files::copy_bounded(&mut entry, &mut written, NATIVE_MAX_BYTES - copied)
             .with_context(|| format!("Writing {}", target.display()))?;
     }
     Ok(())
@@ -487,7 +548,7 @@ fn left_out_of_zip(name: &str) -> bool {
 /// every file must unpack to exactly the bytes on disk.
 pub fn pack_native_zip(addon: &Path, out: &Path) -> Result<Packed> {
     use sha2::Digest;
-    use std::io::Write;
+    use std::io::{Read, Write};
     anyhow::ensure!(
         addon.join("package.json").is_file() || addon.join(crate::addon::FILE).is_file(),
         "{} has no package.json",
@@ -511,8 +572,21 @@ pub fn pack_native_zip(addon: &Path, out: &Path) -> Result<Packed> {
     if !colocated && rules.join("package.json").is_file() {
         folders.push((format!("{name}-rules"), rules));
     }
+    let protected = folders
+        .iter()
+        .map(|(_, path)| path.as_path())
+        .collect::<Vec<_>>();
+    for source in &protected {
+        anyhow::ensure!(
+            !bri_files::is_link(&std::fs::symlink_metadata(source)?),
+            "Cannot package a linked Add-On root"
+        );
+    }
+    let out = crate::path::protected_destination(out, &protected).map_err(anyhow::Error::msg)?;
     let mut files = Vec::new();
     let mut skipped = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut dirs = 0;
     for (top, dir) in &folders {
         let mut stack = vec![(dir.clone(), top.clone())];
         while let Some((dir, prefix)) = stack.pop() {
@@ -532,10 +606,26 @@ pub fn pack_native_zip(addon: &Path, out: &Path) -> Result<Packed> {
                     skipped.push(path);
                     continue;
                 }
-                let kind = entry.file_type()?;
-                if kind.is_dir() {
+                let metadata = std::fs::symlink_metadata(entry.path())?;
+                let kind = metadata.file_type();
+                anyhow::ensure!(
+                    crate::path::problem(&path).is_none() && seen.insert(path.to_ascii_lowercase()),
+                    "Non-portable or aliased Add-On path {path}"
+                );
+                if bri_files::is_link(&metadata) {
+                    skipped.push(path);
+                } else if kind.is_dir() {
+                    dirs += 1;
+                    anyhow::ensure!(
+                        dirs <= NATIVE_MAX_FILES,
+                        "The Add-On exceeds the directory budget"
+                    );
                     stack.push((entry.path(), path));
                 } else if kind.is_file() {
+                    anyhow::ensure!(
+                        files.len() < NATIVE_MAX_FILES,
+                        "The Add-On exceeds the file budget"
+                    );
                     files.push((path, entry.path()));
                 } else {
                     // A link could point outside the Add-On.
@@ -554,30 +644,66 @@ pub fn pack_native_zip(addon: &Path, out: &Path) -> Result<Packed> {
     if let Some(dir) = out.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).with_context(|| format!("Creating {}", dir.display()))?;
     }
-    let partial = out.with_extension("zip.partial");
-    let mut zip = zip::ZipWriter::new(
-        std::fs::File::create(&partial)
-            .with_context(|| format!("Writing {}", partial.display()))?,
-    );
+    // A previous partial can be a hard link, and simultaneous exports
+    // must not share it. Reserve a fresh staging file without truncation.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let (partial, file) = loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let partial = out.with_extension(format!("zip.partial-{}-{n}", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
+        {
+            Ok(file) => break (partial, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("Writing {}", partial.display()));
+            }
+        }
+    };
+    struct Partial(std::path::PathBuf);
+    impl Drop for Partial {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _cleanup = Partial(partial.clone());
+    let mut zip = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated)
         .last_modified_time(zip::DateTime::default())
         .unix_permissions(0o644);
     let mut bytes = 0u64;
     let mut sums = Vec::with_capacity(files.len());
+    let mut buffer = [0u8; 65536];
     for (name, path) in &files {
-        let body = std::fs::read(path).with_context(|| format!("Reading {}", path.display()))?;
-        bytes += body.len() as u64;
+        let mut file =
+            std::fs::File::open(path).with_context(|| format!("Reading {}", path.display()))?;
         anyhow::ensure!(
-            bytes <= NATIVE_MAX_BYTES,
+            file.metadata()?.len() <= NATIVE_MAX_BYTES - bytes,
             "The Add-On is over the game's {} MiB install limit",
             NATIVE_MAX_BYTES >> 20
         );
         zip.start_file(name.as_str(), options)?;
-        zip.write_all(&body)?;
-        sums.push(sha2::Sha256::digest(&body));
+        let mut digest = sha2::Sha256::new();
+        loop {
+            let n = file.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            anyhow::ensure!(
+                n as u64 <= NATIVE_MAX_BYTES - bytes,
+                "The Add-On is over the game's {} MiB install limit",
+                NATIVE_MAX_BYTES >> 20
+            );
+            bytes += n as u64;
+            zip.write_all(&buffer[..n])?;
+            digest.update(&buffer[..n]);
+        }
+        sums.push(digest.finalize());
     }
-    zip.finish()?;
+    zip.finish()?.sync_all()?;
     // Read it back: the game must find exactly these files, byte for byte.
     let mut archive = zip::ZipArchive::new(
         std::fs::File::open(&partial).with_context(|| format!("Reading {}", partial.display()))?,
@@ -601,14 +727,15 @@ pub fn pack_native_zip(addon: &Path, out: &Path) -> Result<Packed> {
         );
     }
     drop(archive);
-    std::fs::rename(&partial, out).with_context(|| format!("Writing {}", out.display()))?;
-    anyhow::ensure!(is_native_zip(out), "{} is not an Add-On zip", out.display());
-    let sha256 = format!(
-        "{:x}",
-        sha2::Sha256::digest(
-            std::fs::read(out).with_context(|| format!("Reading {}", out.display()))?
-        )
+    anyhow::ensure!(
+        is_native_zip(&partial),
+        "{} is not an Add-On zip",
+        partial.display()
     );
+    let mut digest = sha2::Sha256::new();
+    std::io::copy(&mut std::fs::File::open(&partial)?, &mut digest)?;
+    let sha256 = format!("{:x}", digest.finalize());
+    std::fs::rename(&partial, &out).with_context(|| format!("Writing {}", out.display()))?;
     Ok(Packed {
         folders: folders.into_iter().map(|(n, _)| n).collect(),
         files: files.len(),
@@ -743,6 +870,25 @@ mod tests {
         unpack_native_zip(&good, &out).unwrap();
         assert!(out.join("package.json").is_file() && out.join("sub/a.json").is_file());
         assert!(root.join("out/Gun-rules/package.json").is_file());
+        // An existing output must never be truncated by another import.
+        let existing = std::fs::read(out.join("package.json")).unwrap();
+        assert!(unpack_native_zip(&good, &out).is_err());
+        assert_eq!(std::fs::read(out.join("package.json")).unwrap(), existing);
+        let aliased = zip_of(
+            "alias.zip",
+            &[
+                ("Gun/package.json", "{}"),
+                ("Gun/Sub/a", "1"),
+                ("Gun/sub/b", "2"),
+            ],
+        );
+        assert!(
+            unpack_native_zip(&aliased, &root.join("bad/alias"))
+                .unwrap_err()
+                .to_string()
+                .contains("aliased")
+        );
+        assert!(!root.join("bad/alias").exists());
         let classic = zip_of("classic.zip", &[("Weapon_Gun/description.txt", "x")]);
         assert!(!is_native_zip(&classic));
         assert!(!is_native_zip(&root.join("missing.zip")));
@@ -772,6 +918,36 @@ mod tests {
             assert!(error.contains(why), "{name}: {error}");
         }
         assert!(!root.join("evil.txt").exists());
+    }
+
+    #[test]
+    fn a_changed_native_zip_replaces_its_recorded_owned_package() {
+        let root = temp("native-replace");
+        let zip = folder(&root).join("Native.zip");
+        std::fs::write(&zip, b"old").unwrap();
+        let dir = "addons/native";
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(
+            root.join(dir).join("package.json"),
+            json!({"id":"native","version":"1.0.0","provides":[]}).to_string(),
+        )
+        .unwrap();
+        let mut state = State::load(&root);
+        state.set(Record {
+            name: "Native".into(),
+            stamp: stamp(&zip).unwrap(),
+            id: Some("native".into()),
+            dir: Some(dir.into()),
+            error: None,
+            importer: Some(IMPORTER.into()),
+            included: None,
+        });
+        assert!(plan(&Library::scan(&root).unwrap(), &state, IMPORTER).is_empty());
+        std::fs::write(&zip, b"changed size").unwrap();
+        assert_eq!(
+            names(&plan(&Library::scan(&root).unwrap(), &state, IMPORTER)),
+            ["import Native Some(\"native\")"]
+        );
     }
 
     #[test]

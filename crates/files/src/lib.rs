@@ -45,6 +45,20 @@ pub fn read_file_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     read_bounded(File::open(path)?, limit)
 }
 
+/// Copy a regular stream without allocating its entire body, and verify
+/// there is no extra byte beyond the shared output budget.
+pub fn copy_bounded(input: impl Read, output: &mut impl Write, limit: u64) -> io::Result<u64> {
+    let mut input = input.take(limit);
+    let copied = io::copy(&mut input, output)?;
+    if input.into_inner().read(&mut [0u8; 1])? > 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("input exceeds {limit}-byte limit"),
+        ));
+    }
+    Ok(copied)
+}
+
 /// A filesystem link or Windows reparse point must not be followed when
 /// traversing a package or imported asset tree. Use symlink_metadata.
 pub fn is_link(meta: &fs::Metadata) -> bool {
@@ -347,5 +361,19 @@ mod tests {
             0o600
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod bounded_copy_tests {
+    use super::*;
+    #[test]
+    fn copy_checks_actual_bytes_and_never_writes_past_the_limit() {
+        let mut out = Vec::new();
+        assert_eq!(copy_bounded(&b"abc"[..], &mut out, 3).unwrap(), 3);
+        assert_eq!(out, b"abc");
+        out.clear();
+        assert!(copy_bounded(&b"abcd"[..], &mut out, 3).is_err());
+        assert_eq!(out, b"abc");
     }
 }
