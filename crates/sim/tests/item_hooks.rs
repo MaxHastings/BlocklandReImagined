@@ -75,6 +75,11 @@ fn cmd_buy(p, item) {
     require(give_item(p, item, false));
     set("sales", get("sales") + 1);
 }
+fn cmd_buy_equipped(p, item) {
+    add_player(p, "bits", -5);
+    require(give_item(p, item, true));
+    set("sales", get("sales") + 1);
+}
 fn cmd_buy_pair(p) {
     add_player(p, "bits", -5);
     require(give_item(p, "kit:weapon/gun", false));
@@ -110,6 +115,11 @@ fn cmd_fill_events(p, f, count) {
         } else {
             mount_image(f, (), 2);
         }
+    }
+}
+fn cmd_fill_rounds(p, f, count) {
+    for i in 0..count {
+        set_rounds(f, "kit:weapon/mag", 12);
     }
 }
 // Buying back: paid only if there was an item to take.
@@ -152,6 +162,7 @@ fn behaviour() -> Value {
             command("give", &["string"]),
             command("facts", &[]),
             command("buy", &["string"]),
+            command("buy_equipped", &["string"]),
             command("buy_pair", &[]),
             command("trade", &[]),
             command("selected_trade", &["string"]),
@@ -159,6 +170,7 @@ fn behaviour() -> Value {
             command("mount_gun_left", &[]),
             command("keep_gun_left", &[]),
             command("fill_events", &["int", "int"]),
+            command("fill_rounds", &["int", "int"]),
             command("sell", &["string"]),
             command("fill", &[]),
             command("bits", &[]),
@@ -190,6 +202,7 @@ fn weapons() -> bri_weapons::Pack {
         "id": "kit",
         "items": {
             "kit:weapon/gun": { "ui_name": "Kit Gun", "image": "kit:image/gun" },
+            "kit:weapon/mag": { "ui_name": "Kit Magazine", "image": "kit:image/mag" },
             "kit:weapon/ammo": { "ui_name": "Kit Ammo" },
             "kit:weapon/mine": { "ui_name": "Kit Mine" },
             "kit:weapon/crate": { "ui_name": "Kit Crate", "use_only": true },
@@ -210,6 +223,13 @@ fn weapons() -> bri_weapons::Pack {
                     { "name": "Ready", "down": 2 },
                     { "name": "Fire", "ticks": 12, "script": "onFire", "timeout": 3 },
                     { "name": "Hold", "up": 1 }
+                ]
+            },
+            "kit:image/mag": {
+                "magazine": { "size": 31, "ammo": "kit", "reload_ticks": 1, "reserve": 0, "max_reserve": 100 },
+                "states": [
+                    { "name": "Activate", "ticks": 1, "timeout": 1 },
+                    { "name": "Ready" }
                 ]
             }
         },
@@ -357,6 +377,40 @@ fn toss(item: &str, x: f32, z: f32) -> Vec<PackageArg> {
         PackageArg::Float(x.into()),
         PackageArg::Float(z.into()),
     ]
+}
+
+fn fill_rounds(g: &mut Game, caller: OwnerId, filler: OwnerId, target: usize) {
+    let mut count =
+        g.s.command_event_budget_remaining()
+            .checked_sub(target)
+            .expect("target exceeds current event budget");
+    while count > 0 {
+        let chunk = count.min(512);
+        let before = g.s.command_event_budget_remaining();
+        g.run(
+            caller,
+            "fill_rounds",
+            vec![
+                PackageArg::Int(filler as i64),
+                PackageArg::Int(chunk as i64),
+            ],
+        )
+        .unwrap();
+        let after = g.s.command_event_budget_remaining();
+        assert_eq!(before - after, chunk);
+        count -= chunk;
+    }
+    assert_eq!(g.s.command_event_budget_remaining(), target);
+}
+
+fn equipped_grant_game() -> (Game, OwnerId, OwnerId) {
+    let mut g = Game::new();
+    let a = g.join(Vec3::new(0.0, 0.05, 0.0));
+    g.steps(2);
+    let filler = g.join(Vec3::new(10.0, 0.05, 10.0));
+    g.steps(2);
+    g.s.give_item(filler, "kit:weapon/mag").unwrap();
+    (g, a, filler)
 }
 
 #[test]
@@ -1003,6 +1057,85 @@ fn selected_take_event_count_matches_real_event_delta() {
     dual.run(a, "mount_gun_left", vec![]).unwrap();
     let slot = dual.s.tool_inventories()[&a].selected.unwrap();
     assert_delta(&mut dual, a, slot, 3);
+}
+
+#[test]
+fn required_equipped_grant_at_zero_events_does_not_insert() {
+    let (mut g, a, filler) = equipped_grant_game();
+    fill_rounds(&mut g, a, filler, 0);
+
+    // Drain setup notices; the refused call must not publish any events.
+    let _ = g.s.take_private_notices();
+    let before_inventory = g.s.tool_inventories()[&a].clone();
+    let before_selected = before_inventory.selected;
+    let before_view = g.s.weapon_view();
+    let before_package = g.s.package_state();
+    let before_revision = g.s.package_state_revision();
+    let before_bits = g.value("bits");
+    let before_sales = g.value("sales");
+    assert!(before_inventory.slots.iter().any(Option::is_none));
+
+    let error = g
+        .run(a, "buy_equipped", vec![text("kit:weapon/gun")])
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Command event budget"),
+        "{error:#}"
+    );
+    assert_eq!(g.s.tool_inventories()[&a], before_inventory);
+    assert_eq!(g.s.tool_inventories()[&a].selected, before_selected);
+    assert_eq!(g.s.weapon_view(), before_view);
+    assert_eq!(g.s.package_state(), before_package);
+    assert_eq!(g.s.package_state_revision(), before_revision);
+    assert_eq!(g.value("bits"), before_bits);
+    assert_eq!(g.value("sales"), before_sales);
+    assert!(g.s.take_private_notices().is_empty());
+    assert_eq!(g.s.command_event_budget_remaining(), 0);
+
+    let direct_error = g.s.give_tool(a, "kit:weapon/gun", true).unwrap_err();
+    assert!(
+        direct_error.to_string().contains("Command event budget"),
+        "{direct_error:#}"
+    );
+    assert_eq!(g.s.tool_inventories()[&a], before_inventory);
+    assert_eq!(g.s.tool_inventories()[&a].selected, before_selected);
+    assert_eq!(g.s.weapon_view(), before_view);
+    assert!(g.s.take_private_notices().is_empty());
+    assert_eq!(g.s.command_event_budget_remaining(), 0);
+}
+
+#[test]
+fn required_equipped_grant_at_one_event_still_succeeds() {
+    let (mut g, a, filler) = equipped_grant_game();
+    fill_rounds(&mut g, a, filler, 1);
+    assert!(g.s.tool_inventories()[&a].slots.iter().any(Option::is_none));
+
+    g.run(a, "buy_equipped", vec![text("kit:weapon/gun")])
+        .unwrap();
+    let inventory = g.s.tool_inventories()[&a].clone();
+    let slot = inventory
+        .slots
+        .iter()
+        .position(|item| item.as_deref() == Some("kit:weapon/gun"))
+        .expect("granted gun");
+    assert_eq!(inventory.selected, Some(slot));
+    g.run(a, "bits", vec![]).unwrap();
+    assert_eq!(g.value("bits"), json!(5));
+    assert_eq!(g.value("sales"), json!(1));
+}
+
+#[test]
+fn direct_give_tool_at_one_event_still_succeeds() {
+    let (mut g, a, filler) = equipped_grant_game();
+    fill_rounds(&mut g, a, filler, 1);
+    g.s.give_tool(a, "kit:weapon/gun", true).unwrap();
+    let inventory = g.s.tool_inventories()[&a].clone();
+    let slot = inventory
+        .slots
+        .iter()
+        .position(|item| item.as_deref() == Some("kit:weapon/gun"))
+        .expect("granted gun");
+    assert_eq!(inventory.selected, Some(slot));
 }
 
 #[test]

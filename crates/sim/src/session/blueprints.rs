@@ -927,6 +927,9 @@ impl Session {
             .selected
             .unwrap_or(actor.inventory.len().saturating_sub(1));
         let direction = actor.frame.direction;
+        if equip {
+            self.weapons.check_command_event_budget()?;
+        }
         let slot = match held {
             Some(slot) => slot,
             None => {

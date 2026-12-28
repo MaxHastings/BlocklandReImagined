@@ -259,6 +259,9 @@ impl Perform for ops::GiveItem {
                 .get(&self.player)
                 .map_or("The player", |p| p.name.as_str())
         );
+        if self.equip {
+            session.weapons.check_command_event_budget()?;
+        }
         Ok(())
     }
     fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
