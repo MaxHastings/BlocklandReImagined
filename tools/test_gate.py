@@ -558,7 +558,11 @@ class ContentFingerprint(unittest.TestCase):
 
             def reverse_walk(path):
                 for folder, dirnames, files in real_walk(path):
-                    yield folder, sorted(dirnames, reverse=True), sorted(files, reverse=True)
+                    # Mutate the lists used by os.walk itself so its recursive
+                    # directory traversal is reversed as well as file order.
+                    dirnames.sort(reverse=True)
+                    files.sort(reverse=True)
+                    yield folder, dirnames, files
 
             with patch.object(gate.os, "walk", reverse_walk):
                 fingerprint = gate.content_fingerprint(content, include_addons=True)
