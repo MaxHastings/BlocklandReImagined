@@ -1565,7 +1565,7 @@ fn a_ball_plays_its_collision_sound_on_fast_hits_only() {
 const LINGER: &str = "test:weapon/linger";
 const NO_DROP: &str = "test:weapon/no-drop";
 
-fn budget_world() -> WeaponsWorld {
+fn budget_pack() -> Pack {
     let mut pack = empty();
     pack.items.insert(
         LINGER.into(),
@@ -1592,7 +1592,31 @@ fn budget_world() -> WeaponsWorld {
     )
     .unwrap();
     pack.images.insert("test:image/linger".into(), image);
-    WeaponsWorld::new(pack).unwrap()
+    pack
+}
+
+fn budget_world() -> WeaponsWorld {
+    WeaponsWorld::new(budget_pack()).unwrap()
+}
+
+fn sports_budget_world(fx: &Fx, item: &str) -> WeaponsWorld {
+    let mut pack = fx.pack();
+    let budget = budget_pack();
+    let linger = budget.items[LINGER].clone();
+    let image = linger.image.clone();
+    pack.items.insert(LINGER.into(), linger);
+    pack.images
+        .insert(image.clone(), budget.images[&image].clone());
+    let mut w = WeaponsWorld::new(pack).unwrap();
+    let actor = ActorId(1);
+    w.add_actor(actor, 5).unwrap();
+    let slot = w.give(actor, item).unwrap();
+    w.equip(actor, Some(slot)).unwrap();
+    let filler = ActorId(99);
+    w.add_actor(filler, 5).unwrap();
+    w.give(filler, LINGER).unwrap();
+    w.equip(filler, Some(0)).unwrap();
+    w
 }
 
 fn fill_lingering_drops(w: &mut WeaponsWorld) {
@@ -1760,4 +1784,75 @@ fn near_full_selected_drop_fails_before_eviction() {
     assert_eq!(drop_ids(&w), before_ids);
     assert_eq!(w.actor(actor).unwrap().inventory, before_inventory);
     assert_eq!(w.actor(actor).unwrap().selected, before_selected);
+}
+
+fn fill_projectiles_to(w: &mut WeaponsWorld, definition: &str) {
+    while w.projectiles().count() < MAX_PROJECTILES {
+        w.spawn(definition, ActorId::NOBODY, Vec3::ZERO, Vec3::ZERO, 1.0)
+            .unwrap();
+    }
+    assert_eq!(w.projectiles().count(), MAX_PROJECTILES);
+}
+
+fn assert_ball_state_unchanged(
+    w: &WeaponsWorld,
+    actor: ActorId,
+    before: serde_json::Value,
+    before_inventory: Vec<Option<String>>,
+    before_selected: Option<usize>,
+) {
+    assert_eq!(serde_json::to_value(w.save()).unwrap(), before);
+    assert_eq!(w.actor(actor).unwrap().inventory, before_inventory);
+    assert_eq!(w.actor(actor).unwrap().selected, before_selected);
+    assert_eq!(w.command_event_budget_remaining(), 0);
+}
+
+#[test]
+fn non_ball_drop_ball_is_noop_at_saturated_budgets() {
+    let fx = Fx::synthetic();
+    let mut w = sports_budget_world(&fx, &fx.gun_item);
+    let actor = ActorId(1);
+    let filler = ActorId(99);
+    fill_projectiles_to(&mut w, &fx.gun_projectile);
+    fill_events_to(&mut w, filler, LINGER, 0);
+    let before = serde_json::to_value(w.save()).unwrap();
+    let before_inventory = w.actor(actor).unwrap().inventory.clone();
+    let before_selected = w.actor(actor).unwrap().selected;
+    let result = w.drop_ball(actor);
+    assert!(matches!(result, Ok(None)), "{result:?}");
+    assert_ball_state_unchanged(&w, actor, before, before_inventory, before_selected);
+}
+
+#[test]
+fn held_ball_drop_ball_still_refuses_at_saturated_budgets() {
+    let fx = Fx::synthetic();
+    let mut w = sports_budget_world(&fx, &fx.football_item);
+    let actor = ActorId(1);
+    let filler = ActorId(99);
+    fill_projectiles_to(&mut w, &fx.football_projectile);
+    fill_events_to(&mut w, filler, LINGER, 0);
+    let before = serde_json::to_value(w.save()).unwrap();
+    let before_inventory = w.actor(actor).unwrap().inventory.clone();
+    let before_selected = w.actor(actor).unwrap().selected;
+    let error = w.drop_ball(actor).unwrap_err();
+    assert!(
+        error.to_string().contains("Projectile/event budget"),
+        "{error}"
+    );
+    assert_ball_state_unchanged(&w, actor, before, before_inventory, before_selected);
+}
+
+#[test]
+fn held_ball_drop_ball_still_drops_with_capacity() {
+    let fx = Fx::synthetic();
+    let mut w = fx.holding(&fx.football_item);
+    let actor = ActorId(1);
+    let slot = w.actor(actor).unwrap().selected.unwrap();
+    let before_projectiles = w.projectiles().count();
+    let id = w.drop_ball(actor).unwrap().expect("ball dropped");
+    assert!(w.projectile(id).is_some());
+    assert_eq!(w.projectiles().count(), before_projectiles + 1);
+    let actor_state = w.actor(actor).unwrap();
+    assert!(actor_state.inventory[slot].is_none());
+    assert_eq!(actor_state.selected, None);
 }
