@@ -197,6 +197,13 @@ with the exact location and the smallest correct fix. Full detail in each
   and evict stale fingerprints.
 - motor #1 `player.rs:2705` + `torque.rs:201`: the collision soup is rebuilt
   from scratch per player per 32 ms tick; reuse the soup buffers.
+  — **Stays deferred, with evidence**: at the baseline the server tick is
+  healthy (p95 4.05 ms, 3/2400 over the 8.33 ms budget), so the soup churn is
+  not a baseline bottleneck; the reviewer marks it `likely` because "the win
+  needs a profile." Reusing the soup buffers is a physics-adjacent change whose
+  win can only be measured by profiling on an idle machine, and a wrong reuse
+  would corrupt collision. It stays a scale-targeted optimisation for the
+  million-brick/many-bots headline, not a pre-handoff change.
 - net #1 `server.rs:2263` *(question)*: resume respawns at a spawn point,
   dropping position across a reconnect; verify against `resume_verified`.
 - net #2 `server.rs:1625`: `VoiceRouting::refresh` rebuilds the per-peer
