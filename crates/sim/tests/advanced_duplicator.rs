@@ -15,11 +15,16 @@ use bri_package_runtime::{
 };
 use bri_sim::{
     definitions::{Definition, Definitions},
+    item_spawners::{ItemSpawners, MAX_STATIC_ITEMS},
     player::MoveInput,
-    session::{ActionAim, Command, Notice, PackageCommand, Reply, Session, ToolAction},
+    session::{
+        ActionAim, Command, Notice, PackageCommand, Reply, Session, ToolAction, ToolCatalog,
+        WrenchFill, WrenchProperties,
+    },
     simulation::Simulation,
 };
-use bri_world::{Brick, BrickId, ContentRef, OwnerId, World};
+use bri_weapons::ItemBounds;
+use bri_world::{Brick, BrickId, ContentRef, ItemSpawn, OwnerId, World, authority::Edit};
 use glam::Vec3;
 use rapier3d::prelude::*;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
@@ -1751,5 +1756,187 @@ fn a_sliced_required_copy_loses_its_preflight_when_the_anchor_is_cut() {
         g.bricks(),
         originals,
         "no unsupported copy survives the anchor removal"
+    );
+}
+
+fn quota_position(i: usize) -> [f32; 3] {
+    [
+        -6.0 + (i % 5) as f32 * 1.5,
+        0.1,
+        -3.75 + (i / 5) as f32 * 1.5,
+    ]
+}
+
+fn quota_game() -> (Game, OwnerId) {
+    let mut g = Game::new();
+    g.s.set_item_bounds([(TOOL.into(), ItemBounds::FALLBACK)].into())
+        .unwrap();
+    let mut catalog = ToolCatalog::default();
+    catalog.lights.insert("light-a".into());
+    catalog.emitters.insert("emitter-a".into());
+    catalog.items.insert(TOOL.into());
+    g.s.set_tool_catalog(catalog).unwrap();
+    let host = host(&mut g);
+    (g, host)
+}
+
+fn set_light(g: &mut Game, owner: OwnerId, id: BrickId) {
+    let properties = WrenchProperties {
+        light: Some("light-a".into()),
+        ..Default::default()
+    };
+    g.s.edit_brick(owner, id, Edit::Properties(properties))
+        .unwrap();
+}
+
+fn set_item(g: &mut Game, owner: OwnerId, id: BrickId) {
+    let properties = WrenchProperties {
+        item_spawn: ItemSpawn {
+            item: Some(ContentRef::Resolved(TOOL.into())),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    g.s.edit_brick(owner, id, Edit::Properties(properties))
+        .unwrap();
+}
+
+fn copy_fill(g: &mut Game, host: OwnerId, min: [f32; 3], max: [f32; 3], fill: WrenchFill) {
+    copy_box(g, host, min, max, 100).unwrap();
+    g.s.open_copy_wrench(host).unwrap();
+    g.s.wrench_copy(host, &fill).unwrap();
+}
+
+#[test]
+fn copy_batch_environment_quota_is_cumulative() {
+    let (mut g, host) = quota_game();
+    for i in 0..19 {
+        let id = g.plant(host, quota_position(i));
+        set_light(&mut g, host, id);
+    }
+    let first = g.plant(host, [4.5, 0.1, 1.25]);
+    let second = g.plant(host, [6.5, 0.1, 1.25]);
+    let mut settings = bri_admin::ServerSettings::default();
+    settings.per_player.environment = 20;
+    g.s.set_server_settings(settings).unwrap();
+
+    copy_fill(
+        &mut g,
+        host,
+        [4.0, 0.0, 0.5],
+        [7.0, 0.5, 1.5],
+        WrenchFill {
+            light: Some(Some("light-a".into())),
+            ..Default::default()
+        },
+    );
+
+    let bricks = g.bricks();
+    let used = bricks
+        .values()
+        .filter(|brick| brick.owner == host)
+        .map(|brick| {
+            usize::from(brick.light.is_some())
+                + usize::from(brick.emitter.as_ref().is_some_and(|e| e.asset.is_some()))
+        })
+        .sum::<usize>();
+    assert_eq!(
+        used, 20,
+        "the second copied brick cannot consume the last slot"
+    );
+    assert_eq!(
+        [first, second]
+            .into_iter()
+            .filter(|id| bricks[id].light.is_some())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn copy_batch_item_quota_is_cumulative() {
+    let (mut g, host) = quota_game();
+    for i in 0..4 {
+        let id = g.plant(host, quota_position(i));
+        set_item(&mut g, host, id);
+    }
+    let first = g.plant(host, [4.5, 0.1, 1.25]);
+    let second = g.plant(host, [6.5, 0.1, 1.25]);
+    let mut settings = bri_admin::ServerSettings::default();
+    settings.per_player.items = 5;
+    g.s.set_server_settings(settings).unwrap();
+
+    copy_fill(
+        &mut g,
+        host,
+        [4.0, 0.0, 0.5],
+        [7.0, 0.5, 1.5],
+        WrenchFill {
+            item: Some(Some(TOOL.into())),
+            ..Default::default()
+        },
+    );
+
+    let bricks = g.bricks();
+    let used = bricks
+        .values()
+        .filter(|brick| brick.owner == host && brick.item_spawn.item.is_some())
+        .count();
+    assert_eq!(
+        used, 5,
+        "the second copied brick cannot consume the last item slot"
+    );
+    assert_eq!(
+        [first, second]
+            .into_iter()
+            .filter(|id| bricks[id].item_spawn.item.is_some())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn pending_static_item_delta_is_admitted_cumulatively() {
+    let definitions = definitions();
+    let mut world = World::new("static".into(), "static".into(), vec![[1.0; 4]]);
+    for id in 1..MAX_STATIC_ITEMS as u64 {
+        let mut brick = Brick::new(ContentRef::Resolved("plate".into()), [0.0; 3], 1);
+        brick.item_spawn = ItemSpawn {
+            item: Some(ContentRef::Resolved(TOOL.into())),
+            ..Default::default()
+        };
+        world.bricks.insert(id, brick);
+    }
+    let target = MAX_STATIC_ITEMS as u64;
+    world.bricks.insert(
+        target,
+        Brick::new(ContentRef::Resolved("plate".into()), [0.0; 3], 1),
+    );
+    let spawners = ItemSpawners::new([(TOOL.into(), ItemBounds::FALLBACK)].into());
+    let properties = WrenchProperties {
+        item_spawn: ItemSpawn {
+            item: Some(ContentRef::Resolved(TOOL.into())),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let edit = Edit::Properties(properties);
+
+    assert!(
+        spawners
+            .validate_edit(&world, &definitions, target, &edit)
+            .is_ok()
+    );
+    assert!(
+        spawners
+            .validate_edit_with_pending(&world, &definitions, target, &edit, 1)
+            .is_err(),
+        "an earlier pending static source must consume the final slot"
+    );
+    assert!(
+        spawners
+            .validate_edit_with_pending(&world, &definitions, target, &edit, -1)
+            .is_ok(),
+        "a pending removal frees a slot"
     );
 }

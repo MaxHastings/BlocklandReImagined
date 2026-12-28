@@ -1,13 +1,15 @@
 # First-principles audit: consolidated findings and disposition
 
-Audit of all 22 shipping slices (~207k shipping lines; the ledger's other 561
-files are tests/harnesses, out of full-read scope per `BRIEF.md`). Every slice
-was reviewed by a dedicated read-only reviewer that read every listed file and
-wrote `review/<slice>.md` with intent, findings (severity/confidence/file:line),
-retained exceptions and honest per-file coverage. Root then triaged every
-report, verified the fix-worthy findings against the code, and implemented the
-corrections below. Line counts in the slice files predate the branch; the
-reports record actual reads.
+Audit of 22 shipping slices. `ledger.tsv` marks 1,054 files `reviewed` and sums
+489,971 shipping lines; 571 additional files are tests/harnesses out of
+full-read scope per `BRIEF.md`. This is an inventory/read-status ledger, not a
+claim that every physical line was read: some reports cover shipping lines only
+and leave test modules unread, `ui-screens` records partial test blocks for
+`options.rs` and `wrench.rs`, and stale slice line counts are noted separately.
+The reports record actual reads, findings (severity/confidence/file:line),
+retained exceptions and per-file coverage. Root then triaged every report,
+verified the fix-worthy findings against the code, and implemented the
+corrections below.
 
 Deviation: `AGENTS.md` asks for GPT-6.3 Astra subagents; that model is not
 available in this deployment, so reviewers ran on the default subagent model.
@@ -232,11 +234,11 @@ with the exact location and the smallest correct fix. Full detail in each
 - fx #3 `audio/decode.rs:179` *(likely)*: decode trusts the container's frame
   count and checks the resident budget after decoding; crafted packs can abort
   the client at join; bound rows before allocating.
-  — **Fixed** (`2b052233d`): the `with_capacity` hint is clamped to the 8 MiB
-  per-clip decoded bound instead of the untrusted declared frame count, so a
-  crafted count cannot abort the process; legitimate larger clips grow the Vec.
-  The WAV path already validated sizes (the abort vector was narrower than
-  "likely" stated); the clamp bounds the hint defensively. Audio tests pass.
+  — **Fixed in this branch**: `decode_all` takes a `DecodeBudget`; callers
+  enforce decoded-byte and/or duration limits before growing the output, and
+  the bank passes its remaining resident-byte allowance. The declared-frame
+  allocation hint is capped (and disabled without a byte budget), and the
+  scratch vector is gone. Focused WAV and audio-library tests pass.
 - fx #4 `weather/simulation.rs:594`: per frame per view, a string-key texture
   lookup per drop, a fresh ~2 MB Vec and a double-distance sort; resolve per
   `System` once.
@@ -320,17 +322,21 @@ with the exact location and the smallest correct fix. Full detail in each
   fly→end→reset loop. Gate on `running(g.id)` or clear `clock`/`told` in
   `start_fly_through`. Rhai change: verify with a sim run and a playtest.
   — **Fixed** (`09a6c3931`): `on_tick` runs the victory checks only when
-  `running(g.id)`; the 51 slayer session tests pass with the gate.
+  `running(g.id)`; the current 53 slayer session tests pass, including the
+  expired-clock fly-through regression.
 - addon-ports #2 `ctf.rhai:371`: a flag carried by a player who disappears stays
   `carried` forever; reclaim carrier-less flags in `on_tick`.
-  — **Fixed** (`1d78a69a5`): `on_tick` sends a `carried` flag whose carrier is
-  gone home; regression test `a_carrier_who_disappears_sends_their_flag_home`
-  fails without the fix and passes with it.
+  — **Fixed in this branch**: pickup retains the carrier's last live transform;
+  `on_tick` drops a flag at that transform when the carrier disappears instead
+  of leaving it stuck or teleporting it home. Legacy carried entries without a
+  saved transform use the bounded home recovery path. The regression is
+  `a_carrier_who_disappears_drops_at_last_known_position`.
 - tooling #3 `gate.py:994`: the bare `passed/<sha>` receipt is keyed by nothing
   while `PASSED_TREES` is keyed by toolchain+content; a content change lets a
   commit reuse a stale pass. Delete the bare fast path.
   — **Fixed** (`c6105ec7f`): the bare `passed/<sha>` check and write are gone;
-  only the keyed `PASSED_TREES` record reuses a pass; the 58 gate tests pass.
+  only the keyed `PASSED_TREES` record reuses a pass. The current gate also
+  hashes Add-On files for its input fingerprint; all 59 gate tests pass.
 - package-runtime #4 `client-sandbox/addon.rs:192`: client sounds are capped
   per file only (~1 GiB retained per Add-On); give them the aggregate budget
   textures have. — **Deferred with evidence**: the raw bytes already share the
@@ -423,7 +429,8 @@ before/after perf claim; a matched GPU/load measurement needs an idle machine.
 ## Coverage
 
 `ledger.tsv` marks all 1,054 shipping files `reviewed`; per-file read depth
-(`full`/`partial`/`none`) is in each `review/<slice>.md` Coverage section. Two
-reviewers recorded honest partials: ui-screens (test blocks of `options.rs` and
-`wrench.rs`) and the slices whose reviewers noted stale line counts. Nothing
-claims `full` without the report saying so.
+(`full`/`partial`/`none`) is in each `review/<slice>.md` Coverage section.
+`ui-screens` records partial test blocks of `options.rs` and `wrench.rs`; other
+reports distinguish shipping-line reads from unread test modules and note stale
+slice line counts where applicable. Nothing claims `full` without the report
+saying so.

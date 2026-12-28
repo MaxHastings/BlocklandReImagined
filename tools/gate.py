@@ -124,8 +124,9 @@ PASSED_TREES = "passed-trees"
 # How many of the newest recorded passes a tree that differs only in
 # documentation is compared against (`reusable_pass`).
 REUSE_CANDIDATES = 50
-# Top-level content folders the fingerprint leaves out: the content check
-# rewrites addons/ from the build itself, and .downloads/ is a cache.
+# Top-level content folders the base fingerprint leaves out. The gate asks for
+# Add-Ons explicitly because they are inputs to content checks and tests;
+# .downloads/ remains a cache and _regeneration/ is regenerated input state.
 CONTENT_DERIVED = {"addons", ".downloads", "_regeneration"}
 SAVE_CORPUS_TEST = "the_fixed_save_corpus_hosts_like_the_game"
 
@@ -693,12 +694,12 @@ def toolchain_id(sha):
 def content_fingerprint(content, include_addons=False):
     """Names, sizes and modification times of the content packs and of what
     sits directly in each, plus every regeneration stamp. A regenerated or
-    copied-in pack changes it; the installed Add-Ons, which the content check
-    rewrites from each build, do not (include_addons does count them, for the
-    release's upload decision, where they are what ships). Each entry is
-    stat'ed by its path: on Windows a scandir entry's times are the copy in
-    the parent folder's listing, which NTFS updates lazily, so two reads of
-    an unchanged folder could differ."""
+    copied-in pack changes it. With include_addons, every Add-On file also
+    contributes its relative path and SHA-256, so shipped Add-On edits invalidate
+    gate reuse even when size and mtime are preserved. Other entries are stat'ed
+    by path: on Windows a scandir entry's times are the copy in the parent
+    folder's listing, which NTFS updates lazily, so two reads of an unchanged
+    folder could differ."""
     def line(entry, indent=""):
         stat = os.stat(entry.path)
         size = stat.st_size if entry.is_file() else "-"
@@ -722,15 +723,16 @@ def content_fingerprint(content, include_addons=False):
                 for entry in sorted(os.scandir(addons), key=lambda entry: entry.name):
                     if not entry.is_dir():
                         continue
-                    count = total = 0
-                    newest = 0
                     for folder, _names, files in os.walk(entry.path):
                         for name in files:
-                            stat = os.stat(os.path.join(folder, name))
-                            count += 1
-                            total += stat.st_size
-                            newest = max(newest, stat.st_mtime_ns)
-                    lines.append(f"addons/{entry.name} {count} {total} {newest}")
+                            path = os.path.join(folder, name)
+                            stat = os.stat(path)
+                            digest = hashlib.sha256()
+                            with open(path, "rb") as handle:
+                                for block in iter(lambda: handle.read(1024 * 1024), b""):
+                                    digest.update(block)
+                            relative = os.path.relpath(path, content).replace(os.sep, "/")
+                            lines.append(f"{relative} {stat.st_size} {digest.hexdigest()}")
     except OSError:
         return None
     return "\n".join(lines)
@@ -741,7 +743,9 @@ def gate_inputs(sha, content):
     platform, the pinned toolchain and the content the tests load. None when
     one of them cannot be read, which never matches a recorded pass."""
     toolchain = toolchain_id(sha)
-    fingerprint = content_fingerprint(content)
+    # Add-Ons are loaded by content checks and tests, so a pass is not valid
+    # after an Add-On-only edit. Hash their bytes rather than relying on mtimes.
+    fingerprint = content_fingerprint(content, include_addons=True)
     if toolchain is None or fingerprint is None:
         return None
     text = "\n".join([sys.platform, os.environ.get("BRI_CONTENT", ""), toolchain, fingerprint])

@@ -123,6 +123,19 @@ impl ItemSpawners {
         id: BrickId,
         edit: &bri_world::authority::Edit,
     ) -> Result<()> {
+        self.validate_edit_with_pending(world, definitions, id, edit, 0)
+    }
+
+    /// Validate an edit while earlier accepted edits in the same batch are
+    /// still only pending. A negative delta represents a removed static source.
+    pub fn validate_edit_with_pending(
+        &self,
+        world: &bri_world::World,
+        definitions: &crate::definitions::Definitions,
+        id: BrickId,
+        edit: &bri_world::authority::Edit,
+        pending_static_delta: i64,
+    ) -> Result<()> {
         if self.bounds.is_empty() {
             return Ok(());
         }
@@ -150,12 +163,27 @@ impl ItemSpawners {
                         .filter(|(other, brick)| {
                             **other != id && self.has_static_source(brick, definitions)
                         })
-                        .count();
-                    ensure!(others < MAX_STATIC_ITEMS, "Static item capacity exceeded");
+                        .count() as i64
+                        + pending_static_delta;
+                    ensure!(
+                        others < MAX_STATIC_ITEMS as i64,
+                        "Static item capacity exceeded"
+                    );
                 }
             }
         }
         Ok(())
+    }
+
+    /// Static-source change caused by one accepted edit, for batch admission.
+    pub fn static_source_delta(
+        &self,
+        before: &Brick,
+        after: &Brick,
+        definitions: &crate::definitions::Definitions,
+    ) -> i64 {
+        self.has_static_source(after, definitions) as i64
+            - self.has_static_source(before, definitions) as i64
     }
     pub fn validate_append<'a>(
         &self,

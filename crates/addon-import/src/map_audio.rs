@@ -14,6 +14,102 @@ use std::{
 /// The seed's source/geometry identity remains intact; this does not stamp a
 /// new whole-import generation receipt or run terrain/lighting conversion.
 pub fn refresh(input: &Path, out: &Path) -> Result<()> {
+    let parent = out.parent().context("map output has no parent")?;
+    let meta = std::fs::symlink_metadata(out)?;
+    ensure!(
+        meta.is_dir() && !bri_files::is_link(&meta),
+        "map output must be a real directory"
+    );
+    let staging = tempfile::tempdir_in(parent)?;
+    let staged_out = staging
+        .path()
+        .join(out.file_name().context("map output has no name")?);
+    copy_tree(out, &staged_out)?;
+    let rules = refresh_in_place(input, &staged_out)?;
+    let mut commits = Vec::new();
+    if let Some(rules) = rules {
+        commits.push((staging.path().join(&rules.dir), parent.join(&rules.dir)));
+    }
+    commits.push((staged_out, out.to_path_buf()));
+    commit_directories(&commits)
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
+    let meta = std::fs::symlink_metadata(source)?;
+    ensure!(
+        !bri_files::is_link(&meta),
+        "refusing to stage through a link: {}",
+        source.display()
+    );
+    if meta.is_dir() {
+        std::fs::create_dir(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+    } else if meta.is_file() {
+        std::fs::copy(source, destination)?;
+    } else {
+        bail!("unsupported map output entry: {}", source.display());
+    }
+    Ok(())
+}
+
+fn rollback(backups: &[(std::path::PathBuf, Option<std::path::PathBuf>)]) {
+    for (destination, backup) in backups.iter().rev() {
+        if destination.exists() {
+            let _ = std::fs::remove_dir_all(destination);
+        }
+        if let Some(backup) = backup {
+            let _ = std::fs::rename(backup, destination);
+        }
+    }
+}
+
+fn commit_directories(pairs: &[(std::path::PathBuf, std::path::PathBuf)]) -> Result<()> {
+    let mut backups = Vec::new();
+    for (_, destination) in pairs {
+        let backup = (|| -> Result<Option<std::path::PathBuf>> {
+            if !destination.exists() {
+                return Ok(None);
+            }
+            let parent = destination.parent().context("map output has no parent")?;
+            let name = destination
+                .file_name()
+                .context("map output has no name")?
+                .to_string_lossy();
+            let backup = parent.join(format!(".{name}.{}.backup", std::process::id()));
+            ensure!(
+                !backup.exists(),
+                "map audio backup already exists: {}",
+                backup.display()
+            );
+            std::fs::rename(destination, &backup)?;
+            Ok(Some(backup))
+        })();
+        match backup {
+            Ok(backup) => backups.push((destination.clone(), backup)),
+            Err(error) => {
+                rollback(&backups);
+                return Err(error);
+            }
+        }
+    }
+    for (staged, destination) in pairs {
+        if let Err(error) = std::fs::rename(staged, destination) {
+            rollback(&backups);
+            return Err(anyhow::Error::new(error).context("committing staged map audio"));
+        }
+    }
+    for (_, backup) in backups {
+        if let Some(backup) = backup {
+            let _ = std::fs::remove_dir_all(backup);
+        }
+    }
+    Ok(())
+}
+
+fn refresh_in_place(input: &Path, out: &Path) -> Result<Option<crate::ports::RulesPackage>> {
     let src = crate::source::read(input)?;
     let manifest_path = out.join("package.json");
     let report_path = out.join("import-report.json");
@@ -193,7 +289,7 @@ pub fn refresh(input: &Path, out: &Path) -> Result<()> {
             "\n## Audio-only refresh\nSupported AudioEmitter findings above are superseded by current import-report.json and map-audio-refresh.json. Original geometry generation identity is retained."
         )?;
     }
-    Ok(())
+    Ok(result.rules)
 }
 
 pub(crate) fn applied(
@@ -690,6 +786,30 @@ mod tests {
         bytes
     }
 
+    fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
+        fn visit(root: &Path, directory: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let entry = entry.unwrap();
+                let relative = entry
+                    .path()
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let meta = std::fs::symlink_metadata(entry.path()).unwrap();
+                if meta.is_dir() {
+                    out.insert(format!("{relative}/"), Vec::new());
+                    visit(root, &entry.path(), out);
+                } else {
+                    out.insert(relative, std::fs::read(entry.path()).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        visit(root, root, &mut out);
+        out
+    }
+
     #[test]
     fn literal_profile_and_direct_recordings_get_real_consumers_but_unsupported_nodes_do_not() {
         let temp = tempfile::tempdir().unwrap();
@@ -888,5 +1008,114 @@ mod tests {
                 .unwrap();
         assert_eq!(receipt["sources"][0]["position"], json!([2., 3., -4.]));
         assert_eq!(receipt["sources"][0]["sha256"], crate::source::hash(&raw));
+    }
+
+    #[test]
+    fn failed_refresh_is_atomic_and_retryable() {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("Map_Audio");
+        let out = temp.path().join("native");
+        std::fs::create_dir_all(&input).unwrap();
+        std::fs::create_dir_all(out.join("map")).unwrap();
+        std::fs::write(input.join("tone.wav"), wav()).unwrap();
+        std::fs::write(
+            input.join("resources.cs"),
+            r#"datablock AudioProfile(RiverSound) { filename = "./tone.wav"; description = AudioDefaultLooping3d; preload = true; };"#,
+        )
+        .unwrap();
+        std::fs::write(input.join("test.mis"), "").unwrap();
+
+        let map_id = "map_audio:map/test";
+        let mission = "Add-Ons/Map_Audio/test.mis";
+        let node = json!({
+            "name": "River", "parent": null, "kind": "unadapted", "asset": null,
+            "transform": glam::Mat4::from_translation(glam::Vec3::new(2., 3., -4.)).to_cols_array(),
+            "properties": {
+                "source_class": "audioemitter", "profile": "RiverSound", "filename": "./tone.wav",
+                "islooping": "1", "type": "2", "is3d": "1", "volume": "0.8",
+                "referencedistance": "80", "maxdistance": "300",
+                "coneinsideangle": "360", "coneoutsideangle": "360", "coneoutsidevolume": "1",
+                "outsideambient": "0"
+            }
+        });
+        let spawn = json!({
+            "name": "spawn.001", "parent": null, "kind": "spawn", "asset": null,
+            "transform": glam::Mat4::from_translation(glam::Vec3::new(0., 0.1, 0.)).to_cols_array(),
+            "properties": {}
+        });
+        std::fs::write(
+            out.join("map/scene.json"),
+            serde_json::to_vec_pretty(&json!({
+                "schema_version": 1, "id": map_id, "name": "Audio fixture", "nodes": [node, spawn]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            out.join("map/bundle.json"),
+            serde_json::to_vec_pretty(&json!({
+                "schema_version": 1,
+                "maps": [{"id": map_id, "file": "scene.json"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let source_sha = crate::source::read(&input).unwrap().sha256;
+        std::fs::write(
+            out.join("package.json"),
+            serde_json::to_vec_pretty(&json!({
+                "schema_version": 1, "id": "map_audio", "version": "not-a-version", "api": 1,
+                "name": "Audio fixture", "authors": ["synthetic fixture"], "license": "CC0-1.0",
+                "companions": [],
+                "provides": [{"kind": "map", "id": map_id, "file": "map/bundle.json"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            out.join("import-report.json"),
+            serde_json::to_vec_pretty(&json!({
+                "package": {"id": "map_audio", "files": []},
+                "source": {"sha256": source_sha},
+                "diagnostics": [format!("map {map_id} from {mission}")],
+                "unsupported": [],
+                "ports": [],
+                "summary": {"unsupported": 0}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let before = snapshot(&out);
+        let error = refresh(&input, &out).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("native admission"),
+            "{error:#}"
+        );
+        assert_eq!(snapshot(&out), before, "failed refresh changed the seed");
+        assert!(
+            !out.parent()
+                .unwrap()
+                .join("map_audio_ambience_rules")
+                .exists()
+        );
+
+        let mut fixed: Value =
+            serde_json::from_slice(&std::fs::read(out.join("package.json")).unwrap()).unwrap();
+        fixed["version"] = json!("1.0.0");
+        std::fs::write(
+            out.join("package.json"),
+            serde_json::to_vec_pretty(&fixed).unwrap(),
+        )
+        .unwrap();
+        refresh(&input, &out).unwrap();
+        assert!(out.join("assets/weapons.json").is_file());
+        assert!(
+            out.parent()
+                .unwrap()
+                .join("map_audio_ambience_rules/package.json")
+                .is_file()
+        );
     }
 }

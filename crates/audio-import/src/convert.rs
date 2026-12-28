@@ -4,7 +4,7 @@ use bri_console::Clamp;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use bri_audio::decode::{decode_all, peak_rms};
+use bri_audio::decode::{DecodeBudget, decode_all, peak_rms};
 use bri_audio::schema::*;
 
 use crate::model::*;
@@ -373,7 +373,7 @@ pub fn convert(opts: &Options) -> Result<Converted, String> {
         };
         let file = format!("clips/{sha}.{ext}");
         let recheck = sha256_hex(bytes) == *sha;
-        let (decoded, err) = match decode_all(bytes, Some(&ext)) {
+        let (decoded, err) = match decode_all(bytes, Some(&ext), DecodeBudget::unbounded()) {
             Ok(v) => (Some(v), None),
             Err(e) => (None, Some(e)),
         };

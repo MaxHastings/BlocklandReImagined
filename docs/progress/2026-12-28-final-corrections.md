@@ -1,0 +1,69 @@
+# 2026-12-28 Targeted final corrections
+
+Scope: `audit-final-corrections` at `03034fecf`, following the independent
+review of `e2461b8d0`. No merge, release, install, push, GPU benchmark, or
+interactive playtest was performed. The original `first-principles-audit`
+worktree was not edited.
+
+## Corrections
+
+- **Quota admission:** multi-brick wrench copies now carry accepted pending
+  per-owner environment/item deltas and a pending static-item delta. Later
+  bricks in the same batch cannot consume the same final slot; batched physics
+  publication is unchanged.
+- **Audio decoding:** `DecodeBudget` bounds initial allocation and every output
+  append by decoded bytes and/or duration. Add-On sounds use the existing clip
+  limits, music uses its duration limit, and the bank uses remaining resident
+  budget. The separate scratch allocation was removed.
+- **Gate receipts:** Add-On files contribute relative paths and SHA-256 hashes
+  to gate inputs, so Add-On-only and same-size/mtime-preserving edits invalidate
+  reused passes.
+- **Slayer/CTF:** the Slayer stale-clock regression now expires a timed round
+  before a real fly-through. CTF stores the carrier transform on pickup and
+  refreshes it while carried; a disappeared carrier's flag drops at the last
+  known transform instead of being sent home. Legacy entries without a
+  transform retain the bounded home recovery path.
+- **Map audio:** refresh is staged, admission-checked, and committed as a map +
+  rules directory transaction with rollback. Failed refresh leaves the seed
+  unchanged and retryable.
+- **Reproducibility:** exact Slayer and CTF Git patches are tracked under
+  `overrides/`, with a test that applies them to their pinned original revisions
+  (including CTF base `03034fecfcca03cdaa04cf8b3766d6f2718e2983`) and compares
+  the resulting templates byte-for-byte. No generated original content was
+  committed.
+
+## Verification
+
+- `python tools/test_gate.py`: 59 passed.
+- `python tools/test_derived_overrides.py`: 1 passed.
+- `cargo test -p bri-audio --test wav_headers --locked`: 3 passed.
+- `cargo test -p bri-audio --lib --locked`: 52 passed.
+- `cargo check -p bri-audio-import --locked`: passed.
+- `cargo test -p bri-audio-import --bin bri-audio-import --locked`: 7 passed.
+- `cargo test -p bri-sim --test advanced_duplicator --locked`: 24 passed,
+  including cumulative environment/item and static-item regressions.
+- `cargo test -p bri-addon-import --lib --locked`: 89 passed, including
+  `map_audio::tests::failed_refresh_is_atomic_and_retryable`.
+- `cargo test -p bri-addon-import --test slayer --locked`: 53 passed.
+- `cargo check -p bri-sim -p bri-addon-import -p bri-package-runtime --locked`: passed.
+- `cargo clippy -p bri-sim -p bri-audio -p bri-addon-import --lib --tests --locked -- -D warnings`: passed.
+- `cargo clippy -p bri-audio-import --bin bri-audio-import --locked -- -D warnings`: passed.
+  The combined lint including `bri-audio-import`'s test binary additionally
+  reports two pre-existing warnings in untouched `src/main.rs` (`items_after_test_module`
+  and `cloned_ref_to_slice_refs`); they were not changed in this correction batch.
+- `cargo clean -p bri-addon-import` was used before Slayer/CTF tests because
+  nested port templates are embedded and do not reliably trigger rebuilds.
+  Rust formatting and `git diff --check` were also run; no full workspace or
+  release gate was claimed.
+
+## Coverage and remaining limits
+
+The ledger now reports its actual inventory: 1,054 reviewed files and 489,971
+shipping lines, with 571 test/harness files outside full-read scope. It no
+longer claims full-line coverage; `ui-screens/options.rs` and `wrench.rs` are
+explicit partial reads, and other reports retain stale-line-count notes.
+
+The Slayer source/core and grouped co-located layout still prevent a fresh
+end-to-end import regeneration. No packaged content was regenerated or
+repackaged in this worktree. Full v20 fidelity, million-brick performance,
+interactive playtest acceptance, and the complete alpha contract remain open.

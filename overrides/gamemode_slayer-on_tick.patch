@@ -1,0 +1,14 @@
+diff --git a/crates/addon-import/ports/gamemode_slayer/rules/slayer.rhai b/crates/addon-import/ports/gamemode_slayer/rules/slayer.rhai
+index 3a4b084be..a59bddc7b 100644
+--- a/crates/addon-import/ports/gamemode_slayer/rules/slayer.rhai
++++ b/crates/addon-import/ports/gamemode_slayer/rules/slayer.rhai
+@@ -2086,2 +2086,9 @@ fn on_tick() {
+         }
++        // The victory checks need the round actually running: during the
++        // fly-through intro (`r.flying`) the previous round's stale clock
++        // would end the round before it began (and re-fire its time
++        // announcements), looping fly/end/reset while nobody plays.
++        if !running(g.id) {
++            continue;
++        }
+         check_points(g);

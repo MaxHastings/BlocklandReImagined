@@ -14,6 +14,35 @@ pub(super) enum Quota {
     Projectiles,
 }
 
+/// Admission changes accepted earlier in the same copy batch. The world is
+/// deliberately not mutated until the batch is published, so these deltas are
+/// the only way later bricks can observe earlier admissions.
+#[derive(Clone, Copy, Default)]
+pub(super) struct QuotaDelta {
+    environment: i64,
+    items: i64,
+}
+
+impl QuotaDelta {
+    pub(super) fn record(&mut self, before: &Brick, after: &Brick) {
+        let environment = |brick: &Brick| {
+            usize::from(brick.light.is_some())
+                + usize::from(brick.emitter.as_ref().is_some_and(|e| e.asset.is_some()))
+        };
+        self.environment += environment(after) as i64 - environment(before) as i64;
+        self.items += usize::from(after.item_spawn.item.is_some()) as i64
+            - usize::from(before.item_spawn.item.is_some()) as i64;
+    }
+
+    fn adjust(base: usize, delta: i64) -> usize {
+        if delta < 0 {
+            base.saturating_sub(delta.unsigned_abs() as usize)
+        } else {
+            base.saturating_add(delta as usize)
+        }
+    }
+}
+
 impl Session {
     pub(super) fn quota(&self, quota: Quota) -> usize {
         let settings = &self.admin.settings;
@@ -73,6 +102,17 @@ impl Session {
         brick: &Brick,
         properties: &mut bri_world::authority::WrenchProperties,
     ) {
+        self.quota_wrench_with_delta(brick, properties, QuotaDelta::default());
+    }
+
+    /// Apply the wrench quota with earlier accepted edits from the same copy
+    /// batch included. `removed` belongs to this edit, not to earlier ones.
+    pub(super) fn quota_wrench_with_delta(
+        &self,
+        brick: &Brick,
+        properties: &mut bri_world::authority::WrenchProperties,
+        delta: QuotaDelta,
+    ) {
         let owner = brick.owner;
         let had_light = brick.light.is_some();
         let had_emitter = brick.emitter.as_ref().is_some_and(|e| e.asset.is_some());
@@ -83,9 +123,9 @@ impl Session {
             // slots removed by this edit are available to its additions.
             let removed = usize::from(had_light && properties.light.is_none())
                 + usize::from(had_emitter && properties.emitter.is_none());
-            let free = self
-                .quota(Quota::Environment)
-                .saturating_sub(self.environment_used(owner).saturating_sub(removed));
+            let used = QuotaDelta::adjust(self.environment_used(owner), delta.environment)
+                .saturating_sub(removed);
+            let free = self.quota(Quota::Environment).saturating_sub(used);
             if free < adds && brick.light.is_none() {
                 properties.light = None;
             }
@@ -93,9 +133,10 @@ impl Session {
                 properties.emitter = None;
             }
         }
+        let used = QuotaDelta::adjust(self.items_used(owner), delta.items);
         if properties.item_spawn.item.is_some()
             && brick.item_spawn.item.is_none()
-            && self.items_used(owner) >= self.quota(Quota::Items)
+            && used >= self.quota(Quota::Items)
         {
             properties.item_spawn.item = None;
         }

@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use bri_audio::decode::{StreamDecoder, decode_all};
+use bri_audio::decode::{DecodeBudget, StreamDecoder, decode_all};
 use bri_audio::schema::ClipFormat;
 use bri_audio::*;
 
@@ -45,7 +45,8 @@ fn every_clip_decodes_and_streams_match_preloaded_decode() {
         } else {
             "ogg"
         };
-        let (pcm, rep) = decode_all(&bytes, Some(ext)).unwrap_or_else(|e| panic!("{}: {e}", c.id));
+        let (pcm, rep) = decode_all(&bytes, Some(ext), DecodeBudget::unbounded())
+            .unwrap_or_else(|e| panic!("{}: {e}", c.id));
         assert_eq!(
             (pcm.sample_rate, pcm.channels, pcm.frames() as u64),
             (c.sample_rate, c.channels, c.frames),

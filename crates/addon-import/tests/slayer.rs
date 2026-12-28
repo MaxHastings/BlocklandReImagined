@@ -814,12 +814,10 @@ fn flags_follow_the_mode_and_stay_on_their_stands_and_backs() {
     assert_eq!(g.score(red), 0);
 }
 
-/// A flag carried by a player who disappears never stays "carried" forever:
-/// when the carrier is gone (a removed bot, a peer removed before the `left`
-/// event drains), `on_tick` sends the flag home instead of leaving it stuck
-/// with no item on its stand and no drop in the world.
+/// A flag carried by a player who disappears is dropped at the carrier's last
+/// known position, not left stuck and not teleported home.
 #[test]
-fn a_carrier_who_disappears_sends_their_flag_home() {
+fn a_carrier_who_disappears_drops_at_last_known_position() {
     let mut g = Game::new("gone-carrier");
     let (_, blue) = two_teams(&mut g);
     let owner = g.s.minigame_views()[0].owner;
@@ -832,22 +830,44 @@ fn a_carrier_who_disappears_sends_their_flag_home() {
     g.steps(31);
     assert_eq!(g.flag_on(red_flag), Some(Some(RED)));
 
-    // Blue takes Red's flag, then disappears before any drop is heard.
+    // Blue takes Red's flag, moves away from its stand, then disappears.
     g.goto(blue, Vec3::new(-8.5, 0.25, 0.25));
     g.settle();
     assert_eq!(g.carried(blue), Some(Some(RED)), "carrying the red flag");
-    assert_eq!(g.flag_on(red_flag), None, "the stand is empty while carried");
+    g.goto(blue, Vec3::new(0.0, 0.25, 0.0));
+    g.steps(31);
+    assert_eq!(
+        g.carried(blue),
+        Some(Some(RED)),
+        "still carrying the red flag"
+    );
+    assert_eq!(
+        g.flag_on(red_flag),
+        None,
+        "the stand is empty while carried"
+    );
+    let carrier_at = g.feet(blue);
 
-    // The carrier leaves for good.
     g.s.disconnect(blue).unwrap();
     g.steps(31);
 
-    // The flag is back on its stand, not stuck "carried".
-    assert_eq!(
-        g.flag_on(red_flag),
-        Some(Some(RED)),
-        "the gone carrier's flag went home"
+    let drops: Vec<_> =
+        g.s.weapon_view()
+            .drops
+            .into_iter()
+            .filter(|d| d.item == FLAG_ITEM)
+            .collect();
+    let [dropped] = &drops[..] else {
+        panic!("one dropped flag: {drops:?}");
+    };
+    assert_eq!(dropped.paint, Some(RED));
+    assert!(
+        // The item flies briefly after the drop; home is many metres away.
+        (dropped.position - carrier_at).length() < 4.0,
+        "drop {} is not near the carrier's last position {carrier_at}",
+        dropped.position
     );
+    assert_eq!(g.flag_on(red_flag), None, "the flag was not sent home");
     g.quiet();
 }
 
@@ -1519,6 +1539,75 @@ fn a_player_out_of_lives_spectates_and_changes_cameras() {
     g.steps(3);
     assert!(g.s.vitals()[&a].alive);
     assert_eq!(g.s.control(a), Some(ControlObject::Player));
+    g.quiet();
+}
+
+#[test]
+fn fly_through_after_time_expiry_does_not_reend_the_round() {
+    let mut g = Game::new("fly-expired");
+    let [a, b, _] = three_players(&mut g);
+    let owner = g.s.minigame_views()[0].owner;
+    g.set(
+        owner,
+        &[
+            (&key(SLAYER, "time"), Value::Int(1)),
+            (&key(SLAYER, "time_between_rounds"), Value::Int(60)),
+        ],
+    );
+
+    // Lay a path before the timed round expires.
+    g.run(a, SLAYER, "createflycam", vec![]);
+    g.steps(13);
+    g.goto(a, Vec3::new(0.0, 0.05, 0.0));
+    g.steps(2);
+    g.run(
+        a,
+        SLAYER,
+        "setknot",
+        vec![PackageArg::String("20 Normal Linear".into())],
+    );
+    g.steps(13);
+    g.goto(a, Vec3::new(10.0, 0.05, 10.0));
+    g.steps(2);
+    g.run(
+        a,
+        SLAYER,
+        "setknot",
+        vec![PackageArg::String("20 Normal Linear".into())],
+    );
+    g.steps(13);
+    g.goto(a, Vec3::new(10.0, 0.05, 30.0));
+    g.steps(2);
+    g.run(
+        a,
+        SLAYER,
+        "setjump",
+        vec![PackageArg::String(String::new())],
+    );
+    g.steps(13);
+    g.run(a, SLAYER, "testflycam", vec![]);
+    g.steps(64);
+
+    g.steps(60 * 120 + 13);
+    assert!(g.round_over(), "the previous round expired on time");
+    g.s.take_private_notices();
+    g.run(
+        a,
+        SLAYER,
+        "slayer",
+        vec![PackageArg::String("reset".into())],
+    );
+    g.steps(3);
+    assert!(
+        g.s.control(a) == Some(ControlObject::Path) || g.s.control(b) == Some(ControlObject::Path),
+        "the reset enters the fly-through"
+    );
+    assert!(!g.round_over(), "the intro is not ended by the old clock");
+    g.steps(64);
+    assert!(
+        !g.heard("Nobody won this round"),
+        "the stale clock did not emit another victory"
+    );
     g.quiet();
 }
 

@@ -28,6 +28,7 @@ regex.workspace = true
 glam.workspace = true
 image = { workspace = true, features = ["jpeg"] }
 sha2.workspace = true
+tempfile.workspace = true
 zip.workspace = true
 bri-foliage = { path = "../foliage", default-features = false }
 bri-effects-render = { path = "../effects-render" }
@@ -41,5 +42,4 @@ bri-world = { path = "../world" }
 bri-physics = { path = "../physics" }
 bri-render = { path = "../render" }
 rapier3d.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
