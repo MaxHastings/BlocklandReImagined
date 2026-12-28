@@ -60,25 +60,32 @@ overview p95 **1.4%**, near p95 **4.0%**, mesh build p95 **3.4%**, upload
   cache) load server 12,920 ms vs run2/run3 (warm) 1,285 / 1,543 ms; load total
   37.3 s / 24.9 s / 25.2 s. Warm-cache runs are the comparable pair.
 
-## Scale test (bounded synthetic workload)
+## Scale test (bounded synthetic workload) — blocked, build canceled by Dot
 
 `crates/client/tests/large_build_perf.rs` is the existing bounded large-build
 benchmark: it hosts a map in single player, loads v20 `.bls` **or the game's own
 `….world.json` builds**, renders offscreen with the game's own instruments, and
 supports **stacked saves** (`BRI_PERF_SAVE="a.world.json;b.world.json;…"` loads
 several builds onto one map) — a bounded synthetic scale workload with no v20
-import pipeline. The content ships **74 `.world.json` saves**
-(`content/base/worlds/saves/`, ~1–8.6 MB each). The test binary is **not
-built** (`target/release/deps/large_build_perf*` absent); running it needs a
-release build (`cargo test -p bri-client --release --test large_build_perf
--- --ignored`), which is the expensive step this note does not take without a
-decision. To size a stack, the save brick counts must be read from the
-`.world.json` files (not extrapolated).
+import pipeline. The content ships **36 `.world.json` saves**
+(`content/base/worlds/saves/`, ~83 KB–22.9 MB each, **276,612 bricks total**;
+Golden Gate Bridge 44,465 is the largest single save, The Bedroom 33,739 next).
+
+**Blocker (recorded, not retried):** the test binary is not built
+(`target/release/deps/large_build_perf*` absent). A release build
+(`cargo test -p bri-client --release --test large_build_perf --no-run`) was
+started and is **canceled by Dot** because it starved the parallel corrective
+work. Per instruction it is **not retried**. To size a stack, each
+`.world.json`'s brick count must be read (done: counts recorded above); running
+the stacked-save measurement remains pending a release build that another
+agent/workstream owns. No scale measurement is claimed; the three matched runs
+above are the preserved performance evidence.
 
 ## Next
 
-- Decide whether to build `large_build_perf` (release) and run a stacked-save
-  scale measurement; read each `.world.json`'s brick count first to choose a
-  stack that reaches a stated target.
+- A future workstream with a release build can run `large_build_perf` with a
+  stacked-save `BRI_PERF_SAVE` to measure an actual larger workload; read each
+  `.world.json`'s brick count first to choose a stack that reaches a stated
+  target.
 - Maxwell's interactive playtest remains the acceptance gate. No merge, no
   release, no install.
