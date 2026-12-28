@@ -1051,3 +1051,162 @@ fn calibration_measures_the_gpu_quickly() {
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 }
+
+/// A successful init and camera callback have already changed the host's
+/// live handle table. Their pending requests must reach the adapter once.
+#[test]
+fn init_and_camera_physics_requests_reach_the_ordinary_frame_once() {
+    use bri_client_sandbox::bodies::PhysicsCommand;
+    let wat = r#"(module
+      (import "bri" "rigid_create" (func $create (param i32) (result i32)))
+      (import "bri" "rigid_remove" (func $remove (param i32)))
+      (memory (export "memory") 1)
+      (global $body (mut i32) (i32.const 0))
+      (global $removed (mut i32) (i32.const 0))
+      (func (export "init")
+        (f32.store (i32.const 0) (f32.const 1))
+        (f32.store (i32.const 4) (f32.const 1))
+        (f32.store (i32.const 52) (f32.const 1))
+        (f32.store (i32.const 80) (f32.const 1))
+        (global.set $body (call $create (i32.const 0))))
+      (func (export "camera_frame") (param f32 f32)
+        (if (i32.eqz (global.get $removed))
+          (then
+            (call $remove (global.get $body))
+            (global.set $removed (i32.const 1)))))
+      (func (export "frame") (param f32 f32)))"#;
+    let dir = make(wat, &["physics.local", "camera.control"], &[]);
+    let mut addon = start(&load(dir.path()), budgets()).unwrap();
+    addon
+        .camera_frame(0.0, 0.016, [0.0; 3], [0.0, 0.0, -1.0])
+        .unwrap();
+    let first = addon.frame(frame(0.0)).unwrap();
+    assert!(matches!(first.physics.as_slice(),
+        [PhysicsCommand::Create { body: a, .. }, PhysicsCommand::Remove { body: b }] if a == b));
+    addon
+        .camera_frame(1.0, 0.016, [0.0; 3], [0.0, 0.0, -1.0])
+        .unwrap();
+    assert!(addon.frame(frame(1.0)).unwrap().physics.is_empty());
+}
+
+#[test]
+fn oversized_sound_is_rejected_by_shared_bounded_reader() {
+    use bri_client_sandbox::addon::MAX_SOUND_BYTES;
+    let dir = make(r#"(module (memory (export "memory") 1))"#, &["audio"], &[]);
+    let manifest = dir.path().join("package.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    value["client"]["sounds"] = serde_json::json!(["client/big.wav"]);
+    std::fs::write(&manifest, value.to_string()).unwrap();
+    let file = std::fs::File::create(dir.path().join("client/big.wav")).unwrap();
+    file.set_len(MAX_SOUND_BYTES as u64 + 1).unwrap();
+    assert!(load_error(dir.path()).contains(&"client.too_large".into()));
+}
+
+#[test]
+fn blank_logs_spend_the_frame_byte_budget() {
+    let wat = r#"(module
+      (import "bri" "log" (func $log (param i32 i32)))
+      (memory (export "memory") 1)
+      (func (export "frame") (param f32 f32) (local $i i32)
+        (loop $again
+          (call $log (i32.const 0) (i32.const 0))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $again (i32.lt_u (local.get $i) (i32.const 16))))))"#;
+    let mut b = budgets();
+    b.log_bytes_per_frame = 8;
+    let mut addon = start(&load(make(wat, &[], &[]).path()), b).unwrap();
+    for t in [0.0, 1.0] {
+        let log = &addon.frame(frame(t)).unwrap().log;
+        assert_eq!(log.len(), 8);
+        assert!(log.iter().all(String::is_empty));
+    }
+}
+
+#[test]
+fn camera_and_frame_share_one_bounded_pose_record_budget() {
+    // Two valid records remain ordered, as required for the avatar adapter's
+    // last-valid override. A repeated single-node call cannot grow past the
+    // existing maximum for one player's records.
+    use bri_client_sandbox::{World, bodies::MAX_NODES, world::Skeleton};
+    use std::sync::Arc;
+    let wat = r#"(module
+      (import "bri" "pose" (func $pose (param i32 i32 i32) (result i32)))
+      (memory (export "memory") 1)
+      (func (export "camera_frame") (param f32 f32)
+        (f32.store (i32.const 28) (f32.const 1))
+        (f32.store (i32.const 4) (f32.const 1))
+        (drop (call $pose (i32.const 1) (i32.const 0) (i32.const 1))))
+      (func (export "frame") (param $t f32) (param f32) (local $i i32) (local $n i32)
+        (f32.store (i32.const 4) (f32.const 2))
+        (local.set $n (select (i32.const 256) (i32.const 1) (f32.gt (local.get $t) (f32.const 0))))
+        (loop $again
+          (drop (call $pose (i32.const 1) (i32.const 0) (i32.const 1)))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $again (i32.lt_u (local.get $i) (local.get $n))))))"#;
+    let mut addon = start(
+        &load(make(wat, &["avatar.pose", "camera.control"], &[]).path()),
+        budgets(),
+    )
+    .unwrap();
+    assert_eq!(MAX_NODES, 256, "test script uses the existing record max");
+    let mut world = World::default();
+    world.skeletons.insert(
+        1,
+        Skeleton {
+            nodes: vec![glam::Mat4::IDENTITY.to_cols_array()],
+            ..Default::default()
+        },
+    );
+    let world = Arc::new(world);
+    for t in [0.0, 1.0] {
+        let mut input = frame(t);
+        input.world = world.clone();
+        addon.camera_context(&input);
+        addon
+            .camera_frame(t, 0.016, [0.0; 3], [0.0, 0.0, -1.0])
+            .unwrap();
+        let result = addon.frame(input);
+        if t == 0.0 {
+            let nodes = &result.unwrap().poses[0].nodes;
+            assert_eq!(nodes.len(), 2);
+            assert_eq!((nodes[0].1[0], nodes[1].1[0]), (1.0, 2.0));
+        } else {
+            assert!(matches!(result, Err(Stopped::Budget(what)) if what.contains("node records")));
+        }
+    }
+}
+
+#[test]
+fn camera_rejects_an_overflowing_forward_length() {
+    use bri_client_sandbox::Shot;
+    assert!(Shot::from_record(&[0., 0., 0., f32::MAX, 0., 0., 0., 0.]).is_none());
+    assert_eq!(
+        Shot::from_record(&[0., 0., 0., 20., 0., 0., 0., 0.])
+            .unwrap()
+            .forward,
+        [1., 0., 0.]
+    );
+}
+
+#[test]
+fn duplicate_client_asset_aliases_are_refused_before_loading() {
+    let dir = make(
+        r#"(module (memory (export "memory") 1))"#,
+        &["audio", "render.shader"],
+        &[],
+    );
+    let manifest = dir.path().join("package.json");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    // Deliberately absent files. Duplicate diagnostic, not file reads.
+    for (kind, names) in [
+        ("sounds", ["client/sound.wav", "CLIENT/SOUND.wav"]),
+        ("shaders", ["client/test.wgsl", "client/test.wgsl"]),
+    ] {
+        value["client"][kind] = serde_json::json!(names);
+        std::fs::write(&manifest, value.to_string()).unwrap();
+        assert_eq!(load_error(dir.path()), ["client.file.duplicate"]);
+        value["client"][kind] = serde_json::json!([]);
+    }
+}

@@ -2369,6 +2369,7 @@ fn euler_to_matrix_images(
     images: &mut BTreeMap<String, ImagePresentation>,
     pack: &bri_weapons::Pack,
 ) {
+    let lookup = bri_weapons::rotation::RotationLookup::new(pack);
     for (id, image) in images.iter_mut() {
         let Some(name) = pack.images.get(id).map(|i| i.name.as_str()) else {
             continue;
@@ -2377,7 +2378,7 @@ fn euler_to_matrix_images(
             ("rotation", &mut image.source_rotation_degrees),
             ("eyeRotation", &mut image.eye_rotation_degrees),
         ] {
-            if bri_weapons::rotation::is_euler_to_matrix(pack, name, field) {
+            if lookup.is_euler_to_matrix(name, field) {
                 *degrees = bri_weapons::rotation::euler_to_matrix(*degrees);
             }
         }

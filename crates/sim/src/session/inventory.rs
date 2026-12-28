@@ -140,6 +140,18 @@ impl Session {
         Ok(())
     }
 
+    /// Read-only cumulative command-event admission view for tests and
+    /// required-prefix planning.
+    #[doc(hidden)]
+    pub fn command_event_budget_remaining(&self) -> usize {
+        self.weapons.command_event_budget_remaining()
+    }
+
+    #[doc(hidden)]
+    pub fn selected_take_event_count(&self, owner: OwnerId, slot: usize) -> usize {
+        self.weapons.selected_take_event_count(ActorId(owner), slot)
+    }
+
     pub fn tool_inventories(&self) -> BTreeMap<OwnerId, ToolInventory> {
         self.peers
             .keys()

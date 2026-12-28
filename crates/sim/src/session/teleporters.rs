@@ -44,6 +44,11 @@ fn exit_of(teleporters: &[Teleporter], channel: &str, turn: usize) -> Option<usi
 }
 
 impl Session {
+    /// A new connection/body must not inherit an earlier entrance occupancy.
+    pub(super) fn forget_map_teleporter_owner(&mut self, owner: OwnerId) {
+        self.map_teleporters.inside.remove(&owner);
+    }
+
     /// Install the map's teleporters (from `NativeMap`).
     pub fn set_teleporters(&mut self, teleporters: Vec<Teleporter>) -> Result<()> {
         ensure!(
@@ -161,6 +166,26 @@ mod tests {
         assert_eq!(entrance_at(&all, Vec3::new(10.0, 3.4, 0.0), 2.5), Some(1));
         assert_eq!(entrance_at(&all, Vec3::new(10.0, 3.6, 0.0), 2.5), None);
         assert_eq!(entrance_at(&all, Vec3::new(10.0, -1.1, 0.0), 2.5), None);
+    }
+
+    #[test]
+    fn disconnect_retires_entrance_occupancy() {
+        let simulation = Simulation::new(
+            World::new("teleport".into(), "fixture".into(), vec![[1.0; 4]]),
+            crate::definitions::Definitions::default(),
+            vec![],
+        )
+        .unwrap();
+        let mut session = Session::new(simulation);
+        // An entrance without an exit still tracks the player standing there.
+        session
+            .set_teleporters(vec![teleporter(true, "a", [0.0, 0.0, 0.0])])
+            .unwrap();
+        let owner = session.join("Traveller".into(), Vec3::ZERO, false).unwrap();
+        session.map_teleports().unwrap();
+        assert_eq!(session.map_teleporters.inside.get(&owner), Some(&0));
+        session.disconnect(owner).unwrap();
+        assert!(session.map_teleporters.inside.is_empty());
     }
 
     #[test]

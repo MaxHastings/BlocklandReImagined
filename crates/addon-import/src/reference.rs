@@ -94,11 +94,8 @@ fn native_folder(path: &Path, addon: &str) -> bool {
     let Ok(file) = bri_package::path::inside(path, "package.json") else {
         return false;
     };
-    if !std::fs::metadata(&file).is_ok_and(|m| m.len() <= bri_package::library::MAX_MANIFEST_BYTES)
-    {
-        return false;
-    }
-    let Ok(bytes) = std::fs::read(file) else {
+    let Ok(bytes) = bri_files::read_file_bounded(&file, bri_package::library::MAX_MANIFEST_BYTES)
+    else {
         return false;
     };
     bri_package_runtime::manifest::Manifest::parse(&bytes, &id).is_ok()
@@ -247,28 +244,35 @@ impl Reference {
     pub fn settle_for(&mut self, addon: &str, required: &[String]) {
         let me = addon.to_ascii_lowercase();
         let mut order: Vec<String> = vec!["base".into()];
-        fn visit(
-            a: &str,
-            requires: &BTreeMap<String, Vec<String>>,
-            order: &mut Vec<String>,
-            depth: u32,
-        ) {
-            if depth > 32 || order.iter().any(|o| o == a) {
-                return;
+        // Explicit postorder traversal preserves dependency-first ordering
+        // without arbitrarily cutting long chains or revisiting cycles.
+        let mut seen = BTreeSet::from(["base".to_owned()]);
+        let mut visit = |start: &str| {
+            let mut stack = vec![(start.to_owned(), false)];
+            while let Some((name, returning)) = stack.pop() {
+                if returning {
+                    order.push(name);
+                } else if seen.insert(name.clone()) {
+                    if let Some(deps) = self.requires.get(&name) {
+                        stack.push((name, true));
+                        stack.extend(deps.iter().rev().map(|d| (d.clone(), false)));
+                    } else {
+                        order.push(name);
+                    }
+                }
             }
-            for d in requires.get(a).into_iter().flatten() {
-                visit(d, requires, order, depth + 1);
-            }
-            if !order.iter().any(|o| o == a) {
-                order.push(a.to_owned());
-            }
-        }
+        };
         for a in self.addons.keys().filter(|a| **a < me) {
-            visit(a, &self.requires, &mut order, 0);
+            visit(a);
         }
         for d in required {
-            visit(&d.to_ascii_lowercase(), &self.requires, &mut order, 0);
+            visit(&d.to_ascii_lowercase());
         }
+        let positions: BTreeMap<_, _> = order
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (name.as_str(), i))
+            .collect();
         for (name, all) in &self.declared {
             if all.len() < 2 {
                 continue;
@@ -276,9 +280,8 @@ impl Reference {
             let mut loaded: Vec<(usize, &Owned)> = all
                 .iter()
                 .filter_map(|o| {
-                    let at = order
-                        .iter()
-                        .position(|a| a.eq_ignore_ascii_case(&o.addon))?;
+                    let name = o.addon.to_ascii_lowercase();
+                    let at = *positions.get(name.as_str())?;
                     Some((at, o))
                 })
                 .collect();
@@ -328,8 +331,11 @@ impl Reference {
     fn add_core(&mut self, core: &[std::path::PathBuf]) -> Result<()> {
         self.has_core |= !core.is_empty();
         for core in core {
-            let text = std::fs::read_to_string(core)
-                .with_context(|| format!("reading core script {}", core.display()))?;
+            let text = String::from_utf8(bri_files::read_file_bounded(
+                core,
+                source::MAX_MEMBER_BYTES,
+            )?)
+            .with_context(|| format!("reading core script {}", core.display()))?;
             let name = core
                 .file_name()
                 .map_or(String::new(), |n| n.to_string_lossy().into_owned());
@@ -356,16 +362,34 @@ impl Reference {
             ..Self::default()
         };
         r.add_core(core)?;
-        let mut stack = vec![root.join("base")];
+        let base = root.join("base");
+        let mut stack = match std::fs::symlink_metadata(&base) {
+            Ok(meta) => {
+                anyhow::ensure!(
+                    meta.is_dir() && !bri_files::is_link(&meta),
+                    "reference base must be an ordinary directory: {}",
+                    base.display()
+                );
+                vec![base]
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+            Err(e) => return Err(e.into()),
+        };
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
-                continue;
-            };
-            for e in entries.flatten() {
-                let p = e.path();
-                if p.is_dir() {
+            for entry in
+                std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?
+            {
+                let p = entry?.path();
+                let meta = std::fs::symlink_metadata(&p)?;
+                anyhow::ensure!(
+                    !bri_files::is_link(&meta),
+                    "linked reference member: {}",
+                    p.display()
+                );
+                if meta.is_dir() {
                     stack.push(p);
-                } else if let Ok(rel) = p.strip_prefix(root) {
+                } else if meta.is_file() {
+                    let rel = p.strip_prefix(root)?;
                     r.files.insert(
                         rel.to_string_lossy()
                             .replace('\\', "/")
@@ -374,11 +398,16 @@ impl Reference {
                 }
             }
         }
-        let mut addons: Vec<_> = std::fs::read_dir(root.join("Add-Ons"))
-            .context("reference install has no Add-Ons folder")?
-            .flatten()
-            .map(|e| e.path())
-            .collect();
+        let addons_root = root.join("Add-Ons");
+        let meta = std::fs::symlink_metadata(&addons_root)
+            .context("reference install has no Add-Ons folder")?;
+        anyhow::ensure!(
+            meta.is_dir() && !bri_files::is_link(&meta),
+            "linked reference Add-Ons directory"
+        );
+        let mut addons: Vec<_> = std::fs::read_dir(&addons_root)?
+            .map(|entry| entry.map(|e| e.path()))
+            .collect::<std::io::Result<_>>()?;
         addons.sort();
         for path in addons {
             r.add_addon(&path);
@@ -398,6 +427,11 @@ impl Reference {
         let Ok(src) = source::read(path) else {
             return false;
         };
+        self.add_source(src);
+        true
+    }
+
+    fn add_source(&mut self, src: source::Source) {
         self.addons
             .insert(src.name.to_ascii_lowercase(), src.name.clone());
         for (key, file) in &src.files {
@@ -414,7 +448,6 @@ impl Reference {
                 self.add_script(&src.name, &text, &file.path);
             }
         }
-        true
     }
 
     /// Adds the Add-Ons `required` names, and the ones they require in
@@ -422,10 +455,14 @@ impl Reference {
     /// Add-Ons folder held them side by side) where the reference lacks
     /// them.
     pub fn add_beside(&mut self, folder: &Path, required: &[String]) -> Result<()> {
-        let Ok(entries) = std::fs::read_dir(folder) else {
-            return Ok(());
+        let entries = match std::fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
         };
-        let mut near: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        let mut near: Vec<std::path::PathBuf> = entries
+            .map(|e| e.map(|e| e.path()))
+            .collect::<std::io::Result<_>>()?;
         near.sort();
         let mut wanted: Vec<String> = required.iter().map(|a| a.to_ascii_lowercase()).collect();
         let mut tried = std::collections::BTreeSet::new();
@@ -443,8 +480,8 @@ impl Reference {
                         && !native_folder(p, &a)
                 })
                 .collect();
-            if found.len() > 1 {
-                let first = source::read(found[0])
+            if let Some(path) = found.first() {
+                let first = source::read(path)
                     .with_context(|| format!("reading required Add-On {}", found[0].display()))?;
                 for path in &found[1..] {
                     let other = source::read(path)
@@ -462,10 +499,7 @@ impl Reference {
                         path.display()
                     );
                 }
-            }
-            if let Some(path) = found.first()
-                && self.add_addon(path)
-            {
+                self.add_source(first);
                 wanted.extend(
                     self.requires
                         .get(&a)
@@ -503,10 +537,7 @@ impl Reference {
             };
             let read = |name: &str| -> Option<Vec<u8>> {
                 let file = bri_package::path::inside(&dir, name).ok()?;
-                let meta = std::fs::metadata(&file).ok()?;
-                (meta.len() <= source::MAX_MEMBER_BYTES)
-                    .then(|| std::fs::read(file).ok())
-                    .flatten()
+                bri_files::read_file_bounded(&file, source::MAX_MEMBER_BYTES).ok()
             };
             let Some(manifest) = read("package.json") else {
                 continue;
@@ -575,13 +606,10 @@ impl Reference {
                 let Ok(file) = bri_package::path::inside(&dir, output) else {
                     continue;
                 };
-                let Ok(meta) = std::fs::metadata(&file) else {
+                let Ok(bytes) = bri_files::read_file_bounded(&file, source::MAX_MEMBER_BYTES)
+                else {
                     continue;
                 };
-                if meta.len() > source::MAX_MEMBER_BYTES {
-                    continue;
-                }
-                let bytes = std::fs::read(file)?;
                 let Ok(mesh) = serde_json::from_slice::<bri_content::brick::Brick>(&bytes) else {
                     continue;
                 };
@@ -706,7 +734,8 @@ impl Reference {
         if let Some(dir) = dir("weapons") {
             let path = dir.join("weapons.json");
             let pack: bri_weapons::Pack = serde_json::from_slice(
-                &std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?,
+                &bri_files::read_file_bounded(&path, source::MAX_MEMBER_BYTES)
+                    .with_context(|| format!("reading {}", path.display()))?,
             )
             .with_context(|| path.display().to_string())?;
             for d in pack.definitions {
@@ -727,7 +756,8 @@ impl Reference {
         if let Some(dir) = dir("item_presentation") {
             let path = dir.join("presentation.json");
             let manifest: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?,
+                &bri_files::read_file_bounded(&path, source::MAX_MEMBER_BYTES)
+                    .with_context(|| format!("reading {}", path.display()))?,
             )
             .with_context(|| path.display().to_string())?;
             if let Some(textures) = manifest["textures"].as_object() {
@@ -738,7 +768,8 @@ impl Reference {
         if let Some(dir) = dir("audio") {
             let path = dir.join("manifest.json");
             let manifest: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?,
+                &bri_files::read_file_bounded(&path, source::MAX_MEMBER_BYTES)
+                    .with_context(|| format!("reading {}", path.display()))?,
             )?;
             // Its clips by the v20 paths they were read from, for Add-On
             // profiles that name one.
@@ -767,7 +798,8 @@ impl Reference {
         if let Some(dir) = dir("effects") {
             let path = dir.join("effects.json");
             let library: serde_json::Value = serde_json::from_slice(
-                &std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?,
+                &bri_files::read_file_bounded(&path, source::MAX_MEMBER_BYTES)
+                    .with_context(|| format!("reading {}", path.display()))?,
             )?;
             // The base game's particle textures, by the key particles name
             // them (`base/data/particles/dot`).
@@ -800,7 +832,8 @@ impl Reference {
 
     fn add_installed_bricks(&mut self, path: &Path) -> Result<()> {
         let catalog: bri_content::brick::Catalog = serde_json::from_slice(
-            &std::fs::read(path).with_context(|| format!("reading {}", path.display()))?,
+            &bri_files::read_file_bounded(path, source::MAX_MEMBER_BYTES)
+                .with_context(|| format!("reading {}", path.display()))?,
         )
         .with_context(|| path.display().to_string())?;
         for b in catalog.bricks {
@@ -877,5 +910,80 @@ impl Reference {
                     line: 0,
                 },
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dependency_order_does_not_drop_deep_or_cyclic_references() {
+        let mut r = Reference::default();
+        // A required dependency deeper than the former cutoff still
+        // contributes its fields before the direct dependency overrides them.
+        for i in 0..40 {
+            r.requires
+                .insert(format!("dep{i}"), vec![format!("dep{}", i + 1)]);
+        }
+        r.requires.insert("dep40".into(), vec!["dep0".into()]);
+        r.add_script(
+            "dep40",
+            "datablock fxDTSBrickData (sampleData) { category = \"deep\"; };",
+            "deep.cs",
+        );
+        r.add_script(
+            "dep0",
+            "datablock fxDTSBrickData (sampleData) { uiName = \"root\"; };",
+            "root.cs",
+        );
+        r.settle_for("import", &["dep0".into()]);
+        let result = &r.datablocks["sampledata"];
+        assert_eq!(result.addon, "dep0");
+        assert!(result.datablock.fields.contains_key("category"));
+        assert!(result.datablock.fields.contains_key("uiname"));
+    }
+
+    #[test]
+    fn unreadable_required_source_is_not_mistaken_for_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut r = Reference::default();
+        r.add_beside(root.path(), &["missing".into()]).unwrap();
+        std::fs::write(root.path().join("broken.zip"), b"not an archive").unwrap();
+        assert!(r.add_beside(root.path(), &["broken".into()]).is_err());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn reference_base_walk_does_not_escape_through_links() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("base");
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(&base).unwrap();
+        std::fs::create_dir(root.path().join("Add-Ons")).unwrap();
+        std::fs::write(outside.path().join("unrelated.txt"), "untouched").unwrap();
+        let link = base.join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd.exe")
+                .args(["/D", "/C", "mklink", "/J"])
+                .arg(&link)
+                .arg(outside.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(Reference::load(root.path(), &[]).is_err());
+        #[cfg(windows)]
+        std::fs::remove_dir(&link).unwrap();
+        #[cfg(unix)]
+        std::fs::remove_file(&link).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(outside.path().join("unrelated.txt")).unwrap(),
+            "untouched"
+        );
+        assert!(Reference::load(root.path(), &[]).is_ok());
     }
 }

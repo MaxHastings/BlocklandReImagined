@@ -3,13 +3,29 @@
 use std::{fmt::Write, path::Path};
 
 fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
-    let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .expect("read embedded port directory")
+        .collect::<std::io::Result<_>>()
+        .expect("read embedded port entry");
     entries.sort_by_key(|e| e.path());
     for e in entries {
         let path = e.path();
-        if path.is_dir() {
+        let meta = std::fs::symlink_metadata(&path).expect("inspect embedded port");
+        let linked = meta.file_type().is_symlink();
+        #[cfg(windows)]
+        let linked = {
+            use std::os::windows::fs::MetadataExt;
+            linked || meta.file_attributes() & 0x400 != 0
+        };
+        assert!(
+            !linked,
+            "Embedded ports cannot contain links: {}",
+            path.display()
+        );
+        if meta.is_dir() {
             walk(&path, root, out);
         } else {
+            assert!(meta.is_file(), "Embedded ports require regular files");
             out.push(
                 path.strip_prefix(root)
                     .unwrap()

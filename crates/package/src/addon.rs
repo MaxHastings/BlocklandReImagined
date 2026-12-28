@@ -44,7 +44,7 @@ impl Layout {
             std::fs::metadata(&path)?.len() <= 4096,
             "addon.json exceeds 4096 bytes"
         );
-        let layout = Self::parse(&std::fs::read(path)?)?;
+        let layout = Self::parse(&bri_files::read_file_bounded(&path, 4096)?)?;
         let content = layout.manifest(root, &layout.content)?;
         let server = layout
             .server
@@ -62,12 +62,21 @@ impl Layout {
             std::fs::metadata(&path)?.len() <= crate::library::MAX_MANIFEST_BYTES,
             "Component manifest exceeds size limit"
         );
-        Ok(std::fs::read(path)?)
+        Ok(bri_files::read_file_bounded(
+            &path,
+            crate::library::MAX_MANIFEST_BYTES,
+        )?)
     }
 
     /// Check relationships without executing or broadening either component.
     pub fn validate_manifests(&self, content: &[u8], server: Option<&[u8]>) -> Result<()> {
         use crate::library::PackageInfo;
+        ensure!(
+            content.len() as u64 <= crate::library::MAX_MANIFEST_BYTES
+                && server
+                    .is_none_or(|bytes| bytes.len() as u64 <= crate::library::MAX_MANIFEST_BYTES),
+            "Component manifest exceeds size limit"
+        );
         let content: PackageInfo = serde_json::from_slice(content)?;
         ensure!(
             crate::id::namespace_problem(&content.id).is_none()
@@ -123,9 +132,15 @@ impl Layout {
 /// Links and Windows-special paths are refused before any package is activated.
 pub fn stage(root: &Path, out: &Path) -> Result<()> {
     let layout = Layout::load(root)?;
+    let out = crate::path::fresh_destination(out, &[root]).map_err(anyhow::Error::msg)?;
+    let rules = rules_path(&out);
+    crate::path::fresh_destination(&rules, &[root]).map_err(anyhow::Error::msg)?;
+    let components = layout.components(&out);
+    create_stages(components.iter().map(|(_, path)| path.as_path()))?;
     let mut count = 0;
     let mut total = 0_u64;
-    for (component, target) in layout.components(out) {
+    for (component, target) in components {
+        let mut seen = std::collections::BTreeSet::new();
         let source = crate::path::inside(root, component).map_err(anyhow::Error::msg)?;
         let mut pending = vec![(source, String::new())];
         while let Some((dir, prefix)) = pending.pop() {
@@ -140,29 +155,51 @@ pub fn stage(root: &Path, out: &Path) -> Result<()> {
                 let relative = format!("{prefix}{name}");
                 let destination =
                     crate::path::inside(&target, &relative).map_err(anyhow::Error::msg)?;
-                let kind = entry.file_type()?;
+                let meta = std::fs::symlink_metadata(entry.path())?;
+                let kind = meta.file_type();
                 ensure!(
-                    !kind.is_symlink(),
+                    seen.insert(relative.to_ascii_lowercase()),
+                    "Aliased component path {relative}"
+                );
+                ensure!(
+                    !bri_files::is_link(&meta),
                     "Add-On components may not contain links"
                 );
                 if kind.is_dir() {
                     pending.push((entry.path(), format!("{relative}/")));
                 } else {
                     ensure!(kind.is_file(), "Component entry is not a regular file");
-                    total = total
-                        .checked_add(entry.metadata()?.len())
-                        .context("Component size overflow")?;
-                    ensure!(
-                        count <= 20_000 && total <= 1 << 30,
-                        "Add-On exceeds install budget"
-                    );
+                    let remaining = (1u64 << 30) - total;
+                    ensure!(meta.len() <= remaining, "Add-On exceeds install budget");
                     std::fs::create_dir_all(
                         destination.parent().context("Missing destination parent")?,
                     )?;
-                    std::fs::copy(entry.path(), destination)?;
+                    let mut output = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(destination)?;
+                    total += bri_files::copy_bounded(
+                        std::fs::File::open(entry.path())?,
+                        &mut output,
+                        remaining,
+                    )?;
                 }
             }
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn rules_path(out: &Path) -> PathBuf {
+    let mut rules = out.as_os_str().to_owned();
+    rules.push("-rules");
+    PathBuf::from(rules)
+}
+
+pub(crate) fn create_stages<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Result<()> {
+    for path in paths {
+        std::fs::create_dir_all(path.parent().context("Missing stage parent")?)?;
+        std::fs::create_dir(path)?;
     }
     Ok(())
 }

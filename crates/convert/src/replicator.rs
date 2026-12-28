@@ -56,10 +56,17 @@ impl Ground<'_> {
         self.terrain.elevations[(y.rem_euclid(side) * side + x.rem_euclid(side)) as usize]
     }
     /// The height and the up-facing share of the normal at Torque (x, y).
-    fn at(&self, x: f32, y: f32) -> (f32, f32) {
+    fn at(&self, x: f32, y: f32) -> Result<(f32, f32)> {
         let gx = (x - self.origin[0]) / self.spacing;
         let gy = (y + self.origin[2]) / self.spacing;
         let (x0, y0) = (gx.floor(), gy.floor());
+        let grid_coordinate = |v: f32| {
+            v.is_finite() && f64::from(v) >= i64::MIN as f64 && f64::from(v) < i64::MAX as f64
+        };
+        ensure!(
+            grid_coordinate(x0) && grid_coordinate(y0),
+            "Shape replicator lies outside the supported terrain sample range"
+        );
         let (fx, fy) = (gx - x0, gy - y0);
         let (x0, y0) = (x0 as i64, y0 as i64);
         let h00 = self.sample(x0, y0);
@@ -72,7 +79,12 @@ impl Ground<'_> {
             + h11 * fx * fy;
         let dx = ((h10 - h00) * (1.0 - fy) + (h11 - h01) * fy) / self.spacing;
         let dy = ((h01 - h00) * (1.0 - fx) + (h11 - h10) * fx) / self.spacing;
-        (height, 1.0 / (1.0 + dx * dx + dy * dy).sqrt())
+        let up = 1.0 / (1.0 + dx * dx + dy * dy).sqrt();
+        ensure!(
+            height.is_finite() && up.is_finite(),
+            "Non-finite terrain sample"
+        );
+        Ok((height, up))
     }
 }
 
@@ -98,22 +110,40 @@ fn flag(p: &BTreeMap<String, String>, key: &str, default: bool) -> bool {
 /// The highest water surface over Torque (x, y), from the scene's water
 /// blocks (each spans its position plus its scale, wrapped into the terrain
 /// block as `water::terrain_wrapped` describes).
-fn water_top(scene: &Scene, ground: &Ground, x: f32, y: f32) -> Option<f32> {
-    let period = ground.spacing * 256.0;
+struct WaterBounds {
+    x: std::ops::RangeInclusive<f32>,
+    y: std::ops::RangeInclusive<f32>,
+    repeats: bool,
+    top: f32,
+}
+
+fn water_bounds(scene: &Scene, ground: &Ground) -> Vec<WaterBounds> {
+    let period = ground.spacing * 256.0; // Classic water blocks always use the legacy 256-cell period.
     let start = [ground.origin[0], -ground.origin[2]];
     scene
         .nodes
         .iter()
         .filter(|n| matches!(n.kind, Kind::Water))
-        .filter_map(|n| {
+        .map(|n| {
             let p = numbers(&n.properties, "position", [0.0; 3]);
             let s = numbers(&n.properties, "scale", [1.0; 3]);
-            let repeats = flag(&n.properties, "repeatterrain", true);
             let (x0, x1, _) = crate::water::terrain_wrapped(p[0], p[0] + s[0], start[0], period);
             let (y0, y1, _) = crate::water::terrain_wrapped(p[1], p[1] + s[1], start[1], period);
-            let inside = repeats || ((x0..=x1).contains(&x) && (y0..=y1).contains(&y));
-            inside.then_some(p[2] + s[2])
+            WaterBounds {
+                x: x0..=x1,
+                y: y0..=y1,
+                repeats: flag(&n.properties, "repeatterrain", true),
+                top: p[2] + s[2],
+            }
         })
+        .collect()
+}
+
+fn water_top(waters: &[WaterBounds], x: f32, y: f32) -> Option<f32> {
+    waters
+        .iter()
+        .filter(|w| w.repeats || (w.x.contains(&x) && w.y.contains(&y)))
+        .map(|w| w.top)
         .reduce(f32::max)
 }
 
@@ -126,14 +156,31 @@ pub fn expand(
     asset: &dyn Fn(&str) -> Result<String>,
 ) -> Result<usize> {
     let mut placed = Vec::new();
+    let Some(ground) = ground else {
+        return Ok(0);
+    };
+    let side = ground.terrain.side as usize;
+    ensure!(
+        (2..=4096).contains(&side)
+            && side.checked_mul(side) == Some(ground.terrain.elevations.len())
+            && ground.spacing.is_finite()
+            && ground.spacing > 0.0
+            && (ground.spacing * 256.0).is_finite()
+            && ground.origin.iter().all(|v| v.is_finite()),
+        "Invalid shape replicator terrain"
+    );
+    let max_placements = crate::mission::MAX_NODES
+        .checked_sub(scene.nodes.len())
+        .context("Mission hierarchy too large")?;
+    // Share the existing mission node bound and per-node retry budget
+    // rather than allow their multiplication independently for every node.
+    let mut remaining_attempts = crate::mission::MAX_NODES * 1000;
+    let mut waters = None;
     for node in &scene.nodes {
         let p = &node.properties;
         if p.get("source_class").map(String::as_str) != Some("fxshapereplicator") {
             continue;
         }
-        let Some(ground) = ground else {
-            continue;
-        };
         if !flag(p, "allowonterrain", true) {
             continue;
         }
@@ -158,6 +205,15 @@ pub fn expand(
         ];
         let slope = numbers(p, "allowedterrainslope", [90.0])[0].clamped(0.0, 90.0);
         let on_water = flag(p, "allowonwater", false);
+        // Every candidate used to rescan *every* authored scene node and
+        // reconstruct the same static water ranges. Materialize only if needed.
+        let water = if on_water {
+            &[][..]
+        } else {
+            waters
+                .get_or_insert_with(|| water_bounds(scene, ground))
+                .as_slice()
+        };
         let offset = numbers(p, "offsetz", [0.0])[0];
         let rotate = (
             numbers(p, "shaperotatemin", [0.0; 3]),
@@ -171,15 +227,18 @@ pub fn expand(
         let mut random = Lcg(seed);
         for _ in 0..count {
             for _ in 0..retries {
+                remaining_attempts = remaining_attempts
+                    .checked_sub(1)
+                    .context("Shape replicator exceeds aggregate attempt budget")?;
                 let hx = random.range(inner[0], outer[0]);
                 let hy = random.range(inner[1], outer[1]);
                 let angle = random.range(0.0, std::f32::consts::TAU);
                 let (x, y) = (at[0] + hx * angle.cos(), at[1] + hy * angle.sin());
-                let (z, up) = ground.at(x, y);
+                let (z, up) = ground.at(x, y)?;
                 if up < slope.to_radians().cos() - 1e-4 {
                     continue;
                 }
-                if !on_water && water_top(scene, ground, x, y).is_some_and(|top| top > z) {
+                if !on_water && water_top(water, x, y).is_some_and(|top| top > z) {
                     continue;
                 }
                 let r = [0, 1, 2].map(|k| random.range(rotate.0[k], rotate.1[k]).to_radians());
@@ -197,6 +256,14 @@ pub fn expand(
                     Vec3::new(s[0], s[2], s[1]),
                     Quat::from_xyzw(rotation.x, rotation.z, -rotation.y, rotation.w),
                     Vec3::new(x, z + offset, -y),
+                );
+                ensure!(
+                    transform.is_finite(),
+                    "Non-finite replicated model transform"
+                );
+                ensure!(
+                    placed.len() < max_placements,
+                    "Expanded mission exceeds node budget"
                 );
                 let mut properties = BTreeMap::from([
                     ("source_class".to_string(), "tsstatic".to_string()),
@@ -255,6 +322,7 @@ mod tests {
             origin: [0.0, 0.0, 0.0],
             spacing: 8.0,
         };
+        assert!(ground.at(3.0e38, 0.0).is_err());
         let properties = |pairs: &[(&str, &str)]| {
             pairs
                 .iter()
@@ -302,7 +370,7 @@ mod tests {
         for node in &scene.nodes[2..] {
             let m = Mat4::from_cols_array(&node.transform);
             let at = m.w_axis;
-            let (height, _) = ground.at(at.x, -at.z);
+            let (height, _) = ground.at(at.x, -at.z).unwrap();
             assert!((at.y - height).abs() < 1e-3, "on the ground");
             assert!(at.y >= 10.0, "not under the water");
             assert_eq!(node.asset.as_deref(), Some("v20/./tree.dts"));

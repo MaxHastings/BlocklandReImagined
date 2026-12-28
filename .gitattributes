@@ -11,3 +11,8 @@ tools/map_ambience/original-emitter-policy.json text eol=lf
 # Every session appends to the progress log; merge appends instead of conflicting.
 docs/progress.md merge=union
 crates/package-runtime/src/ops/list.rs merge=union
+
+# Derived override reproduction compares Git blob bytes, not checkout bytes.
+/overrides/*.patch text eol=lf
+/crates/addon-import/ports/gamemode_slayer/rules/slayer.rhai text eol=lf
+/crates/addon-import/ports/gamemode_slayer_ctf/rules/ctf.rhai text eol=lf

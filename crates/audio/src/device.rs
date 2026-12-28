@@ -188,6 +188,20 @@ fn start(
     Ok(stream)
 }
 
+/// Route the mixer's retained mono/stereo layout to the current device.
+/// A replacement device may have a different channel count; preserve both
+/// stereo signals in a mono downmix and centre mono on the two front channels.
+#[inline]
+fn device_sample(mix: &[f32], channels: usize, channel: usize) -> f32 {
+    match (mix, channels, channel) {
+        ([left, right], 1, 0) => (left + right) * 0.5,
+        ([mono], _, 0 | 1) => *mono,
+        ([left, _], _, 0) => *left,
+        ([_, right], _, 1) => *right,
+        _ => 0.0,
+    }
+}
+
 fn build<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -226,12 +240,9 @@ where
                     engine.render(buf);
                     for f in 0..n {
                         let dst = &mut data[(done + f) * dev_ch..(done + f + 1) * dev_ch];
+                        let src = &buf[f * mix_ch..(f + 1) * mix_ch];
                         for (c, d) in dst.iter_mut().enumerate() {
-                            *d = if c < mix_ch {
-                                T::from_sample(buf[f * mix_ch + c])
-                            } else {
-                                silence
-                            };
+                            *d = T::from_sample(device_sample(src, dev_ch, c));
                         }
                     }
                     done += n;
@@ -253,4 +264,25 @@ where
             None,
         )
         .map_err(|e| AudioError::Device(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::device_sample;
+
+    #[test]
+    fn a_reopened_device_preserves_mono_and_stereo_in_the_front_channels() {
+        let route = |mix: &[f32], channels| {
+            (0..channels)
+                .map(|c| device_sample(mix, channels, c))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(route(&[0.25], 1), [0.25]);
+        assert_eq!(route(&[0.25], 2), [0.25, 0.25]);
+        assert_eq!(route(&[0.25], 6), [0.25, 0.25, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(route(&[0.0, 1.0], 1), [0.5]);
+        assert_eq!(route(&[1.0, 0.0], 1), [0.5]);
+        assert_eq!(route(&[0.25, -0.5], 2), [0.25, -0.5]);
+        assert_eq!(route(&[0.25, -0.5], 6), [0.25, -0.5, 0.0, 0.0, 0.0, 0.0]);
+    }
 }

@@ -487,6 +487,23 @@ class PassedTrees(unittest.TestCase):
         gate.record_pass(self.root, self.passed, None, corpus=True)
         self.assertFalse((self.root / gate.PASSED_TREES).exists())
 
+    def test_addon_only_edit_does_not_reuse_a_pass(self):
+        content = Path(self.folder.name) / "content"
+        addon = content / "addons" / "Tool_Example" / "package.json"
+        addon.parent.mkdir(parents=True)
+        addon.write_text('{"v":0}', encoding="utf-8")
+        os.utime(addon, ns=(0, 0))
+        inputs = gate.gate_inputs(self.passed, content)
+        gate.record_pass(self.root, self.passed, inputs, corpus=False)
+        self.assertTrue(gate.already_passed(self.root, self.passed, inputs, False))
+
+        # Same length and restored mtime: only the content hash can catch this.
+        addon.write_text('{"v":1}', encoding="utf-8")
+        os.utime(addon, ns=(0, 0))
+        changed = gate.gate_inputs(self.passed, content)
+        self.assertNotEqual(inputs, changed)
+        self.assertFalse(gate.already_passed(self.root, self.passed, changed, False))
+
 
 class ContentFingerprint(unittest.TestCase):
     def test_packs_and_stamps_change_it_but_installed_add_ons_do_not(self):
@@ -517,8 +534,8 @@ class ContentFingerprint(unittest.TestCase):
             first = gate.content_fingerprint(content, include_addons=True)
             plain = gate.content_fingerprint(content)
             # A deep edit inside an Add-On, then an Add-On added and removed:
-            # each changes what the release would ship, though the gate's
-            # fingerprint (installed Add-Ons excluded) does not move.
+            # each changes what the release would ship, though the base
+            # fingerprint (without include_addons) does not move.
             (content / "addons" / "Tool_Example" / "package.json").write_text('{"v": 1}', encoding="utf-8")
             os.utime(content / "addons" / "Tool_Example" / "package.json", ns=(0, 0))
             self.assertNotEqual(gate.content_fingerprint(content, include_addons=True), first)
@@ -527,6 +544,31 @@ class ContentFingerprint(unittest.TestCase):
             shutil.rmtree(content / "addons" / "Tool_Other")
             self.assertNotEqual(gate.content_fingerprint(content, include_addons=True), first)
             self.assertEqual(gate.content_fingerprint(content), plain)
+
+    def test_addon_fingerprint_sorts_nested_path_records(self):
+        with tempfile.TemporaryDirectory() as folder:
+            content = Path(folder)
+            addon = content / "addons" / "Tool_Example"
+            (addon / "z-dir").mkdir(parents=True)
+            (addon / "a-dir").mkdir()
+            for relative in ("z.txt", "a.txt", "z-dir/z.txt", "a-dir/a.txt"):
+                (addon / relative).write_text(relative, encoding="utf-8")
+
+            real_walk = os.walk
+
+            def reverse_walk(path):
+                for folder, dirnames, files in real_walk(path):
+                    # Mutate the lists used by os.walk itself so its recursive
+                    # directory traversal is reversed as well as file order.
+                    dirnames.sort(reverse=True)
+                    files.sort(reverse=True)
+                    yield folder, dirnames, files
+
+            with patch.object(gate.os, "walk", reverse_walk):
+                fingerprint = gate.content_fingerprint(content, include_addons=True)
+            records = fingerprint.splitlines()
+            self.assertEqual(len(records), 4)
+            self.assertEqual(records, sorted(records))
 
 
 class PerfBudget(unittest.TestCase):

@@ -88,7 +88,8 @@ const WORLD: &str = r#"{ "schema_version": 1, "generate": "generate_chunk",
     { "id": "dig:material/dirt", "name": "Dirt", "color": [0.45, 0.32, 0.19, 1.0] } ] }"#;
 
 const BEHAVIOUR: &str = r#"{ "schema_version": 1, "script": "dig.rhai",
-  "commands": [ { "name": "dig", "cooldown_ticks": 24 }, { "name": "place", "cooldown_ticks": 24 } ],
+  "commands": [ { "name": "dig", "cooldown_ticks": 24 }, { "name": "place", "cooldown_ticks": 24 },
+                { "name": "probe_voxel", "args": ["int", "int", "int"] } ],
   "state": { "player": { "dirt": { "default": 0, "visible": "owner", "persist": false } } },
   "on_join": true }"#;
 
@@ -124,6 +125,11 @@ fn cmd_dig(p) {
     if a == () || a.v.material != "dig:material/dirt" { return; }
     remove_brick(a.hit.id);
     set_player(p, "dirt", get_player(p, "dirt") + 1);
+}
+
+// A harmless fit query exercising the same live generated-world authority.
+fn cmd_probe_voxel(p, x, y, z) {
+    set_player(p, "dirt", if can_place_voxel(x, y, z) { 1 } else { 0 });
 }
 
 // On top of the voxel aimed at.
@@ -389,6 +395,33 @@ impl Game {
             self.s.package_diagnostics()
         );
     }
+}
+
+#[test]
+fn generated_voxel_fit_refuses_extreme_signed_coordinates_without_side_effects() {
+    let mut g = Game::new(None);
+    let p = g.join("Probe");
+    g.steps(30);
+    let before = g.voxels();
+    for position in [
+        [1, 10, 1],
+        [i64::MIN, 0, 0],
+        [1, 1_000_001, 1],
+        [1, i64::MIN, 1],
+        [0, 0, i64::MAX],
+        [1, 10, 1],
+    ] {
+        g.run(
+            p,
+            RULES,
+            "probe_voxel",
+            position.into_iter().map(PackageArg::Int).collect(),
+        );
+        assert_eq!(g.dirt(p), i64::from(position == [1, 10, 1]), "{position:?}");
+        g.steps(30);
+    }
+    assert_eq!(g.voxels(), before, "fit queries never place voxels");
+    g.quiet();
 }
 
 #[test]

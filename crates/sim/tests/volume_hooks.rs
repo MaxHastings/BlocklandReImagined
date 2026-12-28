@@ -20,6 +20,7 @@ fn on_volume(e) {
     log.push(`${e.kind} ${e.player} ${e.id} ${e.properties.place}`);
     set("log", log);
 }
+fn cmd_scale(p, scale) { set_scale(p, scale); }
 fn cmd_go(p, x) {
     teleport(p, x, 0.2, 0.0);
     let r = map_region_at(x, 0.2, 0.0);
@@ -54,7 +55,7 @@ fn catalog() -> Arc<Catalog> {
         "behaviour.json",
         json!({
             "schema_version": 1, "script": "main.rhai", "on_volume": true,
-            "commands": [{ "name": "go", "args": ["float"] }],
+            "commands": [{ "name": "go", "args": ["float"] }, { "name": "scale", "args": ["float"] }],
             "state": { "global": {
                 "log": { "default": [], "visible": "everyone" },
                 "region": { "default": "", "visible": "everyone" }
@@ -160,6 +161,26 @@ fn entering_and_leaving_a_volume_is_heard_once_each() {
     assert_eq!(g.log(), vec![want, format!("leave {} pad roof", g.p)]);
 }
 
+/// Replacing the volume list on a live session forgets the remembered
+/// membership: the indexes belonged to the old map. A player standing in the
+/// same place hears the new volume's enter instead of a silent no-op.
+#[test]
+fn replacing_volumes_forgets_the_remembered_membership() {
+    let mut g = Game::new();
+    g.go(20.5);
+    let entered = format!("enter {} pad roof", g.p);
+    assert_eq!(g.log(), vec![entered.clone()]);
+    g.s.set_volumes(vec![volume("field", [20.0, 0.0, 0.0])])
+        .unwrap();
+    g.go(21.0);
+    assert_eq!(
+        g.log(),
+        vec![entered, format!("enter {} field roof", g.p)],
+        "{:?}",
+        g.log()
+    );
+}
+
 #[test]
 fn package_region_query_tracks_both_sides_boundary_and_map_replacement() {
     use bri_content::regions::{Region, RegionMap};
@@ -202,4 +223,50 @@ fn package_region_query_tracks_both_sides_boundary_and_map_replacement() {
     game.s.set_map_regions(None).unwrap();
     game.go(1.0);
     assert_eq!(observed(&game), "missing");
+}
+
+#[test]
+fn volume_entry_uses_the_actual_centre_of_scaled_players() {
+    for scale in [0.5_f64, 2.0] {
+        let mut g = Game::new();
+        g.seq += 1;
+        g.s.command(
+            g.p,
+            g.seq,
+            Command::Package(PackageCommand {
+                package: "zone".into(),
+                command: "scale".into(),
+                args: vec![PackageArg::Float(scale)],
+            }),
+        )
+        .unwrap();
+        for _ in 0..60 {
+            g.s.step().unwrap();
+        }
+        let state =
+            g.s.motion_states()
+                .into_iter()
+                .find(|(s, _)| s.owner == g.p)
+                .unwrap()
+                .0;
+        assert_eq!(state.scale, scale as f32);
+        let height =
+            g.s.archetypes()
+                .tuning(state.archetype, state.scale)
+                .stand_height;
+        let centre = [state.feet[0], state.feet[1] + height * 0.5, state.feet[2]];
+        let mut pad = volume("pad", centre);
+        pad.half[1] = 0.1;
+        pad.world.0[1] = centre[1] - 0.1;
+        pad.world.1[1] = centre[1] + 0.1;
+        g.s.set_volumes(vec![pad]).unwrap();
+        for _ in 0..3 {
+            g.s.step().unwrap();
+        }
+        assert_eq!(
+            g.log(),
+            vec![format!("enter {} pad roof", g.p)],
+            "scale {scale}"
+        );
+    }
 }

@@ -187,7 +187,7 @@ pub struct ServerHandle {
     /// The join code held while this host runs.
     code: Option<CodeSlot>,
     stop: Option<oneshot::Sender<()>>,
-    recovery: mpsc::Sender<crate::recovery::Recovery>,
+    recovery: mpsc::Sender<(crate::recovery::Recovery, bool)>,
     task: tokio::task::JoinHandle<ServerReport>,
 }
 /// Add-On problems a host holds for the game to take
@@ -286,8 +286,8 @@ pub struct ServerReport {
     /// Why the host stopped by itself (it kept failing), when it did. The
     /// final world above is kept either way.
     pub failure: Option<String>,
-    /// The recovery snapshot the host wrote of its final world after a
-    /// failure ([`ServerHandle::keep_recovery`]).
+    /// The recovery snapshot the host wrote after a failure, or retained
+    /// for a caller that will commit a separate final save.
     pub recovery: Option<std::path::PathBuf>,
     pub notices: Vec<String>,
     /// Durable package state and world edits for the host to save.
@@ -310,7 +310,14 @@ impl ServerHandle {
     /// while it changes; a clean stop deletes it ([`crate::recovery`]).
     pub fn keep_recovery(&self, recovery: crate::recovery::Recovery) -> Result<()> {
         self.recovery
-            .try_send(recovery)
+            .try_send((recovery, false))
+            .map_err(|_| anyhow::anyhow!("The host is not running"))
+    }
+    /// Like keep_recovery, but a caller that commits a final world save
+    /// after finish owns deletion of the periodic slot.
+    pub fn keep_recovery_until_saved(&self, recovery: crate::recovery::Recovery) -> Result<()> {
+        self.recovery
+            .try_send((recovery, true))
             .map_err(|_| anyhow::anyhow!("The host is not running"))
     }
     /// Answer LAN discovery queries for this host until it stops.
@@ -388,13 +395,21 @@ impl ServerHandle {
                 *guard = Some(forward);
             }
             loop {
-                tokio::time::sleep(crate::upnp::RENEW_EVERY).await;
+                let after = held
+                    .lock()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().and_then(crate::reach::Forward::renew_after));
+                let Some(after) = after else { break };
+                tokio::time::sleep(after).await;
                 let held = held.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     if let Ok(mut guard) = held.lock()
                         && let Some(forward) = guard.as_mut()
+                        && let Err(error) = forward.renew()
                     {
-                        let _ = forward.renew();
+                        bri_console::warn(format!(
+                            "Could not renew the game's router forwarding: {error:#}"
+                        ));
                     }
                 })
                 .await;
@@ -731,7 +746,13 @@ enum Event {
         owner: OwnerId,
         generation: usize,
         request: Request,
-        _body_permit: tokio::sync::OwnedSemaphorePermit,
+        _body_permit: codec::RequestPermit,
+    },
+    RejectedRequest {
+        owner: OwnerId,
+        generation: usize,
+        sequence: u64,
+        _body_permit: codec::RequestPermit,
     },
     Move {
         owner: OwnerId,
@@ -1003,6 +1024,7 @@ async fn connection_task(
     connection: Connection,
     events: mpsc::Sender<Event>,
     bulk_budget: Arc<Semaphore>,
+    bulk_expansion: Arc<Semaphore>,
     handshake: HandshakeSlot,
     deadline: tokio::time::Instant,
     server_fingerprint: [u8; 32],
@@ -1176,6 +1198,7 @@ async fn connection_task(
     drop(handshake);
     let generation = connection.stable_id();
     let own_budget = Arc::new(Semaphore::new(codec::PEER_REQUEST_BUDGET));
+    let own_expansion = Arc::new(Semaphore::new(codec::PLAYER_MAX_REQUEST));
     let write = async {
         while let Some(frame) = output.recv().await {
             match frame {
@@ -1215,6 +1238,7 @@ async fn connection_task(
                     return Ok(codec::Admission {
                         budget: own_budget.clone(),
                         cost: length.max(codec::MIN_REQUEST_COST) as u32,
+                        expansion_budget: if bulk { bulk_expansion.clone() } else { own_expansion.clone() },
                         expanded: if bulk {
                             codec::MAX_BULK_DECODED
                         } else {
@@ -1234,13 +1258,28 @@ async fn connection_task(
                     budget: bulk_budget.clone(),
                     cost: length as u32,
                     expanded: codec::MAX_BULK_DECODED,
+                    expansion_budget: bulk_expansion.clone(),
                 })
             })
             .await?;
+            // The authority still checks LoadBuild at execution time.
+            // Do not expand a packed build for a client that currently
+            // lacks bulk authority, regardless of compressed frame length.
+            if request.upload.is_some() && !bulk.load(Ordering::Relaxed) {
+                events
+                    .send(Event::RejectedRequest {
+                        owner,
+                        generation,
+                        sequence: request.sequence,
+                        _body_permit: permit,
+                    })
+                    .await?;
+                continue;
+            }
             // An uploaded build's bricks rejoin it here, off the authority loop.
-            let request = tokio::task::spawn_blocking(move || {
+            let (request, permit) = tokio::task::spawn_blocking(move || {
                 request.restore()?;
-                anyhow::Ok(request)
+                anyhow::Ok((request, permit))
             })
             .await??;
             events
@@ -1538,12 +1577,27 @@ impl Tickets {
     fn get(&self, key: &[u8; 32]) -> Option<Ticket> {
         self.entries.get(key).copied()
     }
+    fn has_owner(&self, owner: OwnerId) -> bool {
+        self.entries.values().any(|ticket| ticket.owner == owner)
+    }
+    /// Return a disconnected owner whose last resume capability was evicted.
     fn insert(
         &mut self,
         key: [u8; 32],
         mut ticket: Ticket,
         connected: impl Fn(OwnerId) -> bool,
-    ) -> Result<()> {
+    ) -> Result<Option<OwnerId>> {
+        let issued = self
+            .issued
+            .checked_add(1)
+            .context("Resume ticket order exhausted")?;
+        ensure!(
+            self.entries
+                .get(&key)
+                .is_none_or(|old| old.owner == ticket.owner),
+            "Resume credential collision"
+        );
+        let mut evicted = None;
         if !self.entries.contains_key(&key) && self.entries.len() >= Self::CAPACITY {
             let stale = self
                 .entries
@@ -1552,11 +1606,34 @@ impl Tickets {
                 .min_by_key(|(_, t)| t.issued)
                 .map(|(key, _)| *key)
                 .context("Server identity capacity reached")?;
-            self.entries.remove(&stale);
+            evicted = self.entries.remove(&stale).map(|old| old.owner);
         }
-        self.issued += 1;
-        ticket.issued = self.issued;
+        self.issued = issued;
+        ticket.issued = issued;
         self.entries.insert(key, ticket);
+        Ok(evicted.filter(|owner| !self.has_owner(*owner)))
+    }
+    /// Keep ticket admission and the session's disconnected resume state in
+    /// lockstep. A failed mint cannot leave an unreachable departed snapshot.
+    fn issue(
+        &mut self,
+        session: &mut Session,
+        recorder: &mut Recorder,
+        key: [u8; 32],
+        ticket: Ticket,
+        connected: impl Fn(OwnerId) -> bool,
+    ) -> Result<()> {
+        match self.insert(key, ticket, connected) {
+            Ok(Some(owner)) => session.forget_resume(owner),
+            Ok(None) => {}
+            Err(error) => {
+                let _ = recorder.disconnect(session, ticket.owner);
+                if !self.has_owner(ticket.owner) {
+                    session.forget_resume(ticket.owner);
+                }
+                return Err(error);
+            }
+        }
         Ok(())
     }
 }
@@ -1623,6 +1700,37 @@ impl VoiceRouting {
         })
     }
     fn refresh(&mut self, session: &mut Session, peers: VoicePeers<'_>, now: std::time::Instant) {
+        // With voice policy off and every current connection already holding
+        // exactly that state, there is nothing to refresh: the ticker wakes
+        // 120 times a second and rebuilding the context map would cost a
+        // voice_context call per peer for nobody. The check is per-peer and
+        // complete — a peer still holding enabled/mute/conversation state
+        // from when voice ran (including a stale source epoch) misses the
+        // cut, so the first rebuild after voice switches off still tells
+        // every peer it is off.
+        if !session.voice_chat() {
+            self.sent.retain(|id, _| peers.contains_key(id));
+            let muted_now = session.voice_mute_set();
+            let mut total = 0;
+            let mut settled = true;
+            for (id, _) in peers.iter() {
+                total += 1;
+                let conversation = session
+                    .connection_conversation(*id)
+                    .map(|(game, title)| crate::voice::Conversation { game, title });
+                if !self.sent.get(id).is_some_and(|sent| {
+                    !sent.metadata.enabled
+                        && sent.metadata.source_epoch == 0
+                        && sent.metadata.muted == *muted_now
+                        && sent.metadata.conversation == conversation
+                }) {
+                    settled = false;
+                }
+            }
+            if settled && self.sent.len() == total {
+                return;
+            }
+        }
         let context: BTreeMap<_, _> = peers
             .iter()
             .map(|(id, peer)| (*id, (peer.generation, session.voice_context(*id))))
@@ -2104,7 +2212,7 @@ async fn run(
     require_identity: bool,
     mut admin_store: Option<AdminStore>,
     mut stop: oneshot::Receiver<()>,
-    mut recovery: mpsc::Receiver<crate::recovery::Recovery>,
+    mut recovery: mpsc::Receiver<(crate::recovery::Recovery, bool)>,
     step: fn(&mut Session) -> Result<()>,
     mut recorder: Recorder,
 ) -> ServerReport {
@@ -2115,6 +2223,7 @@ async fn run(
     let downloads = HandshakeGate::new(MAX_DOWNLOADS, MAX_DOWNLOADS_PER_ADDRESS);
     let shelf = options.packages.clone();
     let bulk_budget = Arc::new(Semaphore::new(codec::BULK_REQUEST_BUDGET));
+    let bulk_expansion = Arc::new(Semaphore::new(codec::MAX_BULK_DECODED));
     let mut tasks = tokio::task::JoinSet::new();
     let mut peers = BTreeMap::<OwnerId, Peer>::new();
     // Speech activity is broadcast independently of the proximity audio
@@ -2193,7 +2302,7 @@ async fn run(
     // the session, owned out here, is still saved.
     let outcome:std::thread::Result<Result<()>>=CatchUnwind(Box::pin(async {loop {tokio::select!{
         _=&mut stop=>break,
-        Some(slot)=recovery.recv()=>keeper=Some(crate::recovery::Keeper::new(slot,&session)),
+        Some((slot, retain))=recovery.recv()=>keeper=Some(crate::recovery::Keeper::new(slot,&session,retain)),
         accepted=endpoint.accept()=>{
             // A closed endpoint (its driver dropped with the runtime) answers
             // `None` at once, every time, and never yields: looping on it held
@@ -2204,7 +2313,7 @@ async fn run(
                 // Retry round trip) before it may hold a pending slot, so
                 // spoofed addresses cannot fill the per-address bounds.
                 if !accepted.remote_address_validated() && accepted.may_retry() && handshakes.total()>=MAX_HANDSHAKES/2 {let _=accepted.retry();}
-                else if let Some(slot)=handshakes.admit(accepted.remote_address().ip()){let events=events.clone();let bulk_budget=bulk_budget.clone();let downloads=(shelf.clone(),downloads.clone());let listing=current_listing(&listing,&players);tasks.spawn(async move{let deadline=tokio::time::Instant::now()+HANDSHAKE_DEADLINE;if let Ok(Ok(connection))=tokio::time::timeout_at(deadline,accepted).await {let _=connection_task(connection,events,bulk_budget,slot,deadline,server_fingerprint,require_identity,downloads,listing).await;}});}
+                else if let Some(slot)=handshakes.admit(accepted.remote_address().ip()){let events=events.clone();let bulk_budget=bulk_budget.clone();let bulk_expansion=bulk_expansion.clone();let downloads=(shelf.clone(),downloads.clone());let listing=current_listing(&listing,&players);tasks.spawn(async move{let deadline=tokio::time::Instant::now()+HANDSHAKE_DEADLINE;if let Ok(Ok(connection))=tokio::time::timeout_at(deadline,accepted).await {let _=connection_task(connection,events,bulk_budget,bulk_expansion,slot,deadline,server_fingerprint,require_identity,downloads,listing).await;}});}
                 else{accepted.refuse();}
             }
         },
@@ -2249,7 +2358,7 @@ async fn run(
                         let mut error=None;let mut found=false;for spawn in &spawn_points {match recorder.enter_arrival(&mut session,owner,*spawn){Ok(())=>{found=true;break},Err(e)=>error=Some(e)}}ensure!(found,"{}",error.context("No spawn points")?);
                         let mut bytes=[0;32];getrandom::fill(&mut bytes).map_err(|e|anyhow::anyhow!("OS randomness failed: {e}"))?;let token=ResumeToken(bytes);
                         if let Some(lobby)=lobbies.remove(&owner){lobby.peer.connection.close(0_u32.into(),b"Joined");}
-                        if let Err(error)=tickets.insert(token_key(&token),Ticket{owner,host:supplied_host,principal,issued:0},|o|peers.contains_key(&o)){let _=recorder.disconnect(&mut session,owner);return Err(error)}
+                        tickets.issue(&mut session,&mut recorder,token_key(&token),Ticket{owner,host:supplied_host,principal,issued:0},|o|peers.contains_key(&o)||lobbies.contains_key(&o))?;
                         joins+=1;(owner,token,None)
                     }else if let Some(token)=hello.resume {
                         let Ticket{owner,host:ticket_host,principal:ticket_principal,..}=tickets.get(&token_key(&token)).context("Invalid resume credential")?;
@@ -2261,7 +2370,7 @@ async fn run(
                         if let Some(stale)=peers.remove(&owner){stale.connection.close(0_u32.into(),b"Replaced by a new connection");package_views.sent.remove(&owner);let _=recorder.disconnect(&mut session,owner);}
                         let administrator=ticket_host || supplied_host;
                         let mut error=None;let mut found=false;for spawn in &spawn_points {match recorder.resume_verified(&mut session,owner,*spawn,administrator,principal){Ok(())=>{found=true;break},Err(e)=>error=Some(e)}}ensure!(found,"{}",error.context("No spawn points")?);
-                        tickets.insert(token_key(&token),Ticket{owner,host:administrator,principal,issued:0},|o|peers.contains_key(&o))?;
+                        tickets.issue(&mut session,&mut recorder,token_key(&token),Ticket{owner,host:administrator,principal,issued:0},|o|peers.contains_key(&o)||lobbies.contains_key(&o))?;
                         // The bricks they kept are current to a cursor the
                         // backlog still reaches: they get only the changes since.
                         let kept=hello.kept.as_ref().filter(|k|k.map_id==session.simulation().state().map_id).and_then(|k|backlog.changes_since(k.cursor,cursor));
@@ -2272,7 +2381,7 @@ async fn run(
                         let administrator=supplied_host;
                         let mut owner=None;let mut error=None;for spawn in &spawn_points {match recorder.join_verified(&mut session,hello.name.clone(),*spawn,administrator,principal){Ok(id)=>{owner=Some(id);break},Err(e)=>error=Some(e)}}
                         let owner=owner.ok_or_else(||error.unwrap_or_else(||anyhow::anyhow!("No spawn points")))?;
-                        if let Err(error)=tickets.insert(token_key(&token),Ticket{owner,host:administrator,principal,issued:0},|o|peers.contains_key(&o)){let _=recorder.disconnect(&mut session,owner);return Err(error)}
+                        tickets.issue(&mut session,&mut recorder,token_key(&token),Ticket{owner,host:administrator,principal,issued:0},|o|peers.contains_key(&o)||lobbies.contains_key(&o))?;
                         joins+=1;(owner,token,None)
                     };
                     // `onConnectRequest` takes the clan tags with the name.
@@ -2322,6 +2431,12 @@ async fn run(
             },
             Event::LobbyLost{owner,generation}=>{if lobbies.get(&owner).is_some_and(|l|l.peer.generation==generation){lobbies.remove(&owner);let _=recorder.disconnect(&mut session,owner);broadcast_admin_snapshots(&session,&peers);}},
             Event::Lost{owner,generation}=>{if peers.get(&owner).is_some_and(|p|p.generation==generation){peers.remove(&owner);package_views.sent.remove(&owner);let _=recorder.disconnect(&mut session,owner);broadcast_admin_snapshots(&session,&peers);}},
+            Event::RejectedRequest{owner,generation,sequence,_body_permit}=>{
+                if let Some(peer)=peers.get(&owner).filter(|p|p.generation==generation){
+                    commands+=1; rejected+=1;
+                    peer.send_message(Kind::Reply,&Message::Reply{sequence,result:Err(bri_sim::session::Rejection::message("Only the host/administrator may load builds"))});
+                }
+            },
             Event::Command{owner,generation,request,_body_permit}=>{
                 if let Some(peer)=peers.get(&owner).filter(|p|p.generation==generation){
                     commands+=1;
@@ -2836,9 +2951,12 @@ mod tests {
             tickets.insert(key, ticket(n + 1), |_| false).unwrap();
         }
         // Owner 1 holds the oldest ticket but is still connected.
-        tickets
-            .insert([0xff; 32], ticket(9999), |o| o == 1)
-            .unwrap();
+        assert_eq!(
+            tickets
+                .insert([0xff; 32], ticket(9999), |o| o == 1)
+                .unwrap(),
+            Some(2)
+        );
         assert_eq!(tickets.entries.len(), Tickets::CAPACITY);
         assert!(tickets.get(&[0; 32]).is_some(), "connected owner kept");
         let mut second = [0; 32];
@@ -2851,6 +2969,27 @@ mod tests {
         // Refreshing an existing ticket never evicts.
         tickets.insert([0xff; 32], ticket(9999), |_| true).unwrap();
         assert!(tickets.insert([0xee; 32], ticket(1), |_| true).is_err());
+    }
+    #[test]
+    fn eviction_only_retires_the_last_ticket_of_a_disconnected_owner() {
+        let mut tickets = Tickets::default();
+        for n in 0..Tickets::CAPACITY as u64 {
+            let mut key = [0; 32];
+            key[..8].copy_from_slice(&n.to_le_bytes());
+            let owner = if n <= 1 { 1 } else { n + 1 };
+            assert_eq!(tickets.insert(key, ticket(owner), |_| false).unwrap(), None);
+        }
+        assert_eq!(
+            tickets.insert([0xff; 32], ticket(9999), |_| false).unwrap(),
+            None
+        );
+        assert!(tickets.has_owner(1));
+        assert_eq!(
+            tickets.insert([0xfe; 32], ticket(9998), |_| false).unwrap(),
+            Some(1)
+        );
+        assert!(!tickets.has_owner(1));
+        assert!(tickets.get(&[0xff; 32]).is_some());
     }
     #[test]
     fn handshake_gate_bounds_each_address_and_the_total() {

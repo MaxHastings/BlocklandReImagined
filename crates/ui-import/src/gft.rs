@@ -57,6 +57,7 @@ pub fn parse(d: &[u8]) -> Result<GftFont> {
     off += 4;
     ensure!(sheet_count <= 64, "implausible sheet count {sheet_count}");
     let mut sheets = Vec::with_capacity(sheet_count);
+    let mut sheet_dimensions = Vec::with_capacity(sheet_count);
     for _ in 0..sheet_count {
         ensure!(
             d.get(off..off + 8) == Some(b"\x89PNG\r\n\x1a\n"),
@@ -71,6 +72,7 @@ pub fn parse(d: &[u8]) -> Result<GftFont> {
             "oversized or empty font sheet"
         );
         image::load_from_memory(&d[off..end]).context("invalid font sheet PNG")?;
+        sheet_dimensions.push((width, height));
         sheets.push(d[off..end].to_vec());
         off = end;
     }
@@ -86,10 +88,7 @@ pub fn parse(d: &[u8]) -> Result<GftFont> {
                 .get(idx as usize)
                 .context("remap index out of range")?;
             ensure!((g.sheet as usize) < sheet_count, "glyph sheet out of range");
-            let (width, height) =
-                image::ImageReader::new(std::io::Cursor::new(&sheets[g.sheet as usize]))
-                    .with_guessed_format()?
-                    .into_dimensions()?;
+            let (width, height) = sheet_dimensions[g.sheet as usize];
             ensure!(
                 u32::from(g.x) + u32::from(g.w) <= width
                     && u32::from(g.y) + u32::from(g.h) <= height,

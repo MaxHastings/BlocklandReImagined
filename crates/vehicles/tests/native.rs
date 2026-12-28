@@ -938,6 +938,35 @@ fn checkpoint_rejection_is_atomic_for_shared_world(f: &Fixture) {
 }
 }
 on_both! {
+fn invalid_actor_mount_spawn_and_restore_are_atomic(f: &Fixture) {
+    let (mut v, mut w) = setup(f);
+    let count = w.bodies.len();
+    let far = Spawn {
+        scale: 1.,
+        id: VehicleId(1),
+        owner: OwnerId(10),
+        definition: f.horse.into(),
+        transform: Transform { position: [2_000_000., 0., 0.], ..Default::default() },
+        spawn_id: None,
+        respawn_ticks: None,
+    };
+    assert!(v.spawn(&mut w, far).is_err());
+    assert_eq!(w.bodies.len(), count);
+    assert!(v.snapshot(&w).vehicles.is_empty());
+
+    spawn(&mut v, &mut w, f.horse, 0.2);
+    let cp = save(&mut v, &w);
+    let before = serde_json::to_value(v.snapshot(&w)).unwrap();
+    let count = w.bodies.len();
+    let mut invalid = cp.clone();
+    invalid.vehicles[0].actor.as_mut().unwrap().pass_group = u8::MAX;
+    assert!(v.restore_checkpoint(&mut w, invalid, |_, _, _| true).is_err());
+    assert_eq!(w.bodies.len(), count);
+    assert_eq!(serde_json::to_value(v.snapshot(&w)).unwrap(), before);
+    v.restore_checkpoint(&mut w, cp, |_, _, _| true).unwrap();
+}
+}
+on_both! {
 fn scaled_geometry_mounts_wheels_and_restored_motion_agree(f: &Fixture) {
     let (mut v, mut w) = setup(f);
     for (id, scale) in [(1, 1.), (2, 2.)] {

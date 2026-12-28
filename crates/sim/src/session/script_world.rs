@@ -287,10 +287,17 @@ impl World for ScriptWorld<'_> {
     fn host_data(&self, key: &str) -> Option<serde_json::Value> {
         self.session.host_data(self.package, key).cloned()
     }
-    fn data_lines(&self, id: &str) -> Option<Vec<String>> {
+    fn data_line_count(&self, id: &str) -> Option<usize> {
         let host = self.session.packages.as_ref()?;
-        let lines = host.catalog.packages.get(self.package)?.data_lines(id)?;
-        Some(lines.into_iter().map(str::to_owned).collect())
+        host.catalog.packages.get(self.package)?.data_line_count(id)
+    }
+    fn data_line(&self, id: &str, index: usize) -> Option<String> {
+        let host = self.session.packages.as_ref()?;
+        host.catalog
+            .packages
+            .get(self.package)?
+            .data_line(id, index)
+            .map(str::to_owned)
     }
     fn pref(&self, name: &str) -> Option<bri_package::setting::SettingValue> {
         self.session.pref_value(name)

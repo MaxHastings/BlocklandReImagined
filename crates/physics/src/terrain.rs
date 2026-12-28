@@ -158,25 +158,39 @@ impl TerrainColliders {
             if !(gx0.abs() < 1.0e7 && gy0.abs() < 1.0e7 && gx1.abs() < 1.0e7 && gy1.abs() < 1.0e7) {
                 continue;
             }
-            let (tx0, tx1) = (
+            let (mut tx0, mut tx1) = (
                 (gx0.floor() as i32).div_euclid(t),
                 (gx1.floor() as i32).div_euclid(t),
             );
-            let (ty0, ty1) = (
+            let (mut ty0, mut ty1) = (
                 (gy0.floor() as i32).div_euclid(t),
                 (gy1.floor() as i32).div_euclid(t),
             );
-            // A focus covering an absurd area is clipped; it still gets its
-            // nearest tiles rather than exhausting memory.
-            if i64::from(tx1 - tx0 + 1) * i64::from(ty1 - ty0 + 1) > 4096 {
+            let blocks = field.side() / t;
+            // Intersect with real, nonrepeating terrain before the work cap:
+            // a large focus over a small finite field still needs its ground.
+            if !field.repeat {
+                tx0 = tx0.max(0);
+                ty0 = ty0.max(0);
+                tx1 = tx1.min(blocks - 1);
+                ty1 = ty1.min(blocks - 1);
+            }
+            if tx0 > tx1 || ty0 > ty1 {
                 continue;
             }
-            let blocks = field.side() / t;
+            // Bound the work of an absurd focus, while preserving the tiles
+            // around its center instead of deleting all its terrain collision.
+            if i64::from(tx1 - tx0 + 1) * i64::from(ty1 - ty0 + 1) > 4096 {
+                let [gx, gy] = field.grid(focus.center.x, focus.center.z);
+                let cx = (gx.floor() as i32).div_euclid(t).clamp(tx0, tx1);
+                let cy = (gy.floor() as i32).div_euclid(t).clamp(ty0, ty1);
+                tx0 = tx0.max(cx - 31);
+                ty0 = ty0.max(cy - 31);
+                tx1 = tx1.min(cx + 32);
+                ty1 = ty1.min(cy + 32);
+            }
             for y in ty0..=ty1 {
                 for x in tx0..=tx1 {
-                    if !(field.repeat || (0..blocks).contains(&x) && (0..blocks).contains(&y)) {
-                        continue;
-                    }
                     out.insert(TileKey { field: index, x, y });
                 }
             }
@@ -481,6 +495,38 @@ mod tests {
         assert_eq!(physics.colliders.len(), stream.active_count());
         let removed = stream.clear(&mut physics);
         assert!(removed > 0 && physics.colliders.is_empty() && stream.cached_shapes() == 0);
+    }
+
+    #[test]
+    fn oversized_focus_keeps_local_terrain_without_unbounded_work() {
+        let finite = field(false, vec![]);
+        let repeating = field(true, vec![]);
+        let center = finite.vertex(5, 5);
+        let config = StreamingConfig {
+            tile_cells: 8,
+            ..Default::default()
+        };
+        let finite_stream = TerrainColliders::new(vec![finite], config, 7).unwrap();
+        let repeat_stream = TerrainColliders::new(vec![repeating], config, 7).unwrap();
+        let focus = Focus {
+            center,
+            radius: 2048.0,
+        };
+        let mut tiles = BTreeSet::new();
+        finite_stream.tiles_for(&focus, 0.0, &mut tiles);
+        assert_eq!(
+            tiles.len(),
+            4,
+            "the finite field fits even though the focus does not"
+        );
+        tiles.clear();
+        repeat_stream.tiles_for(&focus, 0.0, &mut tiles);
+        assert_eq!(tiles.len(), 4096, "bounded repeat window");
+        assert!(tiles.contains(&TileKey {
+            field: 0,
+            x: 0,
+            y: 0
+        }));
     }
 
     #[test]

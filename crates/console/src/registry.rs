@@ -49,6 +49,19 @@ pub trait Store {
     fn keys(&self) -> Vec<String> {
         Vec::new()
     }
+    /// A preference whose value must not be displayed, echoed or retained
+    /// in command history. The owning store defines its sensitive keys.
+    fn secret_key(_key: &str) -> bool {
+        false
+    }
+    /// The value visible to console users; never reads a secret for display.
+    fn display_value(&self, key: &str) -> String {
+        if Self::secret_key(key) {
+            "***".into()
+        } else {
+            self.get(key).unwrap_or_default()
+        }
+    }
 }
 
 /// A command body. `args` excludes the command name.
@@ -62,6 +75,9 @@ pub struct CommandInfo {
     /// Argument synopsis, e.g. `<address> [password]`.
     pub usage: String,
     pub help: String,
+    /// Argument index from which values are secret; also carried when a
+    /// command is forwarded to another registry.
+    pub secret_from: Option<usize>,
 }
 
 enum Handler<C> {
@@ -76,8 +92,6 @@ pub struct Command<C> {
     handler: Handler<C>,
     min_args: usize,
     complete: Option<Candidates<C>>,
-    /// Arguments from this index on are secret.
-    secret: Option<usize>,
 }
 
 impl<C> Command<C> {
@@ -97,7 +111,7 @@ impl<C> Command<C> {
     }
     /// Only arguments from index `n` on are secret (an optional password).
     pub fn secret_from(&mut self, n: usize) -> &mut Self {
-        self.secret = Some(n);
+        self.info.secret_from = Some(n);
         self
     }
 }
@@ -214,11 +228,11 @@ impl<C: Store> Registry<C> {
                     name: name.into(),
                     usage: usage.into(),
                     help: help.into(),
+                    secret_from: None,
                 },
                 handler,
                 min_args: 0,
                 complete: None,
-                secret: None,
             },
         );
         self.commands.get_mut(&key).expect("just inserted")
@@ -231,7 +245,9 @@ impl<C: Store> Registry<C> {
 
     /// Register a command another layer runs; `exec` returns its statement.
     pub fn forward(&mut self, info: &CommandInfo) -> &mut Command<C> {
-        self.insert(&info.name, &info.usage, &info.help, Handler::Forward)
+        let cmd = self.insert(&info.name, &info.usage, &info.help, Handler::Forward);
+        cmd.info.secret_from = info.secret_from;
+        cmd
     }
 
     pub fn cvar(&mut self, name: &str, key: &str, kind: Kind, help: &str) {
@@ -263,9 +279,15 @@ impl<C: Store> Registry<C> {
             .map(|statement| {
                 let tokens = tokenize(&statement);
                 let from = tokens.first().and_then(|name| {
+                    let name = name.strip_prefix('/').unwrap_or(name);
+                    let lower = name.to_ascii_lowercase();
                     self.commands
-                        .get(&name.to_ascii_lowercase())
-                        .and_then(|c| c.secret)
+                        .get(&lower)
+                        .and_then(|c| c.info.secret_from)
+                        .or_else(|| {
+                            let key = self.cvars.get(&lower).map_or(name, |c| c.key.as_str());
+                            C::secret_key(key).then_some(0)
+                        })
                 });
                 match from {
                     Some(n) if tokens.len() > n + 1 => {
@@ -341,7 +363,7 @@ impl<C: Store> Registry<C> {
             _ => args,
         };
         if args.is_empty() {
-            let value = ctx.get(key).unwrap_or_default();
+            let value = ctx.display_value(key);
             out.echo(format!("{name} = \"{value}\""));
             return;
         }
@@ -349,7 +371,8 @@ impl<C: Store> Registry<C> {
         match kind.map_or(Ok(raw.clone()), |k| k.parse(&raw)) {
             Ok(value) => {
                 ctx.set(key, &value);
-                out.echo(format!("{name} = \"{value}\""));
+                let shown = ctx.display_value(key);
+                out.echo(format!("{name} = \"{shown}\""));
             }
             Err(e) => out.error(format!("{name}: {e}")),
         }
@@ -369,7 +392,7 @@ impl<C: Store> Registry<C> {
             out.echo(synopsis(&c.info));
             out.echo(format!("  {}", c.info.help));
         } else if let Some(v) = self.cvars.get(&lower) {
-            let value = ctx.get(&v.key).unwrap_or_default();
+            let value = ctx.display_value(&v.key);
             out.echo(format!(
                 "{} = \"{}\" ({}, {})",
                 v.name,
@@ -392,7 +415,7 @@ impl<C: Store> Registry<C> {
             {
                 continue;
             }
-            let value = ctx.get(&v.key).unwrap_or_default();
+            let value = ctx.display_value(&v.key);
             out.echo(format!("  {} = \"{}\" - {}", v.name, value, v.help));
         }
     }
@@ -490,8 +513,17 @@ fn synopsis(info: &CommandInfo) -> String {
 }
 
 fn quote(s: &str) -> String {
-    if s.is_empty() || s.contains(char::is_whitespace) || s.contains(';') {
-        format!("\"{}\"", s.replace('"', "\\\""))
+    if s.is_empty() || s.contains(char::is_whitespace) || s.contains([';', '"']) {
+        let mut out = String::with_capacity(s.len() + 2);
+        out.push('"');
+        for c in s.chars() {
+            if matches!(c, '\\' | '"') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out.push('"');
+        out
     } else {
         s.to_string()
     }
@@ -523,27 +555,11 @@ fn common_prefix(items: &[String]) -> String {
 
 /// Split on `;` outside double quotes.
 pub fn split_statements(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    let mut escaped = false;
-    for c in line.chars() {
-        if escaped {
-            escaped = false;
-        } else if c == '\\' && quoted {
-            escaped = true;
-        } else if c == '"' {
-            quoted = !quoted;
-        } else if c == ';' && !quoted {
-            out.push(std::mem::take(&mut cur));
-            continue;
-        }
-        cur.push(c);
-    }
-    out.push(cur);
-    out.into_iter()
-        .map(|s| s.trim().to_string())
+    split_outside_quotes(line, ';')
+        .into_iter()
+        .map(str::trim)
         .filter(|s| !s.is_empty())
+        .map(str::to_owned)
         .collect()
 }
 
@@ -559,7 +575,7 @@ pub fn tokenize(statement: &str) -> Vec<String> {
         let mut tokens = vec![s[..open].trim().to_string()];
         let inner = &s[open + 1..s.len() - 1];
         for arg in split_outside_quotes(inner, ',') {
-            let words = words(&arg);
+            let words = words(arg);
             if !words.is_empty() {
                 tokens.push(words.join(" "));
             }
@@ -581,21 +597,26 @@ pub fn tokenize(statement: &str) -> Vec<String> {
     tokens
 }
 
-fn split_outside_quotes(s: &str, sep: char) -> Vec<String> {
+/// Delimiter scanning for both console statements and v20 call
+/// arguments. Escaped quotes do not change the quote state.
+fn split_outside_quotes(s: &str, sep: char) -> Vec<&str> {
     let mut out = Vec::new();
-    let mut cur = String::new();
+    let mut start = 0;
     let mut quoted = false;
-    for c in s.chars() {
-        if c == '"' {
+    let mut escaped = false;
+    for (index, c) in s.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && quoted {
+            escaped = true;
+        } else if c == '"' {
             quoted = !quoted;
-        }
-        if c == sep && !quoted {
-            out.push(std::mem::take(&mut cur));
-        } else {
-            cur.push(c);
+        } else if c == sep && !quoted {
+            out.push(&s[start..index]);
+            start = index + c.len_utf8();
         }
     }
-    out.push(cur);
+    out.push(&s[start..]);
     out
 }
 
@@ -651,6 +672,9 @@ mod tests {
         fn set(&mut self, key: &str, value: &str) {
             self.prefs.insert(key.to_ascii_lowercase(), value.into());
         }
+        fn secret_key(key: &str) -> bool {
+            key.eq_ignore_ascii_case("$pref::Server::AdminPassword")
+        }
         fn keys(&self) -> Vec<String> {
             vec![
                 "$pref::Audio::masterVolume".into(),
@@ -676,6 +700,7 @@ mod tests {
             name: "netstats".into(),
             usage: "".into(),
             help: "Host-side stats.".into(),
+            secret_from: None,
         });
         r.cvar(
             "volume",
@@ -852,5 +877,74 @@ mod tests {
         );
         let c = r.complete(&ctx, "zzz");
         assert_eq!((c.line.as_str(), c.candidates.len()), ("zzz", 0));
+    }
+    #[test]
+    fn sensitive_prefs_are_hidden_through_all_console_entry_points() {
+        let mut r = registry();
+        r.cvar(
+            "adminpass",
+            "$pref::Server::AdminPassword",
+            Kind::Text,
+            "Secret",
+        );
+        let mut ctx = Ctx::default();
+        let mut out = Output::default();
+        let raw = "$PREF::SERVER::ADMINPASSWORD=synthetic-secret-9x";
+        assert_eq!(
+            r.redact(raw),
+            ("$PREF::SERVER::ADMINPASSWORD ***".into(), true)
+        );
+        assert_eq!(
+            r.redact("adminpass synthetic-secret-9x"),
+            ("adminpass ***".into(), true)
+        );
+        r.exec(&mut ctx, raw, &mut out);
+        r.exec(
+            &mut ctx,
+            "$pref::Server::AdminPassword; adminpass; help adminpass; cvars adminpass",
+            &mut out,
+        );
+        assert_eq!(
+            ctx.get("$pref::Server::AdminPassword").as_deref(),
+            Some("synthetic-secret-9x")
+        );
+        assert!(
+            out.lines
+                .iter()
+                .all(|l| !l.text.contains("synthetic-secret-9x"))
+        );
+        assert!(out.lines.iter().any(|l| l.text.contains("***")));
+        let mut other = Output::default();
+        r.exec(&mut ctx, "volume 0.25", &mut other);
+        assert_eq!(other.lines[0].text, "volume = \"0.25\"");
+    }
+
+    #[test]
+    fn forwarded_tokens_and_secret_metadata_survive_the_same_parser() {
+        let mut r = registry();
+        r.forward(&CommandInfo {
+            name: "private-forward".into(),
+            usage: "arg".into(),
+            help: "Fixture".into(),
+            secret_from: Some(0),
+        });
+        let tokens = vec![
+            "private-forward".into(),
+            r#"literal"quote"#.into(),
+            r#"path\with space;comma,"#.into(),
+            "empty".into(),
+        ];
+        let line = join(&tokens);
+        assert_eq!(tokenize(&line), tokens);
+        assert_eq!(split_statements(&line), vec![line.clone()]);
+        assert_eq!(r.redact(&line), ("private-forward ***".into(), true));
+        let mut ctx = Ctx::default();
+        let mut out = Output::default();
+        let forwarded = r.exec(&mut ctx, &line, &mut out);
+        assert_eq!(tokenize(&forwarded[0]), tokens);
+        assert_eq!(
+            tokenize(r#"echo("a\"b,c", "d\\e")"#),
+            vec!["echo", r#"a"b,c"#, r#"d\e"#]
+        );
     }
 }

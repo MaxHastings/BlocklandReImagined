@@ -341,6 +341,16 @@ impl Session {
         let tick = self.simulation.state().tick;
         Ok(self.map_movers.states[index].go_to(tick, key, seconds))
     }
+    /// Resolve the optional attachment before a world item is published.
+    pub(super) fn check_pin_mover(&self, mover: Option<&str>) -> Result<Option<usize>> {
+        mover
+            .map(|id| {
+                self.mover_index(id)
+                    .with_context(|| format!("No map mover called {id}"))
+            })
+            .transpose()
+    }
+
     /// Hold world item `drop` at `position` turned to `rotation`; with
     /// `mover` it rides that mover, keeping its place on it.
     pub(super) fn pin_drop(
@@ -350,13 +360,7 @@ impl Session {
         rotation: glam::Quat,
         mover: Option<&str>,
     ) -> Result<()> {
-        let index = match mover {
-            Some(id) => Some(
-                self.mover_index(id)
-                    .with_context(|| format!("No map mover called {id}"))?,
-            ),
-            None => None,
-        };
+        let index = self.check_pin_mover(mover)?;
         self.weapons.pin_drop(drop, rotation)?;
         self.weapons.set_drop_pose(drop, position, rotation);
         if let Some(index) = index {
@@ -417,6 +421,14 @@ impl Session {
             return Ok(());
         }
         let tick = self.simulation.state().tick;
+        // A retry timestamp is useful only until its cooldown ends. Sweep
+        // once per retry interval, so vanished bots do not leave permanent
+        // (owner, door) keys and there is no full-map scan every tick.
+        if tick.is_multiple_of(BOT_DOOR_RETRY) {
+            self.map_movers
+                .asked
+                .retain(|_, at| tick.saturating_sub(*at) < BOT_DOOR_RETRY);
+        }
         let mut changed = false;
         for index in 0..self.map_movers.movers.len() {
             let state = self.map_movers.states[index];
@@ -505,6 +517,34 @@ mod tests {
             placement: glam::Mat4::IDENTITY,
             colliders: 1..2,
         }
+    }
+
+    #[test]
+    fn expired_bot_door_requests_do_not_live_forever() {
+        let mut s = Session::new(
+            Simulation::new(
+                bri_world::World::new("Door".into(), "test".into(), vec![[1.0; 4]]),
+                Definitions::default(),
+                vec![
+                    ColliderBuilder::cuboid(10.0, 0.5, 10.0).translation(Vector::Y * -0.5),
+                    ColliderBuilder::cuboid(1.0, 1.0, 1.0),
+                ],
+            )
+            .unwrap(),
+        );
+        s.set_map_movers(vec![door()]).unwrap();
+        s.map_movers.asked.insert((1, 0), 0);
+        for _ in 0..BOT_DOOR_RETRY - 1 {
+            s.step().unwrap();
+        }
+        let now = s.simulation.state().tick;
+        s.map_movers.asked.insert((2, 0), now);
+        assert!(s.map_movers.asked.contains_key(&(1, 0)));
+        for _ in 0..2 {
+            s.step().unwrap();
+        }
+        assert!(!s.map_movers.asked.contains_key(&(1, 0)));
+        assert_eq!(s.map_movers.asked.get(&(2, 0)), Some(&now));
     }
 
     #[test]

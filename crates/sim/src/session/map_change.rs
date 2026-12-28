@@ -65,6 +65,10 @@ impl Session {
         self.trust.forget_published();
         self.chat = std::mem::take(&mut old.chat);
         self.next_chat = old.next_chat;
+        // An admin's voice mutes survive the map: the mute belongs to the
+        // admin's decision, not to the old mission's state.
+        self.voice_muted = std::mem::take(&mut old.voice_muted);
+        self.voice_muted_principals = std::mem::take(&mut old.voice_muted_principals);
         self.cues = std::mem::take(&mut old.cues);
         self.private_notices = std::mem::take(&mut old.private_notices);
         self.notices = std::mem::take(&mut old.notices);
@@ -128,6 +132,7 @@ impl Session {
                         "Map change could not place {} ({owner}): {error:#}",
                         peer.name
                     );
+                    self.voice_muted.remove(&owner);
                     self.admin.disconnect(owner);
                     self.admin_disconnects.push_back(owner);
                     self.admin_disconnect_messages

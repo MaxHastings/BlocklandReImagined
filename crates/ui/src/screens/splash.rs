@@ -124,8 +124,7 @@ impl Splash {
         {
             let texture = falling.textures[self.roll(falling.textures.len() as u32) as usize];
             let x = self.roll(641) as f32;
-            let speed =
-                (falling.speed[0] + self.roll(falling.speed[1] - falling.speed[0] + 1)) as f32;
+            let speed = flake_speed(falling.speed, |n| self.roll(n)) as f32;
             self.flakes.push(Flake {
                 texture,
                 x,
@@ -241,5 +240,43 @@ impl Screen for Splash {
             }
         }
         self.view.draw(pack, dl);
+    }
+}
+
+/// One falling picture's speed inside its layer's `[u32; 2]` range. The range
+/// is ordered first, so an Add-On whose max is below its min cannot underflow
+/// the u32 width (debug builds panicked, release wrapped) and the arithmetic
+/// saturates; a malformed range still yields a speed inside the ordered range.
+fn flake_speed(speed: [u32; 2], roll: impl FnOnce(u32) -> u32) -> u32 {
+    let lo = speed[0].min(speed[1]);
+    let hi = speed[0].max(speed[1]);
+    lo.saturating_add(roll(hi.saturating_sub(lo).saturating_add(1)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A malformed Add-On speed range (max below min) orders instead of
+    /// underflowing, and degenerate/extreme ranges never panic. Add-Ons must
+    /// not break the game.
+    #[test]
+    fn a_malformed_speed_range_orders_instead_of_underflowing() {
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut roll = |n: u32| -> u32 {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((state >> 33) % u64::from(n.max(1))) as u32
+        };
+        for _ in 0..64 {
+            assert!((2..=5).contains(&flake_speed([2, 5], &mut roll)));
+            // max < min: the same ordered range, no panic.
+            assert!((2..=5).contains(&flake_speed([5, 2], &mut roll)));
+        }
+        assert_eq!(flake_speed([0, 0], &mut roll), 0);
+        let _ = flake_speed([u32::MAX, 0], &mut roll);
+        let _ = flake_speed([0, u32::MAX], &mut roll);
+        let _ = flake_speed([u32::MAX, u32::MAX], &mut roll);
     }
 }

@@ -172,15 +172,36 @@ pub fn start(
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    let bytes = bri_sim::replay::encode(&header)?;
+    ensure!(
+        bytes.len() <= MAX_HEADER_BYTES,
+        "The recording's header is too large"
+    );
     let mut file =
         std::fs::File::create_new(&path).with_context(|| format!("Creating {}", path.display()))?;
-    file.write_all(MAGIC)?;
-    file.write_all(&FILE_SCHEMA.to_le_bytes())?;
-    let mut out = zstd::stream::write::Encoder::new(file, COMPRESSION_LEVEL)?.auto_finish();
-    let bytes = bri_sim::replay::encode(&header)?;
-    out.write_all(&u32::try_from(bytes.len())?.to_le_bytes())?;
-    out.write_all(&bytes)?;
-    Recorder::start(session, secrets, Box::new(out))
+    let result = (|| {
+        file.write_all(MAGIC)?;
+        file.write_all(&FILE_SCHEMA.to_le_bytes())?;
+        let mut out = zstd::stream::write::Encoder::new(file, COMPRESSION_LEVEL)?.auto_finish();
+        out.write_all(&u32::try_from(bytes.len())?.to_le_bytes())?;
+        out.write_all(&bytes)?;
+        Recorder::start(session, secrets, Box::new(out))
+    })();
+    match result {
+        Ok(recorder) => {
+            // A usable new recording exists. Retention is best effort: inability
+            // to delete an old recording must not turn off the new one.
+            if let Err(error) = prune_recordings(&path) {
+                eprintln!("Unable to prune old match recordings: {error:#}");
+            }
+            Ok(recorder)
+        }
+        Err(error) => {
+            // This path was created by us, never a pre-existing recording.
+            let _ = std::fs::remove_file(&path);
+            Err(error)
+        }
+    }
 }
 
 /// An open recording: its header, and its frames to read.
@@ -207,7 +228,11 @@ pub fn open(path: &Path) -> Result<Opened> {
         "{} is a version {schema} recording; this build reads version {FILE_SCHEMA}",
         path.display()
     );
-    let mut input: Box<dyn Read> = Box::new(zstd::stream::read::Decoder::new(file)?);
+    let mut decoder = zstd::stream::read::Decoder::new(file)?;
+    // Our streaming encoder uses a much smaller window. The decompression
+    // buffer must not be dictated by an untrusted recording header.
+    decoder.window_log_max(27)?;
+    let mut input: Box<dyn Read> = Box::new(decoder);
     let mut len = [0; 4];
     input
         .read_exact(&mut len)
@@ -345,18 +370,43 @@ pub const RECORDINGS_DIR: &str = "recordings";
 /// How many recordings a host keeps; it deletes the oldest past this.
 pub const KEPT_RECORDINGS: usize = 10;
 
-/// The file for a new recording in `dir`, after deleting the oldest so
-/// that with it `dir` holds [`KEPT_RECORDINGS`]. Recordings are numbered
-/// in the order they start (`match-<n>.brimatch`), so the newest is never
-/// mistaken for an old one, whatever the clock does.
+/// The file for a new recording in `dir`. Retention happens only once
+/// the new recording has actually started. Recordings are numbered in
+/// the order they start, whatever the clock does.
 pub fn next_recording(dir: &Path) -> Result<PathBuf> {
     let found = recordings(dir)?;
-    let next = found.last().map_or(1, |(number, _)| number + 1);
-    let excess = found.len().saturating_sub(KEPT_RECORDINGS - 1);
-    for (_, old) in &found[..excess] {
-        std::fs::remove_file(old).with_context(|| format!("Removing {}", old.display()))?;
-    }
+    let next = match found.last() {
+        Some((number, _)) => number
+            .checked_add(1)
+            .context("Recording numbers exhausted")?,
+        None => 1,
+    };
     Ok(dir.join(format!("match-{next}.{EXTENSION}")))
+}
+
+fn recording_number(path: &Path) -> Option<u64> {
+    if path.extension()? != EXTENSION {
+        return None;
+    }
+    path.file_stem()?
+        .to_str()?
+        .strip_prefix("match-")?
+        .parse()
+        .ok()
+}
+
+fn prune_recordings(started: &Path) -> Result<()> {
+    let (Some(dir), Some(number)) = (started.parent(), recording_number(started)) else {
+        return Ok(());
+    };
+    let found = recordings(dir)?;
+    let excess = found.len().saturating_sub(KEPT_RECORDINGS);
+    for (old_number, old) in &found[..excess] {
+        if *old_number < number {
+            std::fs::remove_file(old).with_context(|| format!("Removing {}", old.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// The numbered recordings in `dir`, oldest first. Other files are left
@@ -367,19 +417,49 @@ fn recordings(dir: &Path) -> Result<Vec<(u64, PathBuf)>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    let mut found: Vec<(u64, PathBuf)> = entries
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == EXTENSION))
-        .filter_map(|p| {
-            let number = p
-                .file_stem()?
-                .to_str()?
-                .strip_prefix("match-")?
-                .parse()
-                .ok()?;
-            Some((number, p))
-        })
-        .collect();
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if let Some(number) = recording_number(&path) {
+            found.push((number, path));
+        }
+    }
     found.sort();
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retention_waits_for_the_new_recording() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for n in 1..=KEPT_RECORDINGS {
+            std::fs::write(dir.path().join(format!("match-{n}.{EXTENSION}")), b"old")?;
+        }
+        let next = next_recording(dir.path())?;
+        assert_eq!(recordings(dir.path())?.len(), KEPT_RECORDINGS);
+        assert!(!next.exists());
+        std::fs::write(&next, b"new")?;
+        prune_recordings(&next)?;
+        assert_eq!(recordings(dir.path())?.len(), KEPT_RECORDINGS);
+        assert!(next.exists());
+        assert!(!dir.path().join(format!("match-1.{EXTENSION}")).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn exhausted_number_does_not_overflow_or_prune() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join(format!("match-{}.{EXTENSION}", u64::MAX));
+        std::fs::write(&path, b"keep")?;
+        assert!(next_recording(dir.path()).is_err());
+        assert_eq!(std::fs::read(path)?, b"keep");
+        Ok(())
+    }
 }

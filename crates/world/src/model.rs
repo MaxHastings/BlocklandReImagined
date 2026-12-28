@@ -67,6 +67,19 @@ impl ContentRef {
         Ok(())
     }
 }
+pub(crate) fn stored_text(s: &str) -> u64 {
+    let escaped = s
+        .bytes()
+        .filter(|b| *b < 0x20 || *b == b'"' || *b == b'\\')
+        .count();
+    (s.len() + 5 * escaped) as u64 + 2
+}
+pub(crate) fn stored_content(c: &ContentRef) -> u64 {
+    match c {
+        ContentRef::Resolved(id) => stored_text(id) + 40,
+        ContentRef::Unresolved(u) => stored_text(&u.namespace) + stored_text(&u.name) + 64,
+    }
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceRecord {
@@ -359,21 +372,24 @@ impl Brick {
     /// allocation-free, so admission can charge it on every mutation; see
     /// [`MAX_STORED_BYTES`].
     pub fn stored_bound(&self) -> u64 {
+        self.public_stored_bound()
+            + self
+                .source_records
+                .iter()
+                .map(|record| {
+                    64 + stored_text(&record.text)
+                        + record.diagnostic.as_deref().map_or(0, stored_text)
+                })
+                .sum::<u64>()
+    }
+
+    /// Exact same admission bound as a brick with its host-private source
+    /// records removed, without allocating or traversing those records.
+    pub fn public_stored_bound(&self) -> u64 {
         // A JSON string: its bytes, five more for each escaped one
         // (`\u00XX`), and quotes. Fixed-size fields fit in the constants.
-        fn text(s: &str) -> u64 {
-            let escaped = s
-                .bytes()
-                .filter(|b| *b < 0x20 || *b == b'"' || *b == b'\\')
-                .count();
-            (s.len() + 5 * escaped) as u64 + 2
-        }
-        fn content(c: &ContentRef) -> u64 {
-            match c {
-                ContentRef::Resolved(id) => text(id) + 40,
-                ContentRef::Unresolved(u) => text(&u.namespace) + text(&u.name) + 64,
-            }
-        }
+        let text = stored_text;
+        let content = stored_content;
         let optional = |c: &Option<ContentRef>| c.as_ref().map_or(0, content);
         let mut bytes = 512
             + self.damage_attachment.as_ref().map_or(0, |_| 64)
@@ -418,10 +434,39 @@ impl Brick {
                     };
             }
         }
-        for record in &self.source_records {
-            bytes += 64 + text(&record.text) + record.diagnostic.as_deref().map_or(0, text);
-        }
         bytes
+    }
+
+    /// The explicitly public copy of a brick. The opaque imported source
+    /// records stay host-side and are not cloned only to be thrown away.
+    pub fn public_clone(&self) -> Self {
+        Self {
+            definition: self.definition.clone(),
+            position: self.position,
+            quarter_turns: self.quarter_turns,
+            base_plate: self.base_plate,
+            owner: self.owner,
+            color: self.color,
+            print: self.print.clone(),
+            color_effect: self.color_effect,
+            shape_effect: self.shape_effect,
+            raycast: self.raycast,
+            colliding: self.colliding,
+            visible: self.visible,
+            damage_hidden: self.damage_hidden,
+            damage_section: self.damage_section.clone(),
+            damage_attachment: self.damage_attachment.clone(),
+            name: self.name.clone(),
+            light: self.light.clone(),
+            emitter: self.emitter.clone(),
+            item_spawn: self.item_spawn.clone(),
+            sound: self.sound.clone(),
+            vehicle: self.vehicle.clone(),
+            events: self.events.clone(),
+            rule_region: self.rule_region.clone(),
+            source_records: Vec::new(),
+            look: self.look.clone(),
+        }
     }
     pub fn validate(&self, palette_len: usize) -> Result<()> {
         ensure!(
@@ -611,6 +656,16 @@ impl OwnerRecord {
     }
 }
 impl World {
+    /// All bricks retained by this world, including content unavailable here.
+    pub fn brick_count(&self) -> usize {
+        self.bricks.len() + self.unloaded.len()
+    }
+    /// Whether an append fits the native world limit, including unloaded bricks.
+    pub fn can_append_bricks(&self, count: usize) -> bool {
+        self.brick_count()
+            .checked_add(count)
+            .is_some_and(|n| n <= MAX_BRICKS)
+    }
     /// The owner number a principal built with in this world.
     pub fn owner_of(&self, principal: &str) -> Option<OwnerId> {
         self.owners
@@ -671,7 +726,7 @@ impl World {
             "Invalid world palette"
         );
         ensure!(
-            self.bricks.len() + self.unloaded.len() <= MAX_BRICKS && !self.bricks.contains_key(&0),
+            self.can_append_bricks(0) && !self.bricks.contains_key(&0),
             "Invalid brick IDs/count"
         );
         ensure!(

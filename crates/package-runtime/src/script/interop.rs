@@ -64,6 +64,13 @@ thread_local! {
     pub(super) static TRANSACTION: RefCell<Vec<Nested>> = const { RefCell::new(Vec::new()) };
 }
 
+pub(super) fn transaction_ops() -> usize {
+    TRANSACTION.with(|t| t.borrow().iter().map(|n| n.ops.len()).sum())
+}
+fn transaction_events() -> usize {
+    TRANSACTION.with(|t| t.borrow().iter().map(|n| n.events.len()).sum())
+}
+
 pub(super) fn register(engine: &mut Engine) {
     engine.register_fn("call_addon", |addon: &str, function: &str| {
         call_addon(addon, function, Vec::new())
@@ -158,9 +165,9 @@ fn emit(name: &str, data: Dynamic) -> Fallible<()> {
                 "emit: `{name}` is not one of the events this Add-On's behaviour declares"
             ));
         }
-        if i.events.len() >= MAX_EVENTS_PER_CALL {
+        if i.events.len() + transaction_events() >= MAX_EVENTS_PER_CALL {
             return fail(format!(
-                "more than {MAX_EVENTS_PER_CALL} events in one call"
+                "more than {MAX_EVENTS_PER_CALL} events in one call chain"
             ));
         }
         let data = to_json(&data)?;
@@ -263,7 +270,9 @@ fn call_addon(addon: &str, function: &str, args: Vec<Dynamic>) -> Fallible<Dynam
     let mut call_args = Vec::with_capacity(args.len() + 1);
     call_args.push(Dynamic::from(from));
     // Views are the calling call's; the other Add-On reads plain values.
-    call_args.extend(args.iter().map(view::plain));
+    for arg in &args {
+        call_args.push(view::plain(arg)?);
+    }
     let api = format!("api_{function}");
     let call = Call {
         function: &api,
@@ -303,8 +312,22 @@ fn call_addon(addon: &str, function: &str, args: Vec<Dynamic>) -> Fallible<Dynam
                 .required
                 .extend(outcome.required.into_iter().map(|r| r + base));
             entry.entity_vars.extend(outcome.entity_vars);
-            entry.output.extend(outcome.output);
+            entry.output.extend(outcome.output.into_iter().take(MAX_OUTPUT_LINES.saturating_sub(entry.output.len())));
             entry.events.extend(outcome.events);
+            // A nested evaluator cannot see its suspended caller's queued
+            // operations. Check that whole prefix as it returns, before any
+            // part of this transaction is accepted by the caller.
+            let (ops, events) = with(|i| Ok((i.ops.len(), i.events.len())))?;
+            let (other_ops, other_events) = TRANSACTION.with(|t| {
+                t.borrow().iter().filter(|n| n.package != addon)
+                    .fold((0, 0), |(ops, events), n| (ops + n.ops.len(), events + n.events.len()))
+            });
+            if ops + other_ops + entry.ops.len() > MAX_OPS_PER_CALL
+                || events + other_events + entry.events.len() > MAX_EVENTS_PER_CALL
+            {
+                TRANSACTION.with(|t| *t.borrow_mut() = before);
+                return fail("call_addon: the call chain exceeds its operation/event budget");
+            }
             TRANSACTION.with(|t| {
                 let mut t = t.borrow_mut();
                 t.retain(|n| n.package != addon);

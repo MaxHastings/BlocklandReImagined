@@ -708,8 +708,12 @@ impl Session {
             .get(&id)
             .context("Unknown brick")?;
         self.tool_catalog.validate_edit(brick, &edit)?;
-        self.item_spawners
-            .validate_edit(self.simulation.state(), id, &edit)?;
+        self.item_spawners.validate_edit(
+            self.simulation.state(),
+            &self.simulation.definitions,
+            id,
+            &edit,
+        )?;
         self.simulation.edit(&actor, id, edit)?;
         self.dirty.insert(id);
         self.note_brick_actor(owner, id);
@@ -1541,8 +1545,12 @@ impl Session {
             "Brick changed since inspection; inspect it again"
         );
         self.tool_catalog.validate_edit(brick, &edit)?;
-        self.item_spawners
-            .validate_edit(self.simulation.state(), id, &edit)?;
+        self.item_spawners.validate_edit(
+            self.simulation.state(),
+            &self.simulation.definitions,
+            id,
+            &edit,
+        )?;
         // v20 serverCmdSetPrint remembers the choice for the brick's aspect.
         let last_print = match &edit {
             Edit::Print(Some(ContentRef::Resolved(print))) => Some((

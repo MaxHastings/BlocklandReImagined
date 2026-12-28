@@ -15,7 +15,6 @@ use bri_ui::schema::*;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub struct Inputs {
@@ -44,24 +43,28 @@ fn sha(b: &[u8]) -> String {
     d.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-fn read_text(p: &Path, sources: &mut Vec<SourceRecord>) -> Result<String> {
-    ensure!(
-        fs::metadata(p)?.len() <= 64 * 1024 * 1024,
-        "oversized script input"
-    );
-    let mut b = fs::read(p).with_context(|| format!("reading {}", p.display()))?;
+const MAX_SCRIPT_BYTES: u64 = 64 * 1024 * 1024;
+
+fn source_receipt(p: &Path, mut bytes: Vec<u8>, sources: &mut Vec<SourceRecord>) -> Vec<u8> {
     // As LF: a git checkout gives these scripts CRLF on Windows and LF
-    // elsewhere, and the pack records their hash and size.
-    b.retain(|&c| c != b'\r');
+    // elsewhere; keep the pack's established hash normalization.
+    bytes.retain(|&c| c != b'\r');
     sources.push(SourceRecord {
         path: p.to_string_lossy().replace('\\', "/"),
-        sha256: sha(&b),
-        bytes: b.len() as u64,
+        sha256: sha(&bytes),
+        bytes: bytes.len() as u64,
     });
+    bytes
+}
+
+fn read_text(p: &Path, sources: &mut Vec<SourceRecord>) -> Result<String> {
+    let b = bri_files::read_file_bounded(p, MAX_SCRIPT_BYTES)
+        .with_context(|| format!("reading {}", p.display()))?;
+    let b = source_receipt(p, b, sources);
     // Decompiles are UTF-8; fall back to Latin-1 for stray bytes.
-    Ok(match String::from_utf8(b.clone()) {
+    Ok(match String::from_utf8(b) {
         Ok(s) => s,
-        Err(_) => b.iter().map(|&c| c as char).collect(),
+        Err(error) => error.into_bytes().into_iter().map(char::from).collect(),
     })
 }
 
@@ -74,17 +77,8 @@ struct Writer {
 
 impl Writer {
     fn put(&mut self, rel: &str, data: &[u8]) -> Result<()> {
-        ensure!(vfs::safe_relative(rel), "unsafe output path: {rel}");
-        let p = self.out.join(rel);
-        if let Some(d) = p.parent() {
-            fs::create_dir_all(d)?;
-        }
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&p)
-            .with_context(|| format!("creating {}", p.display()))?;
-        file.write_all(data)?;
+        let p = bri_package::path::inside(&self.out, rel).map_err(anyhow::Error::msg)?;
+        bri_files::create_new(&p, data).with_context(|| format!("creating {}", p.display()))?;
         self.records.push(SourceRecord {
             path: rel.into(),
             sha256: sha(data),
@@ -96,35 +90,14 @@ impl Writer {
     }
 }
 
-// Requiring an existing parent and a fresh final directory avoids writes through
-// pre-existing output symlinks, junctions, or hard-linked files. Canonicalization
-// resolves aliases and `..` before comparing with the source installation.
-fn output_destination(root: &Path, out: &Path) -> Result<PathBuf> {
-    let root = root
-        .canonicalize()
-        .context("canonicalizing original installation")?;
-    let absolute = std::path::absolute(out)?;
-    let name = absolute
-        .file_name()
-        .context("output requires a final directory name")?;
-    let parent = absolute
-        .parent()
-        .context("output requires a parent")?
-        .canonicalize()
-        .context("output parent must already exist")?;
-    let destination = parent.join(name);
-    #[cfg(windows)]
-    let inside = PathBuf::from(destination.to_string_lossy().to_lowercase())
-        .starts_with(PathBuf::from(root.to_string_lossy().to_lowercase()));
-    #[cfg(not(windows))]
-    let inside = destination.starts_with(&root);
+// Keep the established existing-parent requirement for the CLI while using
+// the same protected-source resolver as the other offline importers.
+fn output_destination(sources: &[&Path], out: &Path) -> Result<PathBuf> {
+    let destination =
+        bri_package::path::fresh_destination(out, sources).map_err(anyhow::Error::msg)?;
     ensure!(
-        !inside,
-        "refusing to write inside the original installation"
-    );
-    ensure!(
-        fs::symlink_metadata(&destination).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
-        "output must be a new directory (existing paths are never overwritten)"
+        destination.parent().is_some_and(Path::is_dir),
+        "output parent must already exist"
     );
     Ok(destination)
 }
@@ -248,7 +221,19 @@ fn mission_info_name(mis: &str) -> Option<String> {
 }
 
 pub fn convert(inputs: &Inputs, out: &Path) -> Result<Report> {
-    let destination = output_destination(&inputs.v20_root, out)?;
+    let sources = [
+        &inputs.v20_root,
+        &inputs.client_gui,
+        &inputs.client_scripts,
+        &inputs.server_scripts,
+        &inputs.stock_client_defaults,
+    ];
+    let protected: Vec<&Path> = sources
+        .into_iter()
+        .chain(inputs.brick_catalog.as_ref())
+        .map(PathBuf::as_path)
+        .collect();
+    let destination = output_destination(&protected, out)?;
     fs::create_dir(&destination)?;
     let out = destination.as_path();
     let vfs = vfs::Vfs::open(&inputs.v20_root)?;
@@ -283,6 +268,7 @@ pub fn convert(inputs: &Inputs, out: &Path) -> Result<Report> {
             wanted.push(p);
         }
     }
+    let mut catalog_sources = Vec::new();
     if let Some(path) = &inputs.brick_catalog {
         #[derive(serde::Deserialize)]
         struct Icons {
@@ -292,7 +278,11 @@ pub fn convert(inputs: &Inputs, out: &Path) -> Result<Report> {
         struct Icon {
             icon_source: String,
         }
-        let catalog: Icons = serde_json::from_slice(&fs::read(path)?)?;
+        let bytes = bri_files::read_file_bounded(path, MAX_SCRIPT_BYTES)?;
+        let catalog: Icons = serde_json::from_slice(&bytes)?;
+        // Hash the same bytes actually parsed, in the established normalized
+        // receipt format. Do not reopen/discard another copy of the input.
+        let _ = source_receipt(path, bytes, &mut catalog_sources);
         ensure!(catalog.bricks.len() <= 4096, "excessive brick icon catalog");
         for entry in catalog.bricks {
             if entry.icon_source.is_empty() {
@@ -408,11 +398,13 @@ pub fn convert(inputs: &Inputs, out: &Path) -> Result<Report> {
     let client_text = read_text(&inputs.client_scripts, &mut sources)?;
     let server_text = read_text(&inputs.server_scripts, &mut sources)?;
     let defaults_text = read_text(&inputs.stock_client_defaults, &mut sources)?;
-    if let Some(path) = &inputs.brick_catalog {
-        let _ = read_text(path, &mut sources)?;
-    }
-    let gui_objects = torque::parse_objects(&gui_text);
-    let script_objects = torque::parse_objects(&client_text);
+    sources.extend(catalog_sources);
+    let gui_objects = torque::parse_objects(&gui_text)
+        .map_err(anyhow::Error::msg)
+        .context("reading GUI object literals")?;
+    let script_objects = torque::parse_objects(&client_text)
+        .map_err(anyhow::Error::msg)
+        .context("reading script object literals")?;
 
     // 4. Styles (profiles from both files; GUI-file definitions override).
     let mut profiles = BTreeMap::new();
@@ -628,11 +620,11 @@ mod tests {
         ));
         let root = dir.join("original");
         fs::create_dir_all(root.join("nested")).unwrap();
-        assert!(output_destination(&root, &root.join("new")).is_err());
-        assert!(output_destination(&root, &root.join("nested/../new")).is_err());
-        assert!(output_destination(&root, &dir.join("original/../original/new")).is_err());
-        assert!(output_destination(&root, &root).is_err());
-        assert!(output_destination(&root, &dir.join("new")).is_ok());
+        assert!(output_destination(&[&root], &root.join("new")).is_err());
+        assert!(output_destination(&[&root], &root.join("nested/../new")).is_err());
+        assert!(output_destination(&[&root], &dir.join("original/../original/new")).is_err());
+        assert!(output_destination(&[&root], &root).is_err());
+        assert!(output_destination(&[&root], &dir.join("new")).is_ok());
         assert!(!root.join("new").exists());
         // Synthetic fixtures only; this test never opens the real installation.
         fs::remove_dir_all(dir).unwrap();
@@ -640,7 +632,17 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_portable_output_paths() {
-        for path in ["../x", "/x", "C:/x", "a/../x", "a\\x", "a/x:stream", "a/x."] {
+        for path in [
+            "../x",
+            "/x",
+            "C:/x",
+            "a/../x",
+            "a\\x",
+            "a/x:stream",
+            "a/x.",
+            "CONIN$.png",
+            "a/NUL",
+        ] {
             assert!(!vfs::safe_relative(path), "{path}");
         }
         assert!(vfs::safe_relative("images/base/client/ui/button.png"));

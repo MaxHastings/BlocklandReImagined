@@ -197,9 +197,9 @@ the Add-On. Floats must be finite.
 | `shader(name_ptr, len) -> shader` | `render.shader` | One of the Add-On's shader files, checked at load. |
 | `sound_play(name_ptr, len, volume) -> i32` | `audio` | A sound file the Add-On lists, at the player's ears. |
 | `sound_at(name_ptr, len, volume, x, y, z) -> i32` | `audio` | The same, placed in the world: full within 10 units, gone by 90, on the effects channel. |
-| `key_down(key) -> i32` | `input.focused` | 1 if the key is down *and* the Add-On's panel has focus; always 0 otherwise. |
-| `send(ptr, len) -> i32` | `net.message` | A message to the Add-On's own server script. |
-| `recv(ptr, capacity) -> i32` | `net.message` | The next message from its server script: its length, -1 when none, or -2 - length when the buffer is too small. |
+| `key_down(key) -> i32` | `input.focused` | Host ABI only in this version: 1 if the key is down *and* the Add-On's panel has focus; the live client does not yet deliver panel focus/keys, so currently returns 0. |
+| `send(ptr, len) -> i32` | `net.message` | Host ABI mailbox only; the live client does not yet forward its outbox to the Add-On's server script. |
+| `recv(ptr, capacity) -> i32` | `net.message` | Host ABI mailbox only; the live client does not yet populate it. Returns the next message length, -1 when none, or -2 - length when the buffer is too small. |
 | `local_player() -> i32` | `world.read` | The viewing player's id. |
 | `life(player) -> i32` | `world.read` | Which life the player's body as drawn is (the tick it spawned, wrapped to 31 bits); -1 when there is no such player. The id stays the same across respawns, so a change is a new body; a corpse keeps the life it died in. It and the alive flag in `players()` follow the drawn pose (`avatar::drawn_life`), not the newest vitals, so they change exactly when the drawn body does. |
 | `players(ptr, capacity) -> i32` | `world.read` | Writes up to `capacity` players as the game draws them, 16 f32 each: id, flags (1 the viewer, 2 alive, 4 crouched), feet xyz, eye xyz, look xyz, velocity xyz, archetype kind, held image kind (from `archetype_kind`/`image_kind`, -1 otherwise). Returns how many. |

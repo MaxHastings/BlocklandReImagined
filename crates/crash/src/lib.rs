@@ -13,7 +13,7 @@
 //! [`KEEP_CRASHES`] crash reports are kept.
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
@@ -38,6 +38,9 @@ pub const NATIVE_CAPTURE_WAIT: std::time::Duration =
     windows::DUMP_WAIT.saturating_add(windows::DRAIN_WAIT);
 /// Lines of the session log copied into a crash report.
 const LOG_TAIL: usize = 200;
+// A crash after a long session or under memory pressure must not allocate
+// the entire log to retain its final lines.
+const LOG_TAIL_BYTES: u64 = 256 * 1024;
 
 /// Where this run's files live. Held for the life of the program.
 #[derive(Debug)]
@@ -49,6 +52,7 @@ pub struct Capture {
 }
 
 static STATE: OnceLock<State> = OnceLock::new();
+static INSTALL: Mutex<()> = Mutex::new(());
 struct State {
     directory: PathBuf,
     session_log: PathBuf,
@@ -65,6 +69,7 @@ struct State {
 /// (normally `<game>/logs`, then a per-user fallback for read-only installs).
 /// Idempotent: later calls return the first installation's paths.
 pub fn install(program: &str, candidates: &[PathBuf]) -> io::Result<Capture> {
+    let _install = INSTALL.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(state) = STATE.get() {
         return Ok(state.capture());
     }
@@ -75,7 +80,7 @@ pub fn install(program: &str, candidates: &[PathBuf]) -> io::Result<Capture> {
         .ok_or_else(|| io::Error::other("No writable log directory"))?;
     let previous_crash = unseen_crash(&directory);
     rotate(&directory, "session-", KEEP_SESSIONS.saturating_sub(1))?;
-    rotate(&directory, "crash-", KEEP_CRASHES)?;
+    rotate_crashes(&directory, KEEP_CRASHES)?;
     rotate(&directory, "seen-", KEEP_CRASHES)?;
     let stamp = timestamp(SystemTime::now());
     let session_log = unique(&directory, &format!("session-{stamp}"), "log");
@@ -97,13 +102,19 @@ pub fn install(program: &str, candidates: &[PathBuf]) -> io::Result<Capture> {
         dialogs: std::sync::atomic::AtomicBool::new(false),
         writing: Mutex::new(()),
     };
+    #[cfg(windows)]
+    if let Err(error) = windows::install(log) {
+        // A tee may have been created before the dump worker failed.
+        // Restore stderr and leave installation retryable, never publish
+        // a capture that does not actually have its hooks.
+        windows::finish();
+        return Err(error);
+    }
+    #[cfg(not(windows))]
+    drop(log);
     if STATE.set(state).is_err() {
         return Ok(STATE.get().expect("installed").capture());
     }
-    #[cfg(windows)]
-    windows::install(log)?;
-    #[cfg(not(windows))]
-    drop(log);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if let Some(state) = STATE.get()
@@ -283,8 +294,7 @@ impl State {
     fn write_panic(&self, info: &std::panic::PanicHookInfo<'_>) -> io::Result<PathBuf> {
         let _guard = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         let stamp = timestamp(SystemTime::now());
-        let path = unique(&self.directory, &format!("crash-{stamp}"), "txt");
-        let mut file = File::create(&path)?;
+        let (path, mut file) = create_crash_report(&self.directory, &stamp)?;
         let thread = std::thread::current();
         let message = info
             .payload()
@@ -326,7 +336,7 @@ impl State {
         Ok(path)
     }
     fn append_log_tail(&self, out: &mut impl Write) -> io::Result<()> {
-        let log = fs::read(&self.session_log).unwrap_or_default();
+        let (log, truncated) = log_tail(&self.session_log).unwrap_or_default();
         let text = String::from_utf8_lossy(&log);
         let lines: Vec<_> = text.lines().collect();
         writeln!(
@@ -334,11 +344,30 @@ impl State {
             "\nlast {LOG_TAIL} lines of {}:",
             self.session_log.display()
         )?;
+        if truncated && lines.len() <= LOG_TAIL {
+            writeln!(out, "(earlier log bytes omitted)")?;
+        }
         for line in &lines[lines.len().saturating_sub(LOG_TAIL)..] {
             writeln!(out, "{line}")?;
         }
         Ok(())
     }
+}
+
+/// Read at most the bounded suffix of a potentially very large log.
+fn log_tail(path: &Path) -> io::Result<(Vec<u8>, bool)> {
+    let mut file = File::open(path)?;
+    let offset = file.metadata()?.len().saturating_sub(LOG_TAIL_BYTES);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file.take(LOG_TAIL_BYTES).read_to_end(&mut bytes)?;
+    if offset > 0
+        && let Some(newline) = bytes.iter().position(|b| *b == b'\n')
+    {
+        // Discard a potentially partial first line.
+        bytes.drain(..=newline);
+    }
+    Ok((bytes, offset > 0))
 }
 
 #[cfg(windows)]
@@ -425,6 +454,90 @@ fn rotate(dir: &Path, prefix: &str, keep: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// Parse only our own crash report/dump names. Numeric suffixes order
+/// incidents in the same second; other files are not rotation candidates.
+fn crash_incident(stem: &str) -> Option<(&str, u64)> {
+    let rest = stem.strip_prefix("crash-")?;
+    let stamp = rest.get(..15)?;
+    if stamp.as_bytes()[8] != b'-'
+        || !stamp
+            .as_bytes()
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 8 || b.is_ascii_digit())
+    {
+        return None;
+    }
+    let suffix = &rest[15..];
+    let number = if suffix.is_empty() {
+        1
+    } else {
+        suffix.strip_prefix('-')?.parse().ok()?
+    };
+    (number > 0).then_some((stamp, number))
+}
+
+/// Retain whole crash incidents, even when one consists of a dump and a
+/// report. An orphan from an interrupted older capture still counts as one.
+fn rotate_crashes(dir: &Path, keep: usize) -> io::Result<()> {
+    let mut incidents = std::collections::BTreeMap::<(String, u64), Vec<PathBuf>>::new();
+    for file in fs::read_dir(dir)?.filter_map(Result::ok) {
+        if !file.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let path = file.path();
+        if !matches!(
+            path.extension().and_then(|x| x.to_str()),
+            Some("txt" | "dmp")
+        ) {
+            continue;
+        }
+        if let Some((stamp, number)) = path
+            .file_stem()
+            .and_then(|x| x.to_str())
+            .and_then(crash_incident)
+        {
+            incidents
+                .entry((stamp.to_owned(), number))
+                .or_default()
+                .push(path);
+        }
+    }
+    let excess = incidents.len().saturating_sub(keep);
+    for (_, files) in incidents.into_iter().take(excess) {
+        for old in files {
+            let _ = fs::remove_file(old);
+        }
+    }
+    Ok(())
+}
+
+/// Atomically reserve the report before a native dump worker receives the
+/// paired name. Never overwrite a Rust report or an older orphaned dump.
+fn create_crash_report(dir: &Path, stamp: &str) -> io::Result<(PathBuf, File)> {
+    for number in 1.. {
+        let stem = if number == 1 {
+            format!("crash-{stamp}")
+        } else {
+            format!("crash-{stamp}-{number}")
+        };
+        let report = dir.join(format!("{stem}.txt"));
+        if report.with_extension("dmp").exists() {
+            continue;
+        }
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&report)
+        {
+            Ok(file) => return Ok((report, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("unbounded crash incident suffixes")
+}
+
 /// `<stem>.<ext>`, or `<stem>-2.<ext>` and so on if that name is taken.
 fn unique(dir: &Path, stem: &str, ext: &str) -> PathBuf {
     let first = dir.join(format!("{stem}.{ext}"));
@@ -463,6 +576,48 @@ pub fn timestamp(time: SystemTime) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn crash_incidents_reserve_both_names_and_rotate_as_pairs() {
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = "20261226-120000";
+        let (rust, mut file) = create_crash_report(dir.path(), stamp).unwrap();
+        writeln!(file, "original Rust panic").unwrap();
+        drop(file);
+        File::create(dir.path().join(format!("crash-{stamp}-2.dmp"))).unwrap();
+        let (native, file) = create_crash_report(dir.path(), stamp).unwrap();
+        drop(file);
+        assert_eq!(
+            native.file_name().unwrap(),
+            format!("crash-{stamp}-3.txt").as_str()
+        );
+        assert_eq!(fs::read_to_string(&rust).unwrap(), "original Rust panic\n");
+        File::create(native.with_extension("dmp")).unwrap();
+        let newest = dir.path().join("crash-20261226-120001.txt");
+        File::create(&newest).unwrap();
+        let unrelated = dir.path().join("crash-not-an-incident.txt");
+        File::create(&unrelated).unwrap();
+        rotate_crashes(dir.path(), 2).unwrap();
+        assert!(!rust.exists());
+        assert!(!dir.path().join(format!("crash-{stamp}-2.dmp")).exists());
+        assert!(native.exists() && native.with_extension("dmp").exists());
+        assert!(newest.exists() && unrelated.exists());
+    }
+
+    #[test]
+    fn crash_tail_reads_only_the_bounded_suffix() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("long.log");
+        let mut file = File::create(&log).unwrap();
+        file.write_all(&vec![b'x'; LOG_TAIL_BYTES as usize * 2])
+            .unwrap();
+        writeln!(file, "\nlast known line").unwrap();
+        drop(file);
+        let (tail, truncated) = log_tail(&log).unwrap();
+        assert!(truncated);
+        assert!(tail.len() <= LOG_TAIL_BYTES as usize);
+        assert_eq!(&tail, b"last known line\n");
+    }
 
     #[test]
     fn timestamps_are_sortable_utc() {

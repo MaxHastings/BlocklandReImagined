@@ -294,7 +294,7 @@ impl Session {
             return false;
         };
         let state = peer.player.state();
-        let head = feet.y + crate::water::body_height(state, peer.player.tuning()) * state.scale;
+        let head = feet.y + crate::water::body_height(state, peer.player.tuning());
         top > feet.y && bottom < head
     }
 
@@ -2720,7 +2720,7 @@ impl Session {
 
     fn bot_exit_supported(&self, bot: OwnerId, feet: Vec3) -> bool {
         let tuning = self.peers[&bot].player.tuning();
-        let body = Body::of(tuning, self.peers[&bot].player.state().scale);
+        let body = Body::of_effective(tuning, self.peers[&bot].player.state().scale);
         let terrain = |o, d, r| self.simulation.terrain_ray(o, d, r);
         let waters = self.simulation.liquids();
         let ground = Ground {

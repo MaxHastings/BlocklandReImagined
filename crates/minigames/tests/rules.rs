@@ -831,7 +831,7 @@ fn registry_capacity_and_ready_gate_are_explicit() {
 }
 
 #[test]
-fn malformed_snapshot_deadline_and_membership_cannot_panic_later() {
+fn malformed_snapshot_deadline_and_membership_are_rejected() {
     let mut w = world(PolicyMode::Internet);
     let a = connect(&mut w, 1);
     create(&mut w, a, 0);
@@ -839,7 +839,8 @@ fn malformed_snapshot_deadline_and_membership_cannot_panic_later() {
     w.died(a, current, None).unwrap();
     let bytes = w.save().unwrap();
     let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    value["players"][0]["life"]["Dead"]["ready_at"] = 0.into();
+    value["players"][0]["life"]["Dead"]["ready_at"] =
+        (w.tick() + manual_respawn_ticks(Settings::default().respawn_ms) + 1).into();
     assert!(
         MinigamesWorld::restore(&serde_json::to_vec(&value).unwrap(), w.catalog().clone()).is_err()
     );

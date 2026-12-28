@@ -11,14 +11,26 @@ pub const MOST_BRICKS: usize = 20_000;
 /// Most updates the backlog holds (at 20 updates a second, a few minutes
 /// of a busy build).
 pub const MOST_UPDATES: usize = 4096;
+/// Retained versions may contain large event/string payloads. Charge the
+/// shared brick storage bound, not just count, within one decoded frame's
+/// existing memory budget; an older resume simply gets a full world.
+pub const MOST_BYTES: u64 = crate::codec::MAX_DECODED as u64;
 
 /// Recent updates' brick changes by the cursor each update moved to.
+#[derive(Debug)]
+struct RetainedUpdate {
+    cursor: u64,
+    changes: BTreeMap<BrickId, Option<Brick>>,
+    bytes: u64,
+}
+
 #[derive(Debug)]
 pub struct Backlog {
     /// Changes since any cursor at or after this are all here.
     floor: u64,
-    updates: VecDeque<(u64, BTreeMap<BrickId, Option<Brick>>)>,
+    updates: VecDeque<RetainedUpdate>,
     bricks: usize,
+    bytes: u64,
 }
 impl Backlog {
     /// An empty backlog current to `cursor`.
@@ -27,6 +39,7 @@ impl Backlog {
             floor: cursor,
             updates: VecDeque::new(),
             bricks: 0,
+            bytes: 0,
         }
     }
     /// The world was replaced (a map change at `cursor`): nothing held
@@ -36,6 +49,7 @@ impl Backlog {
     pub fn reset(&mut self, cursor: u64) {
         self.updates.clear();
         self.bricks = 0;
+        self.bytes = 0;
         self.floor = cursor.saturating_add(1);
     }
     /// Keep an update's changes; `cursor` is the one it moved clients to.
@@ -43,23 +57,43 @@ impl Backlog {
         if bricks.is_empty() {
             return;
         }
-        if bricks.len() > MOST_BRICKS {
+        let bytes = if bricks.len() > MOST_BRICKS {
+            None
+        } else {
+            bricks.values().try_fold(0u64, |total, brick| {
+                let bytes = total.checked_add(brick.as_ref().map_or(32, Brick::stored_bound))?;
+                (bytes <= MOST_BYTES).then_some(bytes)
+            })
+        };
+        let Some(bytes) = bytes else {
             // One update bigger than the whole backlog (a build loaded):
             // nothing before it can be resumed over either.
             self.updates.clear();
             self.bricks = 0;
+            self.bytes = 0;
             self.floor = cursor;
             return;
-        }
-        self.updates.push_back((cursor, bricks.clone()));
-        self.bricks += bricks.len();
-        while self.bricks > MOST_BRICKS || self.updates.len() > MOST_UPDATES {
-            let Some((forgotten, changes)) = self.updates.pop_front() else {
+        };
+        // Evict first: an admissible new update need not temporarily
+        // coexist with all the older retained payloads.
+        while self.bricks + bricks.len() > MOST_BRICKS
+            || self.updates.len() >= MOST_UPDATES
+            || self.bytes + bytes > MOST_BYTES
+        {
+            let Some(forgotten) = self.updates.pop_front() else {
                 break;
             };
-            self.bricks -= changes.len();
-            self.floor = forgotten;
+            self.bricks -= forgotten.changes.len();
+            self.bytes -= forgotten.bytes;
+            self.floor = forgotten.cursor;
         }
+        self.updates.push_back(RetainedUpdate {
+            cursor,
+            changes: bricks.clone(),
+            bytes,
+        });
+        self.bricks += bricks.len();
+        self.bytes += bytes;
     }
     /// Every brick changed after `cursor` up to `now` (the host's current
     /// cursor), latest change per brick, or `None` when the backlog no
@@ -70,9 +104,9 @@ impl Backlog {
             return None;
         }
         let mut changes = BTreeMap::new();
-        for (at, bricks) in &self.updates {
-            if *at > cursor {
-                changes.extend(bricks.iter().map(|(id, b)| (*id, b.clone())));
+        for update in &self.updates {
+            if update.cursor > cursor {
+                changes.extend(update.changes.iter().map(|(id, b)| (*id, b.clone())));
             }
         }
         Some(changes)
@@ -148,6 +182,23 @@ mod tests {
         );
         assert!(backlog.changes_since(5, 6).is_none());
         assert!(backlog.changes_since(6, 6).unwrap().is_empty());
+    }
+    #[test]
+    fn large_retained_versions_are_charged_before_cloning() {
+        // Use a small fixture budget through accounting injection rather
+        // than allocating 128 MB of strings to check byte eviction.
+        let mut backlog = Backlog::new(0);
+        let first = update([(1, true)]);
+        backlog.record(1, &first);
+        assert_eq!(backlog.bytes, first[&1].as_ref().unwrap().stored_bound());
+        backlog.updates[0].bytes = MOST_BYTES;
+        backlog.bytes = MOST_BYTES;
+        backlog.record(2, &update([(2, true)]));
+        assert!(backlog.changes_since(0, 2).is_none());
+        assert_eq!(backlog.changes_since(1, 2).unwrap().len(), 1);
+        assert!(backlog.bytes < MOST_BYTES);
+        backlog.reset(2);
+        assert_eq!(backlog.bytes, 0);
     }
     #[test]
     fn a_map_change_forgets_everything_including_its_own_cursor() {

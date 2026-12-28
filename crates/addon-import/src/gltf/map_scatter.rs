@@ -111,8 +111,16 @@ pub(super) fn layers(
                 .iter()
                 .map(|w| format!("scatter layer {layer}: {w}")),
         );
-        let bytes = std::fs::read(path.parent().unwrap_or(Path::new(".")).join(file))
-            .with_context(|| format!("Reading scatter layer {layer}'s placements {file}"))?;
+        let folder = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let placement = bri_package::path::inside(folder, file).map_err(anyhow::Error::msg)?;
+        let bytes = bri_files::read_file_bounded(
+            &placement,
+            (16 + scatter::MAX_INSTANCES * scatter::RECORD_BYTES) as u64,
+        )
+        .with_context(|| format!("Reading scatter layer {layer}'s placements {file}"))?;
         let given = scatter::decode(&bytes)
             .with_context(|| format!("Scatter layer {layer}'s placements"))?;
         ensure!(!given.is_empty(), "Scatter layer {layer} has no placements");

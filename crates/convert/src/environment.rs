@@ -5,7 +5,7 @@ use bri_content::{
     scene::{Kind, Scene},
 };
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs::File, io::Read, path::Path};
+use std::{collections::BTreeMap, fs::File, path::Path};
 const LIMIT: u64 = 32 * 1024 * 1024;
 /// Read a bounded original resource without extracting archives or executing code.
 pub fn read_original(root: &Path, name: &str) -> Result<Option<Vec<u8>>> {
@@ -13,77 +13,100 @@ pub fn read_original(root: &Path, name: &str) -> Result<Option<Vec<u8>>> {
         bri_content::brick_materials::safe_relative(name),
         "Unsafe original environment path"
     );
-    // Compare canonical paths on both sides: Windows canonical paths carry
-    // a `\\?\` prefix that a plain root never starts with.
-    let root = &root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    let mut path = root.join(name);
-    if !path.exists() {
-        // Blockland ran on Windows: a mission's `sky_spooky3` is the
-        // installation's `Sky_Spooky3`.
-        if let Some(found) = case_insensitive(root, name) {
-            path = found;
-        }
-    }
-    if path.is_file() {
-        let path = path.canonicalize()?;
-        ensure!(
-            path.starts_with(root),
-            "Original environment path escapes installation"
-        );
-        let mut bytes = vec![];
-        File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
-        ensure!(bytes.len() as u64 <= LIMIT, "Oversized original resource");
-        return Ok(Some(bytes));
+    let root = match root.canonicalize() {
+        Ok(root) => root,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    // Torque mounts loose resources before archives and resolves names
+    // case-insensitively on every platform. A matching archive spelling is
+    // just as important as a matching member spelling.
+    if let Some(path) = case_insensitive(&root, name)?
+        && path.is_file()
+    {
+        return Ok(Some(bri_files::read_file_bounded(&path, LIMIT)?));
     }
     if let Some(rest) = name
         .get(8..)
         .filter(|_| name[..8].eq_ignore_ascii_case("Add-Ons/"))
     {
         let (addon, member) = rest.split_once('/').context("Invalid add-on path")?;
-        let path = root.join("Add-Ons").join(format!("{addon}.zip"));
-        if path.is_file() {
-            let path = path.canonicalize()?;
-            ensure!(
-                path.starts_with(root),
-                "Original archive escapes installation"
-            );
+        let archive = format!("Add-Ons/{addon}.zip");
+        if let Some(path) = case_insensitive(&root, &archive)?
+            && path.is_file()
+        {
             let mut zip = zip::ZipArchive::new(File::open(path)?)?;
+            ensure!(zip.len() <= 65536, "Environment archive member budget");
             let matches: Vec<_> = zip
                 .file_names()
                 .filter(|n| n.eq_ignore_ascii_case(member))
                 .map(str::to_owned)
                 .collect();
-            ensure!(matches.len() <= 1, "Ambiguous environment archive member");
+            ensure!(
+                matches.len() <= 1,
+                "Ambiguous environment archive member {member}"
+            );
             if let Some(name) = matches.first() {
-                let mut bytes = vec![];
-                zip.by_name(name)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
+                let member = zip.by_name(name)?;
                 ensure!(
-                    bytes.len() as u64 <= LIMIT,
+                    member.size() <= LIMIT,
                     "Oversized environment archive member"
                 );
-                return Ok(Some(bytes));
+                return Ok(Some(bri_files::read_bounded(member, LIMIT)?));
             }
         }
     }
     Ok(None)
 }
-/// `name` under `root` matched one folder at a time ignoring case, when
-/// exactly one entry matches each part.
-fn case_insensitive(root: &Path, name: &str) -> Option<std::path::PathBuf> {
+
+/// Resolve the actual unique directory entry, not a guessed spelling. Missing
+/// paths are optional resources; unreadable or ambiguous paths are errors.
+fn case_insensitive(root: &Path, name: &str) -> Result<Option<std::path::PathBuf>> {
     let mut path = root.to_path_buf();
     for part in name.split('/') {
-        let mut matches = std::fs::read_dir(&path)
-            .ok()?
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(part));
-        let entry = matches.next()?;
-        if matches.next().is_some() {
-            return None;
+        let entries = match std::fs::read_dir(&path) {
+            Ok(entries) => entries,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(e) => {
+                return Err(e)
+                    .with_context(|| format!("Reading original directory {}", path.display()));
+            }
+        };
+        let mut found = None;
+        for entry in entries {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(part)
+            {
+                ensure!(
+                    found.replace(entry.path()).is_none(),
+                    "Ambiguous original environment path {name}"
+                );
+            }
         }
-        path = entry.path();
+        let Some(entry) = found else {
+            return Ok(None);
+        };
+        let meta = std::fs::symlink_metadata(&entry)?;
+        ensure!(
+            !bri_files::is_link(&meta),
+            "Linked original environment resource {}",
+            entry.display()
+        );
+        path = entry;
     }
-    Some(path)
+    Ok(Some(path))
 }
+
 fn vector<const N: usize>(
     p: &BTreeMap<String, String>,
     key: &str,
@@ -421,6 +444,54 @@ mod tests {
             )?,
         )?;
         Ok((fixture, env))
+    }
+
+    #[test]
+    fn archived_resource_uses_actual_casefolded_spelling_and_yields_to_loose() -> Result<()> {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!(
+            "bri-casefold-resource-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        let fixture = SkyFixture(root.clone());
+        let addons = root.join("Add-Ons");
+        std::fs::create_dir_all(&addons)?;
+        let archive = addons.join("Map_Slate.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&archive)?);
+        zip.start_file("Actual.PNG", zip::write::SimpleFileOptions::default())?;
+        zip.write_all(b"archive bytes")?;
+        zip.finish()?;
+        let resolved = case_insensitive(&root, "add-ons/map_slate.zip")?.unwrap();
+        // This assertion verifies the lookup's actual directory spelling even
+        // on Windows, where opening the guessed lowercase path also succeeds.
+        assert_eq!(resolved.file_name().unwrap(), "Map_Slate.zip");
+        assert_eq!(
+            read_original(&root, "add-ons/map_slate/actual.png")?.unwrap(),
+            b"archive bytes"
+        );
+        let loose = addons.join("Map_Slate");
+        std::fs::create_dir(&loose)?;
+        std::fs::write(loose.join("actual.png"), b"loose bytes")?;
+        assert_eq!(
+            read_original(&root, "ADD-ONS/MAP_SLATE/ACTUAL.PNG")?.unwrap(),
+            b"loose bytes"
+        );
+        assert!(read_original(&root, "Add-Ons/Map_Slate/missing.png")?.is_none());
+        #[cfg(not(windows))]
+        {
+            // A case-sensitive filesystem can contain both spellings. Do not
+            // assert a duplicate on case-insensitive macOS filesystems.
+            let other = addons.join("map_slate.ZIP");
+            if !other.exists() {
+                std::fs::copy(&archive, &other)?;
+                assert!(read_original(&root, "Add-Ons/Map_Slate/missing.png").is_err());
+            }
+        }
+        drop(fixture);
+        Ok(())
     }
 
     #[test]

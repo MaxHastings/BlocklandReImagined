@@ -114,6 +114,7 @@ impl MinigamesWorld {
                 last_join: None,
                 team: None,
                 respawn_held: false,
+                initial_spawn_pending: false,
             },
         );
         Ok(id)
@@ -238,25 +239,34 @@ impl MinigamesWorld {
         let value = self.players[&p].score.saturating_add(i64::from(delta));
         self.score(p, value, out);
     }
+    /// The team's authored body takes precedence at both spawn and live
+    /// settings updates. Host chosen-body rules still outrank this equipment.
+    fn equipment_body<'a>(
+        settings: &'a Settings,
+        teams: &'a Teams,
+        team: Option<TeamId>,
+    ) -> &'a str {
+        team.and_then(|id| teams.get(id))
+            .and_then(|team| team.player_type.as_deref())
+            .unwrap_or(&settings.player_type)
+    }
+    fn player_equipment(&self, game: &MiniGame, player: &PlayerState) -> Equipment {
+        let mut equipment = game.settings.equipment(&self.catalog);
+        equipment.player_type =
+            Self::equipment_body(&game.settings, &game.teams, player.team).to_owned();
+        equipment
+    }
     fn spawn(&mut self, player: PlayerId, reason: SpawnReason, out: &mut Vec<Effect>) {
         let life = self.alloc_life();
         let p = &self.players[&player];
         let equipment = p.game.map(|id| {
             let g = &self.games[&id];
-            let mut equipment = g.settings.equipment(&self.catalog);
-            // A team's own body outranks the game's.
-            if let Some(body) = p
-                .team
-                .and_then(|t| g.teams.get(t))
-                .and_then(|t| t.player_type.clone())
-            {
-                equipment.player_type = body;
-            }
-            equipment
+            self.player_equipment(g, p)
         });
         let p = self.players.get_mut(&player).expect("validated player");
         p.life = LifeState::Alive { life };
         p.respawn_held = false;
+        p.initial_spawn_pending = false;
         out.push(Effect::Spawn {
             player,
             life,
@@ -292,6 +302,7 @@ impl MinigamesWorld {
             let p = self.players.get_mut(&player).expect("validated player");
             p.life = LifeState::Dead { life, ready_at };
             p.respawn_held = true;
+            p.initial_spawn_pending = true;
             out.push(Effect::Held { player });
         } else {
             self.spawn(player, SpawnReason::Join, out);
@@ -400,32 +411,40 @@ impl MinigamesWorld {
         let old = self.games[&id].settings.clone();
         let members: Vec<_> = self.games[&id].members.iter().copied().collect();
         let slots = std::array::from_fn(|i| old.loadout[i] != settings.loadout[i]);
-        let equipment = settings.equipment(&self.catalog);
         let game = self.games.get_mut(&id).expect("validated game");
         game.settings = settings.clone();
         game.ball_update_at = Some(self.tick.saturating_add(6));
         for p in members {
             if old.respawn_ms != settings.respawn_ms
+                && !self.players[&p].initial_spawn_pending
                 && let LifeState::Dead { life, ready_at } = self.players[&p].life
             {
-                let died_at = ready_at - manual_respawn_ticks(old.respawn_ms);
-                let ready_at = died_at.saturating_add(manual_respawn_ticks(settings.respawn_ms));
-                self.players.get_mut(&p).expect("validated player").life =
-                    LifeState::Dead { life, ready_at };
-                out.push(Effect::RespawnDeadline {
-                    player: p,
-                    life,
-                    ready_at,
-                });
+                // Only a real death/removal owns the respawn timer. A held
+                // initial spawn is eligible when its independent hold lifts.
+                if let Some(died_at) = ready_at.checked_sub(manual_respawn_ticks(old.respawn_ms)) {
+                    let ready_at =
+                        died_at.saturating_add(manual_respawn_ticks(settings.respawn_ms));
+                    self.players.get_mut(&p).expect("validated player").life =
+                        LifeState::Dead { life, ready_at };
+                    out.push(Effect::RespawnDeadline {
+                        player: p,
+                        life,
+                        ready_at,
+                    });
+                }
             }
             if old.use_spawn_bricks != settings.use_spawn_bricks {
                 self.spawn(p, SpawnReason::SpawnSettingChanged, out);
             } else if matches!(self.players[&p].life, LifeState::Alive { .. }) {
+                let game = &self.games[&id];
+                let player = &self.players[&p];
+                let equipment = self.player_equipment(game, player);
+                let previous_body = Self::equipment_body(&old, &game.teams, player.team);
                 out.push(Effect::ApplyEquipment {
                     player: p,
-                    equipment: equipment.clone(),
+                    change_player_type: previous_body != equipment.player_type,
+                    equipment,
                     changed_slots: slots,
-                    change_player_type: old.player_type != settings.player_type,
                     cancel_building: old.enable_building && !settings.enable_building,
                     unmount_paint: old.enable_painting && !settings.enable_painting,
                 });
@@ -872,10 +891,9 @@ impl MinigamesWorld {
                 None => self.add_score(victim, s.points_die, &mut out),
             }
         }
-        self.players
-            .get_mut(&victim)
-            .expect("validated player")
-            .life = LifeState::Dead { life, ready_at };
+        let victim_state = self.players.get_mut(&victim).expect("validated player");
+        victim_state.life = LifeState::Dead { life, ready_at };
+        victim_state.initial_spawn_pending = false;
         out.push(Effect::Death {
             player: victim,
             life,

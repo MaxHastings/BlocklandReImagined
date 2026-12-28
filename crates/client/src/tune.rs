@@ -90,15 +90,17 @@ impl TuneWindow {
         self.sent.clear();
         self.status = why.to_string();
     }
-    /// What Undo Changes sends: each changed number as it was.
-    pub fn undo(&mut self, archetypes: &Archetypes) -> Vec<(String, f32)> {
-        let undo: Vec<(String, f32)> = self
-            .changes(archetypes)
+    /// What Undo Changes sends: each changed number as it was. Preparing
+    /// the request must not discard admitted edits if the local queue fails.
+    pub fn undo(&self, archetypes: &Archetypes) -> Vec<(String, f32)> {
+        self.changes(archetypes)
             .into_iter()
             .filter_map(|(path, _)| Some((path.clone(), *self.saved.get(&path)?)))
-            .collect();
+            .collect()
+    }
+    /// The Undo request was admitted (or there was nothing to restore).
+    pub fn undo_sent(&mut self) {
         self.sent.clear();
-        undo
     }
     /// The body's numbers, and those just sent, are now its file's.
     pub fn saved(&mut self, archetypes: &Archetypes) {
@@ -277,6 +279,17 @@ mod tests {
             window.changes(&table),
             [(jump.path.clone(), jump.value + 2.0)]
         );
+        // Preparing undo is read-only: a failed transport admission cannot
+        // discard the earlier admitted edit. Only accepted undo clears it.
+        assert_eq!(window.undo(&table), [(jump.path.clone(), jump.value)]);
+        assert_eq!(
+            window.changes(&table),
+            [(jump.path.clone(), jump.value + 2.0)]
+        );
+        window.undo_sent();
+        assert!(window.changes(&table).is_empty());
+        // Re-admit the edit before testing authoritative refusal.
+        window.sending(&[(jump.path.clone(), jump.value + 2.0)]);
         // The host refused it: nothing waits, and the window says why.
         window.refused("Not tuned: too fast");
         assert!(window.changes(&table).is_empty());

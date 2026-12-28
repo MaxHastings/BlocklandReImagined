@@ -4,7 +4,10 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek};
+
+const MAX_MEMBER_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 65536;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -12,7 +15,11 @@ use sha2::{Digest, Sha256};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Container {
     Loose(PathBuf),
-    Zip { archive: String, member: String },
+    Zip {
+        archive: String,
+        member: String,
+        index: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -36,7 +43,9 @@ impl Entry {
     pub fn evidence_label(&self) -> String {
         match &self.container {
             Container::Loose(_) => self.path.clone(),
-            Container::Zip { archive, member } => format!("{archive}!{member}"),
+            Container::Zip {
+                archive, member, ..
+            } => format!("{archive}!{member}"),
         }
     }
     pub fn extension(&self) -> String {
@@ -89,21 +98,24 @@ fn package_of(path: &str) -> String {
 impl Vfs {
     /// Index `base/` and `Add-Ons/` (loose files and zip members).
     pub fn open(root: &Path) -> Result<Self, String> {
-        if !root.join("base").is_dir() {
+        let root = root
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", root.display()))?;
+        if !bri_package::path::inside(&root, "base")?.is_dir() {
             return Err(format!(
                 "{} does not look like a Blockland installation (no base/)",
                 root.display()
             ));
         }
         let mut vfs = Vfs {
-            root: root.to_path_buf(),
+            root: root.clone(),
             entries: BTreeMap::new(),
             archives: Vec::new(),
             problems: Vec::new(),
         };
         let mut loose = Vec::new();
         for top in ["base", "Add-Ons"] {
-            let dir = root.join(top);
+            let dir = bri_package::path::inside(&root, top)?;
             if dir.is_dir() {
                 walk(&dir, &mut loose)
                     .map_err(|e| format!("cannot list {}: {e}", dir.display()))?;
@@ -111,7 +123,7 @@ impl Vfs {
         }
         // Top-level executable is indexed for engine-string evidence only.
         for f in ["blocklandv20.exe", "Blockland.exe"] {
-            let p = root.join(f);
+            let p = bri_package::path::inside(&root, f)?;
             if p.is_file() {
                 loose.push(p);
             }
@@ -119,11 +131,18 @@ impl Vfs {
         loose.sort();
         for p in loose {
             let rel = p
-                .strip_prefix(root)
-                .unwrap_or(&p)
+                .strip_prefix(&root)
+                .map_err(|_| format!("source escaped root: {}", p.display()))?
                 .to_string_lossy()
                 .replace('\\', "/");
-            let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            if let Some(problem) = bri_package::path::problem(&rel) {
+                vfs.problems
+                    .push(format!("unsafe source path {rel}: {problem}"));
+                continue;
+            }
+            let size = fs::metadata(&p)
+                .map_err(|e| format!("{}: {e}", p.display()))?
+                .len();
             let is_addon_zip = rel.to_ascii_lowercase().starts_with("add-ons/")
                 && rel.to_ascii_lowercase().ends_with(".zip")
                 && rel.matches('/').count() == 1;
@@ -161,22 +180,33 @@ impl Vfs {
     }
 
     fn index_zip(&mut self, path: &Path, rel: &str) {
-        let bytes = match fs::read(path) {
-            Ok(b) => b,
+        let indexed = (|| -> Result<_, std::io::Error> {
+            // Hash the archive in bounded chunks, then parse the central
+            // directory without retaining a second full compressed copy.
+            let mut file = fs::File::open(path)?;
+            let mut digest = Sha256::new();
+            let mut buffer = [0u8; 64 * 1024];
+            loop {
+                let n = file.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                digest.update(&buffer[..n]);
+            }
+            let size = file.metadata()?.len();
+            file.rewind()?;
+            Ok((file, format!("{:x}", digest.finalize()), size))
+        })();
+        let (file, sha, archive_bytes) = match indexed {
+            Ok(v) => v,
             Err(e) => {
                 self.problems.push(format!("cannot read {rel}: {e}"));
                 return;
             }
         };
-        let stem = rel
-            .rsplit('/')
-            .next()
-            .unwrap_or(rel)
-            .trim_end_matches(".zip")
-            .trim_end_matches(".ZIP")
-            .to_string();
-        let sha = sha256_hex(&bytes);
-        let mut zip = match zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())) {
+        let base = rel.rsplit('/').next().unwrap_or(rel);
+        let stem = base[..base.len() - 4].to_string(); // .zip is case-insensitive
+        let mut zip = match zip::ZipArchive::new(file) {
             Ok(z) => z,
             Err(e) => {
                 self.problems
@@ -184,6 +214,11 @@ impl Vfs {
                 return;
             }
         };
+        if zip.len() > MAX_ARCHIVE_ENTRIES {
+            self.problems
+                .push(format!("{rel}: archive entry budget exceeded"));
+            return;
+        }
         let mut members = 0;
         for i in 0..zip.len() {
             let Ok(f) = zip.by_index(i) else {
@@ -194,16 +229,26 @@ impl Vfs {
             if f.is_dir() {
                 continue;
             }
-            let member = f.name().replace('\\', "/");
-            let vpath = format!("Add-Ons/{stem}/{member}");
+            // Keep the literal archive identity separate from the
+            // Windows-style normalized lookup key. Duplicate members also
+            // retain the exact selected entry index.
+            let member = f.name().to_string();
+            let normalized = member.replace('\\', "/");
+            let vpath = format!("Add-Ons/{stem}/{normalized}");
             members += 1;
             let size = f.size();
+            if bri_package::path::problem(&normalized).is_some() || size > MAX_MEMBER_BYTES {
+                self.problems
+                    .push(format!("{rel}!{member}: unsafe or oversized member"));
+                continue;
+            }
             drop(f);
             self.insert(Entry {
                 path: vpath,
                 container: Container::Zip {
                     archive: rel.to_string(),
                     member,
+                    index: i,
                 },
                 package: stem.clone(),
                 size,
@@ -212,7 +257,7 @@ impl Vfs {
         self.archives.push(Archive {
             path: rel.to_string(),
             sha256: sha,
-            bytes: path.metadata().map(|m| m.len()).unwrap_or(0),
+            bytes: archive_bytes,
             members,
         });
     }
@@ -228,19 +273,33 @@ impl Vfs {
 
     pub fn read(&self, e: &Entry) -> Result<Vec<u8>, String> {
         match &e.container {
-            Container::Loose(p) => fs::read(p).map_err(|err| format!("{}: {err}", p.display())),
-            Container::Zip { archive, member } => {
-                let file = fs::File::open(self.root.join(archive))
-                    .map_err(|err| format!("{archive}: {err}"))?;
+            Container::Loose(_) => {
+                let path = bri_package::path::inside(&self.root, &e.path)?;
+                bri_files::read_file_bounded(&path, MAX_MEMBER_BYTES)
+                    .map_err(|err| format!("{}: {err}", path.display()))
+            }
+            Container::Zip {
+                archive,
+                member,
+                index,
+            } => {
+                let path = bri_package::path::inside(&self.root, archive)?;
+                let file = fs::File::open(path).map_err(|err| format!("{archive}: {err}"))?;
                 let mut z =
                     zip::ZipArchive::new(file).map_err(|err| format!("{archive}: {err}"))?;
-                let mut f = z
-                    .by_name(member)
+                if z.len() > MAX_ARCHIVE_ENTRIES {
+                    return Err(format!("{archive}: archive entry budget exceeded"));
+                }
+                let f = z
+                    .by_index(*index)
                     .map_err(|err| format!("{archive}!{member}: {err}"))?;
-                let mut v = Vec::with_capacity(f.size() as usize);
-                f.read_to_end(&mut v)
-                    .map_err(|err| format!("{archive}!{member}: {err}"))?;
-                Ok(v)
+                if f.name() != member || f.is_dir() || f.size() > MAX_MEMBER_BYTES {
+                    return Err(format!(
+                        "{archive}!{member}: changed or oversized source member"
+                    ));
+                }
+                bri_files::read_bounded(f, MAX_MEMBER_BYTES)
+                    .map_err(|err| format!("{archive}!{member}: {err}"))
             }
         }
     }
@@ -249,10 +308,13 @@ impl Vfs {
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let ft = entry.file_type()?;
-        if ft.is_dir() {
+        let meta = fs::symlink_metadata(entry.path())?;
+        if bri_files::is_link(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
             walk(&entry.path(), out)?;
-        } else if ft.is_file() {
+        } else if meta.is_file() {
             out.push(entry.path());
         }
     }
@@ -291,6 +353,39 @@ pub fn resolve_script_path(script_virtual_path: &str, raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::resolve_script_path as r;
+
+    #[test]
+    fn zip_lookup_retains_literal_member_and_selected_index() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("bri-audio-vfs-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("base")).unwrap();
+        std::fs::create_dir_all(root.join("Add-Ons")).unwrap();
+        let file = std::fs::File::create(root.join("Add-Ons/Audio_Test.ZiP")).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("audio\\tone.wav", options).unwrap();
+        zip.write_all(b"first").unwrap();
+        zip.start_file("audio/tone.wav", options).unwrap();
+        zip.write_all(b"second").unwrap();
+        zip.start_file("../unsafe.wav", options).unwrap();
+        zip.write_all(b"unsafe").unwrap();
+        zip.finish().unwrap();
+        let vfs = super::Vfs::open(&root).unwrap();
+        let entry = vfs.get("Add-Ons/Audio_Test/audio/tone.wav").unwrap();
+        assert_eq!(vfs.read(entry).unwrap(), b"first");
+        assert!(
+            vfs.problems
+                .iter()
+                .any(|p| p.contains("duplicate virtual path"))
+        );
+        assert!(vfs.get("Add-Ons/Audio_Test/../unsafe.wav").is_none());
+        assert!(
+            vfs.problems
+                .iter()
+                .any(|p| p.contains("unsafe or oversized member"))
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn torque_path_forms() {

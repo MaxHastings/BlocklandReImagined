@@ -12,7 +12,11 @@ use bri_sim::{
     tutorial::TutorialMap,
 };
 use glam::Vec3;
-use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 /// The content every session of a host is built from, whatever the map.
 /// Every field is required: a new kind of content is added here once and
@@ -30,10 +34,6 @@ pub struct SessionContent {
     /// The Blockhead's hand nodes in its aim pose (`shape_grips`), so its
     /// shots leave the muzzle in its hand.
     pub body_grips: BTreeMap<String, [f32; 16]>,
-    /// Each Add-On player model's hand nodes in its aim pose, by model
-    /// (`content_identity::package_body_grips`), so an imported body's shots
-    /// leave the muzzle in its hand too.
-    pub package_body_grips: BTreeMap<(String, bool), BTreeMap<String, [f32; 16]>>,
     /// Each image's muzzle in the frame of the hand holding it
     /// (`bri_weapons::muzzle::barrel`).
     pub image_barrels: BTreeMap<String, [f32; 3]>,
@@ -165,11 +165,32 @@ pub struct HostedAddOns {
     pub saves: Option<PathBuf>,
 }
 
+/// The file one save key's package state lives under. Percent-encode '%',
+/// ':' and '/' so every distinct key gets its own file: replacing ':' and
+/// '/' with '-' alone would let "a:b" and "a-b" share one state file.
+/// Encoding '%' too keeps the map injective ("a%3Ab" stays its own name).
+fn save_file_name(save_key: &str) -> String {
+    let mut name = String::with_capacity(save_key.len());
+    for ch in save_key.chars() {
+        match ch {
+            '%' => name.push_str("%25"),
+            ':' => name.push_str("%3A"),
+            '/' => name.push_str("%2F"),
+            _ => name.push(ch),
+        }
+    }
+    format!("{name}.save.json")
+}
+
+fn legacy_save_file_name(save_key: &str) -> String {
+    format!("{}.save.json", save_key.replace([':', '/'], "-"))
+}
+
 impl HostedAddOns {
     fn save_path(&self, save_key: &str) -> Option<PathBuf> {
         self.saves
             .as_ref()
-            .map(|dir| dir.join(format!("{}.save.json", save_key.replace([':', '/'], "-"))))
+            .map(|dir| dir.join(save_file_name(save_key)))
     }
 }
 
@@ -210,6 +231,52 @@ pub struct HostSetup {
     pub world_saves: Option<std::path::PathBuf>,
 }
 
+/// Only a genuinely absent save starts fresh. An unreadable or oversized
+/// existing file must not be mistaken for empty progress and overwritten.
+fn read_package_save(path: &Path) -> Result<Option<Vec<u8>>> {
+    match bri_files::read_file_bounded(path, PackageSave::MAX_BYTES) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("Reading {}", path.display())),
+    }
+}
+
+/// Read old saves only when the canonical file is genuinely absent. The
+/// original filename could collide; never import a known ambiguous key or a
+/// package world belonging to another provider. Leave the legacy file intact
+/// and let the ordinary host save write the canonical name on shutdown.
+fn read_compatible_package_save(
+    dir: &Path,
+    save_key: &str,
+    world_provider: Option<&str>,
+    legacy_is_ambiguous: impl FnOnce(&str) -> bool,
+) -> Result<Option<Vec<u8>>> {
+    let name = save_file_name(save_key);
+    if let Some(bytes) = read_package_save(&dir.join(&name))? {
+        return Ok(Some(bytes));
+    }
+    let legacy = legacy_save_file_name(save_key);
+    if legacy == name {
+        return Ok(None);
+    }
+    let path = dir.join(&legacy);
+    let Some(bytes) = read_package_save(&path)? else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        !legacy_is_ambiguous(&legacy),
+        "Legacy package save {} is ambiguous; keep it for manual recovery",
+        path.display()
+    );
+    let old = PackageSave::decode(&bytes)?;
+    anyhow::ensure!(
+        old.world.as_ref().map(|world| world.provider.as_str()) == world_provider,
+        "Legacy package save {} belongs to a different world; keep it for manual recovery",
+        path.display()
+    );
+    Ok(Some(bytes))
+}
+
 impl HostSetup {
     /// What runs when `map` (a base map or a package world) is played.
     pub fn hosted(&self, map: &str) -> Result<Hosted> {
@@ -234,11 +301,44 @@ impl HostSetup {
         if hosted.catalog.is_none() {
             return Ok(None);
         }
-        let path = self
-            .add_ons
+        let Some(add_ons) = &self.add_ons else {
+            return Ok(None);
+        };
+        let Some(dir) = &add_ons.saves else {
+            return Ok(None);
+        };
+        let world_provider = hosted
+            .catalog
             .as_ref()
-            .and_then(|a| a.save_path(&hosted.save_key));
-        Ok(path.and_then(|path| std::fs::read(path).ok()))
+            .and_then(|catalog| catalog.world())
+            .map(|(_, id, _)| id.as_str());
+        read_compatible_package_save(dir, &hosted.save_key, world_provider, |legacy| {
+            // Check the host's known map and mode choices against the former
+            // lossy filename. Avoid treating a legacy collision as one map's
+            // progress. Include the current map for dedicated hosts without a
+            // Change Map list, and fixed maps declared by modes.
+            let other = |key: &str| key != hosted.save_key && legacy_save_file_name(key) == legacy;
+            let maps = self
+                .maps
+                .iter()
+                .map(|map| map.id.as_str())
+                .chain(
+                    add_ons
+                        .server
+                        .packages
+                        .values()
+                        .flat_map(|p| p.worlds.keys().map(String::as_str)),
+                )
+                .chain(std::iter::once(hosted.map.as_str()));
+            maps.clone().any(other)
+                || add_ons.server.modes().any(|(mode, def)| {
+                    if let Some(map) = &def.map {
+                        other(&format!("{mode}-{map}"))
+                    } else {
+                        maps.clone().any(|map| other(&format!("{mode}-{map}")))
+                    }
+                })
+        })
     }
 
     /// [`Self::session`] with the Add-On state `save` (see
@@ -261,11 +361,6 @@ impl HostSetup {
         session.set_avatar_catalog(content.avatar_catalog.clone())?;
         session.set_body_mount_points(BLOCKHEAD_MODEL, content.body_mounts.clone())?;
         session.set_body_grips(BLOCKHEAD_MODEL, content.body_grips.clone())?;
-        for ((model, preserve), grips) in &content.package_body_grips {
-            if let Err(error) = session.set_body_grips_policy(model, *preserve, grips.clone()) {
-                bri_console::warn(format!("{model}: {error:#}; its shots leave the eye"));
-            }
-        }
         session.set_image_barrels(content.image_barrels.clone())?;
         session.set_vehicle_pack(
             content.vehicle_pack.clone(),
@@ -465,4 +560,110 @@ fn playable_with(
         })
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_package_save_restores_without_overwriting_or_cross_loading() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let key = "stresslab-world:world/strata";
+        let provider = "stresslab-world:world/strata";
+        let canonical = dir.path().join(save_file_name(key));
+        let legacy = dir.path().join(legacy_save_file_name(key));
+        let save = PackageSave {
+            schema_version: bri_sim::session::PACKAGE_SAVE_SCHEMA,
+            world: Some(bri_sim::session::WorldSave {
+                provider: provider.into(),
+                seed: 42,
+                removed: Default::default(),
+                added: Default::default(),
+            }),
+            ..Default::default()
+        };
+        let bytes = save.encode()?;
+        let read =
+            |world, ambiguous| read_compatible_package_save(dir.path(), key, world, |_| ambiguous);
+        assert_eq!(read(Some(provider), false)?, None);
+        std::fs::write(&legacy, &bytes)?;
+        assert_eq!(read(Some(provider), false)?, Some(bytes.clone()));
+        assert!(read(Some("other:world/strata"), false).is_err());
+        assert!(read(Some(provider), true).is_err());
+        assert_eq!(std::fs::read(&legacy)?, bytes);
+        assert!(!canonical.exists());
+        // Normal saves use the canonical path; an existing canonical file
+        // wins even when the old filename exists (and is never overwritten).
+        let mut newer = save;
+        newer.world.as_mut().unwrap().seed = 99;
+        let newer = newer.encode()?;
+        bri_files::replace(&canonical, &newer)?;
+        assert_eq!(read(Some(provider), true)?, Some(newer));
+        assert_eq!(std::fs::read(&legacy)?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_non_world_save_is_restored_only_when_unambiguous() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let key = "mode:mode/one-map";
+        let bytes = PackageSave {
+            schema_version: bri_sim::session::PACKAGE_SAVE_SCHEMA,
+            ..Default::default()
+        }
+        .encode()?;
+        std::fs::write(dir.path().join(legacy_save_file_name(key)), &bytes)?;
+        assert_eq!(
+            read_compatible_package_save(dir.path(), key, None, |_| false)?,
+            Some(bytes)
+        );
+        assert!(read_compatible_package_save(dir.path(), key, None, |_| true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn package_save_reads_distinguish_absence_from_invalid_existing_state() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("package.save.json");
+        assert_eq!(read_package_save(&path)?, None);
+        std::fs::write(&path, b"existing bytes")?;
+        assert_eq!(
+            read_package_save(&path)?.as_deref(),
+            Some(&b"existing bytes"[..])
+        );
+        let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+        file.set_len(PackageSave::MAX_BYTES + 1)?;
+        drop(file);
+        assert!(read_package_save(&path).is_err());
+        assert_eq!(std::fs::metadata(&path)?.len(), PackageSave::MAX_BYTES + 1);
+        assert!(read_package_save(dir.path()).is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::save_file_name;
+
+    /// Distinct save keys get distinct files: the old ':'/'/' -> '-'
+    /// substitution let two different maps share one state file.
+    #[test]
+    fn distinct_save_keys_never_share_a_state_file() {
+        assert_ne!(
+            save_file_name("pkg:map/a-b"),
+            save_file_name("pkg:map/a:b"),
+            "a dash and a colon in a map id must not collide"
+        );
+        assert_ne!(
+            save_file_name("a%3Ab"),
+            save_file_name("a:b"),
+            "an encoded name must not collide with the key it encodes"
+        );
+        assert_eq!(save_file_name("City"), "City.save.json");
+        assert_eq!(
+            save_file_name("Deathmatch-City"),
+            "Deathmatch-City.save.json"
+        );
+    }
 }

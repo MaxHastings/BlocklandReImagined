@@ -333,7 +333,7 @@ impl Claims {
             .get(&owner)
             .is_some_and(|c| c.resource == resource)
         {
-            self.release_owner(owner);
+            self.release_interaction(owner);
         }
         self.failures
             .give_up((owner, resource), tick.saturating_add(GIVE_UP_TICKS));
@@ -379,10 +379,21 @@ impl Claims {
         self.places.remove(&bot);
     }
 
-    /// An occupied, removed or invalidated resource releases its claimant.
+    /// An occupied, removed or invalidated resource releases all its
+    /// claimants, preserving any independent work/guard posts. Opposing
+    /// sides may have simultaneous claims on the same loose body.
+    /// Return the first matching claim in owner order, as before.
     pub(super) fn release_resource(&mut self, resource: Resource) -> Option<Claim> {
-        let owner = self.active.values().find(|c| c.resource == resource)?.owner;
-        self.release_owner(owner)
+        let mut first = None;
+        self.active.retain(|_, claim| {
+            if claim.resource == resource {
+                first.get_or_insert(*claim);
+                false
+            } else {
+                true
+            }
+        });
+        first
     }
 
     pub(super) fn prune(&mut self, tick: u64) {
@@ -545,6 +556,33 @@ mod tests {
         assert_eq!(c.release_resource(seat(10)).unwrap().owner, 2);
         assert!(c.acquire(1, 9, seat(10), 8.0, 2, |_| true));
         assert!(!c.cooling_down(1, seat(10), 2));
+    }
+
+    #[test]
+    fn invalidated_or_failed_vehicle_claims_keep_independent_work_posts() {
+        let mut c = Claims::default();
+        let body = Resource::Body { vehicle: 21 };
+        // Opponents may contest a loose body. Each also has an independent
+        // work post; removal of the body is not abandonment of that post.
+        c.hold_place(1, 50, 10);
+        c.hold_place(3, 51, 10);
+        assert!(c.acquire(1, 1, body, 5.0, 10, |_| false));
+        assert!(c.acquire(3, 3, body, 5.0, 10, |_| false));
+        assert_eq!(c.release_resource(body).unwrap().owner, 1);
+        assert!(c.owner_claim(1, 11).is_none());
+        assert!(c.owner_claim(3, 11).is_none());
+        assert_eq!(c.held_place(1, 11), Some(50));
+        assert_eq!(c.held_place(3, 11), Some(51));
+        // A temporary seat on the way to the work post fails: the seat
+        // gets its ordinary cooldown, while the objective remains assigned.
+        assert!(c.acquire(1, 1, seat(22), 5.0, 12, |_| true));
+        c.fail(1, seat(22), 13);
+        assert!(c.owner_claim(1, 13).is_none());
+        assert!(c.cooling_down(1, seat(22), 13));
+        assert_eq!(c.held_place(1, 13), Some(50));
+        // True owner teardown still forgets its work post as well.
+        c.release_owner(1);
+        assert!(c.held_place(1, 13).is_none());
     }
 
     #[test]

@@ -49,6 +49,74 @@ pub struct DecodeReport {
     pub non_finite_samples: u64,
 }
 
+/// Resource limits for a complete decode. `None` means that policy dimension is
+/// not bounded by the caller; the initial allocation is still never taken from
+/// an untrusted declared frame count when no byte budget is supplied.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DecodeBudget {
+    pub max_decoded_bytes: Option<usize>,
+    pub max_duration_seconds: Option<f64>,
+}
+
+impl DecodeBudget {
+    pub const fn unbounded() -> Self {
+        Self {
+            max_decoded_bytes: None,
+            max_duration_seconds: None,
+        }
+    }
+
+    pub const fn bytes(max_decoded_bytes: usize) -> Self {
+        Self {
+            max_decoded_bytes: Some(max_decoded_bytes),
+            max_duration_seconds: None,
+        }
+    }
+
+    pub const fn duration(max_duration_seconds: f64) -> Self {
+        Self {
+            max_decoded_bytes: None,
+            max_duration_seconds: Some(max_duration_seconds),
+        }
+    }
+
+    pub const fn bytes_and_duration(max_decoded_bytes: usize, max_duration_seconds: f64) -> Self {
+        Self {
+            max_decoded_bytes: Some(max_decoded_bytes),
+            max_duration_seconds: Some(max_duration_seconds),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum DecodeError {
+    Message(String),
+    Budget { needed: u64, budget: u64 },
+}
+
+impl DecodeError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Message(message) => message,
+            Self::Budget { budget, .. } => {
+                format!("decoded audio exceeds {budget} byte budget")
+            }
+        }
+    }
+}
+
+impl From<String> for DecodeError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for DecodeError {
+    fn from(message: &str) -> Self {
+        Self::Message(message.to_string())
+    }
+}
+
 pub(crate) struct Opened {
     format: Box<dyn FormatReader + 'static>,
     decoder: Box<dyn AudioDecoder>,
@@ -158,11 +226,20 @@ fn pcm_wave_header(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Decode an entire clip to interleaved f32 PCM.
+/// Decode an entire clip to interleaved f32 PCM under `budget`.
 pub fn decode_all(
     bytes: &[u8],
     extension: Option<&str>,
+    budget: DecodeBudget,
 ) -> Result<(PcmClip, DecodeReport), String> {
+    decode_all_typed(bytes, extension, budget).map_err(DecodeError::into_message)
+}
+
+pub(crate) fn decode_all_typed(
+    bytes: &[u8],
+    extension: Option<&str>,
+    budget: DecodeBudget,
+) -> Result<(PcmClip, DecodeReport), DecodeError> {
     let data: Arc<[u8]> = Arc::from(bytes);
     let Opened {
         mut format,
@@ -176,15 +253,20 @@ pub fn decode_all(
         container_frames: frames,
         ..Default::default()
     };
-    let mut samples: Vec<f32> = Vec::with_capacity(frames.unwrap_or(0) as usize);
-    let mut chunk: Vec<f32> = Vec::new();
+    // A declared frame count is untrusted host data. Never use it for an
+    // unbounded allocation; a byte budget also caps the initial hint.
+    let hint = match budget.max_decoded_bytes {
+        Some(max) => (frames.unwrap_or(0).min(max as u64 / 4)) as usize,
+        None => 0,
+    };
+    let mut samples: Vec<f32> = Vec::with_capacity(hint);
     let mut spec: Option<(u32, u16)> = None;
     loop {
         let packet = match format.next_packet() {
             Ok(Some(p)) => p,
             Ok(None) => break,
             Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(format!("container read failed: {e}")),
+            Err(e) => return Err(format!("container read failed: {e}").into()),
         };
         if packet.track_id != track_id {
             continue;
@@ -197,23 +279,49 @@ pub fn decode_all(
                 match spec {
                     None => spec = Some(this),
                     Some(prev) if prev != this => {
-                        return Err(format!("format changed mid-stream {prev:?} -> {this:?}"));
+                        return Err(
+                            format!("format changed mid-stream {prev:?} -> {this:?}").into()
+                        );
                     }
                     _ => {}
                 }
-                chunk.resize(buf.samples_interleaved(), 0.0);
-                buf.copy_to_slice_interleaved(&mut chunk);
-                for v in &chunk {
-                    if v.is_finite() {
-                        samples.push(*v);
-                    } else {
+                let additional = buf.samples_interleaved();
+                let next = samples
+                    .len()
+                    .checked_add(additional)
+                    .ok_or_else(|| "decoded sample count overflow".to_string())?;
+                if let Some(max) = budget.max_decoded_bytes
+                    && next > max / 4
+                {
+                    return Err(DecodeError::Budget {
+                        needed: u64::try_from(next.saturating_mul(4)).unwrap_or(u64::MAX),
+                        budget: u64::try_from(max).unwrap_or(u64::MAX),
+                    });
+                }
+                if let Some(seconds) = budget.max_duration_seconds {
+                    let rate = s.rate() as f64;
+                    let channels = s.channels().count() as f64;
+                    if rate <= 0.0 || channels <= 0.0 {
+                        return Err("empty audio format".into());
+                    }
+                    if next as f64 / (rate * channels) > seconds {
+                        return Err(format!("decoded audio exceeds {seconds} second budget").into());
+                    }
+                }
+                // Grow the output only after the complete packet fits the
+                // budget. There is no second scratch allocation to bypass it.
+                let start = samples.len();
+                samples.resize(next, 0.0);
+                buf.copy_to_slice_interleaved(&mut samples[start..]);
+                for v in &mut samples[start..] {
+                    if !v.is_finite() {
+                        *v = 0.0;
                         report.non_finite_samples += 1;
-                        samples.push(0.0);
                     }
                 }
             }
             Err(SymError::DecodeError(_)) => report.corrupt_packets += 1,
-            Err(e) => return Err(format!("decode failed: {e}")),
+            Err(e) => return Err(format!("decode failed: {e}").into()),
         }
     }
     let (sample_rate, channels) = spec.ok_or_else(|| "no decodable audio".to_string())?;

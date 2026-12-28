@@ -31,17 +31,41 @@ fn main() -> Result<()> {
         "Usage: environment_pack <steam-blockland-dir|-> <out-dir>"
     );
     let out = PathBuf::from(&args[1]);
+    // The source installation is read-only and must survive a typo: the
+    // output is never inside it (the same refusal the other importers make,
+    // canonicalizing through symlinks and `..` first). "-" has no install.
+    let root = if args[0] == "-" {
+        None
+    } else {
+        let root = PathBuf::from(&args[0]).canonicalize()?;
+        let absolute = std::path::absolute(&out)?;
+        let name = absolute
+            .file_name()
+            .context("output requires a final directory name")?;
+        let parent = absolute
+            .parent()
+            .context("output requires a parent")?
+            .canonicalize()
+            .context("output parent must already exist")?;
+        let destination = parent.join(name);
+        #[cfg(windows)]
+        let inside = PathBuf::from(destination.to_string_lossy().to_lowercase())
+            .starts_with(PathBuf::from(root.to_string_lossy().to_lowercase()));
+        #[cfg(not(windows))]
+        let inside = destination.starts_with(&root);
+        ensure!(!inside, "refusing to write inside the original installation");
+        Some(root)
+    };
     if out.exists() {
         std::fs::remove_dir_all(&out)?;
     }
     std::fs::create_dir_all(&out)?;
-    let pack = if args[0] == "-" {
-        Pack {
+    let pack = match &root {
+        Some(root) => import(root, &out)?,
+        None => Pack {
             schema_version: environment_pack::SCHEMA,
             ..Default::default()
-        }
-    } else {
-        import(&PathBuf::from(&args[0]).canonicalize()?, &out)?
+        },
     };
     pack.validate()?;
     std::fs::write(

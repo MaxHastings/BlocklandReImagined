@@ -672,10 +672,17 @@ struct DisplayChange {
     /// None when the platform changed the mode itself (Alt+Enter).
     request: Option<RequestId>,
     expected: PhysicalSize<u32>,
+    expected_fullscreen: bool,
     deadline: Instant,
     old_size: PhysicalSize<u32>,
     old_fullscreen: bool,
     old_vsync: bool,
+}
+
+impl DisplayChange {
+    fn observed(&self, actual: PhysicalSize<u32>, fullscreen: bool) -> bool {
+        actual == self.expected && fullscreen == self.expected_fullscreen
+    }
 }
 
 fn set_mode(window: &Window, fullscreen: bool, size: PhysicalSize<u32>) {
@@ -1165,6 +1172,7 @@ impl Runner {
         self.display = Some(DisplayChange {
             request,
             expected: target,
+            expected_fullscreen: fullscreen,
             deadline: Instant::now() + Duration::from_secs(5),
             old_size: window.inner_size(),
             old_fullscreen: window.fullscreen().is_some(),
@@ -1182,7 +1190,7 @@ impl Runner {
             return;
         };
         let actual = window.inner_size();
-        if actual == change.expected && self.graphics.is_some() {
+        if change.observed(actual, window.fullscreen().is_some()) && self.graphics.is_some() {
             let change = self.display.take().unwrap();
             self.config.size = (actual.width, actual.height);
             self.config.fullscreen = window.fullscreen().is_some();
@@ -1209,7 +1217,7 @@ impl Runner {
             if let Some(id) = change.request {
                 self.reject_display(
                     id,
-                    "The requested resolution was not observed; reverting to the previous display settings.".into(),
+                    "The requested display mode or resolution was not observed; reverting to the previous display settings.".into(),
                 );
             }
         }
@@ -2510,6 +2518,25 @@ fn pixel_wheel_steps(acc: &mut f64, delta: f64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equal_sized_display_changes_wait_for_the_actual_fullscreen_mode() {
+        let mut change = DisplayChange {
+            request: None,
+            expected: PhysicalSize::new(1920, 1080),
+            expected_fullscreen: true,
+            deadline: Instant::now(),
+            old_size: PhysicalSize::new(1920, 1080),
+            old_fullscreen: false,
+            old_vsync: true,
+        };
+        assert!(!change.observed(change.expected, false));
+        assert!(!change.observed(PhysicalSize::new(1280, 720), true));
+        assert!(change.observed(change.expected, true));
+        change.expected_fullscreen = false;
+        assert!(!change.observed(change.expected, true));
+        assert!(change.observed(change.expected, false));
+    }
 
     #[test]
     fn a_loop_failure_is_startup_only_while_the_window_cannot_have_gone() {

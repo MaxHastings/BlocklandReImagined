@@ -188,6 +188,10 @@ fn identifier(s: &str) -> bool {
         && s.chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
+/// A declared state key, also used to validate public state sent to clients.
+pub fn state_key_valid(key: &str) -> bool {
+    identifier(key)
+}
 fn color(c: &[f32; 4]) -> bool {
     c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v))
 }
@@ -1290,7 +1294,7 @@ impl Behaviour {
         }
         for (key, def) in self.state.player.iter().chain(&self.state.global) {
             ensure!(
-                identifier(key),
+                state_key_valid(key),
                 "state key `{key}` must be lowercase a-z, 0-9, _"
             );
             crate::state::check_value(&def.default)?;

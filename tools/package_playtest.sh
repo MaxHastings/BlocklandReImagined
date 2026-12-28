@@ -114,7 +114,11 @@ CLIENT_KINDS = {'model', 'hud'}
 def mod_package(directory, prefix):
     """The list entry of the Add-On in directory, carried to content/<prefix>/<id>.
     Same side rule as package_playtest.ps1 and bri_package::library."""
+    no_links(directory)
     manifest = json.loads((directory / 'package.json').read_text(encoding='utf-8'))
+    # Same lowercase namespace shape as bri_package::id::namespace_problem.
+    if not re.fullmatch(r'[a-z](?:[a-z0-9_-]{0,30}[a-z0-9])?', str(manifest.get('id',''))):
+        die(f'unsafe or invalid Add-On package id: {manifest.get("id")}')
     kinds = [str(p.get('kind')) for p in (manifest.get('provides') or []) if p]
     # Client code follows the host (shared) unless it is personal.
     code = manifest.get('client')
@@ -203,6 +207,8 @@ content = repo / 'content'
 # to turn on), on or off as the content's own lists say. The Stress Lab ones
 # join them with --stress-lab, from the repository's packages/stresslab.
 addons_root = content / 'addons'
+if addons_root.is_symlink():
+    die(f'Add-Ons root may not be a link: {addons_root}')
 addon_dirs = sorted(d for d in addons_root.iterdir() if d.is_dir()) if addons_root.is_dir() else []
 for directory in addon_dirs:
     no_links(directory)

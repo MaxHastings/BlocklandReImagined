@@ -1133,9 +1133,27 @@ fn removed_projectiles_vanish_without_exploding(fx: &Fx) {
             1.0,
         )
         .unwrap();
+    w.light_fuse(id, 120);
+    assert_eq!(w.save().fuses, vec![(id, 120)]);
     assert!(w.remove_projectile(id));
     assert!(!w.remove_projectile(id));
     assert!(w.projectiles().next().is_none());
+    assert!(
+        w.save().fuses.is_empty(),
+        "removal retires the fuse before the next tick or save"
+    );
+    let id = w
+        .spawn(
+            &fx.explosive_projectile,
+            ActorId(1),
+            Vec3::ZERO,
+            Vec3::X,
+            1.0,
+        )
+        .unwrap();
+    w.light_fuse(id, 120);
+    w.remove_actor(ActorId(1));
+    assert!(w.save().fuses.is_empty());
 }
 /// Drives the trigger from `down(tick)` and returns the ticks that spawned a bullet.
 fn shot_ticks(w: &mut WeaponsWorld, ticks: usize, down: impl Fn(usize) -> bool) -> Vec<usize> {
@@ -1542,4 +1560,299 @@ fn a_ball_plays_its_collision_sound_on_fast_hits_only() {
         .unwrap()
         .gap_ticks = 1200;
     assert_eq!(sounds(&drop(long_gap)).len(), 1);
+}
+
+const LINGER: &str = "test:weapon/linger";
+const NO_DROP: &str = "test:weapon/no-drop";
+
+fn budget_pack() -> Pack {
+    let mut pack = empty();
+    pack.items.insert(
+        LINGER.into(),
+        Item {
+            id: LINGER.into(),
+            ui_name: "Linger".into(),
+            image: "test:image/linger".into(),
+            can_drop: true,
+            lingers: true,
+            ..Default::default()
+        },
+    );
+    pack.items.insert(
+        NO_DROP.into(),
+        Item {
+            id: NO_DROP.into(),
+            ui_name: "No drop".into(),
+            can_drop: false,
+            ..Default::default()
+        },
+    );
+    let image: Image = serde_json::from_str(
+        r#"{"id":"test:image/linger","magazine":{"size":31,"ammo":"rifle","per_shot":1,"reload_ticks":1,"per_load":1,"reserve":0,"max_reserve":100}}"#,
+    )
+    .unwrap();
+    pack.images.insert("test:image/linger".into(), image);
+    pack
+}
+
+fn budget_world() -> WeaponsWorld {
+    WeaponsWorld::new(budget_pack()).unwrap()
+}
+
+fn sports_budget_world(fx: &Fx, item: &str) -> WeaponsWorld {
+    let mut pack = fx.pack();
+    let budget = budget_pack();
+    let linger = budget.items[LINGER].clone();
+    let image = linger.image.clone();
+    pack.items.insert(LINGER.into(), linger);
+    pack.images
+        .insert(image.clone(), budget.images[&image].clone());
+    let mut w = WeaponsWorld::new(pack).unwrap();
+    let actor = ActorId(1);
+    w.add_actor(actor, 5).unwrap();
+    let slot = w.give(actor, item).unwrap();
+    w.equip(actor, Some(slot)).unwrap();
+    let filler = ActorId(99);
+    w.add_actor(filler, 5).unwrap();
+    w.give(filler, LINGER).unwrap();
+    w.equip(filler, Some(0)).unwrap();
+    w
+}
+
+fn fill_lingering_drops(w: &mut WeaponsWorld) {
+    for _ in 0..MAX_DROPS {
+        w.spawn_drop(LINGER, Vec3::ZERO, Vec3::ZERO).unwrap();
+    }
+}
+
+fn fill_events_to(w: &mut WeaponsWorld, actor: ActorId, item: &str, target: usize) {
+    let needed = w
+        .command_event_budget_remaining()
+        .checked_sub(target)
+        .expect("target exceeds current event budget");
+    for _ in 0..needed {
+        w.set_rounds(actor, item, 12).unwrap();
+    }
+    assert_eq!(w.command_event_budget_remaining(), target);
+}
+
+fn prepare_budget_world(target: usize) -> WeaponsWorld {
+    let mut w = budget_world();
+    let filler = ActorId(99);
+    w.add_actor(filler, 5).unwrap();
+    w.give(filler, LINGER).unwrap();
+    w.equip(filler, Some(0)).unwrap();
+    fill_lingering_drops(&mut w);
+    let _ = w.step(&mut Scene::default());
+    fill_events_to(&mut w, filler, LINGER, target);
+    w
+}
+
+fn prepare_drop_only_world() -> WeaponsWorld {
+    let mut w = budget_world();
+    fill_lingering_drops(&mut w);
+    let _ = w.step(&mut Scene::default());
+    w
+}
+
+fn drop_ids(w: &WeaponsWorld) -> Vec<u64> {
+    w.drops().map(|drop| drop.id).collect()
+}
+
+fn drop_events(w: &mut WeaponsWorld) -> Vec<Event> {
+    w.step(&mut Scene::default())
+        .into_iter()
+        .filter(|event| matches!(event, Event::Dropped { .. } | Event::DropRemoved { .. }))
+        .collect()
+}
+
+fn assert_invalid_unchanged(
+    w: &mut WeaponsWorld,
+    actor: ActorId,
+    operation: impl FnOnce(&mut WeaponsWorld) -> anyhow::Result<u64>,
+) {
+    let before_next = w.save().next_id;
+    let before_ids = drop_ids(w);
+    let before_inventory = w.actor(actor).unwrap().inventory.clone();
+    let before_selected = w.actor(actor).unwrap().selected;
+    assert!(operation(w).is_err());
+    let events = drop_events(w);
+    assert!(events.is_empty(), "invalid operation emitted {events:?}");
+    assert_eq!(w.save().next_id, before_next);
+    assert_eq!(drop_ids(w), before_ids);
+    assert_eq!(w.actor(actor).unwrap().inventory, before_inventory);
+    assert_eq!(w.actor(actor).unwrap().selected, before_selected);
+}
+
+#[test]
+fn invalid_drop_requests_do_not_evict_or_emit() {
+    let actor = ActorId(1);
+    let mut w = prepare_drop_only_world();
+    w.add_actor(actor, 5).unwrap();
+    w.give(actor, NO_DROP).unwrap();
+    assert_invalid_unchanged(&mut w, actor, |w| w.drop_item(actor, 4));
+    assert_invalid_unchanged(&mut w, actor, |w| w.drop_item(actor, 0));
+    assert_invalid_unchanged(&mut w, actor, |w| {
+        w.spawn_drop_with(
+            "test:weapon/nope",
+            Vec3::ZERO,
+            Vec3::ZERO,
+            DropLook::default(),
+        )
+    });
+    assert_invalid_unchanged(&mut w, actor, |w| {
+        w.spawn_drop_with(
+            LINGER,
+            Vec3::splat(f32::NAN),
+            Vec3::ZERO,
+            DropLook::default(),
+        )
+    });
+}
+
+#[test]
+fn valid_full_budget_lingering_eviction_preserves_order() {
+    let mut w = prepare_budget_world(1);
+    let oldest = drop_ids(&w).into_iter().min().unwrap();
+    let next = w.save().next_id;
+    let new = w.spawn_drop(LINGER, Vec3::ZERO, Vec3::ZERO).unwrap();
+    assert_eq!(new, next);
+    let events = drop_events(&mut w);
+    assert_eq!(events.len(), 2, "{events:?}");
+    match (&events[0], &events[1]) {
+        (Event::DropRemoved { drop: removed }, Event::Dropped { drop: dropped, .. }) => {
+            assert_eq!(*removed, oldest);
+            assert_eq!(*dropped, new);
+        }
+        other => panic!("wrong eviction/drop event order: {other:?}"),
+    }
+    assert_eq!(w.save().next_id, next + 1);
+    assert!(!drop_ids(&w).contains(&oldest));
+    assert!(drop_ids(&w).contains(&new));
+    assert_eq!(w.drops().count(), MAX_DROPS);
+}
+
+#[test]
+fn selected_drop_at_two_remaining_is_admissible() {
+    let mut w = budget_world();
+    let actor = ActorId(1);
+    w.add_actor(actor, 5).unwrap();
+    w.give(actor, LINGER).unwrap();
+    w.equip(actor, Some(0)).unwrap();
+    fill_lingering_drops(&mut w);
+    let _ = w.step(&mut Scene::default());
+    fill_events_to(&mut w, actor, LINGER, 2);
+    let oldest = drop_ids(&w).into_iter().min().unwrap();
+    let next = w.save().next_id;
+    let new = w.drop_item(actor, 0).unwrap();
+    assert_eq!(new, next);
+    let events = drop_events(&mut w);
+    assert_eq!(events.len(), 2, "{events:?}");
+    match (&events[0], &events[1]) {
+        (Event::DropRemoved { drop: removed }, Event::Dropped { drop: dropped, .. }) => {
+            assert_eq!(*removed, oldest);
+            assert_eq!(*dropped, new);
+        }
+        other => panic!("wrong eviction/drop event order: {other:?}"),
+    }
+    assert_eq!(w.save().next_id, next + 1);
+    assert!(!drop_ids(&w).contains(&oldest));
+    assert!(drop_ids(&w).contains(&new));
+    assert_eq!(w.actor(actor).unwrap().selected, None);
+    assert!(w.actor(actor).unwrap().inventory[0].is_none());
+}
+
+#[test]
+fn near_full_selected_drop_fails_before_eviction() {
+    let mut w = budget_world();
+    let actor = ActorId(1);
+    w.add_actor(actor, 5).unwrap();
+    w.give(actor, LINGER).unwrap();
+    w.equip(actor, Some(0)).unwrap();
+    assert_eq!(w.selected_take_event_count(actor, 0), 2);
+    fill_lingering_drops(&mut w);
+    let _ = w.step(&mut Scene::default());
+    fill_events_to(&mut w, actor, LINGER, 1);
+    let before_next = w.save().next_id;
+    let before_ids = drop_ids(&w);
+    let before_inventory = w.actor(actor).unwrap().inventory.clone();
+    let before_selected = w.actor(actor).unwrap().selected;
+    assert!(w.drop_item(actor, 0).is_err());
+    let events = drop_events(&mut w);
+    assert!(events.is_empty(), "near-full drop emitted {events:?}");
+    assert_eq!(w.save().next_id, before_next);
+    assert_eq!(drop_ids(&w), before_ids);
+    assert_eq!(w.actor(actor).unwrap().inventory, before_inventory);
+    assert_eq!(w.actor(actor).unwrap().selected, before_selected);
+}
+
+fn fill_projectiles_to(w: &mut WeaponsWorld, definition: &str) {
+    while w.projectiles().count() < MAX_PROJECTILES {
+        w.spawn(definition, ActorId::NOBODY, Vec3::ZERO, Vec3::ZERO, 1.0)
+            .unwrap();
+    }
+    assert_eq!(w.projectiles().count(), MAX_PROJECTILES);
+}
+
+fn assert_ball_state_unchanged(
+    w: &WeaponsWorld,
+    actor: ActorId,
+    before: serde_json::Value,
+    before_inventory: Vec<Option<String>>,
+    before_selected: Option<usize>,
+) {
+    assert_eq!(serde_json::to_value(w.save()).unwrap(), before);
+    assert_eq!(w.actor(actor).unwrap().inventory, before_inventory);
+    assert_eq!(w.actor(actor).unwrap().selected, before_selected);
+    assert_eq!(w.command_event_budget_remaining(), 0);
+}
+
+#[test]
+fn non_ball_drop_ball_is_noop_at_saturated_budgets() {
+    let fx = Fx::synthetic();
+    let mut w = sports_budget_world(&fx, &fx.gun_item);
+    let actor = ActorId(1);
+    let filler = ActorId(99);
+    fill_projectiles_to(&mut w, &fx.gun_projectile);
+    fill_events_to(&mut w, filler, LINGER, 0);
+    let before = serde_json::to_value(w.save()).unwrap();
+    let before_inventory = w.actor(actor).unwrap().inventory.clone();
+    let before_selected = w.actor(actor).unwrap().selected;
+    let result = w.drop_ball(actor);
+    assert!(matches!(result, Ok(None)), "{result:?}");
+    assert_ball_state_unchanged(&w, actor, before, before_inventory, before_selected);
+}
+
+#[test]
+fn held_ball_drop_ball_still_refuses_at_saturated_budgets() {
+    let fx = Fx::synthetic();
+    let mut w = sports_budget_world(&fx, &fx.football_item);
+    let actor = ActorId(1);
+    let filler = ActorId(99);
+    fill_projectiles_to(&mut w, &fx.football_projectile);
+    fill_events_to(&mut w, filler, LINGER, 0);
+    let before = serde_json::to_value(w.save()).unwrap();
+    let before_inventory = w.actor(actor).unwrap().inventory.clone();
+    let before_selected = w.actor(actor).unwrap().selected;
+    let error = w.drop_ball(actor).unwrap_err();
+    assert!(
+        error.to_string().contains("Projectile/event budget"),
+        "{error}"
+    );
+    assert_ball_state_unchanged(&w, actor, before, before_inventory, before_selected);
+}
+
+#[test]
+fn held_ball_drop_ball_still_drops_with_capacity() {
+    let fx = Fx::synthetic();
+    let mut w = fx.holding(&fx.football_item);
+    let actor = ActorId(1);
+    let slot = w.actor(actor).unwrap().selected.unwrap();
+    let before_projectiles = w.projectiles().count();
+    let id = w.drop_ball(actor).unwrap().expect("ball dropped");
+    assert!(w.projectile(id).is_some());
+    assert_eq!(w.projectiles().count(), before_projectiles + 1);
+    let actor_state = w.actor(actor).unwrap();
+    assert!(actor_state.inventory[slot].is_none());
+    assert_eq!(actor_state.selected, None);
 }

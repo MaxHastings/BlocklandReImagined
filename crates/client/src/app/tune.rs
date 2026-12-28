@@ -187,21 +187,27 @@ impl App {
         };
         match action {
             UiAction::TuneSet { body, changes } if *body == window.body => {
-                let changes = changes.clone();
-                let body = body.clone();
-                // Save straight after writes these too, before the host's
-                // tuned body arrives.
-                window.sending(&changes);
-                self.tune_command(id, &body, &changes)
+                self.tune_command(id, body, changes)?;
+                // Save straight after writes admitted edits too, before the
+                // host's tuned body arrives. A rejected local queue request
+                // must never become a pending value eligible for Save.
+                if let Some(window) = &mut self.tuning.window {
+                    window.sending(changes);
+                }
+                Ok(())
             }
             UiAction::TuneUndo { body } if *body == window.body => {
                 let undo = window.undo(&archetypes);
-                let body = body.clone();
                 if undo.is_empty() {
+                    window.undo_sent();
                     self.answer(id, Ok(()));
                     return Ok(());
                 }
-                self.tune_command(id, &body, &undo)
+                self.tune_command(id, body, &undo)?;
+                if let Some(window) = &mut self.tuning.window {
+                    window.undo_sent();
+                }
+                Ok(())
             }
             UiAction::TuneSave { body } if *body == window.body => {
                 let result = self.save_tune(&archetypes);

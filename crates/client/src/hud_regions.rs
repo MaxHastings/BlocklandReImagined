@@ -70,6 +70,7 @@ pub struct HudRegions {
     /// Texture id to key and size.
     keys: BTreeMap<String, TextureInfo>,
     images: BTreeMap<u64, SceneImage>,
+    retired: BTreeSet<u64>,
     uploaded: bool,
     /// Conflicts already reported: (region, winner, loser).
     reported: BTreeSet<(Region, String, String)>,
@@ -103,11 +104,8 @@ impl HudRegions {
         if self.read.as_ref() == Some(&fingerprint) {
             return;
         }
+        self.invalidate_catalog();
         self.read = Some(fingerprint);
-        self.layouts.clear();
-        self.keys.clear();
-        self.images.clear();
-        self.uploaded = false;
         let Some(catalog) = catalog else {
             return;
         };
@@ -169,6 +167,23 @@ impl HudRegions {
                 );
             }
         }
+    }
+
+    /// A successful catalog install may replace a layout or image without
+    /// changing its package's version. Drop that catalog's owned state and
+    /// retire its external keys before the next upload reuses them.
+    pub fn invalidate_catalog(&mut self) {
+        self.read = None;
+        self.layouts.clear();
+        self.keys.clear();
+        self.retired.extend(self.images.keys().copied());
+        self.images.clear();
+        self.uploaded = false;
+        self.reported.clear();
+        self.blends.clear();
+        self.clock = None;
+        self.seconds = 0.0;
+        self.forget_drawn();
     }
 
     /// The regions claimed for `viewer` this frame, resolved. A layout
@@ -425,9 +440,13 @@ impl HudRegions {
 
     pub fn gpu_stopped(&mut self) {
         self.uploaded = false;
+        self.retired.clear();
     }
     /// Upload the textures for the UI, once per catalog and GPU.
     pub fn register_textures(&mut self, frame: &mut crate::platform::RenderContext<'_>) {
+        for id in std::mem::take(&mut self.retired) {
+            frame.ui_renderer.remove_external(id);
+        }
         if self.uploaded {
             return;
         }
@@ -503,6 +522,41 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn catalog_replacement_retires_images_and_clears_layout_state_even_at_same_version() {
+        let mut old = HudRegions {
+            read: Some(vec![("example".into(), "1.0.0".into())]),
+            uploaded: true,
+            seconds: 30.0,
+            ..Default::default()
+        };
+        old.images.insert(
+            KEY_BASE,
+            SceneImage {
+                label: "example:asset/hud.png".into(),
+                width: 1,
+                height: 1,
+                rgba: vec![255; 4],
+                srgb: false,
+            },
+        );
+        old.keys
+            .insert("example:asset/hud.png".into(), (KEY_BASE, [1, 1]));
+        old.texts.insert("prompt".into(), "old".into());
+        old.invalidate_catalog();
+        // Even an equal next fingerprint must rebuild: the successful
+        // install boundary, not its version string, invalidates ownership.
+        assert!(old.read.is_none());
+        assert!(old.keys.is_empty() && old.images.is_empty());
+        assert_eq!(old.retired, BTreeSet::from([KEY_BASE]));
+        assert!(old.texts.is_empty() && !old.uploaded);
+        assert_eq!(old.seconds, 0.0);
+        old.use_catalog(None);
+        assert_eq!(old.retired, BTreeSet::from([KEY_BASE]));
+        old.gpu_stopped();
+        assert!(old.retired.is_empty());
     }
 
     #[test]

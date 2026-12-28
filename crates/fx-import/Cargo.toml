@@ -7,6 +7,8 @@ publish = false
 
 
 [dependencies]
+bri-files.workspace = true
+bri-package = { path = "../package" }
 anyhow.workspace = true
 serde_json.workspace = true
 regex.workspace = true

@@ -61,19 +61,12 @@ impl Session {
             .filter(|(o, p)| p.combat.alive && !self.seated(**o) && !self.riding.is_riding(**o))
             .map(|(o, p)| {
                 let state = p.player.state();
-                let feet = Vec3::from(state.feet);
-                let half = p.player.tuning().width * state.scale * 0.5;
-                let height = crate::water::body_height(state, p.player.tuning()) * state.scale;
+                let (lo, hi) = p.player.world_bounds();
                 let velocity = before
                     .get(o)
                     .copied()
                     .unwrap_or_else(|| Vec3::from(state.velocity));
-                (
-                    *o,
-                    feet - Vec3::new(half, 0.0, half),
-                    feet + Vec3::new(half, height, half),
-                    velocity,
-                )
+                (*o, Vec3::from(lo), Vec3::from(hi), velocity)
             })
             .collect();
         // Bodies in one pass group go through each other: they never touch.
@@ -168,8 +161,7 @@ impl Session {
             return;
         };
         let state = peer.player.state();
-        let top =
-            state.feet[1] + crate::water::body_height(state, peer.player.tuning()) * state.scale;
+        let top = state.feet[1] + crate::water::body_height(state, peer.player.tuning());
         let centre = v.transform.position[1];
         let from = if centre > top {
             "above"

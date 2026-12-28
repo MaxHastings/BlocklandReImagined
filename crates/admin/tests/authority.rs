@@ -764,3 +764,39 @@ fn saved_lists_without_names_still_load() {
     let state = DurableState::read(&old[..]).unwrap();
     assert_eq!(state.auto_roles[0].name, "");
 }
+
+#[test]
+fn login_strikes_have_one_identity_authority_across_open_connections() {
+    let mut s = setup();
+    let login = |s: &mut Administration, n: u64, now: u64, pw: &str| {
+        s.handle(
+            Origin::Connection(id(n)),
+            Request::new(Action::Login {
+                password: Secret::new(pw.into()).unwrap(),
+            }),
+            now,
+            |attempt| (attempt == "valid").then_some(Role::Admin),
+        )
+        .unwrap()
+    };
+    let strike = |attempts, disconnect| Effect::LoginRejected {
+        attempts,
+        disconnect,
+    };
+    for n in 1..=3 {
+        assert_eq!(login(&mut s, 4, 100, "wrong")[0], strike(n, false));
+    }
+    // A still-open connection expires its stale strike count too.
+    let later = 100 + bri_admin::LOGIN_STRIKE_SECONDS;
+    assert_eq!(login(&mut s, 4, later, "wrong")[0], strike(1, false));
+    login(&mut s, 4, later, "valid");
+    assert_eq!(login(&mut s, 4, later, "wrong")[0], strike(1, false));
+    // A second connection with the same principal has no independent budget.
+    let mut second = connection(4);
+    second.id = id(6);
+    s.connect(second, later).unwrap();
+    assert_eq!(login(&mut s, 6, later, "wrong")[0], strike(2, false));
+    assert_eq!(login(&mut s, 4, later, "wrong")[0], strike(3, false));
+    assert_eq!(login(&mut s, 6, later, "wrong")[0], strike(4, true));
+    assert_eq!(login(&mut s, 4, later, "valid")[0], strike(5, true));
+}

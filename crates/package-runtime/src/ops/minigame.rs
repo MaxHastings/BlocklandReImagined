@@ -70,7 +70,7 @@ impl ScriptOp for SetScore {
     const NAME: &str = "add_score";
     fn bounded(&self) -> bool {
         let SetScore { value, .. } = self;
-        value.abs() <= MAX_SCORE
+        (-MAX_SCORE..=MAX_SCORE).contains(value)
     }
 }
 
@@ -91,7 +91,7 @@ impl ScriptOp for SetTeamPoints {
     const NAME: &str = "add_team_points";
     fn bounded(&self) -> bool {
         let SetTeamPoints { value, .. } = self;
-        value.abs() <= MAX_SCORE
+        (-MAX_SCORE..=MAX_SCORE).contains(value)
     }
 }
 

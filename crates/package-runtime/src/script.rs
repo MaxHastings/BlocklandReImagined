@@ -47,7 +47,7 @@ pub enum Budget {
     Objective,
 }
 impl Budget {
-    pub fn operations(self) -> u64 {
+    pub const fn operations(self) -> u64 {
         match self {
             Self::Command => 200_000,
             Self::Think => 100_000,
@@ -425,8 +425,12 @@ pub trait World {
     fn host_data(&self, _key: &str) -> Option<serde_json::Value> {
         None
     }
-    /// The lines of the calling package's data file `id`.
-    fn data_lines(&self, _id: &str) -> Option<Vec<String>> {
+    /// Count the lines of the calling package's data file `id`.
+    fn data_line_count(&self, _id: &str) -> Option<usize> {
+        None
+    }
+    /// Read one line without collecting the rest of the data file.
+    fn data_line(&self, _id: &str, _index: usize) -> Option<String> {
         None
     }
     /// The server setting standing for the v20 global `name`
@@ -870,8 +874,9 @@ fn number(value: &Dynamic) -> Fallible<f64> {
 }
 fn float(value: &Dynamic) -> Fallible<f32> {
     let v = number(value)?;
-    if v.is_finite() {
-        Ok(v as f32)
+    let narrowed = v as f32;
+    if narrowed.is_finite() {
+        Ok(narrowed)
     } else {
         fail("number is not finite")
     }
@@ -887,9 +892,9 @@ fn id(value: &Dynamic) -> Fallible<u64> {
 fn push(op: Op) -> Fallible<INT> {
     with(|i| {
         permit_write(i)?;
-        if i.ops.len() >= MAX_OPS_PER_CALL {
+        if i.ops.len() + interop::transaction_ops() >= MAX_OPS_PER_CALL {
             return fail(format!(
-                "more than {MAX_OPS_PER_CALL} operations in one call"
+                "more than {MAX_OPS_PER_CALL} operations in one call chain"
             ));
         }
         i.ops.push(op);
@@ -916,7 +921,7 @@ fn permit_write(i: &mut Invocation) -> Fallible<()> {
     Ok(())
 }
 fn to_json(value: &Dynamic) -> Fallible<serde_json::Value> {
-    let json: serde_json::Value = rhai::serde::from_dynamic(&view::plain(value))?;
+    let json: serde_json::Value = rhai::serde::from_dynamic(&view::plain(value)?)?;
     check_value(&json).map_err(|e| e.to_string())?;
     Ok(json)
 }
@@ -1888,10 +1893,14 @@ fn register_api(engine: &mut Engine) {
                     i.written.insert(e, vars);
                 }
                 let v = to_json(&value)?;
-                i.written
-                    .get_mut(&e)
-                    .expect("inserted above")
-                    .insert(key.into(), v);
+                let vars = i.written.get_mut(&e).expect("inserted above");
+                if !vars.contains_key(key) && vars.len() >= ops::MAX_SPAWN_VARS {
+                    return fail(format!(
+                        "an entity holds at most {} variables",
+                        ops::MAX_SPAWN_VARS
+                    ));
+                }
+                vars.insert(key.into(), v);
                 Ok(())
             })
         },
@@ -3086,7 +3095,7 @@ fn register_api(engine: &mut Engine) {
     // everyone. See docs/modding/rules.md.
     engine.register_fn("screen_overlay", |player: Dynamic, spec: Dynamic| {
         let overlay: bri_content::screen_overlay::Overlay =
-            serde_json::to_value(view::plain(&spec))
+            serde_json::to_value(view::plain(&spec)?)
                 .and_then(serde_json::from_value)
                 .map_err(|e| {
                     format!("a screen overlay is #{{ seconds, peak, light, dark, curve }}: {e}")
@@ -3110,7 +3119,7 @@ fn register_api(engine: &mut Engine) {
             None
         } else {
             Some(
-                serde_json::to_value(view::plain(&spec))
+                serde_json::to_value(view::plain(&spec)?)
                     .and_then(serde_json::from_value)
                     .map_err(|e| {
                         format!(
@@ -3425,7 +3434,7 @@ fn register_queries(engine: &mut Engine) {
     engine.register_fn("connection", |owner: Dynamic| {
         let owner = id(&owner)?;
         with_world(|world, i| match world.connection(owner) {
-            Some(c) => view_in(i, Some(Of::Player(owner)), || {
+            Some(c) => view_in(i, Some(Of::Connection(owner)), || {
                 map([
                     ("id", Dynamic::from_int(c.id as i64)),
                     ("name", c.name.into()),
@@ -5106,6 +5115,16 @@ thread_local! {
     static OFFSET: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Preserve a completed script's actual work across host operation commits,
+/// which may synchronously run another script. The outer caller charges this
+/// completed call when it regains control.
+pub struct OperationCharge(u64);
+impl Drop for OperationCharge {
+    fn drop(&mut self) {
+        OPERATIONS.with(|o| o.set(self.0));
+    }
+}
+
 /// Compiled scripts for every package with behaviour.
 pub struct Runtime {
     engine: Engine,
@@ -5507,6 +5526,10 @@ impl Runtime {
     pub fn last_operations(&self) -> u64 {
         OPERATIONS.with(std::cell::Cell::get)
     }
+    #[must_use]
+    pub fn preserve_operation_charge(&self) -> OperationCharge {
+        OperationCharge(self.last_operations())
+    }
     /// Run one function. On error nothing of the call is kept.
     pub fn call(&self, package: &str, call: Call<'_>) -> Result<Outcome, Diagnostic> {
         self.call_impl(package, call, false)
@@ -5532,6 +5555,7 @@ impl Runtime {
         // back out below, before `call.world`'s borrow ends, and is never
         // reached after that (see `with_world`).
         let world = call.world.map(erase_world);
+        let native_budget = view::NativeBudget::begin();
         let previous_limit = LIMIT.with(|l| l.replace(call.budget.operations()));
         OPERATIONS.with(|o| o.set(0));
         let previous_offset = OFFSET.with(|o| o.replace(0));
@@ -5540,6 +5564,7 @@ impl Runtime {
         let previous_transaction =
             interop::TRANSACTION.with(|t| std::mem::take(&mut *t.borrow_mut()));
         let result = self.run(package, call, read_only, world);
+        OPERATIONS.with(|o| o.set(o.get().saturating_add(native_budget.spent())));
         let nested = interop::TRANSACTION
             .with(|t| std::mem::replace(&mut *t.borrow_mut(), previous_transaction));
         interop::CHAIN.with(|c| *c.borrow_mut() = previous_chain);
@@ -5567,7 +5592,8 @@ impl Runtime {
             })?;
         // This evaluation counts its operations from 0; the offset carries
         // what the chain spent before it, and afterwards what it spent too.
-        let offset = OFFSET.with(|o| o.replace(OPERATIONS.with(std::cell::Cell::get)));
+        let entry_spent = OPERATIONS.with(std::cell::Cell::get);
+        let offset = OFFSET.with(|o| o.replace(entry_spent));
         interop::CHAIN.with(|c| c.borrow_mut().push(package.to_owned()));
         let previous = CURRENT.with(|c| {
             c.borrow_mut().replace(Invocation {
@@ -5610,7 +5636,7 @@ impl Runtime {
         // What the chain spent, this evaluation included, for the
         // evaluation that called this one to count on from.
         let spent = OPERATIONS.with(std::cell::Cell::get);
-        OFFSET.with(|o| o.set(offset + spent.saturating_sub(OFFSET.with(std::cell::Cell::get))));
+        OFFSET.with(|o| o.set(offset + spent.saturating_sub(entry_spent)));
         if read_only && (invocation.write_attempted || !invocation.output.is_empty()) {
             return Err(Diagnostic::error(
                 "script.read_only",
@@ -5621,7 +5647,8 @@ impl Runtime {
         match result {
             Ok(returned) => Ok(Outcome {
                 // What leaves the script holds plain maps, not views.
-                returned: view::plain(&returned),
+                returned: view::plain(&returned)
+                    .map_err(|e| Diagnostic::error("script.limit", e.to_string()).at(package))?,
                 ops: invocation.ops,
                 required: invocation.required,
                 state: invocation.state,
@@ -5664,7 +5691,9 @@ impl Runtime {
                         call.budget.operations()
                     ));
                 }
-                if matches!(inner, EvalAltResult::ErrorDataTooLarge(..)) {
+                if matches!(inner, EvalAltResult::ErrorDataTooLarge(..))
+                    && !view::is_native_error(inner)
+                {
                     problem = problem.hint(format!(
                         "one value's text all together holds at most {MAX_SCRIPT_TEXT} bytes"
                     ));
@@ -5806,5 +5835,86 @@ mod objective_queries {
         assert!(runtime.query("unfamiliar", call()).is_err());
         assert!(runtime.last_operations() > 0);
         assert!(runtime.last_operations() <= Budget::Objective.operations() + 1);
+    }
+}
+
+#[cfg(test)]
+mod native_chain_budget_tests {
+    use super::*;
+    fn runtime() -> Runtime {
+        let mut runtime = Runtime::default();
+        for (id, source, uses) in [
+            (
+                "top",
+                r#"fn twice(){call_addon("middle","work"); call_addon("middle","work")} fn once(){call_addon("middle","expand")} fn twice_expand(){call_addon("middle","expand");call_addon("middle","expand")}"#,
+                Some("middle"),
+            ),
+            (
+                "middle",
+                r#"fn api_work(from){call_addon("leaf","work")} fn api_expand(from){call_addon("leaf","expand")}"#,
+                Some("leaf"),
+            ),
+            (
+                "leaf",
+                r#"fn api_work(from){let sum=0; for n in 0..1500 {sum+=n;} sum} fn api_expand(from){ let v=player(1); for n in 0..1600 { set("kept",v); } () }"#,
+                None,
+            ),
+        ] {
+            let ast = runtime.engine.compile(source).unwrap();
+            runtime.scripts.insert(id.into(), Arc::new(ast));
+            runtime.sources.insert(id.into(), format!("{id}.rhai"));
+            runtime.interop.insert(
+                id.into(),
+                interop::Interop {
+                    exports: [("work".into(), 0), ("expand".into(), 0)].into(),
+                    uses: uses.into_iter().map(str::to_owned).collect(),
+                    events: Default::default(),
+                },
+            );
+        }
+        runtime
+    }
+    fn call(function: &str, args: Vec<Dynamic>) -> Call<'_> {
+        Call {
+            function,
+            args,
+            budget: Budget::Command,
+            snapshot: Arc::new(Snapshot {
+                players: vec![PlayerView {
+                    id: 1,
+                    name: "Test".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+            caller: Some(1),
+            aim: None,
+            entity: None,
+            state: Namespace::default(),
+            entity_vars: Default::default(),
+            world: None,
+        }
+    }
+    #[test]
+    fn nested_native_and_vm_work_are_counted_for_one_outer_call() {
+        let rt = runtime();
+        rt.call("leaf", call("api_work", vec!["direct".into()]))
+            .unwrap();
+        let leaf = rt.last_operations();
+        rt.call("top", call("twice", vec![])).unwrap();
+        assert!(
+            rt.last_operations() >= leaf * 2,
+            "grandchild work lost: {} vs two calls of {leaf}",
+            rt.last_operations()
+        );
+        rt.call("top", call("once", vec![])).unwrap();
+        assert!(
+            rt.last_operations() > 150_000,
+            "native work was not charged"
+        );
+        let err = rt.call("top", call("twice_expand", vec![])).unwrap_err();
+        assert!(err.message.contains("native work budget"), "{err:?}");
+        assert!(rt.last_operations() >= 400_000);
+        rt.call("top", call("once", vec![])).unwrap();
     }
 }

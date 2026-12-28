@@ -9,10 +9,72 @@
 //! directory is flushed too, so the new name itself survives a power loss.
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+
+/// Read at most `limit` bytes, detecting overflow before retaining it.
+pub fn read_bounded(input: impl Read, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("input exceeds {limit}-byte limit"),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Open a regular file and check both its advertised and actual size.
+/// Missing files retain their original NotFound error.
+pub fn read_file_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() || meta.len() > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} is not a regular file within the {limit}-byte limit",
+                path.display()
+            ),
+        ));
+    }
+    read_bounded(File::open(path)?, limit)
+}
+
+/// Copy a regular stream without allocating its entire body, and verify
+/// there is no extra byte beyond the shared output budget.
+pub fn copy_bounded(input: impl Read, output: &mut impl Write, limit: u64) -> io::Result<u64> {
+    let mut input = input.take(limit);
+    let copied = io::copy(&mut input, output)?;
+    if input.into_inner().read(&mut [0u8; 1])? > 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("input exceeds {limit}-byte limit"),
+        ));
+    }
+    Ok(copied)
+}
+
+/// A filesystem link or Windows reparse point must not be followed when
+/// traversing a package or imported asset tree. Use symlink_metadata.
+pub fn is_link(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
 
 /// The new contents replaced the target, but flushing the directory failed,
 /// so a crash could still bring back the old contents. Callers that must not
@@ -185,6 +247,28 @@ mod tests {
     }
 
     #[test]
+    fn bounded_reads_refuse_overflow_and_preserve_missing() {
+        assert_eq!(read_bounded(&b"abc"[..], 3).unwrap(), b"abc");
+        assert_eq!(
+            read_bounded(&b"abcd"[..], 3).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        let dir = folder("bounded");
+        let path = dir.join("data");
+        assert_eq!(
+            read_file_bounded(&path, 3).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        fs::write(&path, b"abcd").unwrap();
+        assert_eq!(
+            read_file_bounded(&path, 3).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(read_file_bounded(&path, 4).unwrap(), b"abcd");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn replace_swaps_whole_contents_and_leaves_no_temporary_files() {
         let dir = folder("replace");
         let path = dir.join("settings.json");
@@ -277,5 +361,19 @@ mod tests {
             0o600
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod bounded_copy_tests {
+    use super::*;
+    #[test]
+    fn copy_checks_actual_bytes_and_never_writes_past_the_limit() {
+        let mut out = Vec::new();
+        assert_eq!(copy_bounded(&b"abc"[..], &mut out, 3).unwrap(), 3);
+        assert_eq!(out, b"abc");
+        out.clear();
+        assert!(copy_bounded(&b"abcd"[..], &mut out, 3).is_err());
+        assert_eq!(out, b"abc");
     }
 }

@@ -31,7 +31,9 @@ impl AdminStore {
                     metadata.file_type().is_file(),
                     "Admin state is not a regular file"
                 );
-                match Self::read(&path, metadata.len()) {
+                // Filesystem failures are not proof that the contents are
+                // corrupt. Never discard moderation state after an I/O failure.
+                match Self::read(&path, metadata.len())? {
                     Ok(state) => state,
                     Err(error) => {
                         let aside = Self::set_aside(&path)?;
@@ -59,14 +61,21 @@ impl AdminStore {
         Ok((store, state))
     }
 
-    fn read(path: &Path, len: u64) -> Result<DurableState> {
-        ensure!(len <= MAX_SAVE_BYTES as u64, "Admin state exceeds limit");
+    /// Outer error: the file could not be read. Inner error: definite
+    /// malformed or oversized contents, eligible for the recovery policy.
+    fn read(path: &Path, len: u64) -> Result<Result<DurableState>> {
         let file = File::open(path).context("Open admin state")?;
+        if len > MAX_SAVE_BYTES as u64 {
+            return Ok(Err(anyhow::anyhow!("Admin state exceeds limit")));
+        }
         let mut state = Vec::with_capacity(len as usize);
         file.take(MAX_SAVE_BYTES as u64 + 1)
-            .read_to_end(&mut state)?;
-        ensure!(state.len() <= MAX_SAVE_BYTES, "Admin state exceeds limit");
-        DurableState::read(state.as_slice()).context("Validate admin state")
+            .read_to_end(&mut state)
+            .context("Read admin state")?;
+        if state.len() > MAX_SAVE_BYTES {
+            return Ok(Err(anyhow::anyhow!("Admin state exceeds limit")));
+        }
+        Ok(DurableState::read(state.as_slice()).context("Validate admin state"))
     }
 
     /// Move a damaged state file out of the way, keeping it for recovery.
@@ -144,6 +153,16 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         assert!(AdminStore::open(&path).is_err());
+    }
+
+    #[test]
+    fn missing_file_during_read_is_an_io_failure_not_a_damaged_save() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("admin.json");
+        assert!(AdminStore::read(&path, 100).is_err());
+        fs::write(&path, b"{damaged").unwrap();
+        assert!(AdminStore::read(&path, 8).unwrap().is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"{damaged");
     }
 
     #[test]

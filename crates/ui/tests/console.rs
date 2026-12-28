@@ -42,6 +42,7 @@ fn ui() -> Ui {
         name: "stats".into(),
         usage: String::new(),
         help: "Host statistics.".into(),
+        secret_from: None,
     }]);
     u
 }
@@ -355,4 +356,38 @@ fn console_select_all_replaces_the_line_and_copy_returns_entry_or_log() {
     });
     down(&mut u, Key::Backspace);
     assert_eq!(entry(&u), "");
+}
+
+#[test]
+fn host_password_preferences_never_reach_console_history_or_output() {
+    let mut u = ui();
+    tilde(&mut u);
+    submit(
+        &mut u,
+        "$Pref::Server::AdminPassword synthetic-pw-redaction-248",
+    );
+    submit(&mut u, "$pref::server::adminpassword");
+    submit(&mut u, "prefs server::adminpassword");
+    submit(&mut u, "/adminlogin synthetic-pw-wrong-path-249");
+    assert_eq!(
+        u.core.prefs.get("$Pref::Server::AdminPassword"),
+        Some("synthetic-pw-redaction-248")
+    );
+    assert!(
+        u.core
+            .console
+            .history
+            .iter()
+            .all(|s| !s.contains("synthetic-pw-"))
+    );
+    assert!(
+        bri_console::log::lines()
+            .iter()
+            .all(|l| !l.text.contains("synthetic-pw-"))
+    );
+    assert!(
+        !actions(&mut u)
+            .iter()
+            .any(|a| matches!(a, UiAction::ChatCommand{ name, .. } if name == "adminlogin"))
+    );
 }

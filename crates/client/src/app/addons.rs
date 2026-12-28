@@ -143,6 +143,7 @@ impl App {
             server.as_ref(),
             &self.content.paths.maps,
         )));
+        self.addons.hud_regions.invalidate_catalog();
         self.addons.package_catalog = client;
         self.addons.server_packages = server;
         self.addons.client_code = crate::client_code::ClientCode::load(root, set);
@@ -290,7 +291,11 @@ impl App {
         self.vehicle_assets = parts.vehicle_assets;
         self.world_items = parts.world_items;
         self.avatar.avatar_assets = avatar_assets;
+        // A same-name, same-size replacement can carry different pixels.
+        // These caches belong to the old assets, not just the GPU device.
         self.avatar.avatars.clear();
+        self.avatar.mount_meshes.clear();
+        self.avatar.body_textures.clear();
         let casing_problems = self
             .fx
             .weapon_shells
@@ -337,6 +342,7 @@ impl App {
         )));
         self.ui
             .apply(UiUpdate::Datablocks(self.content.datablocks.clone()));
+        self.addons.hud_regions.invalidate_catalog();
         self.addons.package_catalog = client;
         self.addons.server_packages = server;
         self.addons.client_code = code;
@@ -1362,11 +1368,18 @@ mod tests {
             app.avatar.avatar_assets.package.defaults.clone(),
         )?;
         app.avatar.avatars.insert(100, mesh);
+        app.avatar
+            .body_textures
+            .insert(Some("fish:asset/fish.dts".into()), Default::default());
         app.apply_packages(&original)?;
         assert!(!app.avatar.avatar_assets.has_body("fish:asset/fish.dts"));
         assert!(
             app.avatar.avatars.is_empty(),
             "old body meshes cannot survive reload"
+        );
+        assert!(
+            app.avatar.body_textures.is_empty(),
+            "old texture catalog cannot survive reload"
         );
         Ok(())
     }

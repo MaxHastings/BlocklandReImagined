@@ -255,7 +255,7 @@ impl Ctx<'_> {
         id
     }
     fn write(&self, rel: &str, bytes: &[u8]) -> Result<()> {
-        let path = self.out.join(rel);
+        let path = bri_package::path::inside(&self.out, rel).map_err(anyhow::Error::msg)?;
         std::fs::create_dir_all(path.parent().context("output path")?)?;
         std::fs::write(path, bytes)?;
         Ok(())
@@ -311,35 +311,23 @@ impl Ctx<'_> {
     }
 }
 
-fn check_output(opts: &Options) -> Result<()> {
-    ensure!(
-        !opts.out.exists(),
-        "Output {} already exists; choose a fresh directory",
-        opts.out.display()
-    );
-    // A port's host rules go beside it (`ports::rules_dir`).
-    let rules = ports::rules_dir(&opts.out);
-    ensure!(
-        !rules.exists(),
-        "{} already exists; choose a fresh directory",
-        rules.display()
-    );
-    let parent = opts
-        .out
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let parent = parent.canonicalize()?;
-    for protected in opts.reference.iter().chain([&opts.input]) {
-        let p = protected.canonicalize()?;
-        ensure!(
-            !parent.starts_with(&p),
-            "Output must stay outside the read-only source {}",
-            p.display()
-        );
-    }
-    Ok(())
+fn check_output(opts: &Options) -> Result<PathBuf> {
+    // The installed native content root is also the in-game importer's
+    // intentional addons/.staging destination. The original source and v20
+    // reference, by contrast, are explicitly read-only.
+    let sources: Vec<&Path> = opts
+        .reference
+        .iter()
+        .chain([&opts.input])
+        .chain(opts.core.iter())
+        .map(PathBuf::as_path)
+        .collect();
+    let out =
+        bri_package::path::fresh_destination(&opts.out, &sources).map_err(anyhow::Error::msg)?;
+    // A port's host rules go beside it. Check both before creating anything.
+    bri_package::path::fresh_destination(&ports::rules_dir(&out), &sources)
+        .map_err(anyhow::Error::msg)?;
+    Ok(out)
 }
 
 /// A Blockland map Add-On: `Map_*` with a mission (`.mis`).
@@ -544,7 +532,11 @@ pub fn import(opts: &Options) -> Result<Report> {
 
 /// [`import`] with a given ports list instead of the one built in.
 pub fn import_with(opts: &Options, ports: &ports::Ports) -> Result<Report> {
-    check_output(opts)?;
+    let opts = Options {
+        out: check_output(opts)?,
+        ..opts.clone()
+    };
+    let opts = &opts;
     let src = source::read(&opts.input)?;
     if is_map_addon(&src) {
         return import_map(opts, &src);

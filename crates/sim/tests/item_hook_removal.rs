@@ -72,7 +72,7 @@ fn weapons() -> bri_weapons::Pack {
     let pack = json!({
         "schema_version": 5,
         "id": "kit",
-        "items": { "kit:weapon/kit": { "ui_name": "Kit" } }
+        "items": { "kit:weapon/kit": { "ui_name": "Kit" }, "kit:weapon/refill": { "ui_name": "Refill" } }
     });
     bri_weapons::Pack::from_json(&serde_json::to_vec(&pack).unwrap()).unwrap()
 }
@@ -239,5 +239,63 @@ fn rule_removal_of_the_spawner_is_safe_in_every_restore_mode() {
             json!(1),
             "{restore:?}: asked once"
         );
+    }
+}
+
+/// A rule may clear or replace its own offered item, leaving the brick.
+/// `true` requests ordinary inventory pickup; `"take"` would consume the
+/// item in the script without granting it to the player.
+#[test]
+fn clearing_or_replacing_item_during_pickup_keeps_the_result_and_new_spawner() {
+    for replacement in ["()", "\"kit:weapon/refill\""] {
+        let script = format!(
+            r#"
+fn on_pickup(p, item, info) {{
+    if item == "kit:weapon/kit" && info.spawner != () {{
+        set_brick_item(info.spawner, {replacement});
+        set("touches", get("touches") + 1);
+    }}
+    true
+}}
+fn on_collected(p, item, info) {{ set("collected", get("collected") + 1); }}
+"#
+        );
+        for restore in [bri_world::ItemRestore::Timer, bri_world::ItemRestore::Reset] {
+            let mut s = session(&script, restore);
+            let owner = s.join("A".into(), Vec3::new(0., 0.35, 0.), true).unwrap();
+            for _ in 0..60 {
+                s.step().unwrap();
+                if s.package_state().packages["kit"].global["collected"] == json!(1) {
+                    break;
+                }
+            }
+            let globals = &s.package_state().packages["kit"].global;
+            assert_eq!(globals["touches"], json!(1));
+            assert_eq!(globals["collected"], json!(1));
+            assert!(
+                s.tool_inventories()[&owner]
+                    .slots
+                    .iter()
+                    .any(|slot| slot.as_deref() == Some("kit:weapon/kit"))
+            );
+            let brick = &s.simulation().state().bricks[&1];
+            if replacement == "()" {
+                assert!(brick.item_spawn.item.is_none());
+                assert_eq!(spawner_available_at(&s, 1), None);
+            } else {
+                assert_eq!(
+                    brick.item_spawn.item,
+                    Some(ContentRef::Resolved("kit:weapon/refill".into()))
+                );
+                assert!(
+                    spawner_available_at(&s, 1).is_some_and(|at| at <= s.simulation().state().tick)
+                );
+            }
+            assert!(
+                s.package_diagnostics().is_empty(),
+                "{:?}",
+                s.package_diagnostics()
+            );
+        }
     }
 }

@@ -787,7 +787,8 @@ draws its rifle and scope this way. With `audio`, `sound_at` plays one of
 its own `.wav` or `.ogg` files where something happens. Its capabilities (`render.layer`,
 `render.shader`, `audio`, `input.focused`, `net.message`, `world.read`)
 need the player to trust the server once (not when they installed the same
-code themselves); `net.http` and `files.addon_folder` need a
+code themselves). `input.focused` and `net.message` currently expose only the
+sandbox host ABI, not live panel input or client/server message delivery; `net.http` and `files.addon_folder` need a
 separate, stronger choice per Add-On. **Who turns client code on.** The host does. When a server runs your
 Add-On, everyone who joins downloads the host's copy and runs it for that
 game; on a server that does not run it, nobody does, even players who

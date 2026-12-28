@@ -432,7 +432,12 @@ async fn joining_downloads_the_servers_add_ons_and_loads_bad_art_with_stand_ins(
         bri_weapons::ItemBounds::FALLBACK
     );
     let spawners = bri_sim::item_spawners::ItemSpawners::new(physics.bounds.clone());
-    let world = bri_world::World::new("Wrench".into(), "test".into(), vec![[1.0; 4]]);
+    let mut world = bri_world::World::new("Wrench".into(), "test".into(), vec![[1.0; 4]]);
+    let mut definitions = bri_sim::definitions::Definitions::default();
+    definitions.entries.insert(
+        "plate".into(),
+        bri_sim::testing::definition("plate", [2, 2], 1, Default::default(), false),
+    );
     let mut brick = bri_world::Brick::new(
         bri_world::ContentRef::Resolved("plate".into()),
         [0.0, 0.1, 0.0],
@@ -443,10 +448,12 @@ async fn joining_downloads_the_servers_add_ons_and_loads_bad_art_with_stand_ins(
     ));
     brick.item_spawn.respawn_ms = 1000;
     let edit = bri_world::authority::Edit::Properties(bri_world::authority::WrenchProperties {
-        item_spawn: brick.item_spawn,
+        item_spawn: brick.item_spawn.clone(),
         ..Default::default()
     });
-    spawners.validate_edit(&world, 1, &edit)?;
+    brick.item_spawn.item = None;
+    world.bricks.insert(1, brick);
+    spawners.validate_edit(&world, &definitions, 1, &edit)?;
     let assets = ItemAssets::load_with(&base.items, &base.weapons, &extras)?;
     let ui = ItemUi::new(&assets, &weapons.item_choices, &letters()?)?;
     let catalog = ui.catalog();

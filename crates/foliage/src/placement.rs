@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use bri_console::Clamp;
 use glam::{Mat4, Vec3};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SurfaceKind {
     Terrain,
@@ -269,8 +269,10 @@ struct Cell {
 #[derive(Clone)]
 pub struct FoliageField {
     definition: Definition,
-    plants: Vec<Plant>,
-    cells: BTreeMap<(i32, i32), Cell>,
+    // The placed data is immutable. GPU renderer recreation and the
+    // host's prepared map may reference the same plants and cull index.
+    plants: Arc<Vec<Plant>>,
+    cells: Arc<BTreeMap<(i32, i32), Cell>>,
     pub placement: PlacementStats,
     max_radius: f32,
 }
@@ -299,8 +301,8 @@ impl FoliageField {
         }
         Self {
             definition,
-            plants,
-            cells,
+            plants: Arc::new(plants),
+            cells: Arc::new(cells),
             placement,
             max_radius,
         }
@@ -422,6 +424,26 @@ pub fn motion(d: &Definition, p: &Plant, seconds: f32) -> ([f32; 2], f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prepared_field_clones_share_immutable_plant_and_cull_storage() -> Result<()> {
+        let mut definition = crate::testing::grass();
+        definition.count = 64;
+        let mut builder = PlacementBuilder::new(definition)?;
+        builder.advance(64, |ray| {
+            Some(SurfaceHit {
+                position: Vec3::new(ray.start.x, 0., ray.start.z),
+                normal: Vec3::Y,
+                kind: SurfaceKind::Terrain,
+            })
+        })?;
+        let field = builder.finish()?;
+        let copy = field.clone();
+        assert_eq!(field.plants().len(), 64);
+        assert!(Arc::ptr_eq(&field.plants, &copy.plants));
+        assert!(Arc::ptr_eq(&field.cells, &copy.cells));
+        Ok(())
+    }
+
     #[test]
     fn engine_family_lcg_known_sequence() {
         let mut r = Lcg(1);

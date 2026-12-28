@@ -244,9 +244,7 @@ impl Report {
     pub fn write(&self, dir: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
         std::fs::create_dir_all(dir)?;
         let path = dir.join(REPORT_FILE);
-        let temporary = dir.join(format!("{REPORT_FILE}.tmp"));
-        std::fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
-        std::fs::rename(&temporary, &path)?;
+        bri_files::replace(&path, &serde_json::to_vec_pretty(self)?)?;
         Ok(path)
     }
 }
@@ -265,7 +263,9 @@ pub fn check_set(root: &std::path::Path, set: &crate::packages::PackageSet) -> V
     let on = |id: &str| set.packages.iter().any(|p| p.id == id);
     let mut out = Vec::new();
     for entry in set.packages.iter().filter(|p| p.role.is_none()) {
-        let dir = root.join(&entry.dir);
+        let Ok(dir) = crate::packages::package_dir(root, entry) else {
+            continue;
+        };
         let id = entry.id.as_str();
         if let Some(info) = crate::library::read_info(&dir.join(crate::library::MANIFEST_FILE)) {
             for companion in info.companions.iter().filter(|c| !on(c)) {
@@ -313,13 +313,11 @@ pub(crate) fn import_problems(
     path: &std::path::Path,
     on: &dyn Fn(&str) -> bool,
 ) -> Vec<Problem> {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return Vec::new();
+    let report = match bri_files::read_file_bounded(path, MAX_IMPORT_REPORT) {
+        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes).ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => None,
     };
-    let report = (meta.len() <= MAX_IMPORT_REPORT)
-        .then(|| std::fs::read(path).ok())
-        .flatten()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
     let Some(report) = report else {
         return vec![Problem::new(
             id,
@@ -338,14 +336,14 @@ pub(crate) fn import_problems(
         report
             .get(key)
             .and_then(|v| v.as_array())
-            .cloned()
+            .map(Vec::as_slice)
             .unwrap_or_default()
     };
     let mut out = Vec::new();
     for dependency in list("dependencies") {
-        let addon = text(&dependency, "addon");
-        let package = text(&dependency, "package");
-        if text(&dependency, "status") == "missing" {
+        let addon = text(dependency, "addon");
+        let package = text(dependency, "package");
+        if text(dependency, "status") == "missing" {
             out.push(
                 Problem::new(
                     id,
@@ -353,7 +351,7 @@ pub(crate) fn import_problems(
                     addon,
                     "was not found when it was imported, so what it uses from it is missing",
                 )
-                .used_by(text(&dependency, "how")),
+                .used_by(text(dependency, "how")),
             );
         } else if !package.is_empty() && !on(&package) {
             out.push(Problem::new(
@@ -366,11 +364,11 @@ pub(crate) fn import_problems(
     }
     for port in list("ports") {
         if port.get("applied").and_then(|a| a.as_bool()) == Some(false) {
-            let reason = text(&port, "reason");
+            let reason = text(port, "reason");
             out.push(Problem::new(
                 id,
                 Kind::Rules,
-                text(&port, "port"),
+                text(port, "port"),
                 if reason.is_empty() {
                     "the game's rewrite of its scripts does not fit this copy, so its scripted behaviour does nothing".to_string()
                 } else {
@@ -394,17 +392,17 @@ pub(crate) fn import_problems(
         }
     }
     for asset in list("assets") {
-        if text(&asset, "status") == "failed" {
+        if text(asset, "status") == "failed" {
             out.push(Problem::new(
                 id,
                 Kind::Import,
-                text(&asset, "source"),
+                text(asset, "source"),
                 "did not convert, so it is missing in game",
             ));
         }
     }
     let unported: Vec<_> = list("needs_behaviour")
-        .into_iter()
+        .iter()
         .filter(|b| b["port"]["applied"].as_bool() != Some(true))
         .collect();
     if !unported.is_empty() {
@@ -428,22 +426,23 @@ pub(crate) fn import_problems(
     }
     // Group repeated findings (for example dozens of external DSQ files)
     // by their actual reason, keeping the affected files as examples.
-    let mut unsupported: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut unsupported: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
     for finding in list("unsupported") {
-        unsupported
-            .entry(text(&finding, "detail"))
-            .or_default()
-            .push(text(&finding, "what"));
+        let group = unsupported.entry(text(finding, "detail")).or_default();
+        group.0 += 1;
+        if group.1.len() < 2 {
+            group.1.push(text(finding, "what"));
+        }
     }
     let groups = unsupported.len();
-    for (detail, findings) in unsupported.into_iter().take(5) {
+    for (detail, (count, examples)) in unsupported.into_iter().take(5) {
         out.push(Problem::new(
             id,
             Kind::Import,
-            findings.iter().take(2).cloned().collect::<Vec<_>>().join(", "),
+            examples.join(", "),
             format!(
                 "unsupported: {detail} ({} finding(s)). See IMPORT-REPORT.md; Retry does not add missing compatibility support",
-                findings.len()
+                count
             ),
         ));
     }

@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use bri_console::Clamp;
 use bri_render::scene::SceneImage;
 use bri_ui::api::{IconRef, ToolInfo};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const ICON_BASE: u64 = 0x4954_0000;
 /// Scope overlays' texture keys (`bri_weapons::Zoom::overlay`).
@@ -21,7 +21,8 @@ pub struct ItemUi {
     flashes: BTreeMap<String, (u64, [u32; 2])>,
     /// Icons still being drawn from their models, shown when they are.
     drawing: Vec<(u64, crate::items::DrawnIcon)>,
-    uploaded: bool,
+    /// Only icons not yet on the current GPU, or replaced by a completed draw.
+    pending: BTreeSet<u64>,
 }
 impl ItemUi {
     /// One HUD row per weapon item in `names`, the game's item list. The
@@ -132,13 +133,14 @@ impl ItemUi {
             icons.entry(key).or_insert_with(|| picture.clone());
             flashes.insert(image.clone(), (key, [picture.width, picture.height]));
         }
+        let pending = icons.keys().copied().collect();
         Ok(Self {
             catalog,
             icons,
             overlays,
             flashes,
             drawing,
-            uploaded: false,
+            pending,
         })
     }
     /// The scope overlay drawn while aiming `image`, if it has one: its
@@ -155,33 +157,31 @@ impl ItemUi {
         self.catalog.clone()
     }
     pub fn gpu_stopped(&mut self) {
-        self.uploaded = false;
+        self.pending = self.icons.keys().copied().collect();
     }
     /// Take the icons drawn since the last call; true when there were any.
     pub fn take_drawn(&mut self) -> bool {
         let before = self.drawing.len();
         let icons = &mut self.icons;
+        let pending = &mut self.pending;
         self.drawing.retain(|(key, slot)| match slot.get() {
             Some(image) => {
                 icons.insert(*key, image.clone());
+                pending.insert(*key);
                 false
             }
             None => true,
         });
-        let changed = self.drawing.len() != before;
-        if changed {
-            self.uploaded = false;
-        }
-        changed
+        self.drawing.len() != before
     }
     pub fn register_icons(&mut self, frame: &mut crate::platform::RenderContext<'_>) {
         if !self.drawing.is_empty() {
             self.take_drawn();
         }
-        if self.uploaded {
-            return;
-        }
-        for (&id, image) in &self.icons {
+        for id in std::mem::take(&mut self.pending) {
+            let Some(image) = self.icons.get(&id) else {
+                continue;
+            };
             let size = wgpu::Extent3d {
                 width: image.width,
                 height: image.height,
@@ -218,7 +218,6 @@ impl ItemUi {
                 (image.width, image.height),
             );
         }
-        self.uploaded = true;
     }
 }
 
@@ -226,7 +225,7 @@ impl ItemUi {
 mod tests {
     use super::*;
     /// An icon still being drawn replaces the slot's stand-in once it is,
-    /// and the icons are uploaded again.
+    /// and only its changed key is uploaded again.
     #[test]
     fn a_drawn_icon_replaces_its_stand_in() {
         let blank = SceneImage {
@@ -239,14 +238,14 @@ mod tests {
         let slot = crate::items::DrawnIcon::default();
         let mut ui = ItemUi {
             catalog: BTreeMap::new(),
-            icons: BTreeMap::from([(ICON_BASE, blank)]),
+            icons: BTreeMap::from([(ICON_BASE, blank.clone()), (ICON_BASE + 1, blank)]),
             drawing: vec![(ICON_BASE, slot.clone())],
             overlays: BTreeMap::new(),
             flashes: BTreeMap::new(),
-            uploaded: true,
+            pending: BTreeSet::new(),
         };
         assert!(!ui.take_drawn(), "not drawn yet");
-        assert!(ui.uploaded);
+        assert!(ui.pending.is_empty());
         let drawn = SceneImage {
             label: "x".into(),
             width: 2,
@@ -257,8 +256,11 @@ mod tests {
         slot.set(drawn.clone()).unwrap();
         assert!(ui.take_drawn());
         assert_eq!(ui.icons[&ICON_BASE].rgba, drawn.rgba);
-        assert!(!ui.uploaded && ui.drawing.is_empty());
+        assert_eq!(ui.pending, BTreeSet::from([ICON_BASE]));
+        assert!(ui.drawing.is_empty());
         assert!(!ui.take_drawn(), "only once");
+        ui.gpu_stopped();
+        assert_eq!(ui.pending, BTreeSet::from([ICON_BASE, ICON_BASE + 1]));
     }
     use crate::items::fixture::Items;
     use std::rc::Rc;

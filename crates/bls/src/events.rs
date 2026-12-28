@@ -265,6 +265,10 @@ pub fn row(line: &str, catalog: &Catalog, aliases: &Aliases) -> Result<(u16, Row
         )
         .with_context(|| format!("Unknown output {} on {class}", f[7]))?;
     ensure!(
+        output.params.len() <= f.len() - 8,
+        "Too many output parameters"
+    );
+    ensure!(
         f[8 + output.params.len()..].iter().all(|s| s.is_empty()),
         "Unexpected extra parameters"
     );
@@ -289,10 +293,30 @@ pub fn row(line: &str, catalog: &Catalog, aliases: &Aliases) -> Result<(u16, Row
     ))
 }
 
-fn attachment_name(line: &str, tag: &str) -> Option<String> {
-    let rest = line.strip_prefix(tag)?.trim_start();
-    let (name, _) = rest.split_once('"')?;
-    Some(name.trim().to_string()).filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case("NONE"))
+fn attachment<'a>(line: &'a str, tag: &str) -> Option<(&'a str, &'a str)> {
+    let rest = line.strip_prefix(tag)?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let (name, tail) = rest.trim_start().split_once('"')?;
+    let name = name.trim();
+    (!name.is_empty()).then_some((name, tail))
+}
+
+/// v20 reads the first tail word and passes it to its boolean setter.
+/// An omitted word is the old-file default; a malformed record is not
+/// allowed to silently activate or clear a previously valid attachment.
+fn recolor(tail: &str) -> Option<bool> {
+    match tail.split_whitespace().next() {
+        None => Some(false),
+        Some(w) if w.eq_ignore_ascii_case("true") => Some(true),
+        Some(w) if w.eq_ignore_ascii_case("false") => Some(false),
+        Some(w) => w
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .map(|n| n != 0.),
+    }
 }
 
 /// Replace every brick's event rows with the typed rows of its `+-EVENT`
@@ -352,36 +376,44 @@ pub fn bind(world: &mut World, catalog: &Catalog, aliases: &Aliases) -> Result<R
                         *report.preserved.entry(format!("{error:#}")).or_default() += 1;
                     }
                 }
-            } else if let Some(name) = attachment_name(text, "+-VEHICLE") {
-                let recolor = text.trim_end().ends_with('1');
-                match aliases.resolve("Vehicle", &name) {
-                    Some(id) => {
-                        brick.vehicle = Some(Box::new(VehicleSpawn {
-                            vehicle: ContentRef::Resolved(id.into()),
-                            recolor,
-                            team: None,
-                        }));
-                        report.vehicles += 1;
-                    }
-                    None => {
-                        *report
-                            .unresolved_attachments
-                            .entry(format!("Vehicle:{name}"))
-                            .or_default() += 1
-                    }
+            } else if let Some((name, tail)) = attachment(text, "+-VEHICLE") {
+                let Some(recolor) = recolor(tail) else {
+                    *report
+                        .unresolved_attachments
+                        .entry(format!("Malformed vehicle recolor:{name}"))
+                        .or_default() += 1;
+                    continue;
+                };
+                if name.eq_ignore_ascii_case("NONE") {
+                    brick.vehicle = None;
+                } else if let Some(id) = aliases.resolve("Vehicle", name) {
+                    brick.vehicle = Some(Box::new(VehicleSpawn {
+                        vehicle: ContentRef::Resolved(id.into()),
+                        recolor,
+                        team: None,
+                    }));
+                    report.vehicles += 1;
+                } else {
+                    // v20 performed the setter for each row. A later
+                    // unavailable selection must not keep an earlier one alive.
+                    brick.vehicle = None;
+                    *report
+                        .unresolved_attachments
+                        .entry(format!("Vehicle:{name}"))
+                        .or_default() += 1;
                 }
-            } else if let Some(name) = attachment_name(text, "+-AUDIOEMITTER") {
-                match aliases.resolve("Music", &name) {
-                    Some(id) => {
-                        brick.sound = Some(ContentRef::Resolved(id.into()));
-                        report.music += 1;
-                    }
-                    None => {
-                        *report
-                            .unresolved_attachments
-                            .entry(format!("Music:{name}"))
-                            .or_default() += 1
-                    }
+            } else if let Some((name, _)) = attachment(text, "+-AUDIOEMITTER") {
+                if name.eq_ignore_ascii_case("NONE") {
+                    brick.sound = None;
+                } else if let Some(id) = aliases.resolve("Music", name) {
+                    brick.sound = Some(ContentRef::Resolved(id.into()));
+                    report.music += 1;
+                } else {
+                    brick.sound = None;
+                    *report
+                        .unresolved_attachments
+                        .entry(format!("Music:{name}"))
+                        .or_default() += 1;
                 }
             }
         }
@@ -552,5 +584,56 @@ mod tests {
             bri_world::persistence::decode(&serde_json::to_vec(&world).unwrap()).unwrap(),
             world
         );
+    }
+    #[test]
+    fn later_attachment_records_have_their_own_selection_and_first_recolor_word() {
+        let mut aliases = Aliases::default();
+        aliases.insert("Vehicle", &["Jeep"], "v20.vehicle.jeepvehicle");
+        aliases.insert("Music", &["Track"], "v20/music/track");
+        let mut world = World::new("t".into(), "m".into(), vec![[1.0; 4]]);
+        let rows = [
+            ["+-VEHICLE Jeep\" 0 trailing 1", "+-AUDIOEMITTER Track\""],
+            ["+-VEHICLE Jeep\" 1 trailing 0", "+-AUDIOEMITTER Track\""],
+        ];
+        for (i, lines) in rows.iter().enumerate() {
+            let mut brick = Brick::new(ContentRef::Resolved("b".into()), [i as f32, 0., 0.], 0);
+            for (line, text) in lines.iter().enumerate() {
+                brick.source_records.push(SourceRecord {
+                    line: 1 + line as u32,
+                    text: (*text).into(),
+                    diagnostic: None,
+                });
+            }
+            world.bricks.insert(i as u64 + 1, brick);
+        }
+        world.next_brick_id = 3;
+        bind(&mut world, &catalog(), &aliases).unwrap();
+        assert!(!world.bricks[&1].vehicle.as_ref().unwrap().recolor);
+        assert!(world.bricks[&2].vehicle.as_ref().unwrap().recolor);
+        assert!(world.bricks[&1].sound.is_some());
+        for (id, lines) in [
+            (1, ["+-VEHICLE NONE\" 1", "+-AUDIOEMITTER NONE\""]),
+            (2, ["+-VEHICLE Unknown\" 0", "+-AUDIOEMITTER Unknown\""]),
+        ] {
+            let b = world.bricks.get_mut(&id).unwrap();
+            for (i, text) in lines.iter().enumerate() {
+                b.source_records.push(SourceRecord {
+                    line: 3 + i as u32,
+                    text: (*text).into(),
+                    diagnostic: None,
+                });
+            }
+        }
+        let preserved = world.bricks[&1].source_records.clone();
+        let report = bind(&mut world, &catalog(), &aliases).unwrap();
+        assert!(
+            world
+                .bricks
+                .values()
+                .all(|b| b.vehicle.is_none() && b.sound.is_none())
+        );
+        assert_eq!(world.bricks[&1].source_records, preserved);
+        assert_eq!(report.unresolved_attachments["Vehicle:Unknown"], 1);
+        assert_eq!(report.unresolved_attachments["Music:Unknown"], 1);
     }
 }

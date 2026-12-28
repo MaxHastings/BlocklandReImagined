@@ -183,17 +183,20 @@ branch on origin (it contains origin/main), the coordinator can use:
 python tools/release.py <new-version> --branch codex/<release-branch>
 ```
 
-1. **Content refresh first.** The main checkout checks out the branch head
-   (detached) and runs `tools/bootstrap.py`, which rebuilds only packs whose
-   importer inputs changed; `ci_content.py upload` runs when a pack changed —
-   the content carries the release's Add-Ons too, so it is the one thing
-   uploads. The gate then tests the content that ships. (`--skip-refresh` when
-   it already matches, `--upload` to upload regardless.)
+1. **Content refresh first.** The main checkout checks out the exact branch
+   head (detached) and runs `tools/bootstrap.py`, which rebuilds only packs
+   whose importer inputs changed.
 2. **Run the extended gate locally** (`tools/gate.py --full`) on the release
-   commit. A failed gate starts no GitHub build.
-3. **Push and tag.** The exact gated commit is pushed to main through the
-   pre-push hook. The hook can reuse an exact gate pass and enforces history and
-   the local gate. GitHub does not run checks on ordinary PRs or main pushes.
+   commit and generated content. A failed gate uploads nothing and starts no
+   GitHub build. After a pass, upload the validated private content. A prior
+   check-only run may have generated local packs without uploading them, so
+   a local unchanged stamp is not proof the remote snapshot matches. Use
+   `--skip-refresh` only when the existing content and remote snapshot have
+   already been verified; `--upload` explicitly uploads even then.
+3. **Push and tag.** The exact gated commit is pushed to main and tagged in
+   one atomic Git push through the pre-push hook. The hook can reuse an exact
+   gate pass and enforces history and the local gate. GitHub does not run
+   checks on ordinary PRs or main pushes.
 4. **Build, verify and publish.** The release tag starts `release.yml`. It
    builds Windows, macOS and Linux in parallel, checks the three packages and
    publishes them with `docs/releases/<version>.md` when present. A failed build
@@ -201,7 +204,8 @@ python tools/release.py <new-version> --branch codex/<release-branch>
    a new version for a source fix; do not move an existing tag.
 
 `--check-only` stops after the local gate: no upload, hosted build, tag or
-publication. Each step prints its minutes. The binaries carry the tagged
+publication; it restores the original checkout ref while leaving regenerated
+content local. Each step prints its minutes. The binaries carry the tagged
 commit's hash. For a release built without the PC, push the intended version or
 date tag after checking the exact commit. There is no build-only dispatch.
 

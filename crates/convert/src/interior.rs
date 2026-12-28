@@ -13,6 +13,9 @@ fn v3(r: &mut Reader<'_>) -> Result<[f32; 3]> {
 }
 fn items<T>(r: &mut Reader<'_>, mut f: impl FnMut(&mut Reader<'_>) -> Result<T>) -> Result<Vec<T>> {
     let n = r.count(MAX)?;
+    // Every item decoder consumes at least one byte. A short input must
+    // not reserve an allocation solely from its advertised count.
+    ensure!(n <= r.remaining(), "Truncated interior array");
     (0..n).map(|_| f(r)).collect()
 }
 #[derive(Clone, Serialize)]
@@ -57,8 +60,14 @@ fn packed(r: &mut Reader<'_>, regular: usize, compact: usize) -> Result<Vec<u32>
     if small {
         r.u8()?;
     }
+    let stride = if small { compact } else { regular };
+    ensure!(
+        n.checked_mul(stride)
+            .is_some_and(|bytes| bytes <= r.remaining()),
+        "Truncated packed interior array"
+    );
     (0..n)
-        .map(|_| match if small { compact } else { regular } {
+        .map(|_| match stride {
             1 => Ok(r.u8()? as u32),
             2 => Ok(r.u16()? as u32),
             4 => r.u32(),
@@ -127,20 +136,42 @@ fn face_triangles(points: &[[f32; 3]], indices: &[usize], normal: Vec3) -> Vec<[
     }
     out
 }
-fn detail(r: &mut Reader<'_>, p: &mut Provenance) -> Result<Detail> {
+/// Use the existing format array maximum as a resource-wide budget for
+/// expanded output records and repeated range traversal. Source arrays can
+/// otherwise describe millions of copies of the same short winding/hull span.
+fn admit(remaining: &mut usize, count: usize) -> Result<()> {
+    *remaining = remaining
+        .checked_sub(count)
+        .context("Expanded interior geometry exceeds resource budget")?;
+    Ok(())
+}
+
+fn detail(r: &mut Reader<'_>, p: &mut Provenance, remaining: &mut usize) -> Result<Detail> {
     let mut candidate = r.clone();
     let mut provenance = p.clone();
-    match detail_variant(&mut candidate, &mut provenance, true) {
+    let mut candidate_remaining = *remaining;
+    match detail_variant(
+        &mut candidate,
+        &mut provenance,
+        true,
+        &mut candidate_remaining,
+    ) {
         Ok(detail) => {
             *r = candidate;
             *p = provenance;
+            *remaining = candidate_remaining;
             Ok(detail)
         }
-        Err(extended_error) => detail_variant(r, p, false)
+        Err(extended_error) => detail_variant(r, p, false, remaining)
             .with_context(|| format!("TGEA layout also rejected: {extended_error:#}")),
     }
 }
-fn detail_variant(r: &mut Reader<'_>, p: &mut Provenance, extended: bool) -> Result<Detail> {
+fn detail_variant(
+    r: &mut Reader<'_>,
+    p: &mut Provenance,
+    extended: bool,
+    remaining: &mut usize,
+) -> Result<Detail> {
     ensure!(
         r.u32()? == 0,
         "Unsupported interior geometry version (expected 0)"
@@ -169,7 +200,11 @@ fn detail_variant(r: &mut Reader<'_>, p: &mut Provenance, extended: bool) -> Res
     skip_array(r, p, "solid leaves", 6)?;
     ensure!(r.u8()? == 1, "Unsupported interior material list");
     let materials = items(r, |r| r.string8())?;
-    let windings = items(r, |r| r.count(points.len().saturating_sub(1)))?;
+    let windings = items(r, |r| {
+        let index = r.u32()? as usize;
+        ensure!(index < points.len(), "Invalid winding point reference");
+        Ok(index)
+    })?;
     skip_array(r, p, "winding indices", 8)?;
     skip_array(r, p, "zones", 12)?;
     skip_array(r, p, "zone surfaces", 2)?;
@@ -292,6 +327,7 @@ fn detail_variant(r: &mut Reader<'_>, p: &mut Provenance, extended: bool) -> Res
         let indices = hull_indices
             .get(start..start + count)
             .context("Hull points out of range")?;
+        admit(remaining, 1 + indices.len() + surface_count)?;
         convex_hulls.push(
             indices
                 .iter()
@@ -321,6 +357,7 @@ fn detail_variant(r: &mut Reader<'_>, p: &mut Provenance, extended: bool) -> Res
             let indices = windings
                 .get(start..start + count)
                 .context("Null collision winding out of range")?;
+            admit(remaining, indices.len().saturating_sub(2))?;
             collision_triangles.extend(face_triangles(
                 &points,
                 indices,
@@ -330,7 +367,10 @@ fn detail_variant(r: &mut Reader<'_>, p: &mut Provenance, extended: bool) -> Res
             let surface = surfaces
                 .get(reference as usize)
                 .context("Collision surface out of range")?;
-            ensure!(surface.count <= 32, "Collision fan exceeds bit mask");
+            ensure!(
+                (1..=32).contains(&surface.count),
+                "Invalid collision fan size"
+            );
             let order = std::iter::once(0)
                 .chain((1..surface.count).step_by(2))
                 .chain((2..surface.count).step_by(2).rev());
@@ -339,6 +379,7 @@ fn detail_variant(r: &mut Reader<'_>, p: &mut Provenance, extended: bool) -> Res
                 .filter(|(i, _)| surface.fan & (1 << i) != 0)
                 .map(|(_, i)| windings[surface.start + i])
                 .collect();
+            admit(remaining, indices.len().saturating_sub(2))?;
             collision_triangles.extend(face_triangles(
                 &points,
                 &indices,
@@ -348,6 +389,7 @@ fn detail_variant(r: &mut Reader<'_>, p: &mut Provenance, extended: bool) -> Res
     }
     let mut native_surfaces = Vec::new();
     for (index, s) in surfaces.into_iter().enumerate() {
+        admit(remaining, 1 + s.count + s.count.saturating_sub(2))?;
         let normal = oriented_plane(&planes, s.plane)?.normalize_or_zero();
         let axes = [[0, 1], [0, 2], [1, 0], [1, 2], [2, 0], [2, 1]];
         let selected = *axes
@@ -412,7 +454,11 @@ fn detail_variant(r: &mut Reader<'_>, p: &mut Provenance, extended: bool) -> Res
     })
 }
 
-fn vehicle(r: &mut Reader<'_>, p: &mut Provenance) -> Result<VehicleCollision> {
+fn vehicle(
+    r: &mut Reader<'_>,
+    p: &mut Provenance,
+    remaining: &mut usize,
+) -> Result<VehicleCollision> {
     ensure!(r.u32()? <= 14, "Unknown vehicle collision version");
     let hulls = items(r, |r| {
         let start = r.count(MAX)?;
@@ -443,6 +489,7 @@ fn vehicle(r: &mut Reader<'_>, p: &mut Provenance) -> Result<VehicleCollision> {
     let mut convex_hulls = Vec::new();
     let mut refs = std::collections::BTreeSet::new();
     for (start, count, surface_start, surface_count) in hulls {
+        admit(remaining, 1 + count + surface_count)?;
         convex_hulls.push(
             hull_indices
                 .get(start..start + count)
@@ -480,6 +527,7 @@ fn vehicle(r: &mut Reader<'_>, p: &mut Provenance) -> Result<VehicleCollision> {
             indices.iter().all(|i| *i < points.len()),
             "Vehicle point out of range"
         );
+        admit(remaining, indices.len().saturating_sub(2))?;
         triangles.extend(face_triangles(
             &points,
             &indices,
@@ -509,18 +557,19 @@ pub fn read(data: &[u8], id: String) -> Result<(Interior, Provenance)> {
             length: r.position() - start,
         });
     }
+    let mut remaining = MAX;
     let count = r.count(64)?;
     let mut details = Vec::new();
     for i in 0..count {
         details.push(
-            detail(&mut r, &mut p)
+            detail(&mut r, &mut p, &mut remaining)
                 .with_context(|| format!("Interior detail {i} at byte {}", r.position()))?,
         );
     }
     let count = r.count(1024)?;
     let mut subobjects = Vec::new();
     for _ in 0..count {
-        subobjects.push(detail(&mut r, &mut p)?);
+        subobjects.push(detail(&mut r, &mut p, &mut remaining)?);
     }
     // Only the detail levels are lit; subobject rectangles are not needed.
     p.lightmap_rects.truncate(details.len());
@@ -533,7 +582,7 @@ pub fn read(data: &[u8], id: String) -> Result<(Interior, Provenance)> {
     }
     let vehicle_collision = match r.u32()? {
         0 => None,
-        1 => Some(vehicle(&mut r, &mut p).context("Vehicle collision")?),
+        1 => Some(vehicle(&mut r, &mut p, &mut remaining).context("Vehicle collision")?),
         _ => anyhow::bail!("Unknown vehicle collision block"),
     };
     match r.u32()? {
@@ -687,5 +736,39 @@ mod tests {
         let mut trailing = bytes;
         trailing.push(0);
         assert!(read(&trailing, "fixture".into()).is_err());
+    }
+    #[test]
+    fn repeated_geometry_consumes_the_shared_budget_before_allocation() {
+        let mut remaining = 7;
+        admit(&mut remaining, 4).unwrap();
+        assert!(admit(&mut remaining, 4).is_err());
+        assert_eq!(remaining, 3);
+        // Exercise the actual decoder with a valid authored mesh and a
+        // deliberately exhausted resource budget.
+        let bytes = fixture();
+        let mut r = Reader::new(&bytes);
+        r.bytes(9).unwrap();
+        let mut p = Provenance {
+            warnings: vec![],
+            preserved_sections: vec![],
+            lightmap_rects: vec![],
+        };
+        let mut insufficient = 1;
+        assert!(detail(&mut r, &mut p, &mut insufficient).is_err());
+    }
+
+    #[test]
+    fn empty_point_array_cannot_admit_winding_index_zero() {
+        // Valid fixture point count and its four XYZ triples. Removing
+        // the points while retaining windings creates the former index panic.
+        let good = fixture();
+        // Derive the count offset from the actual stream instead of a magic
+        // byte: 4+1+4 + 3*4 + 10*4 + 1+4 + (4+12) + (4+2+4).
+        let at = 4 + 1 + 4 + 3 * 4 + 10 * 4 + 1 + 4 + 4 + 12 + 4 + 2 + 4;
+        assert_eq!(&good[at..at + 4], &4u32.to_le_bytes());
+        let mut malformed = good[..at].to_vec();
+        malformed.extend(0u32.to_le_bytes());
+        malformed.extend(&good[at + 4 + 4 * 12..]);
+        assert!(read(&malformed, "fixture".into()).is_err());
     }
 }

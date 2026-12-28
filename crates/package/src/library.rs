@@ -326,10 +326,18 @@ pub fn follow_companions(root: &Path, set: &mut PackageSet) -> Vec<String> {
             .unwrap_or_default()
     };
     let mut owned: BTreeSet<String> = BTreeSet::new();
+    // Companion ordering edges must stay acyclic. A malformed A -> B -> A
+    // otherwise continually moves each previously visited entry behind the other.
+    let mut edges = BTreeMap::<String, BTreeSet<String>>::new();
     let mut i = 0;
     while i < set.packages.len() {
         let mut at = i + 1;
         for companion in named(set, i) {
+            let owner = &set.packages[i].id;
+            if !companion_edge(&mut edges, owner, &companion) {
+                eprintln!("Ignoring cyclic companion relation {owner} -> {companion}");
+                continue;
+            }
             owned.insert(companion.clone());
             if let Some(j) = set.packages.iter().position(|p| p.id == companion) {
                 // Listed already: it loads after the Add-On it depends on.
@@ -347,6 +355,10 @@ pub fn follow_companions(root: &Path, set: &mut PackageSet) -> Vec<String> {
             let Some(entry) = beside.entry(&set.packages[i].dir, &companion) else {
                 continue;
             };
+            if set.packages.len() >= MAX_PACKAGES {
+                eprintln!("Cannot enable companion {companion}: package limit reached");
+                continue;
+            }
             set.packages.insert(at, entry);
             turned_on.push(companion);
             at += 1;
@@ -359,11 +371,46 @@ pub fn follow_companions(root: &Path, set: &mut PackageSet) -> Vec<String> {
         .packages
         .iter()
         .filter(|p| p.role.is_none() && !owned.contains(&p.id))
-        .filter(|p| beside.owner(&p.dir, &p.id).is_some())
+        .filter(|p| {
+            beside
+                .owner(&p.dir, &p.id)
+                .is_some_and(|owner| !set.packages.iter().any(|entry| entry.id == owner))
+        })
         .map(|p| p.id.clone())
         .collect();
     set.packages.retain(|p| !orphans.contains(&p.id));
     turned_on
+}
+
+// Insert only relationships that can have a consistent load order.
+fn companion_edge(
+    edges: &mut BTreeMap<String, BTreeSet<String>>,
+    owner: &str,
+    child: &str,
+) -> bool {
+    if edges
+        .get(owner)
+        .is_some_and(|children| children.contains(child))
+    {
+        return true;
+    }
+    let mut stack = vec![child];
+    let mut seen = BTreeSet::new();
+    while let Some(at) = stack.pop() {
+        if at == owner {
+            return false;
+        }
+        if seen.insert(at)
+            && let Some(children) = edges.get(at)
+        {
+            stack.extend(children.iter().map(String::as_str));
+        }
+    }
+    edges
+        .entry(owner.to_owned())
+        .or_default()
+        .insert(child.to_owned());
+    true
 }
 
 /// The installed Add-Ons of each folder holding a listed one, each folder
@@ -457,6 +504,8 @@ pub struct LegacyAddOn {
     pub included: Option<String>,
 }
 
+pub(crate) type ListSnapshot = Vec<(&'static str, Option<Vec<u8>>)>;
+
 impl Library {
     /// Read both lists and discover unlisted packages under `root`.
     /// `packages.json` falls back to the base game's list and the installed
@@ -466,7 +515,12 @@ impl Library {
         ensure!(root.is_dir(), "Missing content root {}", root.display());
         let enabled = PackageSet::load_root(root)?;
         let disabled_path = root.join(DISABLED_FILE);
-        let disabled = if disabled_path.exists() {
+        let disabled_present = match std::fs::symlink_metadata(&disabled_path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        let disabled = if disabled_present {
             let mut disabled = PackageSet::load(&disabled_path)?;
             follow_manifest_sides(root, &mut disabled);
             // A companion its Add-On's list turned on is on, not off.
@@ -609,6 +663,14 @@ impl Library {
         &self.root
     }
 
+    /// A mutable library path must be owned by the canonical content root,
+    /// not merely appear beneath it lexically. Refuse intermediate junctions
+    /// and symlinks before deleting, renaming or creating any parents.
+    fn owned_path(&self, relative: &str) -> Result<PathBuf> {
+        let root = self.root.canonicalize()?;
+        crate::path::inside(&root, relative).map_err(anyhow::Error::msg)
+    }
+
     /// A fresh directory under [`IMPORT_DIR`] for importing `name`: its
     /// lower-case, `_`-joined name, numbered if taken. Content-root relative.
     pub fn import_dir(&self, name: &str) -> String {
@@ -629,15 +691,19 @@ impl Library {
     /// whatever an earlier, interrupted conversion left there is deleted.
     pub fn staging_dir(&self, name: &str) -> Result<String> {
         let dir = format!("{STAGING_DIR}/{}", folder_stem(name));
-        for d in [dir.clone(), format!("{dir}-rules")] {
-            let path = self.root.join(d);
-            if path.exists() {
+        let paths = [
+            self.owned_path(&dir)?,
+            self.owned_path(&format!("{dir}-rules"))?,
+        ];
+        for path in paths {
+            if path.try_exists()? {
                 std::fs::remove_dir_all(&path)
                     .with_context(|| format!("Removing {}", path.display()))?;
             }
         }
-        std::fs::create_dir_all(self.root.join(STAGING_DIR))
-            .with_context(|| format!("Creating {}", self.root.join(STAGING_DIR).display()))?;
+        let staging = self.owned_path(STAGING_DIR)?;
+        std::fs::create_dir_all(&staging)
+            .with_context(|| format!("Creating {}", staging.display()))?;
         Ok(dir)
     }
 
@@ -673,6 +739,20 @@ impl Library {
                     .any(|p| p.is_empty() || p == ".." || p == "."),
             "`{id}` was not converted by this game, so it is not removed"
         );
+        let main = self.owned_path(&dir)?;
+        ensure!(
+            read_info(&main.join(MANIFEST_FILE))
+                .is_some_and(|info| info.id == id && !info.bundled()),
+            "The conversion at {dir} no longer belongs to {id}"
+        );
+        let rules = self.owned_path(&format!("{dir}-rules"))?;
+        if rules.try_exists()? {
+            ensure!(
+                read_info(&rules.join(MANIFEST_FILE))
+                    .is_some_and(|info| { info.id == format!("{id}-rules") && !info.bundled() }),
+                "The neighboring rules folder is not owned by {id}"
+            );
+        }
         Ok(dir)
     }
 
@@ -999,9 +1079,10 @@ impl Library {
     /// lists drop it at their next change. What else was turned off.
     pub fn uninstall(&mut self, id: &str) -> Result<Vec<String>> {
         let dir = self.conversion_dir(id)?;
+        let rules = self.owned_path(&format!("{dir}-rules"))?;
+        let main = self.owned_path(&dir)?;
         let also = self.turn_off_with_rules(id, &dir)?;
-        for dir in [format!("{dir}-rules"), dir] {
-            let path = self.root.join(&dir);
+        for path in [rules, main] {
             if path.is_dir() {
                 std::fs::remove_dir_all(&path)
                     .with_context(|| format!("Removing {}", path.display()))?;
@@ -1069,10 +1150,13 @@ impl Library {
             staged.starts_with(&format!("{STAGING_DIR}/")) && !staged.contains(".."),
             "`{staged}` is not a staged conversion"
         );
+        let paths = [
+            self.owned_path(staged)?,
+            self.owned_path(&format!("{staged}-rules"))?,
+        ];
         let result = self.install_staged_inner(name, staged, replaces);
-        for dir in [staged.to_string(), format!("{staged}-rules")] {
-            let path = self.root.join(dir);
-            if path.exists() {
+        for path in paths {
+            if path.try_exists()? {
                 let _ = std::fs::remove_dir_all(path);
             }
         }
@@ -1086,79 +1170,90 @@ impl Library {
         staged: &str,
         replaces: Option<&str>,
     ) -> Result<(String, String)> {
-        let id = read_info(&self.root.join(staged).join(MANIFEST_FILE))
+        let id = read_info(&self.owned_path(staged)?.join(MANIFEST_FILE))
             .context("the conversion has no readable package.json")?
             .id;
         let old = replaces.filter(|old| self.get(old).is_some());
-        if let Some(old) = old {
-            let dir = self.conversion_dir(old)?;
-            if old == id {
-                self.swap_in(staged, &dir)?;
-                self.relist(&dir)?;
-                return Ok((id, dir));
-            }
-        }
+        let old_dir = old.map(|old| self.conversion_dir(old)).transpose()?;
+        let same = old == Some(id.as_str());
         let was_on = old.is_some_and(|old| self.get(old).is_some_and(|e| e.enabled));
-        if let Some(old) = old {
-            self.uninstall(old)?;
-        }
-        let dir = self.import_dir(name);
-        let moves = [
-            (staged.to_string(), dir.clone()),
-            (format!("{staged}-rules"), format!("{dir}-rules")),
-        ];
-        self.move_all(&moves)?;
-        *self = Self::scan(&self.root)?;
-        if was_on {
-            let plan = self.plan(&id, true);
-            if plan.allowed() {
-                self.apply(&plan)?;
+        let lists = self.capture_lists()?;
+        let mut moved_aside = Vec::new();
+        let mut moved_in = Vec::new();
+        let result = (|| -> Result<(String, String)> {
+            if let (Some(old), Some(old_dir)) = (old, old_dir.as_deref()) {
+                if !same {
+                    self.turn_off_with_rules(old, old_dir)?;
+                }
+                // Never delete a previous rollback copy automatically: it
+                // can contain the last good conversion after a crash.
+                let aside = [
+                    (old_dir.to_string(), format!("{staged}.old")),
+                    (format!("{old_dir}-rules"), format!("{staged}.old-rules")),
+                ];
+                moved_aside = self.move_all(&aside)?;
             }
-        }
-        Ok((id, dir))
-    }
-
-    /// Put the staged conversion and its host rules in place of the copy in
-    /// `dir` and its rules: the old ones are moved aside, the new ones in,
-    /// and only then is the old copy deleted. On failure every move is
-    /// undone.
-    fn swap_in(&self, staged: &str, dir: &str) -> Result<()> {
-        let aside = [
-            (dir.to_string(), format!("{staged}.old")),
-            (format!("{dir}-rules"), format!("{staged}.old-rules")),
-        ];
-        for (_, to) in &aside {
-            let path = self.root.join(to);
-            if path.exists() {
-                std::fs::remove_dir_all(&path)
-                    .with_context(|| format!("Removing {}", path.display()))?;
+            let dir = if same {
+                old_dir.clone().context("Missing replacement directory")?
+            } else {
+                self.import_dir(name)
+            };
+            let moves = [
+                (staged.to_string(), dir.clone()),
+                (format!("{staged}-rules"), format!("{dir}-rules")),
+            ];
+            moved_in = self.move_all(&moves)?;
+            if same {
+                self.relist(&dir)?;
+            } else {
+                *self = Self::scan(&self.root)?;
+                if was_on {
+                    let plan = self.plan(&id, true);
+                    self.apply(&plan)?;
+                }
             }
-        }
-        let moved_aside = self.move_all(&aside)?;
-        let moves = [
-            (staged.to_string(), dir.to_string()),
-            (format!("{staged}-rules"), format!("{dir}-rules")),
-        ];
-        if let Err(error) = self.move_all(&moves) {
+            Ok((id, dir))
+        })();
+        if result.is_err() {
+            self.undo(&moved_in);
             self.undo(&moved_aside);
-            return Err(error);
+            if let Err(error) = self.restore_lists(&lists) {
+                eprintln!(
+                    "Could not restore add-on selections after failed installation: {error:#}"
+                );
+            }
+        } else {
+            // The new directory AND its list state have committed. Cleanup
+            // failure is not a failed installation; preserve the old copy.
+            for (_, to) in &moved_aside {
+                if let Err(error) = self
+                    .owned_path(to)
+                    .and_then(|path| Ok(std::fs::remove_dir_all(path)?))
+                {
+                    eprintln!("Could not retire previous conversion {to}: {error:#}");
+                }
+            }
         }
-        for (_, to) in &moved_aside {
-            let path = self.root.join(to);
-            std::fs::remove_dir_all(&path)
-                .with_context(|| format!("Removing {}", path.display()))?;
-        }
-        Ok(())
+        result
     }
 
     /// Rename each existing `from` to `to`, all or none: what was moved.
     fn move_all(&self, moves: &[(String, String)]) -> Result<Vec<(String, String)>> {
         let mut done = vec![];
+        // Preflight all source/target pairs before the first rename; even
+        // the optional rules path must not redirect outside this root.
+        let mut planned = Vec::new();
         for (from, to) in moves {
-            let (source, target) = (self.root.join(from), self.root.join(to));
-            if !source.exists() {
-                continue;
+            let (source, target) = (self.owned_path(from)?, self.owned_path(to)?);
+            if source.try_exists()? {
+                ensure!(
+                    source.is_dir() && !target.try_exists()?,
+                    "Invalid conversion move {from} -> {to}"
+                );
+                planned.push((from, to, source, target));
             }
+        }
+        for (from, to, source, target) in planned {
             let moved = match target.parent() {
                 Some(parent) => std::fs::create_dir_all(parent),
                 None => Ok(()),
@@ -1177,7 +1272,14 @@ impl Library {
 
     fn undo(&self, moved: &[(String, String)]) {
         for (from, to) in moved.iter().rev() {
-            if let Err(error) = std::fs::rename(self.root.join(to), self.root.join(from)) {
+            let restored = (|| -> Result<()> {
+                let source = self.owned_path(to)?;
+                let target = self.owned_path(from)?;
+                ensure!(!target.try_exists()?, "Rollback target is no longer free");
+                std::fs::rename(source, target)?;
+                Ok(())
+            })();
+            if let Err(error) = restored {
                 // Nothing more can be done here; the copy is still at `to`.
                 eprintln!("Could not move {to} back to {from}: {error}");
             }
@@ -1222,6 +1324,16 @@ impl Library {
         self.write_lists(on, off)
     }
 
+    /// Snapshot the two exact existing files before an in-process
+    /// transaction. NotFound is the only condition that means absent.
+    fn capture_lists(&self) -> Result<ListSnapshot> {
+        capture_lists(&self.root.canonicalize()?)
+    }
+
+    fn restore_lists(&self, snapshot: &[(&str, Option<Vec<u8>>)]) -> Result<()> {
+        restore_lists(&self.root.canonicalize()?, snapshot)
+    }
+
     /// Write `packages.json` (`on`) and `packages-disabled.json` (`off`),
     /// then rescan.
     fn write_lists(&mut self, on: Vec<PackageEntry>, off: Vec<PackageEntry>) -> Result<()> {
@@ -1235,12 +1347,21 @@ impl Library {
         };
         enabled.validate().into_result()?;
         disabled.validate().into_result()?;
-        // The disabled list first: if the second write fails, a package is at
-        // worst listed twice (and treated as enabled), never lost.
-        write_atomic(&self.root.join(DISABLED_FILE), &disabled)?;
-        write_atomic(&self.root.join(PACKAGES_FILE), &enabled)?;
-        *self = Self::scan(&self.root)?;
-        Ok(())
+        let snapshot = self.capture_lists()?;
+        // Each file is atomic. Restore the exact previous pair on reported
+        // failure (this is not a power-loss atomic two-file transaction).
+        let result = (|| -> Result<()> {
+            write_atomic(&self.owned_path(DISABLED_FILE)?, &disabled)?;
+            write_atomic(&self.owned_path(PACKAGES_FILE)?, &enabled)?;
+            *self = Self::scan(&self.root)?;
+            Ok(())
+        })();
+        if result.is_err()
+            && let Err(error) = self.restore_lists(&snapshot)
+        {
+            eprintln!("Could not restore add-on lists: {error:#}");
+        }
+        result
     }
 
     /// Mark enabled packages whose dependencies are not enabled and
@@ -1409,7 +1530,7 @@ pub fn package_info(dir: &Path) -> Option<PackageInfo> {
 
 pub(crate) fn read_info(path: &Path) -> Option<PackageInfo> {
     let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.is_file() {
+    if !meta.is_file() || bri_files::is_link(&meta) {
         return None;
     }
     if meta.len() > MAX_MANIFEST_BYTES {
@@ -1420,7 +1541,9 @@ pub(crate) fn read_info(path: &Path) -> Option<PackageInfo> {
         );
         return None;
     }
-    let info: PackageInfo = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let info: PackageInfo =
+        serde_json::from_slice(&bri_files::read_file_bounded(path, MAX_MANIFEST_BYTES).ok()?)
+            .ok()?;
     (id::namespace_problem(&info.id).is_none() && Version::parse(&info.version).is_ok())
         .then_some(info)
 }
@@ -1550,8 +1673,45 @@ fn legacy(root: &Path, entries: &[LibraryEntry]) -> Vec<LegacyAddOn> {
     out
 }
 
-/// One entry per line, like the base list, written to a temporary file and
-/// renamed over the target so a crash never leaves half a list.
+/// Exact enabled/disabled file snapshot before in-process publication.
+pub(crate) fn capture_lists(root: &Path) -> Result<ListSnapshot> {
+    [PACKAGES_FILE, DISABLED_FILE]
+        .into_iter()
+        .map(|name| {
+            let path = crate::path::inside(root, name).map_err(anyhow::Error::msg)?;
+            let bytes =
+                match bri_files::read_file_bounded(&path, crate::packages::MAX_PACKAGES_BYTES) {
+                    Ok(bytes) => Some(bytes),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => {
+                        return Err(error).with_context(|| format!("Reading {}", path.display()));
+                    }
+                };
+            Ok((name, bytes))
+        })
+        .collect()
+}
+
+pub(crate) fn restore_lists(root: &Path, snapshot: &[(&str, Option<Vec<u8>>)]) -> Result<()> {
+    let mut first = None;
+    for (name, bytes) in snapshot {
+        let result = (|| -> Result<()> {
+            let path = crate::path::inside(root, name).map_err(anyhow::Error::msg)?;
+            if let Some(bytes) = bytes {
+                bri_files::replace(&path, bytes)?;
+            } else if path.try_exists()? {
+                std::fs::remove_file(&path)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            first.get_or_insert(error);
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
+/// One entry per line, like the base list, atomically replaced.
 pub(crate) fn write_atomic(path: &Path, set: &PackageSet) -> Result<()> {
     let mut text = format!(
         "{{\n  \"schema_version\": {},\n  \"packages\": [",
@@ -1686,6 +1846,50 @@ mod tests {
     /// Add-On's rules right after it, whichever position it holds; one off
     /// keeps its rules off; a list turning rules on without their Add-On
     /// loses them; and turning one off in the game takes its rules with it.
+    #[cfg(windows)]
+    #[test]
+    fn staging_junction_cannot_remove_an_outside_directory() {
+        let r = root("staging-junction");
+        let external = root("staging-outside");
+        let victim = external.0.join("gun");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("keep"), "untouched").unwrap();
+        let link = r.0.join(STAGING_DIR);
+        let status = std::process::Command::new("cmd.exe")
+            .args(["/D", "/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&external.0)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let library = Library::scan(&r.0).unwrap();
+        assert!(library.staging_dir("gun").is_err());
+        assert_eq!(
+            std::fs::read_to_string(victim.join("keep")).unwrap(),
+            "untouched"
+        );
+        std::fs::remove_dir(&link).unwrap();
+    }
+
+    #[test]
+    fn cyclic_companions_terminate_without_repeated_reordering() {
+        let r = root("cycle-companions");
+        imports_with_rules(&r.0, &["tool_alpha"]);
+        let rules = r.0.join("addons/tool_alpha-rules/package.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&rules).unwrap()).unwrap();
+        manifest["companions"] = json!(["tool_alpha", "tool_alpha-rules"]);
+        std::fs::write(&rules, manifest.to_string()).unwrap();
+        list(
+            &r.0,
+            json!([
+                {"id":"tool_alpha", "version":"1.0.0", "side":"shared", "dir":"addons/tool_alpha"}
+            ]),
+        );
+        let set = PackageSet::load_root(&r.0).unwrap();
+        assert_eq!(ids(&set), ["tool_alpha", "tool_alpha-rules"]);
+    }
+
     #[test]
     fn every_on_add_on_loads_its_companions_whatever_wrote_the_list() {
         let r = root("companions");

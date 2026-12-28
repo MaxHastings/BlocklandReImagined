@@ -68,3 +68,27 @@ fn a_known_picture_attaches_at_once_and_a_projector_without_one_is_noted() {
     assert!(runtime.notes.iter().any(|n| n.contains("no picture")));
     assert_eq!(runtime.attached(), 1);
 }
+
+#[test]
+fn replacing_a_live_projector_with_a_waiting_picture_retires_its_old_decal() {
+    let mut runtime = ProjectorRuntime::new();
+    runtime.register_picture("shadow/birch", (128, 128), "birch");
+    runtime.attach(7, spec(2.0), placement(0.0, 0.0));
+    assert!(matches!(
+        runtime.drain().as_slice(),
+        [DecalEdit::Add { key: 7, .. }]
+    ));
+
+    let mut replacement = spec(2.0);
+    replacement.picture = "shadow/oak".into();
+    runtime.attach(7, replacement, placement(1.0, 0.0));
+    assert_eq!(runtime.drain(), vec![DecalEdit::Remove { key: 7 }]);
+    assert_eq!(runtime.attached(), 1);
+    runtime.register_picture("shadow/oak", (128, 128), "oak");
+    assert!(matches!(
+        runtime.drain().as_slice(),
+        [DecalEdit::Add { key: 7, .. }]
+    ));
+    runtime.detach(7);
+    assert_eq!(runtime.drain(), vec![DecalEdit::Remove { key: 7 }]);
+}

@@ -393,6 +393,9 @@ impl PanelItem {
         if !matches!(self.kind, PanelKind::Text | PanelKind::List) && self.color.is_some() {
             return Some(format!("a {:?} item has no color", self.kind));
         }
+        if self.color.is_some_and(|c| !colour(&c)) {
+            return Some("a text or list colour is RGBA 0..1".into());
+        }
         if self.kind != PanelKind::List && self.back.is_some() {
             return Some(format!("a {:?} item has no back", self.kind));
         }
@@ -432,11 +435,6 @@ impl PanelItem {
                             .bytes()
                             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-')))
                     .then(|| format!("a font is up to {MAX_PANEL_FACE} letters, digits, spaces, _ and -"))
-                })
-                .or_else(|| {
-                    self.color
-                        .is_some_and(|c| !colour(&c))
-                        .then(|| "a text colour is RGBA 0..1".into())
                 })
                 .or_else(|| {
                     self.height
@@ -528,8 +526,8 @@ impl PanelItem {
                 .or_else(|| {
                     self.buttons
                         .iter()
-                        .find(|b| !is_panel_id(&b.id) || b.id == "close" || !line(&b.label, MAX_PANEL_LINE))
-                        .map(|b| format!("button {:?}: an id of a-z, 0-9 and _ (not `close`), a one-line label", b.id))
+                        .find(|b| !is_panel_id(&b.id) || !line(&b.label, MAX_PANEL_LINE))
+                        .map(|b| format!("button {:?}: an id of a-z, 0-9 and _, a one-line label", b.id))
                 })
                 .or_else(|| {
                     self.buttons.iter().find_map(|b| {
@@ -600,6 +598,9 @@ impl Panel {
                 .filter(|id| !id.is_empty())
                 .chain(item.buttons.iter().map(|b| b.id.as_str()));
             for id in ids {
+                if id == "close" {
+                    return Some("`close` is reserved for the panel's close event".into());
+                }
                 if !names.insert(id) {
                     return Some(format!("two controls are named {id:?}"));
                 }
@@ -640,16 +641,17 @@ impl Panel {
     /// within their sizes.
     pub fn accepts(&self, event: &PanelEvent) -> bool {
         let control = event.control == "close"
-            || matches!(
-                self.control(&event.control),
+            || match self.control(&event.control) {
                 Some((
                     PanelItem {
                         kind: PanelKind::List,
                         ..
                     },
-                    None
-                )) | Some((_, Some(_)))
-            );
+                    None,
+                )) => true,
+                Some((_, Some(button))) => button.action.is_none(),
+                _ => false,
+            };
         let fields = event.fields.iter().all(|(id, text)| {
             matches!(self.control(id), Some((item, None)) if item.kind == PanelKind::Field
                 && line(text, usize::from(item.max_chars())))
@@ -738,6 +740,38 @@ mod tests {
         ] {
             assert!(!panel.accepts(&bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn close_is_reserved_and_local_actions_are_not_server_callbacks() {
+        let mut p = shop();
+        for i in [1, 2] {
+            p.items[i].id = "close".into();
+            assert!(p.problem().unwrap().contains("reserved"));
+            p = shop();
+        }
+        p.items[3].buttons[0].action = Some(PanelAction::Settings);
+        assert!(p.is_bounded(), "local buttons remain valid widgets");
+        let mut event = PanelEvent {
+            panel: "shop".into(),
+            control: "buy".into(),
+            ..Default::default()
+        };
+        assert!(
+            !p.accepts(&event),
+            "local Settings action cannot call server rules"
+        );
+        event.control = "close".into();
+        assert!(p.accepts(&event));
+        p.items[3].buttons[0].action = None;
+        event.control = "buy".into();
+        assert!(p.accepts(&event), "normal rule button still works");
+        p.items[1].color = Some([2., 0., 0., 1.]);
+        assert!(p.problem().unwrap().contains("RGBA"));
+        p.items[1].color = Some([f32::NAN, 0., 0., 1.]);
+        assert!(!p.is_bounded());
+        p.items[1].color = Some([1., 0., 0., 1.]);
+        assert!(p.is_bounded());
     }
 
     #[test]

@@ -93,6 +93,8 @@ impl Names {
     }
 }
 
+type Entries = Vec<(BrickId, Option<Brick>)>;
+
 impl Packed {
     /// Pack entries in order; `None` is a removal.
     pub fn pack<'a>(entries: impl ExactSizeIterator<Item = (BrickId, Option<&'a Brick>)>) -> Self {
@@ -171,7 +173,20 @@ impl Packed {
     }
 
     /// Entries in order; `None` is a removal. At most `limit` entries.
-    pub fn unpack(self, limit: usize) -> Result<Vec<(BrickId, Option<Brick>)>, String> {
+    pub fn unpack(self, limit: usize) -> Result<Entries, String> {
+        self.check_cost(limit, crate::MAX_STORED_BYTES)?;
+        self.unpack_checked()
+    }
+
+    /// Check two halves of the same build against a single count and storage
+    /// budget before expanding either dictionary.
+    pub fn unpack_pair(self, other: Self, limit: usize) -> Result<(Entries, Entries), String> {
+        let cost = self.check_cost(limit, crate::MAX_STORED_BYTES)?;
+        other.check_cost(limit - self.kinds.len(), crate::MAX_STORED_BYTES - cost)?;
+        Ok((self.unpack_checked()?, other.unpack_checked()?))
+    }
+
+    fn check_cost(&self, limit: usize, budget: u64) -> Result<u64, String> {
         let n = self.kinds.len();
         let plain = self.kinds.iter().filter(|k| **k == PLAIN).count();
         let whole = self.kinds.iter().filter(|k| **k == WHOLE).count();
@@ -216,6 +231,42 @@ impl Packed {
         {
             return Err("Invalid packed bricks".into());
         }
+        // A dictionary entry may expand once per brick. Validate its length
+        // and charge every reference before cloning a single name. The same
+        // bound already governs accepted world storage.
+        let names = self
+            .names
+            .iter()
+            .map(|name| {
+                name.validate().map_err(|error| error.to_string())?;
+                Ok(crate::model::stored_content(name))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut cost = 512u64 * plain as u64;
+        for &index in self.definitions.iter().chain(&self.prints) {
+            cost = cost.saturating_add(names[index as usize]);
+        }
+        cost = cost.saturating_add(64 * self.attachments.len() as u64);
+        for brick in &self.whole {
+            cost = cost.saturating_add(brick.stored_bound());
+        }
+        for (_, records) in &self.records {
+            for r in records {
+                cost = cost.saturating_add(
+                    64 + crate::model::stored_text(&r.text)
+                        + r.diagnostic.as_deref().map_or(0, crate::model::stored_text),
+                );
+            }
+        }
+        if cost > budget {
+            return Err("Expanded packed bricks exceed world storage budget".into());
+        }
+        Ok(cost)
+    }
+
+    fn unpack_checked(self) -> Result<Entries, String> {
+        let n = self.kinds.len();
+        let plain = self.definitions.len();
         let mut out = Vec::with_capacity(n);
         let mut whole = self.whole.into_iter();
         let mut owners = self
@@ -342,6 +393,20 @@ pub(crate) mod tests {
         }
         out
     }
+    #[test]
+    fn dictionary_expansion_charges_each_reference_and_combines_halves() {
+        let b = Brick::new(ContentRef::Resolved("q".repeat(512)), [0.0; 3], 1);
+        let pack = || Packed::pack((1u32..21).map(|id| (u64::from(id), Some(&b))));
+        let expected = 20 * b.stored_bound();
+        assert_eq!(pack().check_cost(20, expected).unwrap(), expected);
+        assert!(pack().check_cost(20, expected - 1).is_err());
+        assert!(pack().unpack_pair(pack(), 39).is_err());
+        assert_eq!(pack().unpack_pair(pack(), 40).unwrap().0.len(), 20);
+        let mut bad = pack();
+        bad.names[0] = ContentRef::Resolved("x".repeat(513));
+        assert!(bad.unpack(20).is_err());
+    }
+
     #[test]
     fn hostile_packings_are_refused() {
         let good = Packed::pack(sample().iter().map(|(id, b)| (*id, Some(b))));

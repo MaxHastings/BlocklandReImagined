@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 bri-gltf.workspace = true
+bri-files.workspace = true
 bri-console = { path = "../console" }
 anyhow.workspace = true
 serde.workspace = true

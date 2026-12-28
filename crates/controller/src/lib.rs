@@ -53,8 +53,8 @@ use bri_motor::controller::{
 use glam::Vec3;
 use std::sync::{Arc, OnceLock};
 use wasmtime::{
-    Caller, Config, Engine, Extern, InstancePre, Linker, Module, OptLevel, Store, StoreLimits,
-    StoreLimitsBuilder,
+    Caller, Config, Engine, Extern, ExternType, InstancePre, Linker, Module, OptLevel, Store,
+    StoreLimits, StoreLimitsBuilder, ValType,
 };
 
 /// Units of work one step may do. A wall kick uses a few hundred; this
@@ -139,10 +139,24 @@ pub fn compile(source: &ControllerSource) -> Result<Controller> {
             import.name()
         );
     }
-    for export in ["memory", "io", "step"] {
+    ensure!(
+        matches!(module.get_export("memory"), Some(ExternType::Memory(_))),
+        "Controller {} must export `memory` as a memory",
+        source.id
+    );
+    for export in ["io", "step"] {
+        let valid = match module.get_export(export) {
+            Some(ExternType::Func(function)) => {
+                let mut results = function.results();
+                function.params().next().is_none()
+                    && matches!(results.next(), Some(ValType::I32))
+                    && results.next().is_none()
+            }
+            _ => false,
+        };
         ensure!(
-            module.get_export(export).is_some(),
-            "Controller {} must export `{export}`",
+            valid,
+            "Controller {} must export `{export}` as a function () -> i32",
             source.id
         );
     }

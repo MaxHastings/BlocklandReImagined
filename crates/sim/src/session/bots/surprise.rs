@@ -1183,7 +1183,7 @@ impl Session {
                         super::shove::landed_as_predicted(
                             Vec3::from(p.player.state().feet),
                             at,
-                            p.player.tuning().width * p.player.state().scale,
+                            p.player.tuning().width,
                         )
                     })
             });
@@ -1514,7 +1514,7 @@ impl Session {
                         let body = self
                             .peers
                             .get(&bot)
-                            .map(|p| Body::of(p.player.tuning(), 1.0));
+                            .map(|p| Body::of_effective(p.player.tuning(), p.player.state().scale));
                         let to = body
                             .filter(|_| self.bot_spend_rays(bot, super::explore::SCAN_RAYS))
                             .and_then(|body| {

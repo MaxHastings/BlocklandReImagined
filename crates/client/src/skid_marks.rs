@@ -72,6 +72,9 @@ impl SkidMarks {
                     continue;
                 }
                 let key = (*id, i);
+                // A live sliding contact owns its streak even on a frame
+                // where it has not travelled far enough to stamp a mark.
+                seen.push(key);
                 let last = self.wheels.get(&key).and_then(|streak| streak.last);
                 let marks: Vec<Vec3> = match last {
                     None => vec![at],
@@ -84,7 +87,6 @@ impl SkidMarks {
                             // Not a slide but a teleport: reset without
                             // marking the jump.
                             self.wheels.entry(key).or_default().last = Some(at);
-                            seen.push(key);
                             continue;
                         } else {
                             let steps = (travelled / streaks.spacing).floor() as usize;
@@ -98,7 +100,6 @@ impl SkidMarks {
                     continue;
                 }
                 self.wheels.entry(key).or_default().last = Some(*marks.last().unwrap());
-                seen.push(key);
                 let decal = bri_weapons::Decal {
                     blend: bri_weapons::DecalBlend::Alpha,
                     // No texture: the stock soft disc, like a bullet hole.
@@ -162,8 +163,10 @@ mod tests {
         let mut decals = Decals::default();
         marks.update(&[(1, &d, &slide(0.0))], &mut decals);
         assert_eq!(decals.live_count(), wheels, "one mark per sliding wheel");
-        marks.update(&[(1, &d, &slide(0.1))], &mut decals);
-        assert_eq!(decals.live_count(), wheels, "0.1 is under the 0.2 spacing");
+        for at in [0.05, 0.1, 0.1, 0.15, 0.15] {
+            marks.update(&[(1, &d, &slide(at))], &mut decals);
+            assert_eq!(decals.live_count(), wheels, "{at} is under the 0.2 spacing");
+        }
         marks.update(&[(1, &d, &slide(0.25))], &mut decals);
         assert_eq!(
             decals.live_count(),

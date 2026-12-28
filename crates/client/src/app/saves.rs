@@ -7,7 +7,7 @@ pub(super) struct Saves {
     pub(super) save_pictures: HashMap<crate::save_picture::Key, PathBuf>,
     pub(super) save_previews: crate::save_picture::Previews,
     /// The save picture to take with the next scene drawn.
-    pub(super) save_picture: Option<PathBuf>,
+    pub(super) save_picture: Option<PendingSavePicture>,
     /// Save pictures being read back and written.
     pub(super) save_shots: crate::platform::Screenshots,
     pub(super) saves: crate::saves::Store,
@@ -27,7 +27,23 @@ pub(super) struct Saves {
     pub(super) color_load: Option<(crate::saves::Request, Box<bri_world::build::SavedBuild>)>,
 }
 
+/// A pending image can only depict the world that supplied its saved build.
+pub(super) struct PendingSavePicture {
+    pub(super) path: PathBuf,
+    pub(super) session: RequestId,
+    pub(super) map: String,
+}
+
 impl App {
+    /// A completed background save still owns the same authoritative world.
+    pub(super) fn save_world_current(&self, session: RequestId, map: &str) -> bool {
+        self.ui.session_request() == Some(session)
+            && self.net.attempt.as_ref().is_some_and(|a| {
+                a.entered
+                    && a.id == session
+                    && a.view.as_ref().is_some_and(|view| view.world.map_id == map)
+            })
+    }
     pub(super) fn poll_files(&mut self) {
         let Some((request, result)) = self.files.file_jobs.poll(&self.files.saves, &self.runtime)
         else {
@@ -38,20 +54,22 @@ impl App {
                 self.show_save_files(entries);
                 Ok(())
             }
-            Ok(crate::saves::Outcome::Saved(path, entries)) => {
-                // What the host had when it took the build is saved under a
-                // name; bricks placed while the file was written are not.
-                if let Some(a) = self
-                    .net
-                    .attempt
-                    .as_mut()
-                    .filter(|a| a.local && request.session == Some(a.id))
-                    && request.revision.is_some()
+            Ok(crate::saves::Outcome::Saved(path, map, entries)) => {
+                // A background save succeeds even if its owner left. Only
+                // the original live world can acknowledge its saved revision
+                // or provide a picture, however.
+                if let Some(session) = request.session
+                    && self.save_world_current(session, &map)
                 {
-                    a.saved_revision = request.revision;
+                    if let Some(a) = self.net.attempt.as_mut().filter(|a| a.local)
+                        && request.revision.is_some()
+                    {
+                        a.saved_revision = request.revision;
+                    }
+                    // v20's save picture: next scene drawn, without the interface.
+                    self.files.save_picture = crate::save_picture::path_for(&path)
+                        .map(|path| PendingSavePicture { path, session, map });
                 }
-                // v20's save picture: the next scene drawn, without the interface.
-                self.files.save_picture = crate::save_picture::path_for(&path);
                 self.show_save_files(entries);
                 Ok(())
             }
@@ -105,7 +123,7 @@ impl App {
     pub(super) fn take_save_picture(
         &mut self,
         frame: &mut RenderContext<'_>,
-        path: PathBuf,
+        pending: PendingSavePicture,
     ) -> Result<()> {
         let texture = frame.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Save picture frame"),
@@ -149,12 +167,12 @@ impl App {
         };
         frame.queue.submit([encoder.finish()]);
         let Some(capture) = capture else {
-            self.files.save_picture = Some(path);
+            self.files.save_picture = Some(pending);
             return Ok(());
         };
         self.files.save_shots.copied(
             crate::platform::Shot {
-                path,
+                path: pending.path,
                 fit: Some(crate::save_picture::FIT),
             },
             capture,

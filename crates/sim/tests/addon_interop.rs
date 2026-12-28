@@ -32,6 +32,7 @@ fn api_charge(from, p, amount) {
     emit("paid", #{ player: p, amount: amount, by: from });
     money - amount
 }
+fn api_flood(from) { for n in 0..40 { emit("paid", #{ amount: n, by: from }); } }
 fn api_spin(from) { loop { } }
 fn api_back(from) { call_addon("shop", "noop") }
 fn api_views(from, who) { who.name }
@@ -63,6 +64,10 @@ fn cmd_twice(p) {
     call_addon("economy", "charge", p, 15);
 }
 fn cmd_balance(p) { set("seen", call_addon("economy", "balance", p)); }
+fn cmd_flood(p) {
+    call_addon("economy", "flood");
+    try { call_addon("economy", "flood"); } catch (e) { set("refused", `${e}`); }
+}
 fn cmd_spin(p) {
     try { call_addon("economy", "spin"); } catch (e) { set("refused", `${e}`); }
     bump("tries", 1);
@@ -171,6 +176,7 @@ fn catalog() -> Arc<Catalog> {
                 { "name": "balance", "args": 1 },
                 { "name": "charge", "args": 2 },
                 { "name": "spin" },
+                { "name": "flood" },
                 { "name": "back" },
                 { "name": "views", "args": 1 }
             ],
@@ -190,6 +196,7 @@ fn catalog() -> Arc<Catalog> {
                 { "name": "twice" },
                 { "name": "balance" },
                 { "name": "spin" },
+                { "name": "flood" },
                 { "name": "back" },
                 { "name": "view" },
                 { "name": "missing" },
@@ -655,4 +662,65 @@ fn cmd_materials(p) {
     assert_eq!(appearance.unlit.len(), 8);
     assert!(!appearance.unlit.contains("material0"));
     assert!(appearance.unlit.contains("replacement"));
+}
+
+#[test]
+fn addon_event_work_is_deferred_per_listener_without_reordering_or_starving_others() {
+    let root = temp_root();
+    package(
+        &root,
+        "sender",
+        json!({}),
+        json!({"commands": [{"name": "flood"}], "events": ["notice"]}),
+        r#"fn cmd_flood(p) { for n in 0..64 { emit("notice", n); } }"#,
+    );
+    let listener = |id: &str, work: &str| {
+        let source = format!(
+            r#"fn on_addon_event(from, name, n) {{ {work} if n != get("heard") {{ set("wrong", true); }} set("heard", get("heard") + 1); }}"#
+        );
+        package(
+            &root,
+            id,
+            json!({"dependencies": {"sender":"*"}}),
+            json!({"listens":["sender:notice"],"state":{"global":{
+                "heard":{"default":0,"visible":"everyone"},
+                "wrong":{"default":false,"visible":"everyone"}
+            }}}),
+            &source,
+        );
+    };
+    listener("slow", "let sum = 0; for i in 0..10000 { sum += i; }");
+    listener("fast", "");
+    let mut g = Game::with_catalog(Arc::new(load(&root, &["sender", "slow", "fast"]).unwrap()));
+    g.send("sender", "flood", vec![]).unwrap();
+    g.steps(1);
+    let first = g.global("slow", "heard").as_u64().unwrap();
+    assert!(
+        (1..64).contains(&first),
+        "slow listener did {first} callbacks in a single tick"
+    );
+    assert_eq!(g.global("fast", "heard"), json!(64));
+    for _ in 0..300 {
+        if g.global("slow", "heard") == json!(64) {
+            break;
+        }
+        g.steps(1);
+    }
+    assert_eq!(g.global("slow", "heard"), json!(64));
+    assert_eq!(g.global("slow", "wrong"), json!(false));
+    assert_eq!(g.global("fast", "wrong"), json!(false));
+}
+
+#[test]
+fn repeated_addon_exports_share_one_event_budget_and_rollback_only_failed_nested_call() {
+    let mut g = Game::new();
+    g.shop("flood", vec![]).unwrap();
+    assert!(
+        g.global("shop", "refused")
+            .as_str()
+            .unwrap()
+            .contains("64 events")
+    );
+    g.steps(2);
+    assert_eq!(g.global("shop", "heard"), json!(40));
 }

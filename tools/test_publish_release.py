@@ -74,6 +74,39 @@ class RunTests(unittest.TestCase):
         self.assertEqual(publish_release.artifact_names('v0.2.11')['windows'], 'BlocklandReImagined-v0.2.11-windows')
 
 
+class ProvenanceTests(unittest.TestCase):
+    def test_explicit_run_must_match_commit_and_workflow(self):
+        sha='a'*40
+        with patch('publish_release.gh_json', side_effect=[{'head_sha':sha,'workflow_id':10},{'id':10}]):
+            publish_release.verify_run('owner/game',123,sha)
+        for info in ({'head_sha':'b'*40,'workflow_id':10},{'head_sha':sha,'workflow_id':11}):
+            with self.subTest(info=info), patch('publish_release.gh_json',side_effect=[info,{'id':10}]), self.assertRaises(SystemExit):
+                publish_release.verify_run('owner/game',123,sha)
+
+    def test_tag_must_resolve_to_exact_commit(self):
+        sha='a'*40
+        for objects in ([{'object':{'type':'commit','sha':sha}}],
+                        [{'object':{'type':'tag','sha':'c'*40}},{'object':{'type':'commit','sha':sha}}]):
+            with patch('publish_release.gh_json',side_effect=objects):
+                publish_release.verify_release_tag('owner/game','v1',sha)
+        with patch('publish_release.gh_json',return_value={'object':{'type':'commit','sha':'b'*40}}), self.assertRaises(SystemExit):
+            publish_release.verify_release_tag('owner/game','v1',sha)
+
+    def test_staging_does_not_erase_existing_output_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            out=pathlib.Path(temp)
+            sentinel=out/'unrelated.txt'
+            sentinel.write_text('keep me',encoding='utf-8')
+            with patch('sys.argv',['publish_release.py','--version','v1','--sha','a'*40,'--run','42','--out',str(out)]), \
+                 patch('publish_release.repository',return_value='owner/game'), \
+                 patch('publish_release.verify_run'),patch('publish_release.verify_release_tag'), \
+                 patch('publish_release.existing_release',return_value=None),patch('publish_release.gh'), \
+                 self.assertRaises(SystemExit):
+                publish_release.main()
+            self.assertEqual(sentinel.read_text(encoding='utf-8'),'keep me')
+            self.assertEqual(list(out.iterdir()),[sentinel])
+
+
 class ZipTests(unittest.TestCase):
     def test_reads_the_one_release_folder(self):
         with tempfile.TemporaryDirectory() as temp:

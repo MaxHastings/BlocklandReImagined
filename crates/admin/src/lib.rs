@@ -70,7 +70,6 @@ pub struct PlayerRow {
 struct Session {
     trusted: TrustedConnection,
     role: Role,
-    failed_logins: u8,
     locked: bool,
 }
 
@@ -697,11 +696,6 @@ impl Administration {
                 return Err(Error::Banned);
             }
         }
-        let failed_logins = c
-            .principal
-            .and_then(|p| self.login_strikes.get(&p))
-            .filter(|(_, last)| now.saturating_sub(*last) < LOGIN_STRIKE_SECONDS)
-            .map_or(0, |(count, _)| *count);
         let role = if c.is_owner || c.is_local {
             Role::SuperAdmin
         } else {
@@ -721,7 +715,6 @@ impl Administration {
             Session {
                 trusted: c,
                 role,
-                failed_logins,
                 locked: false,
             },
         );
@@ -872,7 +865,12 @@ impl Administration {
                 let principal = s.trusted.principal.ok_or(Error::Denied)?;
                 // An identity that used up its guesses is refused without
                 // checking the password until its strikes expire.
-                let verified = if s.failed_logins > 3 {
+                let failed_logins = self
+                    .login_strikes
+                    .get(&principal)
+                    .filter(|(_, last)| now.saturating_sub(*last) < LOGIN_STRIKE_SECONDS)
+                    .map_or(0, |(count, _)| *count);
+                let verified = if failed_logins > 3 {
                     None
                 } else {
                     verify_password(password.expose())
@@ -885,8 +883,8 @@ impl Administration {
                         role,
                     }]);
                 }
-                s.failed_logins = s.failed_logins.saturating_add(1);
-                s.locked = s.failed_logins > 3;
+                let failed_logins = failed_logins.saturating_add(1);
+                s.locked = failed_logins > 3;
                 if !self.login_strikes.contains_key(&principal)
                     && self.login_strikes.len() >= MAX_LOGIN_STRIKES
                     && let Some(stale) = self
@@ -897,9 +895,9 @@ impl Administration {
                 {
                     self.login_strikes.remove(&stale);
                 }
-                self.login_strikes.insert(principal, (s.failed_logins, now));
+                self.login_strikes.insert(principal, (failed_logins, now));
                 let mut out = vec![Effect::LoginRejected {
-                    attempts: s.failed_logins,
+                    attempts: failed_logins,
                     disconnect: s.locked,
                 }];
                 if s.locked {

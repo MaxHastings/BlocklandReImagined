@@ -82,22 +82,40 @@ fn parse() -> Result<Args, String> {
 const USAGE: &str = "usage: bri-audio-import --v20 <install> --decompiled <dir> (--out <new dir> | --out-root <dir>) \
 [--evidence <dir>] [--coverage <file.md>] [--label <text>] [--decompiled-label <text>]";
 
-fn next_pack(root: &Path) -> PathBuf {
+fn next_pack(root: &Path) -> Result<PathBuf, String> {
     (1..1000)
         .map(|n| root.join(format!("audio-pack-{n:03}")))
-        .find(|p| !p.exists())
-        .unwrap_or_else(|| root.join("audio-pack-overflow"))
+        .find(|p| {
+            std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+        .ok_or_else(|| "no fresh numbered audio pack; choose an explicit output".into())
+}
+
+/// Resolve existing ancestors before creating any directory. Explicit evidence
+/// and coverage destinations may replace ordinary generated files, but never
+/// the original or recovered input tree (including a linked alias).
+fn destination(path: &Path, protected: &[PathBuf]) -> Result<PathBuf, String> {
+    let roots: Vec<&Path> = protected.iter().map(PathBuf::as_path).collect();
+    bri_package::path::protected_destination(path, &roots)
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
-    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
+    bri_files::replace(path, bytes).map_err(|e| e.to_string())
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    bri_files::create_new(path, bytes).map_err(|e| e.to_string())
 }
 
 fn run() -> Result<(), String> {
     let args = parse()?;
+    let protected = [&args.v20, &args.decompiled]
+        .into_iter()
+        .map(|path| {
+            path.canonicalize()
+                .map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let out = match (&args.out, &args.out_root) {
         (Some(o), _) => {
             if o.exists() {
@@ -105,14 +123,22 @@ fn run() -> Result<(), String> {
                 return Err(format!(
                     "{} already exists; use a fresh pack such as {}",
                     o.display(),
-                    next_pack(root).display()
+                    next_pack(root)?.display()
                 ));
             }
             o.clone()
         }
-        (None, Some(root)) => next_pack(root),
+        (None, Some(root)) => next_pack(root)?,
         _ => unreachable!(),
     };
+    let roots: Vec<&Path> = protected.iter().map(PathBuf::as_path).collect();
+    let out = bri_package::path::fresh_destination(&out, &roots)?;
+    if let Some(ev) = &args.evidence {
+        destination(ev, &protected)?;
+    }
+    if let Some(c) = &args.coverage {
+        destination(c, &protected)?;
+    }
     let pack_id = out
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -129,24 +155,27 @@ fn run() -> Result<(), String> {
     let conv = convert::convert(&opts)?;
 
     // Stage into a temporary sibling, then rename, so a failed run leaves nothing half-written.
-    let tmp = out.with_file_name(format!(".{pack_id}.partial"));
-    if tmp.exists() {
-        return Err(format!(
-            "{} exists from an interrupted run; remove it first",
-            tmp.display()
-        ));
-    }
+    let tmp = bri_package::path::fresh_destination(
+        &out.with_file_name(format!(".{pack_id}.partial")),
+        &roots,
+    )?;
+    let parent = tmp
+        .parent()
+        .ok_or_else(|| "stage parent missing".to_string())?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    std::fs::create_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     for c in &conv.clips {
-        write(&tmp.join(&c.file), &c.bytes)?;
+        let path = bri_package::path::inside(&tmp, &c.file)?;
+        write_new(&path, &c.bytes)?;
     }
     let json = |v: &dyn erased::Json| v.to_pretty();
-    write(&tmp.join("manifest.json"), json(&conv.manifest).as_bytes())?;
-    write(
+    write_new(&tmp.join("manifest.json"), json(&conv.manifest).as_bytes())?;
+    write_new(
         &tmp.join("inventory.json"),
         json(&conv.inventory).as_bytes(),
     )?;
-    write(&tmp.join("coverage.md"), conv.coverage_markdown.as_bytes())?;
-    write(
+    write_new(&tmp.join("coverage.md"), conv.coverage_markdown.as_bytes())?;
+    write_new(
         &tmp.join("README.md"),
         pack_readme(&conv.manifest).as_bytes(),
     )?;
@@ -172,7 +201,10 @@ fn run() -> Result<(), String> {
 
     if let Some(ev) = &args.evidence {
         write(
-            &ev.join(format!("{pack_id}-clip-validation.json")),
+            &destination(
+                &ev.join(format!("{pack_id}-clip-validation.json")),
+                &protected,
+            )?,
             json(&conv.validation).as_bytes(),
         )?;
         let ready: std::collections::HashSet<&str> = conv
@@ -217,14 +249,20 @@ fn run() -> Result<(), String> {
             },
         });
         write(
-            &ev.join(format!("{pack_id}-import-summary.json")),
+            &destination(
+                &ev.join(format!("{pack_id}-import-summary.json")),
+                &protected,
+            )?,
             serde_json::to_string_pretty(&summary)
                 .unwrap_or_default()
                 .as_bytes(),
         )?;
     }
     if let Some(c) = &args.coverage {
-        write(c, conv.coverage_markdown.as_bytes())?;
+        write(
+            &destination(c, &protected)?,
+            conv.coverage_markdown.as_bytes(),
+        )?;
     }
     let s = &conv.inventory.summary;
     println!(
@@ -265,6 +303,45 @@ mod erased {
         fn to_pretty(&self) -> String {
             serde_json::to_string_pretty(self).unwrap_or_default()
         }
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+    #[test]
+    fn replacing_generated_evidence_preserves_hardlinked_source() {
+        let dir = std::env::temp_dir().join(format!("bri-audio-hardlink-{}", std::process::id()));
+        let source = dir.join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        let original = source.join("original");
+        let evidence = dir.join("coverage.md");
+        std::fs::write(&original, b"original bytes").unwrap();
+        std::fs::hard_link(&original, &evidence).unwrap();
+        let output = destination(&evidence, &[source.canonicalize().unwrap()]).unwrap();
+        write(&output, b"generated report").unwrap();
+        assert_eq!(std::fs::read(&original).unwrap(), b"original bytes");
+        assert_eq!(std::fs::read(&evidence).unwrap(), b"generated report");
+        assert!(write_new(&evidence, b"forbidden overwrite").is_err());
+        assert_eq!(std::fs::read(&evidence).unwrap(), b"generated report");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    #[test]
+    fn output_is_refused_under_inputs_before_creation() {
+        let input =
+            std::env::temp_dir().join(format!("bri-audio-destination-{}", std::process::id()));
+        std::fs::create_dir_all(&input).unwrap();
+        let canonical = input.canonicalize().unwrap();
+        let target = input.join("missing/pack");
+        assert!(destination(&target, &[canonical.clone()]).is_err());
+        assert!(!target.exists());
+        let sibling = input.with_file_name(format!("bri-audio-new-{}", std::process::id()));
+        assert_eq!(
+            destination(&sibling, &[canonical]).unwrap().file_name(),
+            sibling.file_name()
+        );
+        assert!(!sibling.exists());
+        std::fs::remove_dir(&input).unwrap();
     }
 }
 

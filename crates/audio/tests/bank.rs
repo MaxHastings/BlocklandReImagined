@@ -90,6 +90,34 @@ fn memory_budget_is_enforced() {
 }
 
 #[test]
+fn memory_budget_reports_accumulated_resident_bytes() {
+    let (mut m, files) = synthetic();
+    m.sounds
+        .retain(|sound| matches!(sound.id.as_str(), "test/sound/ui" | "test/sound/loop"));
+    m.triggers.clear();
+    let error = load(
+        m,
+        &files,
+        &BankOptions {
+            max_resident_bytes: 100_000,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    match error {
+        AudioError::MemoryBudget { needed, budget } => {
+            // The short clip leaves 77,952 bytes. The decoder's 128-frame
+            // packets require 78,336 bytes at the first packet that exceeds
+            // that remainder; this is the honest aborted-packet lower bound,
+            // not the tone's whole 176,400-byte decoded size.
+            assert_eq!(needed, 100_384);
+            assert_eq!(budget, 100_000);
+        }
+        other => panic!("expected accumulated memory budget, got {other:?}"),
+    }
+}
+
+#[test]
 fn missing_files_and_bad_manifests_are_rejected() {
     let (m, files) = synthetic();
     let mut no_files = files.clone();

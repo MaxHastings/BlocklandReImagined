@@ -383,6 +383,51 @@ impl Session {
         );
         Ok(())
     }
+    /// Whether `package` (asked by `caller`) may control `vehicle`'s power,
+    /// spin or stereo: one it spawned, a track brick's build of its own kind,
+    /// or one its caller rides, owns, administers or the owner's build trust
+    /// reaches. A public map vehicle (owner 0) belongs to everyone, in the
+    /// spirit of [`Session::may_move`]'s vehicle rule — though that rule also
+    /// weighs minigame damage decisions and spawn-brick owner mapping this
+    /// gate does not. A hook-driven call without a caller reaches nothing
+    /// else: a package must not freeze or flip a stranger's vehicle from a
+    /// tick hook.
+    fn check_vehicle_control(
+        &self,
+        package: &str,
+        caller: Option<OwnerId>,
+        vehicle: u64,
+    ) -> Result<()> {
+        if self.movables.spawned.get(&vehicle).map(String::as_str) == Some(package) {
+            return Ok(());
+        }
+        let found = self
+            .vehicles
+            .world
+            .as_ref()
+            .and_then(|w| w.vehicle_snapshot(&self.simulation.physics, VehicleId(vehicle)))
+            .with_context(|| format!("No vehicle {vehicle}"))?;
+        // A track brick's build belongs to the map: the kind's Add-On may
+        // control it, as it may take it back (check_remove_vehicle).
+        if self.vehicle_spawn_brick(VehicleId(vehicle)).is_some()
+            && self.owns_kind(package, &found.definition)
+        {
+            return Ok(());
+        }
+        let by = caller.context("Only a player's command controls a built vehicle")?;
+        let peer = self.peers.get(&by).context("Unknown caller")?;
+        ensure!(
+            self.ridden(by) == Some(VehicleId(vehicle))
+                || found.owner.0 == 0
+                || found.owner.0 == by
+                || peer.actor.administrator
+                || peer
+                    .actor
+                    .trusted(found.owner.0, bri_world::authority::trust::BUILD),
+            "Vehicle {vehicle} is not {by}'s to control"
+        );
+        Ok(())
+    }
 }
 
 impl Perform for ops::SpawnVehicle {
@@ -450,20 +495,41 @@ impl Perform for ops::RemoveVehicle {
     }
 }
 impl Perform for ops::SetVehiclePower {
-    fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
+    fn check(&self, session: &Session, cx: OpCall<'_>) -> Result<()> {
+        session.check_vehicle_control(cx.package, cx.caller, self.vehicle)
+    }
+    fn perform(self, session: &mut Session, cx: OpCall<'_>) -> Result<()> {
+        let OpCall {
+            package, caller, ..
+        } = cx;
         let ops::SetVehiclePower { vehicle, on } = self;
+        session.check_vehicle_control(package, caller, vehicle)?;
         session.set_vehicle_power(VehicleId(vehicle), on)
     }
 }
 impl Perform for ops::SetAngularVelocity {
-    fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
+    fn check(&self, session: &Session, cx: OpCall<'_>) -> Result<()> {
+        session.check_vehicle_control(cx.package, cx.caller, self.vehicle)
+    }
+    fn perform(self, session: &mut Session, cx: OpCall<'_>) -> Result<()> {
+        let OpCall {
+            package, caller, ..
+        } = cx;
         let ops::SetAngularVelocity { vehicle, velocity } = self;
+        session.check_vehicle_control(package, caller, vehicle)?;
         session.set_vehicle_angvel(VehicleId(vehicle), velocity)
     }
 }
 impl Perform for ops::SetVehicleStereo {
-    fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
+    fn check(&self, session: &Session, cx: OpCall<'_>) -> Result<()> {
+        session.check_vehicle_control(cx.package, cx.caller, self.vehicle)
+    }
+    fn perform(self, session: &mut Session, cx: OpCall<'_>) -> Result<()> {
+        let OpCall {
+            package, caller, ..
+        } = cx;
         let ops::SetVehicleStereo { vehicle, track } = self;
+        session.check_vehicle_control(package, caller, vehicle)?;
         session.set_vehicle_stereo(VehicleId(vehicle), track)
     }
 }

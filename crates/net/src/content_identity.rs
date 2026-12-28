@@ -464,147 +464,21 @@ pub fn kind_providers(
 ) -> Result<Vec<(String, PathBuf)>> {
     let mut out = Vec::new();
     for entry in packages.packages.iter().filter(|p| p.role.is_none()) {
-        let dir = bri_package::packages::package_dir(content_root, entry)?.join("assets");
-        if dir.join(file).is_file() {
+        let package = bri_package::packages::package_dir(content_root, entry)?;
+        let assets = package.join("assets");
+        if assets.join(file).is_file() {
+            // The directory itself may be redirected outside the package.
+            let dir = assets.canonicalize()?;
+            ensure!(
+                dir.starts_with(&package),
+                "Native assets escape package {}",
+                entry.dir
+            );
+            contained(&dir, file)?;
             out.push((format!("{}/assets", entry.dir), dir));
         }
     }
     Ok(out)
-}
-/// Each enabled Add-On's own player models' hand nodes in their aim pose
-/// ([`bri_sim::session::body_grips`]), by model id: an archetype drawn with
-/// one of its package's converted shapes (`<package>:asset/<file>`) holds
-/// its images by the nodes its `sockets` name, so its shots leave the
-/// muzzle in its hand rather than its eye. A model that cannot be read is
-/// left out and said once; its shots leave the eye as before.
-pub fn package_body_grips(
-    content_root: &Path,
-    packages: &bri_package::packages::PackageSet,
-) -> BTreeMap<(String, bool), BTreeMap<String, [f32; 16]>> {
-    let mut out = BTreeMap::new();
-    for entry in packages.packages.iter().filter(|p| p.role.is_none()) {
-        let Ok(dir) = bri_package::packages::package_dir(content_root, entry) else {
-            continue;
-        };
-        let assets = dir.join("assets");
-        let Ok(files) = std::fs::read_dir(assets.join("archetypes")) else {
-            continue;
-        };
-        let prefix = format!("{}:asset/", entry.id);
-        // An imported glTF body is the package's own `body` content, its
-        // shape file named beside it.
-        let provided = package_bodies(&dir);
-        // Each model's socket nodes and role clips, from every archetype
-        // drawn with it.
-        let mut bodies: BTreeMap<
-            String,
-            Vec<(bri_content::body::Sockets, bri_content::body::Animations)>,
-        > = BTreeMap::new();
-        for file in files.flatten() {
-            let Ok(bytes) = bounded_bytes(&file.path(), bri_package::library::MAX_MANIFEST_BYTES)
-            else {
-                continue;
-            };
-            let Ok(a) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-                continue;
-            };
-            let Some(model) = a["model"]
-                .as_str()
-                .filter(|m| m.starts_with(&prefix) || provided.contains_key(*m))
-            else {
-                continue;
-            };
-            let sockets = serde_json::from_value(a["sockets"].clone()).unwrap_or_default();
-            let animations = serde_json::from_value(a["animations"].clone()).unwrap_or_default();
-            bodies
-                .entry(model.to_owned())
-                .or_default()
-                .push((sockets, animations));
-        }
-        for (model, looks) in bodies {
-            match body_rig(&dir, &model, provided.get(&model).map(String::as_str)) {
-                Ok(rig) => {
-                    let mut variants = BTreeMap::<bool, BTreeMap<String, [f32; 16]>>::new();
-                    // An imported glTF body is fitted; a converted v20
-                    // shape keeps its authored mounts.
-                    let fitted = provided.contains_key(&model);
-                    for (sockets, animations) in &looks {
-                        variants
-                            .entry(sockets.preserve_hand_pose)
-                            .or_default()
-                            .extend(bri_sim::session::body_grips(
-                                &rig, sockets, animations, fitted,
-                            ));
-                    }
-                    for (policy, grips) in variants {
-                        if !grips.is_empty() {
-                            out.insert((model.clone(), policy), grips);
-                        }
-                    }
-                }
-                Err(error) => bri_console::warn(format!(
-                    "{model}: its hands could not be read ({error:#}), so its shots leave the eye"
-                )),
-            }
-        }
-    }
-    out
-}
-/// The `body` content the package at `dir` provides, as model id to its
-/// package-relative shape file.
-fn package_bodies(dir: &Path) -> BTreeMap<String, String> {
-    contained(dir, bri_package::library::MANIFEST_FILE)
-        .and_then(|path| bounded_bytes(&path, bri_package::library::MAX_MANIFEST_BYTES))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|manifest| manifest["provides"].as_array().cloned())
-        .into_iter()
-        .flatten()
-        .filter(|p| p["kind"] == "body")
-        .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["file"].as_str()?.to_owned())))
-        .collect()
-}
-/// The converted shape `model` names in the package at `dir` (`file` when
-/// the package provides it as a body, else as its `assets/content.json`
-/// lists it), as a rig of its own sequences.
-fn body_rig(dir: &Path, model: &str, file: Option<&str>) -> Result<bri_content::avatar::Rig> {
-    let listed;
-    let file = match file {
-        Some(file) => file,
-        None => {
-            let index: serde_json::Value = serde_json::from_slice(&bounded_bytes(
-                &contained(dir, "assets/content.json")?,
-                4 << 20,
-            )?)?;
-            listed = index["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|c| {
-                    c["id"]
-                        .as_str()
-                        .is_some_and(|c| c.eq_ignore_ascii_case(model))
-                })
-                .and_then(|c| c["file"].as_str().map(str::to_owned))
-                .with_context(|| format!("{model} is not in its package"))?;
-            &listed
-        }
-    };
-    let shape: bri_content::shape::Shape =
-        bri_gltf::read_model(&bounded_bytes(&contained(dir, file)?, 32 << 20)?)?;
-    let sequences = shape
-        .animations
-        .iter()
-        .map(|a| (a.name.to_ascii_lowercase(), a.clone()))
-        .collect();
-    Ok(bri_content::avatar::Rig {
-        schema_version: 1,
-        id: model.into(),
-        shape,
-        sequences,
-        sources: Vec::new(),
-        omissions: Vec::new(),
-    })
 }
 /// [`kind_providers`] of brick catalogs, as (package dir, catalog dir).
 pub fn brick_catalog_providers(
@@ -690,7 +564,10 @@ pub fn brick_geometry_assets(
                 .as_str()
                 .context("Geometry asset has no file")?;
             let package = assets.parent().context("Missing geometry package")?;
-            let bytes = bounded_bytes(&contained(package, file)?, WEAPON_RESOURCE_LIMIT)?;
+            let bytes = bounded_bytes(
+                &contained(package, file)?,
+                WEAPON_RESOURCE_LIMIT.min(WEAPON_TOTAL_LIMIT - total),
+            )?;
             total += bytes.len() as u64;
             ensure!(
                 total <= WEAPON_TOTAL_LIMIT,
@@ -829,12 +706,9 @@ pub fn bot_kinds_from_files(
     }
     bri_sim::bot_kind::BotPack::merge(packs)
 }
-fn read_weapons(root: &Path) -> Result<(PathBuf, Vec<u8>, bri_weapons::Pack)> {
+fn read_weapons(root: &Path, remaining: u64) -> Result<(PathBuf, Vec<u8>, bri_weapons::Pack)> {
     let manifest = contained(root, "weapons.json")?;
-    let mut bytes = Vec::new();
-    std::fs::File::open(&manifest)?
-        .take(WEAPON_INDEX_LIMIT + 1)
-        .read_to_end(&mut bytes)?;
+    let bytes = bounded_bytes(&manifest, WEAPON_INDEX_LIMIT.min(remaining))?;
     let pack = bri_weapons::Pack::from_json(&bytes).inspect_err(|error| {
         // Players see the plain line; the log and `--check` say how to
         // rebuild it.
@@ -856,7 +730,7 @@ impl WeaponContent {
     /// [`kind_providers`]). Without extras this is exactly [`Self::load`].
     pub fn load_with(root: &Path, extras: &[(String, PathBuf)]) -> Result<Self> {
         let root = root.canonicalize()?;
-        let (manifest, bytes, pack) = read_weapons(&root)?;
+        let (manifest, bytes, pack) = read_weapons(&root, WEAPON_TOTAL_LIMIT)?;
         let base_items = pack.items.keys().cloned().collect();
         let mut files = BTreeMap::from([("weapons.json".into(), manifest)]);
         let mut expected = BTreeMap::from([(
@@ -873,7 +747,8 @@ impl WeaponContent {
                 )
             };
             let abs = abs.canonicalize().with_context(add_on)?;
-            let (manifest, part_bytes, part) = read_weapons(&abs).with_context(add_on)?;
+            let (manifest, part_bytes, part) =
+                read_weapons(&abs, WEAPON_TOTAL_LIMIT - total).with_context(add_on)?;
             let key = format!("{dir}/weapons.json");
             expected.insert(key.clone(), format!("{:x}", Sha256::digest(&part_bytes)));
             files.insert(key, manifest);
@@ -1154,21 +1029,12 @@ fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 fn bounded_bytes(path: &Path, limit: u64) -> Result<Vec<u8>> {
-    let file = std::fs::File::open(path)?;
-    let size = file.metadata()?.len();
-    ensure!(
-        size <= limit,
-        "Oversized native item metadata: {} is {size} bytes, over the limit of {limit}",
-        path.display()
-    );
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= limit,
-        "{} grew past the limit of {limit} bytes while it was read",
-        path.display()
-    );
-    Ok(bytes)
+    bri_files::read_file_bounded(path, limit).with_context(|| {
+        format!(
+            "Oversized or unreadable native item metadata: {}",
+            path.display()
+        )
+    })
 }
 impl ItemPhysicsContent {
     /// [`Self::load`] plus the drop bounds other weapon packages provide in
@@ -1832,6 +1698,14 @@ mod tests {
                 .ensure_same(&WeaponContent::load(&root).unwrap())
                 .is_err()
         );
+    }
+    #[test]
+    fn manifest_consumes_remaining_catalog_budget_before_decode() {
+        let (root, _) = weapon_fixture();
+        let root = root.canonicalize().unwrap();
+        let size = std::fs::metadata(root.join("weapons.json")).unwrap().len();
+        assert!(read_weapons(&root, size - 1).is_err());
+        read_weapons(&root, size).unwrap();
     }
     #[test]
     fn weapons_resources_are_contained_and_have_count_file_and_total_budgets() {

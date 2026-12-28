@@ -36,10 +36,15 @@ pub fn tint_blends_alpha(color: [f32; 4]) -> bool {
     f64::from(color[3]) * 2.0 > 0.95
 }
 
-/// The player's height for liquid coverage, from its archetype's tuning.
+/// The player's height for liquid coverage, from its already scaled tuning.
+/// A client may supply scaled archetype tuning before the motor applies pose;
+/// use the prone height exactly when the motor would use that crouch box.
 pub fn body_height(state: &PlayerState, tuning: &PlayerTuning) -> f32 {
     if state.crouched {
-        tuning.crouch_height
+        tuning
+            .prone
+            .filter(|_| state.posture.prone)
+            .map_or(tuning.crouch_height, |p| p.height)
     } else {
         tuning.stand_height
     }

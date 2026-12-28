@@ -307,7 +307,7 @@ fn write_setting(
 }
 fn score(player: &Dynamic, value: &Dynamic, add: bool) -> Fallible<INT> {
     let value = value.as_int().map_err(|_| "a score is a whole number")?;
-    if value.abs() > MAX_SCORE {
+    if !(-MAX_SCORE..=MAX_SCORE).contains(&value) {
         return fail(format!("a score is at most {MAX_SCORE} either way"));
     }
     push(Op::SetScore(ops::SetScore {
@@ -319,7 +319,7 @@ fn score(player: &Dynamic, value: &Dynamic, add: bool) -> Fallible<INT> {
 
 fn team_points(game: &Dynamic, team: &Dynamic, value: &Dynamic, add: bool) -> Fallible<INT> {
     let value = value.as_int().map_err(|_| "points are a whole number")?;
-    if value.abs() > MAX_SCORE {
+    if !(-MAX_SCORE..=MAX_SCORE).contains(&value) {
         return fail(format!("points are at most {MAX_SCORE} either way"));
     }
     push(Op::SetTeamPoints(ops::SetTeamPoints {
@@ -394,7 +394,7 @@ fn report_from(mut report: Map) -> Fallible<Report> {
             }
         }
     }
-    rhai::serde::from_dynamic(&view::plain(&Dynamic::from_map(report)))
+    rhai::serde::from_dynamic(&view::plain(&Dynamic::from_map(report))?)
         .map_err(|e| format!("show_report: {e}").into())
 }
 /// `drop_item(item, #{ at, velocity, paint, data, seconds })`.
@@ -411,7 +411,7 @@ fn drop_with(item: &str, options: Map) -> Fallible<INT> {
         None => None,
         Some(d) if d.is_unit() => None,
         Some(d) => Some(
-            rhai::serde::from_dynamic::<serde_json::Value>(&view::plain(d))
+            rhai::serde::from_dynamic::<serde_json::Value>(&view::plain(d)?)
                 .map_err(|_| "`data` must be plain values: numbers, text, arrays, maps")?,
         ),
     };
@@ -575,7 +575,7 @@ pub(super) fn register(engine: &mut Engine) {
         let value = if value.is_unit() {
             None
         } else {
-            let json: serde_json::Value = rhai::serde::from_dynamic(&view::plain(&value))?;
+            let json: serde_json::Value = rhai::serde::from_dynamic(&view::plain(&value)?)?;
             Some(json)
         };
         push(Op::SetHostData(ops::SetHostData {
@@ -591,19 +591,15 @@ pub(super) fn register(engine: &mut Engine) {
     engine.register_fn("data_line_count", |file: &str| {
         with_world(|world, _| {
             Ok(world
-                .data_lines(file)
-                .map_or(Dynamic::UNIT, |lines| (lines.len() as i64).into()))
+                .data_line_count(file)
+                .map_or(Dynamic::UNIT, |count| (count as i64).into()))
         })
     });
     engine.register_fn("data_line", |file: &str, i: i64| {
         with_world(|world, _| {
-            Ok(world
-                .data_lines(file)
-                .and_then(|lines| {
-                    usize::try_from(i)
-                        .ok()
-                        .and_then(|i| lines.into_iter().nth(i))
-                })
+            Ok(usize::try_from(i)
+                .ok()
+                .and_then(|i| world.data_line(file, i))
                 .map_or(Dynamic::UNIT, Into::into))
         })
     });
@@ -616,7 +612,7 @@ pub(super) fn register(engine: &mut Engine) {
         })
     });
     engine.register_fn("restore_minigame", |game: Dynamic, snapshot: Dynamic| {
-        let snapshot: serde_json::Value = rhai::serde::from_dynamic(&view::plain(&snapshot))?;
+        let snapshot: serde_json::Value = rhai::serde::from_dynamic(&view::plain(&snapshot)?)?;
         push(Op::RestoreMinigame(ops::RestoreMinigame {
             game: id(&game)?,
             snapshot,
@@ -880,7 +876,7 @@ pub(super) fn register(engine: &mut Engine) {
     // `on_panel`. `close_panel(p, id)` takes it away.
     engine.register_fn("show_panel", |player: Dynamic, panel: Map| {
         let panel: crate::panel::Panel =
-            rhai::serde::from_dynamic(&view::plain(&Dynamic::from_map(panel)))
+            rhai::serde::from_dynamic(&view::plain(&Dynamic::from_map(panel))?)
                 .map_err(|e| format!("a panel is #{{ id, title, items: [...] }}: {e}"))?;
         if let Some(problem) = panel.problem() {
             return fail(problem);

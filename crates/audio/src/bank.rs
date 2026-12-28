@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use crate::decode::{PcmClip, decode_all};
+use crate::decode::{DecodeBudget, DecodeError, PcmClip, decode_all_typed};
 use crate::error::AudioError;
 use crate::schema::{Bus, ClipEntry, ClipFormat, MixDefaults, PackManifest, Playback, SoundEntry};
 
@@ -98,7 +98,11 @@ impl SoundAsset {
             "ogg" => "ogg",
             other => return Err(format!("`.{other}` is not a WAV or Ogg Vorbis sound")),
         };
-        let (clip, _) = crate::decode::decode_all(bytes, Some(extension))?;
+        let (clip, _) = crate::decode::decode_all(
+            bytes,
+            Some(extension),
+            DecodeBudget::bytes_and_duration(MAX_DECODED_CLIP_BYTES, 30.0),
+        )?;
         if clip.frames() == 0 || clip.duration_seconds() > 30.0 {
             return Err("a sound must last between a moment and 30 seconds".into());
         }
@@ -168,7 +172,11 @@ impl SoundAsset {
             "ogg" => "ogg",
             other => return Err(format!("`.{other}` is not a WAV or Ogg Vorbis sound")),
         };
-        let (clip, _) = crate::decode::decode_all(&bytes, Some(extension))?;
+        let (clip, _) = crate::decode::decode_all(
+            &bytes,
+            Some(extension),
+            DecodeBudget::duration(MAX_MUSIC_SECONDS),
+        )?;
         if clip.frames() == 0 || clip.duration_seconds() > MAX_MUSIC_SECONDS {
             return Err(format!(
                 "a music track must last between a moment and {MAX_MUSIC_SECONDS} seconds"
@@ -458,10 +466,18 @@ impl SoundBank {
                     frames: clip.frames,
                 }))
             } else {
+                let remaining = options.max_resident_bytes.saturating_sub(resident);
+                let budget = DecodeBudget::bytes(usize::try_from(remaining).unwrap_or(usize::MAX));
                 let (pcm, _) =
-                    decode_all(&bytes, Some(ext)).map_err(|message| AudioError::Decode {
-                        clip: clip.id.clone(),
-                        message,
+                    decode_all_typed(&bytes, Some(ext), budget).map_err(|error| match error {
+                        DecodeError::Budget { needed, .. } => AudioError::MemoryBudget {
+                            needed: resident.saturating_add(needed),
+                            budget: options.max_resident_bytes,
+                        },
+                        DecodeError::Message(message) => AudioError::Decode {
+                            clip: clip.id.clone(),
+                            message,
+                        },
                     })?;
                 if pcm.sample_rate != clip.sample_rate || pcm.channels != clip.channels {
                     return Err(AudioError::Decode {

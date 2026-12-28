@@ -16,7 +16,7 @@
 
 use std::collections::VecDeque;
 use std::io::{self, Read};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -87,7 +87,8 @@ struct PipeState {
     finished: bool,
     error: Option<String>,
     aborted: bool,
-    rewind: bool,
+    requested: u64,
+    applied: u64,
 }
 
 impl BytePipe {
@@ -102,7 +103,8 @@ impl BytePipe {
                     finished: false,
                     error: None,
                     aborted: false,
-                    rewind: false,
+                    requested: 0,
+                    applied: 0,
                 }),
                 cv: Condvar::new(),
             }),
@@ -171,7 +173,7 @@ impl BytePipe {
         }
         let mut st = unpoison(self.inner.state.lock());
         loop {
-            if st.rewind {
+            if st.requested != st.applied {
                 return Err(io::Error::other(RESET_MARKER));
             }
             if st.aborted {
@@ -198,23 +200,29 @@ impl BytePipe {
 
     /// Whether an external rewind is pending.
     pub fn rewind_requested(&self) -> bool {
-        unpoison(self.inner.state.lock()).rewind
+        let st = unpoison(self.inner.state.lock());
+        st.requested != st.applied
     }
 
     /// Ask the decoder to reopen from byte zero (an external rewind).
-    pub fn request_rewind(&self) {
+    pub fn request_rewind(&self) -> u64 {
         let mut st = unpoison(self.inner.state.lock());
-        st.rewind = true;
+        st.requested = st
+            .requested
+            .checked_add(1)
+            .expect("rewind generation space");
         self.inner.cv.notify_all();
+        st.requested
     }
 
     /// Take the reader to byte zero and clear the request; the pump calls
     /// this right before it reopens the decoder.
-    pub fn apply_rewind(&self) {
+    pub fn apply_rewind(&self) -> u64 {
         let mut st = unpoison(self.inner.state.lock());
-        st.rewind = false;
+        st.applied = st.requested;
         st.pos = 0;
         self.inner.cv.notify_all();
+        st.applied
     }
 
     /// Bytes received so far.
@@ -232,12 +240,15 @@ impl BytePipe {
         self.inner.cv.notify_all();
     }
 
-    /// Block until something notifies the pipe (an append, finish, fail,
-    /// abort, a rewind request, or [`BytePipe::wake`]); the caller
-    /// re-checks its own conditions afterwards.
-    pub fn wait_wake(&self) {
-        let st = unpoison(self.inner.state.lock());
-        let _guard = unpoison(self.inner.cv.wait(st));
+    /// Wait for another play of a finished track or its teardown. The
+    /// predicate and wait share the writer's lock, so a request that arrives
+    /// before the wait starts cannot strand the pump.
+    fn wait_rewind_or_abort(&self) -> bool {
+        let mut st = unpoison(self.inner.state.lock());
+        while st.requested == st.applied && !st.aborted {
+            st = unpoison(self.inner.cv.wait(st));
+        }
+        !st.aborted
     }
 }
 
@@ -357,13 +368,6 @@ impl PumpRing {
         n
     }
 
-    pub(crate) fn running(&self) -> bool {
-        matches!(
-            unpoison(self.inner.state.lock()).status,
-            RingStatus::Running
-        )
-    }
-
     /// The rewind generation: bumped by every external rewind the pump
     /// handled, so voices can tell a reset from their own track.
     pub(crate) fn seq(&self) -> u64 {
@@ -392,19 +396,21 @@ impl PumpRing {
         self.inner.cv.notify_all();
     }
 
-    /// Clear the buffer for a restart. An external rewind also bumps `seq`
-    /// so voices notice; a loop restart does not (voices simply continue).
-    fn reset(&self, bump_seq: bool) {
+    /// Clear the old generation's buffer and acknowledge exactly the latest
+    /// request whose decoder opened successfully. Loop restarts retain their
+    /// buffer and do not call this.
+    fn reset(&self, generation: u64) {
         let mut st = unpoison(self.inner.state.lock());
         st.frames.clear();
         st.status = RingStatus::Running;
-        if bump_seq {
-            st.seq += 1;
-        }
+        st.seq = generation;
         self.inner.cv.notify_all();
     }
 
     fn wake(&self) {
+        // Request/stop callers have released the pipe lock. Synchronize with
+        // push_blocking's predicate-to-wait boundary (ring -> pipe order).
+        let _guard = unpoison(self.inner.state.lock());
         self.inner.cv.notify_all();
     }
 }
@@ -444,7 +450,6 @@ pub struct Pump {
     looping: Arc<AtomicBool>,
     sample_rate: Arc<AtomicU32>,
     channels: Arc<AtomicU16>,
-    rewind_requests: Arc<AtomicU64>,
     ready: Arc<Mutex<Option<HeaderProbe>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -470,7 +475,6 @@ impl Pump {
         let looping = Arc::new(AtomicBool::new(false));
         let sample_rate = Arc::new(AtomicU32::new(0));
         let channels = Arc::new(AtomicU16::new(0));
-        let rewind_requests = Arc::new(AtomicU64::new(0));
         let ready: Arc<Mutex<Option<HeaderProbe>>> = Arc::new(Mutex::new(None));
         let thread = std::thread::Builder::new()
             .name("bri-live-pump".to_string())
@@ -478,7 +482,7 @@ impl Pump {
                 let (pipe, ring) = (pipe.clone(), ring.clone());
                 let (stop, looping) = (stop.clone(), looping.clone());
                 let (sample_rate, channels) = (sample_rate.clone(), channels.clone());
-                let (rewind_requests, ready) = (rewind_requests.clone(), ready.clone());
+                let ready = ready.clone();
                 let extension = extension.to_string();
                 move || {
                     drive(
@@ -489,7 +493,6 @@ impl Pump {
                         &looping,
                         &sample_rate,
                         &channels,
-                        &rewind_requests,
                         &ready,
                         Box::new(factory),
                     );
@@ -503,7 +506,6 @@ impl Pump {
             looping,
             sample_rate,
             channels,
-            rewind_requests,
             ready,
             thread: Some(thread),
         })
@@ -547,8 +549,7 @@ impl Pump {
     /// the top, like a whole-file download does — and wait (briefly) for
     /// the pump to acknowledge.
     pub fn rewind(&self) -> bool {
-        let target = self.rewind_requests.fetch_add(1, Ordering::AcqRel) + 1;
-        self.request_rewind();
+        let target = self.request_rewind();
         let deadline = Instant::now() + REWIND_ACK;
         while Instant::now() < deadline {
             if self.ring.seq() >= target {
@@ -560,9 +561,10 @@ impl Pump {
     }
 
     /// Ask for a rewind without waiting (the mixer thread must not block).
-    pub fn request_rewind(&self) {
-        self.pipe.request_rewind();
+    pub fn request_rewind(&self) -> u64 {
+        let generation = self.pipe.request_rewind();
         self.ring.wake();
+        generation
     }
 
     /// End the pump and its thread; voices hearing the track finish
@@ -571,7 +573,6 @@ impl Pump {
         self.stop.store(true, Ordering::Release);
         self.pipe.abort();
         self.ring.wake();
-        self.pipe.wake();
     }
 }
 
@@ -607,41 +608,44 @@ fn drive(
     looping: &AtomicBool,
     sample_rate: &AtomicU32,
     channels: &AtomicU16,
-    rewind_requests: &AtomicU64,
     ready: &Mutex<Option<HeaderProbe>>,
     factory: DecoderFactory,
 ) {
     let mut decoder: Option<Box<dyn DecoderOps>> = None;
-    let mut handled_rewind = rewind_requests.load(Ordering::Acquire);
     let mut frames: u64 = 0;
     while !stop.load(Ordering::Acquire) {
-        let reopening = decoder.is_none()
-            || pipe.rewind_requested()
-            || rewind_requests.load(Ordering::Acquire) != handled_rewind;
-        if reopening {
-            // Only a request (not the first open, nor a loop restart) is an
-            // external rewind: those bump the generation voices watch.
-            let is_rewind = pipe.rewind_requested()
-                || rewind_requests.load(Ordering::Acquire) != handled_rewind;
-            handled_rewind = rewind_requests.load(Ordering::Acquire);
-            pipe.apply_rewind();
+        if decoder.is_none() || pipe.rewind_requested() {
+            // Opening consumes all requests that preceded it. A request that
+            // arrives during opening stays pending for the next attempt.
+            let generation = pipe.apply_rewind();
             match factory(pipe, extension) {
                 Ok(opened) => {
+                    if pipe.rewind_requested() {
+                        decoder = None;
+                        continue;
+                    }
                     let (rate, ch) = (opened.sample_rate(), opened.channels());
                     sample_rate.store(rate, Ordering::Release);
                     channels.store(ch, Ordering::Release);
                     *unpoison(ready.lock()) = Some(Ok((rate, ch)));
                     frames = 0;
-                    if is_rewind {
+                    if generation != ring.seq() {
                         // An external rewind restarts the track from the top:
                         // the ring loses what it held. A loop restart keeps
                         // the ring — the pass's tail must still be heard
                         // before the next pass begins.
-                        ring.reset(true);
+                        ring.reset(generation);
                     }
                     decoder = Some(opened);
                 }
                 Err(error) => {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if pipe.rewind_requested() {
+                        decoder = None;
+                        continue;
+                    }
                     *unpoison(ready.lock()) = Some(Err(error.clone()));
                     ring.fail(error);
                     break;
@@ -677,16 +681,12 @@ fn drive(
                     if looping.load(Ordering::Acquire) {
                         // End of stream means the feed finished, so the whole
                         // track is here: restart over the bytes received.
-                        pipe.apply_rewind();
                         restart = true;
                     } else {
                         ring.finish();
                         // Stay alive: a replay can still rewind this track.
-                        while !stop.load(Ordering::Acquire)
-                            && !pipe.rewind_requested()
-                            && rewind_requests.load(Ordering::Acquire) == handled_rewind
-                        {
-                            pipe.wait_wake();
+                        if !pipe.wait_rewind_or_abort() {
+                            break;
                         }
                     }
                 }
@@ -694,9 +694,7 @@ fn drive(
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
-                    if pipe.rewind_requested()
-                        || rewind_requests.load(Ordering::Acquire) != handled_rewind
-                    {
+                    if pipe.rewind_requested() {
                         continue;
                     }
                     if error.contains(RESET_MARKER) {
@@ -714,7 +712,7 @@ fn drive(
         }
     }
     // Any exit still hearing the track ends it quietly.
-    if ring.running() {
+    if !matches!(ring.status(), RingStatus::Failed(_)) {
         ring.stop();
     }
 }
@@ -944,6 +942,68 @@ mod tests {
         assert!(pump.rewind(), "the pump acknowledged the rewind");
         let mut seen = Vec::new();
         assert!(drain_until(&pump, &mut seen, 2 * 64), "the track replayed");
+    }
+
+    #[test]
+    fn rewind_or_abort_published_before_wait_is_not_lost() {
+        for abort in [false, true] {
+            let pipe = fake_pipe();
+            if abort {
+                pipe.abort();
+            } else {
+                pipe.request_rewind();
+            }
+            let waiter = pipe.clone();
+            let (done, result) = std::sync::mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                let _ = done.send(waiter.wait_rewind_or_abort());
+            });
+            let observed = result.recv_timeout(Duration::from_secs(1));
+            // Always release the worker before asserting, even on failure.
+            pipe.abort();
+            thread.join().unwrap();
+            assert_eq!(observed.unwrap(), !abort);
+        }
+    }
+
+    #[test]
+    fn a_coalesced_rewind_acknowledges_the_actual_requested_generation() {
+        let pipe = fake_pipe();
+        let pump = Pump::start_with(pipe, "ogg", fake_factory(1));
+        let _ = wait_ready(&pump).unwrap();
+        // Mixer-only rewinds and blocking game-thread replays use one clock.
+        let first = pump.request_rewind();
+        let second = pump.request_rewind();
+        assert!(second > first);
+        assert!(pump.rewind());
+        assert!(pump.ring().seq() > second);
+        assert!(pump.rewind());
+        assert!(pump.ring().seq() > second + 1);
+    }
+
+    #[test]
+    fn an_external_rewind_during_decoder_open_is_retried() {
+        let pipe = fake_pipe();
+        let (opening, started) = std::sync::mpsc::channel();
+        let (allow, gate) = std::sync::mpsc::channel();
+        let opens = std::sync::atomic::AtomicUsize::new(0);
+        let pump = Pump::start_with(pipe, "ogg", move |_pipe, _extension| {
+            if opens.fetch_add(1, Ordering::AcqRel) == 0 {
+                let _ = opening.send(());
+                gate.recv_timeout(Duration::from_secs(2)).unwrap();
+                return Err(RESET_MARKER.into());
+            }
+            Ok(Box::new(FakeDecoder { left: 1, step: 64 }))
+        });
+        started.recv_timeout(Duration::from_secs(1)).unwrap();
+        let generation = pump.request_rewind();
+        allow.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while pump.ring().seq() < generation && Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(pump.ring().seq(), generation);
+        assert_eq!(wait_ready(&pump).unwrap(), (48_000, 2));
     }
 
     #[test]

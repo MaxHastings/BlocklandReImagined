@@ -7,13 +7,422 @@ use bri_convert::effect_script::Declarations;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// Refresh only audio on a private copy of a verified native map import.
 /// The seed's source/geometry identity remains intact; this does not stamp a
 /// new whole-import generation receipt or run terrain/lighting conversion.
 pub fn refresh(input: &Path, out: &Path) -> Result<()> {
+    let parent = out.parent().context("map output has no parent")?;
+    let meta = std::fs::symlink_metadata(out)?;
+    ensure!(
+        meta.is_dir() && !bri_files::is_link(&meta),
+        "map output must be a real directory"
+    );
+    let staging = tempfile::tempdir_in(parent)?;
+    let staged_out = staging
+        .path()
+        .join(out.file_name().context("map output has no name")?);
+    copy_tree(out, &staged_out)?;
+    let rules = refresh_in_place(input, &staged_out)?;
+    let mut commits = Vec::new();
+    if let Some(rules) = rules {
+        commits.push((staging.path().join(&rules.dir), parent.join(&rules.dir)));
+    }
+    commits.push((staged_out, out.to_path_buf()));
+    commit_directories(&commits)
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
+    let meta = std::fs::symlink_metadata(source)?;
+    ensure!(
+        !bri_files::is_link(&meta),
+        "refusing to stage through a link: {}",
+        source.display()
+    );
+    if meta.is_dir() {
+        std::fs::create_dir(destination)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &destination.join(entry.file_name()))?;
+        }
+    } else if meta.is_file() {
+        std::fs::copy(source, destination)?;
+    } else {
+        bail!("unsupported map output entry: {}", source.display());
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct CommitEntry {
+    staged: PathBuf,
+    destination: PathBuf,
+    backup_root: Option<PathBuf>,
+    backup: Option<PathBuf>,
+    destination_existed: bool,
+    backup_attempted: bool,
+    original_moved: bool,
+    installed: bool,
+}
+
+impl CommitEntry {
+    fn new(pair: &(PathBuf, PathBuf)) -> Self {
+        Self {
+            staged: pair.0.clone(),
+            destination: pair.1.clone(),
+            backup_root: None,
+            backup: None,
+            destination_existed: false,
+            backup_attempted: false,
+            original_moved: false,
+            installed: false,
+        }
+    }
+}
+
+fn transaction_metadata(path: &Path) -> Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error)
+            .with_context(|| format!("inspecting map audio transaction path {}", path.display())),
+    }
+}
+
+fn ensure_transaction_directory(path: &Path, meta: &std::fs::Metadata) -> Result<()> {
+    ensure!(
+        meta.is_dir() && !bri_files::is_link(meta),
+        "map audio transaction path must be a real directory, not a link: {}",
+        path.display()
+    );
+    Ok(())
+}
+
+fn normalized_transaction_path(path: &Path) -> Result<PathBuf> {
+    let absolute = std::path::absolute(path)
+        .with_context(|| format!("resolving map audio transaction path {}", path.display()))?;
+    if transaction_metadata(&absolute)?.is_some() {
+        return std::fs::canonicalize(&absolute).with_context(|| {
+            format!(
+                "canonicalizing map audio transaction path {}",
+                path.display()
+            )
+        });
+    }
+    let parent = absolute
+        .parent()
+        .context("map audio transaction path has no parent")?;
+    let parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let name = absolute
+        .file_name()
+        .context("map audio transaction path has no name")?;
+    Ok(parent.join(name))
+}
+
+fn validate_transaction_paths(pairs: &[(PathBuf, PathBuf)]) -> Result<()> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for (staged, destination) in pairs {
+        let staged_meta = transaction_metadata(staged)?.with_context(|| {
+            format!(
+                "staged map audio directory is missing: {}",
+                staged.display()
+            )
+        })?;
+        ensure_transaction_directory(staged, &staged_meta)?;
+        if let Some(meta) = transaction_metadata(destination)? {
+            ensure_transaction_directory(destination, &meta)?;
+        }
+        for path in [
+            normalized_transaction_path(staged)?,
+            normalized_transaction_path(destination)?,
+        ] {
+            for other in &paths {
+                ensure!(
+                    !path.starts_with(other) && !other.starts_with(&path),
+                    "map audio transaction paths overlap: {} and {}",
+                    path.display(),
+                    other.display()
+                );
+            }
+            paths.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn move_installed_back(
+    entry: &CommitEntry,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let Some(meta) = transaction_metadata(&entry.destination)? else {
+        bail!(
+            "installed destination {} is missing; staged directory cannot be returned",
+            entry.destination.display()
+        );
+    };
+    ensure_transaction_directory(&entry.destination, &meta)?;
+    if transaction_metadata(&entry.staged)?.is_some() {
+        bail!(
+            "staged path {} already exists; refusing to overwrite it",
+            entry.staged.display()
+        );
+    }
+    rename(&entry.destination, &entry.staged).with_context(|| {
+        format!(
+            "returning installed directory {} to staging {}",
+            entry.destination.display(),
+            entry.staged.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn restore_backup(
+    entry: &CommitEntry,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<bool> {
+    let Some(backup) = entry.backup.as_deref() else {
+        return Ok(false);
+    };
+    let Some(meta) = transaction_metadata(backup)? else {
+        if entry.original_moved || entry.backup_attempted {
+            bail!(
+                "backup {} is missing after a backup rename was attempted; original recovery is uncertain",
+                backup.display()
+            );
+        }
+        bail!(
+            "original directory {} is missing and no backup exists",
+            entry.destination.display()
+        );
+    };
+    ensure_transaction_directory(backup, &meta)?;
+    if transaction_metadata(&entry.destination)?.is_some() {
+        bail!(
+            "destination {} is still occupied; preserving both it and backup {}",
+            entry.destination.display(),
+            backup.display()
+        );
+    }
+    rename(backup, &entry.destination).with_context(|| {
+        format!(
+            "restoring map audio backup {} to {}",
+            backup.display(),
+            entry.destination.display()
+        )
+    })?;
+    Ok(true)
+}
+
+fn cleanup_empty_backup_root(entry: &CommitEntry, failures: &mut Vec<String>) {
+    let Some(root) = entry.backup_root.as_deref() else {
+        return;
+    };
+    let backup_gone = match entry.backup.as_deref() {
+        Some(backup) => match transaction_metadata(backup) {
+            Ok(None) => true,
+            Ok(Some(_)) => false,
+            Err(error) => {
+                failures.push(format!("{error:#}"));
+                false
+            }
+        },
+        None => true,
+    };
+    if !backup_gone {
+        return;
+    }
+    match transaction_metadata(root) {
+        Ok(Some(meta)) => {
+            if let Err(error) = ensure_transaction_directory(root, &meta) {
+                failures.push(format!("{error:#}"));
+                return;
+            }
+            // Do not recursively delete a recovery directory: an unrelated
+            // file appearing here must survive and be reported instead.
+            if let Err(error) = std::fs::remove_dir(root) {
+                failures.push(format!(
+                    "could not remove empty backup directory {}: {error}",
+                    root.display()
+                ));
+            }
+        }
+        Ok(None) => {}
+        Err(error) => failures.push(format!("{error:#}")),
+    }
+}
+
+fn rollback_entries(
+    entries: &mut [CommitEntry],
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    for entry in entries.iter_mut().rev() {
+        if entry.installed {
+            match move_installed_back(entry, rename) {
+                Ok(()) => entry.installed = false,
+                Err(error) => failures.push(format!("{error:#}")),
+            }
+        }
+        if entry.backup.is_some() {
+            match restore_backup(entry, rename) {
+                Ok(restored) => {
+                    if restored {
+                        entry.original_moved = false;
+                    }
+                }
+                Err(error) => failures.push(format!("{error:#}")),
+            }
+        } else if !entry.destination_existed && !entry.original_moved && !entry.installed {
+            match transaction_metadata(&entry.destination) {
+                Ok(Some(_)) => failures.push(format!(
+                    "destination {} appeared during the transaction; leaving it untouched",
+                    entry.destination.display()
+                )),
+                Ok(None) => {}
+                Err(error) => failures.push(format!("{error:#}")),
+            }
+        }
+        cleanup_empty_backup_root(entry, &mut failures);
+    }
+    failures
+}
+
+fn cleanup_committed(entries: &[CommitEntry]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for entry in entries {
+        let (Some(root), Some(backup)) = (entry.backup_root.as_deref(), entry.backup.as_deref())
+        else {
+            continue;
+        };
+        match transaction_metadata(backup) {
+            Ok(Some(meta)) => {
+                if let Err(error) = ensure_transaction_directory(backup, &meta) {
+                    failures.push(format!("{error:#}"));
+                    continue;
+                }
+                // This is the original saved only for a fully committed
+                // transaction. Never use this recursive cleanup on rollback.
+                if let Err(error) = std::fs::remove_dir_all(backup) {
+                    failures.push(format!(
+                        "could not remove backup {} after successful commit: {error}; inspect {}",
+                        backup.display(),
+                        backup.display()
+                    ));
+                    continue;
+                }
+            }
+            Ok(None) => {
+                failures.push(format!(
+                    "backup {} is missing after successful commit",
+                    backup.display()
+                ));
+                continue;
+            }
+            Err(error) => {
+                failures.push(format!("{error:#}"));
+                continue;
+            }
+        }
+        match transaction_metadata(root) {
+            Ok(Some(meta)) => {
+                if let Err(error) = ensure_transaction_directory(root, &meta) {
+                    failures.push(format!("{error:#}"));
+                    continue;
+                }
+                if let Err(error) = std::fs::remove_dir(root) {
+                    failures.push(format!(
+                        "could not remove backup directory {} after successful commit: {error}",
+                        root.display()
+                    ));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => failures.push(format!("{error:#}")),
+        }
+    }
+    failures
+}
+
+fn with_recovery(error: anyhow::Error, failures: Vec<String>) -> anyhow::Error {
+    if failures.is_empty() {
+        error
+    } else {
+        anyhow::anyhow!(
+            "{error:#}; rollback recovery failed: {}",
+            failures.join("; ")
+        )
+    }
+}
+
+/// Commit directory pairs with in-process failure rollback. This is not a
+/// crash-atomic two-directory transaction: power loss between renames needs
+/// separate recovery and is not claimed here.
+fn commit_directories(pairs: &[(PathBuf, PathBuf)]) -> Result<()> {
+    commit_directories_with(pairs, |from, to| std::fs::rename(from, to))
+}
+
+fn commit_directories_with(
+    pairs: &[(PathBuf, PathBuf)],
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    validate_transaction_paths(pairs)?;
+    let mut entries: Vec<CommitEntry> = pairs.iter().map(CommitEntry::new).collect();
+    let result = (|| -> Result<()> {
+        for entry in &mut entries {
+            let destination_meta = transaction_metadata(&entry.destination)?;
+            entry.destination_existed = destination_meta.is_some();
+            if let Some(meta) = destination_meta {
+                ensure_transaction_directory(&entry.destination, &meta)?;
+                let parent = entry
+                    .destination
+                    .parent()
+                    .context("map output has no parent")?;
+                // Persist a unique backup container. In particular, do not let
+                // TempDir::drop delete the only original after a failed rename.
+                let root = tempfile::tempdir_in(parent)?.keep();
+                let backup = root.join("original");
+                entry.backup_root = Some(root);
+                entry.backup = Some(backup.clone());
+                entry.backup_attempted = true;
+                rename(&entry.destination, &backup).with_context(|| {
+                    format!(
+                        "backing up map audio directory {} to {}",
+                        entry.destination.display(),
+                        backup.display()
+                    )
+                })?;
+                entry.original_moved = true;
+            }
+            rename(&entry.staged, &entry.destination).with_context(|| {
+                format!(
+                    "installing staged map audio directory {} at {}",
+                    entry.staged.display(),
+                    entry.destination.display()
+                )
+            })?;
+            entry.installed = true;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let recovery = rollback_entries(&mut entries, &mut rename);
+        return Err(with_recovery(error, recovery));
+    }
+    let cleanup = cleanup_committed(&entries);
+    if cleanup.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!(
+            "map audio directories were committed, but backup cleanup failed: {}",
+            cleanup.join("; ")
+        ))
+    }
+}
+
+fn refresh_in_place(input: &Path, out: &Path) -> Result<Option<crate::ports::RulesPackage>> {
     let src = crate::source::read(input)?;
     let manifest_path = out.join("package.json");
     let report_path = out.join("import-report.json");
@@ -95,7 +504,7 @@ pub fn refresh(input: &Path, out: &Path) -> Result<()> {
     }
     ensure!(!maps.is_empty(), "native map package has no maps");
     let mut provides = manifest["provides"].as_array().unwrap().clone();
-    let result = export(input, out, &namespace, &version, &maps, &mut provides)?;
+    let result = export(input, out, &namespace, &version, &maps, &mut provides, None)?;
     let rules = result
         .rules
         .as_ref()
@@ -193,7 +602,7 @@ pub fn refresh(input: &Path, out: &Path) -> Result<()> {
             "\n## Audio-only refresh\nSupported AudioEmitter findings above are superseded by current import-report.json and map-audio-refresh.json. Original geometry generation identity is retained."
         )?;
     }
-    Ok(())
+    Ok(result.rules)
 }
 
 pub(crate) fn applied(
@@ -425,6 +834,7 @@ pub fn export(
     version: &str,
     maps: &[(String, String, Value)],
     provides: &mut Vec<Value>,
+    fresh_rules_sources: Option<&[&Path]>,
 ) -> Result<Export> {
     let mut result = Export::default();
     if !maps.iter().any(|(_, _, scene)| {
@@ -531,19 +941,47 @@ pub fn export(
         }
     }
     if !sounds.is_empty() {
-        let assets = out.join("assets");
+        let rules_id = format!("{namespace}_ambience_rules");
+        let requested_rules = out
+            .parent()
+            .context("map output has no parent")?
+            .join(&rules_id);
+        let rules = if let Some(sources) = fresh_rules_sources {
+            bri_package::path::fresh_destination(&requested_rules, sources)
+        } else {
+            bri_package::path::protected_destination(&requested_rules, &[input, out])
+        }
+        .map_err(anyhow::Error::msg)?;
+        if rules.exists() {
+            let path =
+                bri_package::path::inside(&rules, "package.json").map_err(anyhow::Error::msg)?;
+            let prior: Value =
+                serde_json::from_slice(&bri_files::read_file_bounded(&path, 4 << 20)?)?;
+            ensure!(
+                prior["id"] == rules_id && prior["provenance"]["generator"] == "literal-map-audio",
+                "refusing to overwrite an unrelated rules package"
+            );
+        }
+
+        let assets = bri_package::path::inside(out, "assets").map_err(anyhow::Error::msg)?;
+        let sound_pack =
+            bri_package::path::inside(out, "assets/weapons.json").map_err(anyhow::Error::msg)?;
         ensure!(
-            !assets.join("weapons.json").exists(),
+            std::fs::symlink_metadata(&sound_pack)
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
             "map audio must not overwrite an existing native sound pack"
         );
-        std::fs::create_dir_all(assets.join("map-audio"))?;
+        let clips_dir =
+            bri_package::path::inside(out, "assets/map-audio").map_err(anyhow::Error::msg)?;
+        std::fs::create_dir_all(&clips_dir)?;
         for (file, bytes) in clips {
-            std::fs::write(assets.join(file), bytes)?;
+            let path = bri_package::path::inside(&assets, &file).map_err(anyhow::Error::msg)?;
+            bri_files::create_new(&path, &bytes)?;
             result.files += 1;
         }
-        std::fs::write(
-            assets.join("weapons.json"),
-            serde_json::to_vec_pretty(&json!({
+        bri_files::create_new(
+            &sound_pack,
+            &serde_json::to_vec_pretty(&json!({
                 "schema_version":bri_weapons::SCHEMA,"id":namespace,"sounds":sounds,
             }))?,
         )?;
@@ -573,30 +1011,31 @@ pub fn export(
             ));
         }
         script.push_str("[]\n}\nfn start_beds() {\nif get(\"started\") { return; }\nfor bed in map_beds() {\nlet options = #{fade:0.25};\nif bed.at != () { options.at = bed.at; }\nplay_ambient_all(bed.key, bed.track, options);\n}\nset(\"started\",true);\n}\nfn on_tick() { start_beds(); }\n");
-        let rules_id = format!("{namespace}_ambience_rules");
-        let rules = out
-            .parent()
-            .context("map output has no parent")?
-            .join(&rules_id);
-        if rules.exists() {
-            let prior: Value = serde_json::from_slice(&std::fs::read(rules.join("package.json"))?)?;
-            ensure!(
-                prior["id"] == rules_id && prior["provenance"]["generator"] == "literal-map-audio",
-                "refusing to overwrite an unrelated rules package"
-            );
+        if fresh_rules_sources.is_some() || !rules.exists() {
+            std::fs::create_dir(&rules)?;
         }
-        std::fs::create_dir_all(&rules)?;
-        std::fs::write(rules.join("map-audio.rhai"), script)?;
-        std::fs::write(
-            rules.join("map-audio-behaviour.json"),
-            serde_json::to_vec_pretty(&json!({
+        // The explicit audio refresh can update its own prior generated rules.
+        // Atomic name replacement cannot truncate another file's hard link.
+        let write = |name: &str, bytes: &[u8]| -> Result<()> {
+            let path = bri_package::path::inside(&rules, name).map_err(anyhow::Error::msg)?;
+            if fresh_rules_sources.is_some() {
+                bri_files::create_new(&path, bytes)?;
+            } else {
+                bri_files::replace(&path, bytes)?;
+            }
+            Ok(())
+        };
+        write("map-audio.rhai", script.as_bytes())?;
+        write(
+            "map-audio-behaviour.json",
+            &serde_json::to_vec_pretty(&json!({
                 "schema_version":1,"script":"map-audio.rhai","tick_interval":120,
-                "state":{"global":{"started":{"default":false,"persist":false}}},
+                "state":{"global":{"started":{"default":false,"persist":false}}}
             }))?,
         )?;
-        std::fs::write(
-            rules.join("package.json"),
-            serde_json::to_vec_pretty(&json!({
+        write(
+            "package.json",
+            &serde_json::to_vec_pretty(&json!({
                 "schema_version":1,"id":rules_id,"version":version,"api":1,
                 "name":"Authored map ambience policy","authors":["Blockland ReImagined"],"license":"CC0-1.0",
                 "provenance":{"source":"original native policy generated from literal mission emitters","generator":"literal-map-audio"},
@@ -620,14 +1059,18 @@ pub fn export(
         });
         result.files += 4;
     }
-    std::fs::write(
-        out.join("map-audio-provenance.json"),
-        serde_json::to_vec_pretty(&json!({
-            "schema_version":1,"source_archive_sha256":src.sha256,"sources":receipts,
-            "diagnostics":result.diagnostics,"license":"Original map package provenance; no relicensing of original recordings",
-            "evidence":"Source mission/profile literals; cone/outsideAmbient interpretation also supported by related-family OpenMBU legacy code, not original Blockland binary proof",
-        }))?,
-    )?;
+    let provenance_path =
+        bri_package::path::inside(out, "map-audio-provenance.json").map_err(anyhow::Error::msg)?;
+    let provenance = serde_json::to_vec_pretty(&json!({
+        "schema_version":1,"source_archive_sha256":src.sha256,"sources":receipts,
+        "diagnostics":result.diagnostics,"license":"Original map package provenance; no relicensing of original recordings",
+        "evidence":"Source mission/profile literals; cone/outsideAmbient interpretation also supported by related-family OpenMBU legacy code, not original Blockland binary proof",
+    }))?;
+    if fresh_rules_sources.is_some() {
+        bri_files::create_new(&provenance_path, &provenance)?;
+    } else {
+        bri_files::replace(&provenance_path, &provenance)?;
+    }
     result.files += 1;
     Ok(result)
 }
@@ -654,6 +1097,30 @@ mod tests {
             bytes.extend((if i % 2 == 0 { 8192i16 } else { -8192i16 }).to_le_bytes());
         }
         bytes
+    }
+
+    fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
+        fn visit(root: &Path, directory: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let entry = entry.unwrap();
+                let relative = entry
+                    .path()
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let meta = std::fs::symlink_metadata(entry.path()).unwrap();
+                if meta.is_dir() {
+                    out.insert(format!("{relative}/"), Vec::new());
+                    visit(root, &entry.path(), out);
+                } else {
+                    out.insert(relative, std::fs::read(entry.path()).unwrap());
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        visit(root, root, &mut out);
+        out
     }
 
     #[test]
@@ -698,7 +1165,36 @@ mod tests {
             json!({"schema_version":1,"id":"audio:map/long_original_mission_identity","name":"Audio fixture","nodes":[a,b,c,d]}),
         )];
         let mut provides = Vec::new();
-        let result = export(&input, &out, "audio", "1.0.0", &maps, &mut provides).unwrap();
+        let result = export(
+            &input,
+            &out,
+            "audio",
+            "1.0.0",
+            &maps,
+            &mut provides,
+            Some(&[&input]),
+        )
+        .unwrap();
+        // A second fresh import with the same namespace must not modify an
+        // existing sibling generated rules package, even if it looks ours.
+        let rules_manifest = temp.path().join("audio_ambience_rules/package.json");
+        let old_rules = std::fs::read(&rules_manifest).unwrap();
+        let next = temp.path().join("another-native");
+        std::fs::create_dir(&next).unwrap();
+        assert!(
+            export(
+                &input,
+                &next,
+                "audio",
+                "1.0.0",
+                &maps,
+                &mut Vec::new(),
+                Some(&[&input])
+            )
+            .is_err()
+        );
+        assert!(!next.join("assets").exists());
+        assert_eq!(std::fs::read(&rules_manifest).unwrap(), old_rules);
         assert_eq!(
             result.covered["audio:map/long_original_mission_identity"],
             BTreeSet::from([0, 1])
@@ -825,5 +1321,263 @@ mod tests {
                 .unwrap();
         assert_eq!(receipt["sources"][0]["position"], json!([2., 3., -4.]));
         assert_eq!(receipt["sources"][0]["sha256"], crate::source::hash(&raw));
+    }
+
+    #[test]
+    fn failed_refresh_rolls_back_and_is_retryable() {
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("Map_Audio");
+        let out = temp.path().join("native");
+        std::fs::create_dir_all(&input).unwrap();
+        std::fs::create_dir_all(out.join("map")).unwrap();
+        std::fs::write(input.join("tone.wav"), wav()).unwrap();
+        std::fs::write(
+            input.join("resources.cs"),
+            r#"datablock AudioProfile(RiverSound) { filename = "./tone.wav"; description = AudioDefaultLooping3d; preload = true; };"#,
+        )
+        .unwrap();
+        std::fs::write(input.join("test.mis"), "").unwrap();
+
+        let map_id = "map_audio:map/test";
+        let mission = "Add-Ons/Map_Audio/test.mis";
+        let node = json!({
+            "name": "River", "parent": null, "kind": "unadapted", "asset": null,
+            "transform": glam::Mat4::from_translation(glam::Vec3::new(2., 3., -4.)).to_cols_array(),
+            "properties": {
+                "source_class": "audioemitter", "profile": "RiverSound", "filename": "./tone.wav",
+                "islooping": "1", "type": "2", "is3d": "1", "volume": "0.8",
+                "referencedistance": "80", "maxdistance": "300",
+                "coneinsideangle": "360", "coneoutsideangle": "360", "coneoutsidevolume": "1",
+                "outsideambient": "0"
+            }
+        });
+        let spawn = json!({
+            "name": "spawn.001", "parent": null, "kind": "spawn", "asset": null,
+            "transform": glam::Mat4::from_translation(glam::Vec3::new(0., 0.1, 0.)).to_cols_array(),
+            "properties": {}
+        });
+        std::fs::write(
+            out.join("map/scene.json"),
+            serde_json::to_vec_pretty(&json!({
+                "schema_version": 1, "id": map_id, "name": "Audio fixture", "nodes": [node, spawn]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            out.join("map/bundle.json"),
+            serde_json::to_vec_pretty(&json!({
+                "schema_version": 1,
+                "maps": [{"id": map_id, "file": "scene.json"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let source_sha = crate::source::read(&input).unwrap().sha256;
+        std::fs::write(
+            out.join("package.json"),
+            serde_json::to_vec_pretty(&json!({
+                "schema_version": 1, "id": "map_audio", "version": "not-a-version", "api": 1,
+                "name": "Audio fixture", "authors": ["synthetic fixture"], "license": "CC0-1.0",
+                "companions": [],
+                "provides": [{"kind": "map", "id": map_id, "file": "map/bundle.json"}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            out.join("import-report.json"),
+            serde_json::to_vec_pretty(&json!({
+                "package": {"id": "map_audio", "files": []},
+                "source": {"sha256": source_sha},
+                "diagnostics": [format!("map {map_id} from {mission}")],
+                "unsupported": [],
+                "ports": [],
+                "summary": {"unsupported": 0}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let before = snapshot(&out);
+        let error = refresh(&input, &out).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("native admission"),
+            "{error:#}"
+        );
+        assert_eq!(snapshot(&out), before, "failed refresh changed the seed");
+        assert!(
+            !out.parent()
+                .unwrap()
+                .join("map_audio_ambience_rules")
+                .exists()
+        );
+
+        let mut fixed: Value =
+            serde_json::from_slice(&std::fs::read(out.join("package.json")).unwrap()).unwrap();
+        fixed["version"] = json!("1.0.0");
+        std::fs::write(
+            out.join("package.json"),
+            serde_json::to_vec_pretty(&fixed).unwrap(),
+        )
+        .unwrap();
+        refresh(&input, &out).unwrap();
+        assert!(out.join("assets/weapons.json").is_file());
+        assert!(
+            out.parent()
+                .unwrap()
+                .join("map_audio_ambience_rules/package.json")
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn second_install_failure_restores_originals_and_staging() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let rules = root.join("rules");
+        let map = root.join("map");
+        let staged_rules = root.join("staged-rules");
+        let staged_map = root.join("staged-map");
+        for (directory, name, contents) in [
+            (&rules, "original-rules.txt", "old rules"),
+            (&map, "original-map.txt", "old map"),
+            (&staged_rules, "new-rules.txt", "new rules"),
+            (&staged_map, "new-map.txt", "new map"),
+        ] {
+            std::fs::create_dir_all(directory).unwrap();
+            std::fs::write(directory.join(name), contents).unwrap();
+        }
+        let pairs = vec![
+            (staged_rules.clone(), rules.clone()),
+            (staged_map.clone(), map.clone()),
+        ];
+        let old_rules = snapshot(&rules);
+        let old_map = snapshot(&map);
+        let new_rules = snapshot(&staged_rules);
+        let new_map = snapshot(&staged_map);
+        let mut failed_second_install = false;
+        let error = commit_directories_with(&pairs, |from, to| {
+            if from == staged_map.as_path() && !failed_second_install {
+                failed_second_install = true;
+                return Err(std::io::Error::other("injected second install failure"));
+            }
+            std::fs::rename(from, to)
+        })
+        .unwrap_err();
+
+        assert!(failed_second_install);
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("injected second install failure"),
+            "{message}"
+        );
+        assert_eq!(snapshot(&rules), old_rules, "rules were not restored");
+        assert_eq!(snapshot(&map), old_map, "map was not restored");
+        assert_eq!(
+            snapshot(&staged_rules),
+            new_rules,
+            "the first new directory was not returned to staging"
+        );
+        assert_eq!(snapshot(&staged_map), new_map);
+        let mut names: Vec<String> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "map".to_string(),
+                "rules".to_string(),
+                "staged-map".to_string(),
+                "staged-rules".to_string()
+            ],
+            "a backup or unrelated directory was left behind"
+        );
+    }
+
+    #[test]
+    fn rollback_recovery_failure_is_reported_and_backup_is_recoverable() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let destination = root.join("native");
+        let staged = root.join("staged");
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::create_dir(&staged).unwrap();
+        std::fs::write(destination.join("original.txt"), "original").unwrap();
+        std::fs::write(staged.join("new.txt"), "new").unwrap();
+        let before = snapshot(&destination);
+        let pairs = vec![(staged.clone(), destination.clone())];
+        let mut install_failed = false;
+        let mut restore_failed = false;
+        let error = commit_directories_with(&pairs, |from, to| {
+            if from == staged.as_path() && !install_failed {
+                install_failed = true;
+                return Err(std::io::Error::other("injected install failure"));
+            }
+            if to == destination.as_path() && !restore_failed {
+                restore_failed = true;
+                return Err(std::io::Error::other("injected restore failure"));
+            }
+            std::fs::rename(from, to)
+        })
+        .unwrap_err();
+
+        assert!(install_failed && restore_failed);
+        let message = format!("{error:#}");
+        assert!(message.contains("rollback recovery failed"), "{message}");
+        assert!(message.contains("restoring map audio backup"), "{message}");
+        assert!(transaction_metadata(&destination).unwrap().is_none());
+        let backups: Vec<PathBuf> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.join("original/original.txt").is_file())
+            .collect();
+        assert_eq!(backups.len(), 1, "the original backup was not preserved");
+        let backup = backups[0].join("original");
+        assert_eq!(
+            std::fs::read(backup.join("original.txt")).unwrap(),
+            b"original"
+        );
+        std::fs::rename(backup, &destination).unwrap();
+        assert_eq!(
+            snapshot(&destination),
+            before,
+            "the preserved backup did not recover"
+        );
+    }
+
+    #[test]
+    fn transaction_rejects_file_destinations_and_overlapping_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let staged = root.join("staged");
+        std::fs::create_dir(&staged).unwrap();
+        let file = root.join("not-a-directory");
+        std::fs::write(&file, "keep").unwrap();
+        let error = commit_directories_with(
+            &[(staged.clone(), file.clone())],
+            |_, _| -> std::io::Result<()> { panic!("rename must not be called") },
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("real directory"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+
+        let staged_a = root.join("staged-a");
+        let staged_b = root.join("staged-b");
+        let destination = root.join("destination");
+        let nested = destination.join("nested");
+        std::fs::create_dir(&staged_a).unwrap();
+        std::fs::create_dir(&staged_b).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        let error = commit_directories_with(
+            &[(staged_a, destination.clone()), (staged_b, nested.clone())],
+            |_, _| -> std::io::Result<()> { panic!("rename must not be called") },
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("overlap"));
+        assert!(nested.is_dir());
     }
 }

@@ -620,7 +620,7 @@ pub struct ClientAudio {
     /// Held actor sounds, including voices completing a cancellable release.
     held: BTreeMap<u64, HeldVoice>,
     /// Projectile `sound` loops keyed by projectile id.
-    projectiles: BTreeSet<u64>,
+    projectiles: BTreeMap<u64, SoundHandle>,
     /// Sounds attached to moving objects (`sound_on`), keyed by cue id.
     attached: BTreeMap<u64, AttachedSound>,
     /// The player's master volume, before any background mute.
@@ -897,7 +897,7 @@ impl ClientAudio {
             positional: BTreeMap::new(),
             fresh_world: Vec::new(),
             room: Room::DRY,
-            projectiles: BTreeSet::new(),
+            projectiles: BTreeMap::new(),
             attached: BTreeMap::new(),
             image_loops: BTreeMap::new(),
             engines: BTreeMap::new(),
@@ -1605,8 +1605,11 @@ impl ClientAudio {
             .filter(|key| !wanted.contains(key))
             .collect();
         for key in gone {
-            if let Some(old) = self.positional.remove(&key) {
+            if let Some(old) = self.positional.get(&key) {
                 let result = self.runtime.stop(old.handle);
+                if result.is_ok() {
+                    self.positional.remove(&key);
+                }
                 self.record(result);
             }
         }
@@ -1627,10 +1630,15 @@ impl ClientAudio {
                     }
                     continue;
                 }
-                if let Some(old) = self.positional.remove(&source.key) {
-                    let result = self.runtime.stop(old.handle);
-                    self.record(result);
+                // A full command queue has not stopped the old voice.
+                // Keep its ownership and retry this change next sync.
+                let result = self.runtime.stop(playing.handle);
+                let stopped = result.is_ok();
+                self.record(result);
+                if !stopped {
+                    continue;
                 }
+                self.positional.remove(&source.key);
             }
             let found = match self.pack_asset(&source.sound) {
                 Some(found) => Ok(found),
@@ -1962,8 +1970,10 @@ impl ClientAudio {
         room: Room,
     ) {
         if room != self.room {
-            self.room = room;
             let result = self.runtime.set_reverb(room);
+            if result.is_ok() {
+                self.room = room;
+            }
             self.record(result);
         }
         let judged: Vec<(SoundHandle, bri_audio::Hearing)> = self
@@ -2132,13 +2142,19 @@ impl ClientAudio {
             .map(|(key, _)| *key)
             .collect();
         for key in stale {
-            if let Some((_, handle)) = self.image_loops.remove(&key) {
-                let result = self.runtime.stop_with_fade(handle, 0.05);
+            if let Some((_, handle)) = self.image_loops.get(&key) {
+                let result = self.runtime.stop_with_fade(*handle, 0.05);
+                if result.is_ok() {
+                    self.image_loops.remove(&key);
+                }
                 self.record(result);
             }
         }
         for (key, (sound, position)) in wanted {
-            if let Some((_, handle)) = self.image_loops.get(key) {
+            if let Some((playing, handle)) = self.image_loops.get(key) {
+                if playing != sound {
+                    continue; // a failed stop of the old profile is still pending
+                }
                 let result = self.runtime.set_source_position(*handle, *position);
                 self.record(result);
             } else if self.image_loops.len() < 64 {
@@ -2161,8 +2177,11 @@ impl ClientAudio {
             .map(|(id, _)| *id)
             .collect();
         for id in stale {
-            if let Some((_, handle)) = self.engines.remove(&id) {
-                let result = self.runtime.stop_with_fade(handle, 0.15);
+            if let Some((_, handle)) = self.engines.get(&id) {
+                let result = self.runtime.stop_with_fade(*handle, 0.15);
+                if result.is_ok() {
+                    self.engines.remove(&id);
+                }
                 self.record(result);
             }
         }
@@ -2174,7 +2193,10 @@ impl ClientAudio {
                     .get(&engine.sound.to_ascii_lowercase())
                     .map_or(1.0, |(_, v)| *v);
             let handle = match self.engines.get(id) {
-                Some((_, handle)) => {
+                Some((playing, handle)) => {
+                    if playing != &engine.sound {
+                        continue; // defer replacing the profile until its stop succeeds
+                    }
                     let handle = *handle;
                     let result = self.runtime.set_source_position(handle, engine.position);
                     self.record(result);
@@ -2270,17 +2292,20 @@ impl ClientAudio {
         let live: BTreeSet<u64> = projectiles.iter().map(|p| p.id).collect();
         for id in self
             .projectiles
-            .difference(&live)
+            .keys()
             .copied()
+            .filter(|id| !live.contains(id))
             .collect::<Vec<_>>()
         {
-            self.projectiles.remove(&id);
             let result = self.runtime.despawn(projectile_entity(id));
+            if result.is_ok() {
+                self.projectiles.remove(&id);
+            }
             self.record(result);
         }
         for p in projectiles {
             let position = p.position.to_array();
-            if self.projectiles.contains(&p.id) {
+            if self.projectiles.contains_key(&p.id) {
                 let result = self
                     .runtime
                     .update_entity(projectile_entity(p.id), position);
@@ -2298,13 +2323,16 @@ impl ClientAudio {
             if self.projectiles.len() >= 64 {
                 break;
             }
-            self.projectiles.insert(p.id);
             let placement = Placement::Attached {
                 entity: projectile_entity(p.id),
                 position,
             };
-            let result = self.start(sound, placement, Voice::AS_AUTHORED).map(|_| ());
-            self.record(result);
+            match self.start(sound, placement, Voice::AS_AUTHORED) {
+                Ok(handle) => {
+                    self.projectiles.insert(p.id, handle);
+                }
+                Err(error) => self.record(Err(error)),
+            }
         }
     }
     /// The portals the listener hears through this frame
@@ -2312,8 +2340,10 @@ impl ClientAudio {
     pub fn hear_through(&mut self, windows: Vec<bri_audio::Window>) {
         if windows != self.windows {
             let result = self.runtime.set_windows(&windows);
+            if result.is_ok() {
+                self.windows = windows;
+            }
             self.record(result);
-            self.windows = windows;
         }
     }
     pub fn clear(&mut self) {
@@ -2333,10 +2363,12 @@ impl ClientAudio {
             .runtime
             .set_volume(bri_audio::VolumeControl::World, 1.0);
         self.record(result);
-        for (_, old) in std::mem::take(&mut self.positional) {
-            let result = self.runtime.stop(old.handle);
-            self.record(result);
-        }
+        // StopAll is the ordered mixer teardown barrier, not one stop
+        // per owned voice.
+        self.positional.clear();
+        self.fresh_world.clear();
+        self.last_break = None;
+        self.engine_rpms.clear();
         self.projectiles.clear();
         self.attached.clear();
         self.image_loops.clear();
@@ -2355,9 +2387,11 @@ impl ClientAudio {
     }
     /// V20/V21 parity: `setTimeScale` bent the game's audio with the world -
     /// pitch and tempo together. Sent whenever the server's scale changes.
-    pub fn set_time_scale(&mut self, scale: f32) {
+    pub fn set_time_scale(&mut self, scale: f32) -> bool {
         let result = self.runtime.set_time_scale(scale);
+        let sent = result.is_ok();
         self.record(result);
+        sent
     }
     pub fn tick(&mut self, seconds: f32, listener: Listener) {
         let result = self.runtime.set_listener(listener);
@@ -2520,6 +2554,12 @@ impl ClientAudio {
         }
         self.acoustic_voices
             .retain(|_, voice| voice.remaining.is_none_or(|remaining| remaining > 0.0));
+        let track_world_loops = !self.image_loops.is_empty()
+            || !self.engines.is_empty()
+            || !self.positional.is_empty()
+            || !self.projectiles.is_empty()
+            || !self.music.is_empty();
+        let mut ended_loops = Vec::new();
         for event in self.runtime.drain_events() {
             let ended = match event {
                 AudioEvent::Stopped { handle }
@@ -2531,6 +2571,9 @@ impl ClientAudio {
                 self.acoustic_voices.remove(&handle);
                 self.held.retain(|_, v| v.handle != handle);
                 self.speech.retain(|_, speech| speech.handle != handle);
+                if track_world_loops {
+                    ended_loops.push(handle);
+                }
                 self.attached
                     .retain(|_, sound| sound.handle != Some(handle));
                 for handles in self.rule_sounds.values_mut() {
@@ -2538,6 +2581,22 @@ impl ClientAudio {
                 }
                 self.rule_sounds.retain(|_, handles| !handles.is_empty());
             }
+        }
+        if !ended_loops.is_empty() {
+            // A queued start can be rejected by the mixer, and even a
+            // looping voice can end when the virtual voice budget fills.
+            // World-owned loops are reconciled by their next sync, unlike
+            // cue-owned sounds. Virtualized voices keep their actual handle.
+            // Scan each owner map only once per batch of terminal events.
+            ended_loops.sort_unstable();
+            let still_live = |handle| ended_loops.binary_search(&handle).is_err();
+            self.image_loops.retain(|_, (_, voice)| still_live(*voice));
+            self.engines.retain(|_, (_, voice)| still_live(*voice));
+            self.positional.retain(|_, voice| still_live(voice.handle));
+            self.projectiles.retain(|_, voice| still_live(*voice));
+            let music_before = self.music.len();
+            self.music.retain(|_, voice| still_live(voice.handle));
+            self.music_dirty |= self.music.len() != music_before;
         }
     }
     /// Authored dialogue is active only while its actual audio handle lives.
@@ -2637,6 +2696,225 @@ mod tests {
                 .contains_key(crate::testing::audio::MUSIC_SOUND)
         );
         assert_eq!(audio.stats().started, before);
+        Ok(())
+    }
+
+    #[test]
+    fn world_owned_loops_replace_ended_handles_without_a_world_change() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let sound = crate::testing::audio::MUSIC_SOUND.to_string();
+        let images = BTreeMap::from([((1, 0), (sound.clone(), [0.; 3]))]);
+        let engines = BTreeMap::from([(
+            7,
+            EngineLoop {
+                sound: sound.clone(),
+                position: [0.; 3],
+                volume: 1.0,
+                pitch: 1.0,
+            },
+        )]);
+        let sources = [PositionalSource {
+            key: 1,
+            sound: sound.clone(),
+            position: [0.; 3],
+            volume: 1.0,
+            pitch: 1.0,
+            reference_distance: 5.0,
+            max_distance: 40.0,
+        }];
+        let mut brick =
+            bri_world::Brick::new(bri_world::ContentRef::Resolved("brick".into()), [0.; 3], 1);
+        brick.sound = Some(bri_world::ContentRef::Resolved(sound));
+        let bricks: bri_world::Bricks = [(1u64, brick)].into_iter().collect();
+        let frames = BTreeMap::new();
+        let sync = |audio: &mut ClientAudio| {
+            audio.sync_image_loops(&images);
+            audio.sync_engines(&engines);
+            audio.sync_positional_sources(&sources);
+            let changed = audio.music_bricks.update(&bricks);
+            audio.sync_music_frames(&bricks, &frames, |_| false, changed);
+        };
+        let handles = |audio: &ClientAudio| {
+            [
+                audio.image_loops[&(1, 0)].1,
+                audio.engines[&7].1,
+                audio.positional[&1].handle,
+                audio.music[&1].handle,
+            ]
+        };
+        sync(&mut audio);
+        let original = handles(&audio);
+        audio.tick(0.05, Listener::default());
+        sync(&mut audio);
+        assert_eq!(
+            handles(&audio),
+            original,
+            "ordinary sync does not restart loops"
+        );
+
+        for handle in original {
+            audio.runtime.stop(handle)?;
+        }
+        audio.tick(0.1, Listener::default());
+        assert!(audio.image_loops.is_empty());
+        assert!(audio.engines.is_empty());
+        assert!(audio.positional.is_empty());
+        assert!(audio.music.is_empty());
+        sync(&mut audio);
+        let replacement = handles(&audio);
+        for (old, new) in original.into_iter().zip(replacement) {
+            assert_ne!(old, new, "unchanged sources may replace terminal handles");
+        }
+        audio.tick(0.05, Listener::default());
+        sync(&mut audio);
+        assert_eq!(handles(&audio), replacement);
+        Ok(())
+    }
+
+    #[test]
+    fn world_owned_loop_stop_retries_after_queue_pressure() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let sound = crate::testing::audio::MUSIC_SOUND.to_string();
+        let images = BTreeMap::from([((1, 0), (sound.clone(), [0.; 3]))]);
+        let engines = BTreeMap::from([(
+            7,
+            EngineLoop {
+                sound: sound.clone(),
+                position: [0.; 3],
+                volume: 1.0,
+                pitch: 1.0,
+            },
+        )]);
+        let sources = [PositionalSource {
+            key: 1,
+            sound,
+            position: [0.; 3],
+            volume: 1.0,
+            pitch: 1.0,
+            reference_distance: 5.0,
+            max_distance: 40.0,
+        }];
+        audio.sync_image_loops(&images);
+        audio.sync_engines(&engines);
+        audio.sync_positional_sources(&sources);
+        audio.tick(0.05, Listener::default());
+        assert_eq!(audio.stats().real_voices, 3);
+
+        while audio.runtime.set_listener(Listener::default()).is_ok() {}
+        let absent = |audio: &mut ClientAudio| {
+            audio.sync_image_loops(&BTreeMap::new());
+            audio.sync_engines(&BTreeMap::new());
+            audio.sync_positional_sources(&[]);
+        };
+        absent(&mut audio);
+        assert_eq!(audio.image_loops.len(), 1);
+        assert_eq!(audio.engines.len(), 1);
+        assert_eq!(audio.positional.len(), 1);
+        audio.tick(0.05, Listener::default());
+        absent(&mut audio);
+        assert!(audio.image_loops.is_empty());
+        assert!(audio.engines.is_empty());
+        assert!(audio.positional.is_empty());
+        audio.tick(0.25, Listener::default());
+        assert_eq!(audio.stats().real_voices, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn projectile_loop_follows_successful_commands_and_terminal_handles() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let mut pack = bri_weapons::testing::pack();
+        pack.projectiles.insert(
+            "test-loop".into(),
+            bri_weapons::ProjectileDef {
+                sound: crate::testing::audio::MUSIC_SOUND.into(),
+                ..Default::default()
+            },
+        );
+        let projectile: bri_weapons::Projectile = serde_json::from_value(serde_json::json!({
+            "id": 7, "definition": "test-loop", "source": 1,
+            "position": [0., 0., 0.], "velocity": [0., 0., -1.],
+            "scale": 1., "age": 0, "bounced": false, "stuck": false,
+            "origin": [0., 0., 0.], "was_thrown": false, "paint": null, "heading": null
+        }))?;
+        let live = [projectile];
+        while audio.runtime.set_listener(Listener::default()).is_ok() {}
+        audio.sync_projectiles(&live, &pack);
+        assert!(audio.projectiles.is_empty(), "failed enqueue owns no sound");
+        audio.tick(0.05, Listener::default());
+        audio.sync_projectiles(&live, &pack);
+        let first = audio.projectiles[&7];
+        audio.tick(0.05, Listener::default());
+        audio.runtime.stop(first)?;
+        audio.tick(0.05, Listener::default());
+        assert!(audio.projectiles.is_empty(), "terminal handle removed");
+        audio.sync_projectiles(&live, &pack);
+        let second = audio.projectiles[&7];
+        assert_ne!(first, second);
+        audio.tick(0.05, Listener::default());
+        while audio.runtime.set_listener(Listener::default()).is_ok() {}
+        audio.sync_projectiles(&[], &pack);
+        assert_eq!(audio.projectiles[&7], second, "retry the failed despawn");
+        audio.tick(0.05, Listener::default());
+        audio.sync_projectiles(&[], &pack);
+        assert!(audio.projectiles.is_empty());
+        audio.tick(0.1, Listener::default());
+        assert_eq!(audio.stats().real_voices, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn mixer_rejection_is_retried_but_virtual_loops_keep_their_handles() -> Result<()> {
+        let fx = Pack::synthetic()?;
+        let mut audio = ClientAudio::load(&fx.root, &mut Settings::default(), OutputKind::Offline)?;
+        let bank = audio.runtime.bank().clone();
+        let mut config = RuntimeConfig::default();
+        config.engine.voices.max_real_voices = 1;
+        config.engine.voices.max_mixed_voices = 1;
+        config.engine.voices.max_virtual_voices = 1;
+        audio.runtime = AudioRuntime::new(bank, config, OutputKind::Offline)?;
+
+        // The fixture music asset really loops; using the short interface
+        // note would exercise one-shot culling instead. Equal-score loopers
+        // cannot evict the existing real voice.
+        let sound = crate::testing::audio::MUSIC_SOUND.to_string();
+        let first = audio.runtime.play(&sound, Placement::Listener)?;
+        audio.tick(0.05, Listener::default());
+        let loops = BTreeMap::from([((1, 0), (sound.clone(), [1000.; 3]))]);
+        audio.sync_image_loops(&loops);
+        let virtual_handle = audio.image_loops[&(1, 0)].1;
+        audio.tick(0.05, Listener::default());
+        assert_eq!(audio.image_loops[&(1, 0)].1, virtual_handle);
+        assert_eq!(audio.stats().virtual_voices, 1);
+
+        let engines = BTreeMap::from([(
+            7,
+            EngineLoop {
+                sound: sound.clone(),
+                position: [1000.; 3],
+                volume: 1.0,
+                pitch: 1.0,
+            },
+        )]);
+        audio.sync_engines(&engines);
+        let rejected = audio.engines[&7].1;
+        audio.tick(0.05, Listener::default());
+        assert!(
+            audio.engines.is_empty(),
+            "the full mixer rejected this start"
+        );
+        assert_eq!(audio.image_loops[&(1, 0)].1, virtual_handle);
+        audio.runtime.stop(first)?;
+        audio.tick(0.1, Listener::default());
+        audio.sync_engines(&engines);
+        let retried = audio.engines[&7].1;
+        assert_ne!(retried, rejected);
+        audio.tick(0.05, Listener::default());
+        assert_eq!(audio.engines[&7].1, retried);
+        assert_eq!(audio.image_loops[&(1, 0)].1, virtual_handle);
         Ok(())
     }
 

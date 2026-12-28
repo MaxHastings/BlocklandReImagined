@@ -20,7 +20,8 @@ use crate::spatial::{Listener, Vec3};
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
     pub engine: EngineConfig,
-    /// Capacity of the game -> mixer command queue.
+    /// Capacity of ordinary game -> mixer commands (one additional slot is
+    /// reserved for session teardown).
     pub command_capacity: usize,
     /// Capacity of the mixer -> game event queue (overflow is counted, not fatal).
     pub event_capacity: usize,
@@ -108,7 +109,9 @@ impl AudioRuntime {
     ) -> Result<Self, AudioError> {
         let defaults = bank.defaults().clone();
         let stats = Arc::new(SharedStats::default());
-        let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(config.command_capacity.max(16));
+        // A full queue of cosmetic commands must not swallow the disconnect
+        // barrier. The ordinary send path leaves this one extra slot free.
+        let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(config.command_capacity.max(16) + 1);
         let (ev_tx, ev_rx) = rtrb::RingBuffer::new(config.event_capacity.max(16));
         let music = defaults.play_music;
         let make_engine = {
@@ -185,10 +188,14 @@ impl AudioRuntime {
     }
 
     fn send(&mut self, cmd: Command) -> Result<(), AudioError> {
-        self.commands.push(cmd).map_err(|_| {
+        if (self.commands.cached_slots() <= 1 && self.commands.slots() <= 1)
+            || self.commands.push(cmd).is_err()
+        {
             self.commands_dropped += 1;
-            AudioError::QueueFull
-        })
+            Err(AudioError::QueueFull)
+        } else {
+            Ok(())
+        }
     }
 
     fn alloc_handle(&mut self) -> SoundHandle {
@@ -278,7 +285,12 @@ impl AudioRuntime {
 
     /// Stop everything (vanilla `alxStopAll`, e.g. on disconnect).
     pub fn stop_all(&mut self) -> Result<(), AudioError> {
-        self.send(Command::StopAll { fade_frames: 0 })
+        // Only a StopAll may occupy the last slot. If it is already
+        // occupied, the last enqueued command is itself a StopAll; no
+        // ordinary command can have followed it. The new request is
+        // therefore already covered by that barrier.
+        let _ = self.commands.push(Command::StopAll { fade_frames: 0 });
+        Ok(())
     }
 
     /// The entity was deleted: stop every sound attached to it.
@@ -410,8 +422,9 @@ impl AudioRuntime {
     /// `$Pref::Audio::PlayMusic`. Disabling suspends music loops (and rejects
     /// music one-shots); enabling restarts them from the top, as vanilla does.
     pub fn set_music_enabled(&mut self, enabled: bool) -> Result<(), AudioError> {
+        self.send(Command::SetMusicEnabled(enabled))?;
         self.music_enabled = enabled;
-        self.send(Command::SetMusicEnabled(enabled))
+        Ok(())
     }
 
     pub fn music_enabled(&self) -> bool {

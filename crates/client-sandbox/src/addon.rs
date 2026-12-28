@@ -142,6 +142,7 @@ impl AddOnCode {
                 )
                 .at(at("shaders")),
             );
+            return Err(problems);
         }
         if !client.shaders.is_empty() && !capabilities.contains(&Capability::RenderShader) {
             problems.push(
@@ -152,9 +153,31 @@ impl AddOnCode {
                 .at(at("shaders")),
             );
         }
+        // A file can only contribute its bytes once, just as package provides.
+        // Compare portable names, even on case-sensitive filesystems.
+        let mut files = BTreeSet::new();
+        let before = problems.len();
+        for file in std::iter::once(&client.module)
+            .chain(&client.shaders)
+            .chain(&client.sounds)
+        {
+            if !files.insert(file.to_ascii_lowercase()) {
+                problems.push(
+                    Diagnostic::error(
+                        "client.file.duplicate",
+                        format!("`{file}` is listed more than once"),
+                    )
+                    .at(at("module")),
+                );
+            }
+        }
+        if problems.len() != before {
+            return Err(problems);
+        }
+        let mut remaining = bri_package::sync::MAX_PACKAGE_BYTES;
         let mut hash = Sha256::new();
         hash.update(b"bri-client-code-1\0");
-        let module = match read(dir, &client.module, MAX_MODULE_BYTES) {
+        let module = match read_budgeted(dir, &client.module, MAX_MODULE_BYTES, &mut remaining) {
             Ok(bytes) => bytes,
             Err(mut e) => {
                 problems.append(&mut e);
@@ -165,7 +188,7 @@ impl AddOnCode {
         hash.update(&module);
         let mut shaders = Vec::new();
         for file in &client.shaders {
-            let bytes = match read(dir, file, shader::MAX_SHADER_BYTES) {
+            let bytes = match read_budgeted(dir, file, shader::MAX_SHADER_BYTES, &mut remaining) {
                 Ok(bytes) => bytes,
                 Err(mut e) => {
                     problems.append(&mut e);
@@ -191,28 +214,24 @@ impl AddOnCode {
         }
         let mut sound_files = Vec::new();
         for sound in &client.sounds {
-            match check_path(dir, sound) {
-                Err(mut e) => problems.append(&mut e),
-                Ok(path) => {
-                    let lower = sound.to_ascii_lowercase();
-                    let bytes = std::fs::read(&path).unwrap_or_default();
-                    if !(lower.ends_with(".wav") || lower.ends_with(".ogg")) {
-                        problems.push(
-                            Diagnostic::error("client.sound", "sounds are .wav or .ogg files")
-                                .at(format!("{}/{sound}", json.id)),
-                        );
-                    } else if bytes.is_empty() || bytes.len() > MAX_SOUND_BYTES {
-                        problems.push(
-                            Diagnostic::error(
-                                "client.sound",
-                                format!("a sound file is 1 byte to {MAX_SOUND_BYTES} bytes"),
-                            )
-                            .at(format!("{}/{sound}", json.id)),
-                        );
-                    } else {
-                        sound_files.push((sound.clone(), bytes));
-                    }
-                }
+            let lower = sound.to_ascii_lowercase();
+            if !(lower.ends_with(".wav") || lower.ends_with(".ogg")) {
+                problems.push(
+                    Diagnostic::error("client.sound", "sounds are .wav or .ogg files")
+                        .at(format!("{}/{sound}", json.id)),
+                );
+                continue;
+            }
+            match read_budgeted(dir, sound, MAX_SOUND_BYTES, &mut remaining) {
+                Ok(bytes) if !bytes.is_empty() => sound_files.push((sound.clone(), bytes)),
+                Ok(_) => problems.push(
+                    Diagnostic::error(
+                        "client.sound",
+                        format!("a sound file is 1 byte to {MAX_SOUND_BYTES} bytes"),
+                    )
+                    .at(format!("{}/{sound}", json.id)),
+                ),
+                Err(mut errors) => problems.append(&mut errors),
             }
         }
         for c in &capabilities {
@@ -320,20 +339,26 @@ fn check_path(dir: &Path, relative: &str) -> Result<std::path::PathBuf, Vec<Diag
 
 fn read(dir: &Path, relative: &str, limit: usize) -> Result<Vec<u8>, Vec<Diagnostic>> {
     let path = check_path(dir, relative)?;
-    let size = std::fs::metadata(&path)
-        .map_err(|e| vec![Diagnostic::error("client.missing", e.to_string()).at(relative)])?
-        .len();
-    if size > limit as u64 {
-        return Err(vec![
-            Diagnostic::error(
-                "client.too_large",
-                format!("`{relative}` is {size} bytes; the limit is {limit}"),
-            )
-            .at(relative),
-        ]);
-    }
-    std::fs::read(&path)
-        .map_err(|e| vec![Diagnostic::error("client.read", e.to_string()).at(relative)])
+    bri_files::read_file_bounded(&path, limit as u64).map_err(|e| {
+        let code = if e.kind() == std::io::ErrorKind::InvalidData {
+            "client.too_large"
+        } else {
+            "client.read"
+        };
+        vec![Diagnostic::error(code, e.to_string()).at(relative)]
+    })
+}
+
+/// Count each owned client asset against the package's shared byte ceiling.
+fn read_budgeted(
+    dir: &Path,
+    relative: &str,
+    limit: usize,
+    remaining: &mut u64,
+) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    let bytes = read(dir, relative, limit.min(*remaining as usize))?;
+    *remaining -= bytes.len() as u64;
+    Ok(bytes)
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

@@ -96,7 +96,7 @@ fn number<T: std::str::FromStr>(
 /// `(count << 16) | first`, with `first = x + y * 256` over the primary block.
 /// Invalid entries fail conversion instead of being silently dropped.
 pub fn empty_runs(value: &str, side: u32) -> Result<Vec<[u32; 2]>> {
-    let cells = side * side;
+    let cells = u64::from(side) * u64::from(side);
     let mut runs = Vec::new();
     for token in value
         .split(|c: char| c.is_whitespace() || c == ',')
@@ -113,22 +113,27 @@ pub fn empty_runs(value: &str, side: u32) -> Result<Vec<[u32; 2]>> {
         let first = bits & 0xffff;
         let count = bits >> 16;
         ensure!(
-            first + count <= cells,
+            u64::from(first) + u64::from(count) <= cells,
             "emptySquares run {first}+{count} exceeds the terrain block"
         );
         if count > 0 {
+            ensure!(runs.len() < 65_536, "Too many emptySquares runs");
             runs.push([first, count]);
         }
     }
-    ensure!(runs.len() <= 65_536, "Too many emptySquares runs");
     Ok(runs)
 }
 
 /// Strip a recognised image extension (case-insensitive) from a reference.
 pub fn image_stem(path: &str) -> &str {
     for ext in [".png", ".jpg", ".jpeg"] {
-        if path.len() > ext.len() && path[path.len() - ext.len()..].eq_ignore_ascii_case(ext) {
-            return &path[..path.len() - ext.len()];
+        if let Some(split) = path.len().checked_sub(ext.len())
+            && split > 0
+            && path
+                .get(split..)
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(ext))
+        {
+            return &path[..split];
         }
     }
     path
@@ -331,5 +336,13 @@ mod tests {
             "Add-Ons/Map_Test/test.mis",
         )
         .unwrap()
+    }
+    #[test]
+    fn image_stems_keep_unicode_paths_and_run_limit_precedes_retention() {
+        assert_eq!(image_stem("road道路"), "road道路");
+        assert_eq!(image_stem("道路.PNG"), "道路");
+        assert_eq!(image_stem("xéx"), "xéx");
+        assert_eq!(empty_runs("65536", u32::MAX).unwrap(), vec![[0, 1]]);
+        assert!(empty_runs(&"65536 ".repeat(65537), 256).is_err());
     }
 }

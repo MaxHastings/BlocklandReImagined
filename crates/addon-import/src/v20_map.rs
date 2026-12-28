@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone)]
 pub struct Options {
     /// `Map_Name.zip`, or its folder.
     pub input: PathBuf,
@@ -38,58 +39,213 @@ pub struct Imported {
     pub audio_rules: Option<crate::ports::RulesPackage>,
 }
 
-/// A scratch folder removed when dropped.
+/// A scratch folder removed only when this run created it.
 struct Scratch(PathBuf);
+impl Scratch {
+    fn new() -> Result<Self> {
+        let path = std::env::temp_dir().join(format!(
+            "bri-map-import-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
-/// `from`'s files under `to`, hard-linked where the drive allows it.
+fn copy_exclusive(from: &Path, to: &Path, limit: u64) -> Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    ensure!(
+        !bri_files::is_link(&meta) && meta.is_file() && meta.len() <= limit,
+        "unsafe or oversized source file {}",
+        from.display()
+    );
+    let input = std::fs::File::open(from)?;
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(to)?;
+    bri_files::copy_bounded(input, &mut output, limit)
+        .with_context(|| format!("copying {}", from.display()))?;
+    Ok(())
+}
+
+/// Hard links avoid copying the reference install on the same drive, but a
+/// failed link may mean the destination already exists. Never truncate it:
+/// it may be another original file's hard link.
+fn stage_file(from: &Path, to: &Path, limit: u64, link: bool) -> Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    ensure!(
+        !bri_files::is_link(&meta) && meta.is_file() && meta.len() <= limit,
+        "unsafe or oversized source file {}",
+        from.display()
+    );
+    if link && std::fs::hard_link(from, to).is_ok() {
+        return Ok(());
+    }
+    copy_exclusive(from, to, limit).with_context(|| format!("staging {}", from.display()))
+}
+
+/// A fresh directory tree with one spelling of every case-insensitive path.
 fn mirror(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let (path, target) = (entry.path(), to.join(entry.file_name()));
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            mirror(&path, &target)?;
-        } else if kind.is_file() && std::fs::hard_link(&path, &target).is_err() {
-            std::fs::copy(&path, &target).with_context(|| format!("copying {}", path.display()))?;
+    let mut stack = vec![(from.to_path_buf(), to.to_path_buf())];
+    let mut count = 0usize;
+    let mut total = 0u64;
+    while let Some((from, to)) = stack.pop() {
+        let meta = std::fs::symlink_metadata(&from)?;
+        ensure!(
+            meta.is_dir() && !bri_files::is_link(&meta),
+            "linked or invalid source folder {}",
+            from.display()
+        );
+        std::fs::create_dir(&to)?;
+        let mut seen = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&from)? {
+            let entry = entry?;
+            count += 1;
+            ensure!(
+                count <= crate::source::MAX_MEMBERS,
+                "staged folder member budget"
+            );
+            let filename = entry.file_name();
+            let name = filename.to_str().context("invalid source filename")?;
+            ensure!(
+                bri_package::path::problem(name).is_none(),
+                "unsafe source filename {name}"
+            );
+            ensure!(
+                seen.insert(name.to_ascii_lowercase()),
+                "case-aliased source filename {name}"
+            );
+            let (path, target) = (entry.path(), to.join(name));
+            let meta = std::fs::symlink_metadata(&path)?;
+            ensure!(
+                !bri_files::is_link(&meta),
+                "linked source member {}",
+                path.display()
+            );
+            if meta.is_dir() {
+                stack.push((path, target));
+            } else if meta.is_file() {
+                total = total
+                    .checked_add(meta.len())
+                    .context("staged folder byte overflow")?;
+                ensure!(
+                    total <= crate::source::MAX_TOTAL_BYTES as u64,
+                    "staged folder byte budget"
+                );
+                stage_file(&path, &target, crate::source::MAX_MEMBER_BYTES, true)?;
+            }
         }
     }
     Ok(())
 }
 
-/// Other Add-Ons named by the map's missions and terrains (a terrain's
-/// layers can be another map's textures).
-fn borrowed(input: &Path, stem: &str) -> Result<Vec<String>> {
-    let mut missions = Vec::new();
-    if input.is_dir() {
-        for entry in std::fs::read_dir(input)? {
-            let path = entry?.path();
-            if path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("mis") || e.eq_ignore_ascii_case("ter"))
-            {
-                missions.push(std::fs::read(path)?);
+/// Read only selected members of one original Add-On, with one literal
+/// normalized name, and enforce its existing member and aggregate budgets.
+fn selected_members(
+    input: &Path,
+    extensions: &[&str],
+    limit: u64,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    let selected = |name: &str| {
+        Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|extension| extensions.iter().any(|e| e.eq_ignore_ascii_case(extension)))
+    };
+    let mut members = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut total = 0usize;
+    let mut push = |name: String, data: Vec<u8>| -> Result<()> {
+        ensure!(
+            bri_package::path::problem(&name).is_none(),
+            "unsafe source member {name}"
+        );
+        ensure!(
+            seen.insert(name.to_ascii_lowercase()),
+            "case-aliased source member {name}"
+        );
+        total = total
+            .checked_add(data.len())
+            .context("source byte overflow")?;
+        ensure!(
+            total <= crate::source::MAX_TOTAL_BYTES,
+            "selected source byte budget"
+        );
+        members.push((name, data));
+        Ok(())
+    };
+    let meta = std::fs::symlink_metadata(input)?;
+    ensure!(
+        !bri_files::is_link(&meta),
+        "linked input {}",
+        input.display()
+    );
+    if meta.is_dir() {
+        let mut stack = vec![input.to_path_buf()];
+        let mut count = 0usize;
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir)? {
+                let path = entry?.path();
+                count += 1;
+                ensure!(count <= crate::source::MAX_MEMBERS, "source member budget");
+                let meta = std::fs::symlink_metadata(&path)?;
+                ensure!(
+                    !bri_files::is_link(&meta),
+                    "linked source member {}",
+                    path.display()
+                );
+                if meta.is_dir() {
+                    stack.push(path);
+                } else if meta.is_file() {
+                    let name = path
+                        .strip_prefix(input)?
+                        .to_str()
+                        .context("invalid source member")?
+                        .replace('\\', "/");
+                    if selected(&name) {
+                        push(name, bri_files::read_file_bounded(&path, limit)?)?;
+                    }
+                }
             }
         }
     } else {
+        ensure!(
+            meta.is_file() && meta.len() <= crate::source::MAX_TOTAL_BYTES as u64 + (16 << 20),
+            "source archive byte budget"
+        );
         let mut zip = zip::ZipArchive::new(std::fs::File::open(input)?)?;
+        ensure!(
+            zip.len() <= crate::source::MAX_MEMBERS,
+            "source archive member budget"
+        );
         for i in 0..zip.len() {
-            let mut member = zip.by_index(i)?;
-            let name = member.name().to_ascii_lowercase();
-            if (name.ends_with(".mis") || name.ends_with(".ter")) && member.size() < 16 << 20 {
-                let mut bytes = Vec::new();
-                std::io::Read::read_to_end(&mut member, &mut bytes)?;
-                missions.push(bytes);
+            let member = zip.by_index(i)?;
+            let name = member.name().replace('\\', "/");
+            if member.is_file() && selected(&name) {
+                ensure!(member.size() <= limit, "oversized source member {name}");
+                push(name, bri_files::read_bounded(member, limit)?)?;
             }
         }
     }
-    let mut names = std::collections::BTreeSet::new();
-    for text in missions {
+    members.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(members)
+}
+
+/// Other Add-Ons named by the map's missions and terrains (a terrain's
+/// layers can be another map's textures).
+fn borrowed(input: &Path, stem: &str) -> Result<Vec<String>> {
+    let missions = selected_members(input, &["mis", "ter"], 16 << 20)?;
+    let mut names = std::collections::BTreeMap::new();
+    for (_, text) in missions {
         let text = decode_utf8_or_windows_1252(&text).replace('\\', "/");
         let lower = text.to_ascii_lowercase();
         // `add-ons/Name/...` and the mission's mod-root form `~/Name/...`.
@@ -110,11 +266,81 @@ fn borrowed(input: &Path, stem: &str) -> Result<Vec<String>> {
             // A folder name, so followed by a slash.
             let folder = text[start + name.len()..].starts_with('/');
             if folder && !name.is_empty() && !name.eq_ignore_ascii_case(stem) {
-                names.insert(name);
+                names.entry(name.to_ascii_lowercase()).or_insert(name);
             }
         }
     }
-    Ok(names.into_iter().collect())
+    Ok(names.into_values().collect())
+}
+
+/// Torque resolves borrowed Add-On names case-insensitively. Select the
+/// actual unique source entry, preferring a zip over a folder in that place.
+fn find_borrowed(place: &Path, other: &str) -> Result<Option<(PathBuf, bool)>> {
+    let meta = match std::fs::symlink_metadata(place) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        meta.is_dir() && !bri_files::is_link(&meta),
+        "linked source folder {}",
+        place.display()
+    );
+    let zip_name = format!("{other}.zip");
+    let (mut archive, mut folder) = (None, None);
+    for entry in std::fs::read_dir(place)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let (slot, wants_file) = if name.eq_ignore_ascii_case(&zip_name) {
+            (&mut archive, true)
+        } else if name.eq_ignore_ascii_case(other) {
+            (&mut folder, false)
+        } else {
+            continue;
+        };
+        let path = entry.path();
+        let meta = std::fs::symlink_metadata(&path)?;
+        ensure!(
+            !bri_files::is_link(&meta),
+            "linked borrowed source {}",
+            path.display()
+        );
+        ensure!(
+            if wants_file {
+                meta.is_file()
+            } else {
+                meta.is_dir()
+            },
+            "invalid borrowed source {}",
+            path.display()
+        );
+        ensure!(
+            slot.replace((path, wants_file)).is_none(),
+            "ambiguous borrowed source {name}"
+        );
+    }
+    Ok(archive.or(folder))
+}
+
+fn local_map_ids(chosen: &[String], addon_id: &str) -> Result<Vec<String>> {
+    if chosen.len() == 1 {
+        return Ok(vec![addon_id.to_owned()]);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    chosen
+        .iter()
+        .map(|mission| {
+            let filename = mission.rsplit('/').next().unwrap_or(mission);
+            let stem = filename.rsplit_once('.').map_or(filename, |(stem, _)| stem);
+            let id = crate::namespace_for(stem)?;
+            ensure!(
+                seen.insert(id.clone()),
+                "missions collide at native map id {id}"
+            );
+            Ok(id)
+        })
+        .collect()
 }
 
 pub fn import(opts: &Options) -> Result<Imported> {
@@ -122,36 +348,49 @@ pub fn import(opts: &Options) -> Result<Imported> {
 }
 
 pub(crate) fn import_with_installed(opts: &Options, installed: Option<&Path>) -> Result<Imported> {
-    ensure!(
-        !opts.out.exists(),
-        "{} already exists; give a new folder",
-        opts.out.display()
-    );
+    let sources = std::iter::once(opts.input.as_path())
+        .chain(opts.v20.as_deref())
+        .collect::<Vec<_>>();
+    let opts = Options {
+        out: bri_package::path::fresh_destination(&opts.out, &sources)
+            .map_err(anyhow::Error::msg)?,
+        ..opts.clone()
+    };
+    let opts = &opts;
     let input = opts
         .input
         .canonicalize()
         .with_context(|| format!("{} is missing", opts.input.display()))?;
-    let stem = input
-        .file_stem()
-        .context("the map Add-On has no name")?
-        .to_string_lossy()
-        .into_owned();
-    let scratch = Scratch(std::env::temp_dir().join(format!(
-        "bri-map-import-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
-    )));
-    let root = scratch.0.join("v20");
-    std::fs::create_dir_all(root.join("Add-Ons"))?;
-    std::fs::create_dir_all(root.join("base"))?;
-    if input.is_dir() {
-        mirror(&input, &root.join("Add-Ons").join(&stem))?;
+    let stem = (if input.is_dir() {
+        input.file_name()
     } else {
-        std::fs::copy(&input, root.join("Add-Ons").join(format!("{stem}.zip")))?;
+        input.file_stem()
+    })
+    .and_then(|name| name.to_str())
+    .context("the map Add-On has no valid name")?
+    .to_owned();
+    ensure!(
+        bri_package::path::problem(&stem).is_none(),
+        "unsafe map Add-On name"
+    );
+    let scratch = Scratch::new()?;
+    let root = scratch.0.join("v20");
+    std::fs::create_dir(&root)?;
+    let addons = root.join("Add-Ons");
+    std::fs::create_dir(&addons)?;
+    let archive_limit = crate::source::MAX_TOTAL_BYTES as u64 + (16 << 20);
+    if input.is_dir() {
+        mirror(&input, &addons.join(&stem))?;
+    } else {
+        stage_file(
+            &input,
+            &addons.join(format!("{stem}.zip")),
+            archive_limit,
+            false,
+        )?;
     }
     if let Some(v20) = &opts.v20 {
+        let v20 = v20.canonicalize()?;
         let base = v20.join("base");
         ensure!(
             base.is_dir(),
@@ -159,24 +398,29 @@ pub(crate) fn import_with_installed(opts: &Options, installed: Option<&Path>) ->
             v20.display()
         );
         mirror(&base, &root.join("base"))?;
-        // Other Add-Ons the mission borrows from (a v20 map's buildings).
-        // They are looked for in the install's Add-Ons, then beside the map.
         let beside = input.parent().map(Path::to_path_buf);
         let places: Vec<PathBuf> = [Some(v20.join("Add-Ons")), beside]
             .into_iter()
             .flatten()
             .collect();
         for other in borrowed(&input, &stem)? {
-            let found = places.iter().find_map(|place| {
-                let zip = place.join(format!("{other}.zip"));
-                let folder = place.join(&other);
-                (zip.is_file() || folder.is_dir()).then_some((zip, folder))
-            });
-            match found {
-                Some((zip, _)) if zip.is_file() => {
-                    std::fs::copy(&zip, root.join("Add-Ons").join(format!("{other}.zip")))?;
+            let mut found = None;
+            for place in &places {
+                if let Some(value) = find_borrowed(place, &other)? {
+                    found = Some(value);
+                    break;
                 }
-                Some((_, folder)) => mirror(&folder, &root.join("Add-Ons").join(&other))?,
+            }
+            match found {
+                Some((source, is_archive)) => {
+                    let name = source.file_name().context("borrowed source filename")?;
+                    let target = addons.join(name);
+                    if is_archive {
+                        stage_file(&source, &target, archive_limit, false)?;
+                    } else {
+                        mirror(&source, &target)?;
+                    }
+                }
                 None => eprintln!(
                     "warning: the map uses files from {other}, which is not in {}",
                     places
@@ -187,13 +431,15 @@ pub(crate) fn import_with_installed(opts: &Options, installed: Option<&Path>) ->
                 ),
             }
         }
+    } else {
+        std::fs::create_dir(root.join("base"))?;
     }
 
     let converted = scratch.0.join("converted");
     let conversion =
         bri_convert::convert_root::run(vec![root.clone().into(), converted.clone().into()]);
     let manifest: Value = serde_json::from_slice(
-        &std::fs::read(converted.join("manifest.json"))
+        &bri_files::read_file_bounded(&converted.join("manifest.json"), 64 << 20)
             .with_context(|| format!("converting the map's files: {conversion:?}"))?,
     )?;
     // The reference also contains unrelated legacy bricks and editor shapes.
@@ -274,6 +520,10 @@ pub(crate) fn import_with_installed(opts: &Options, installed: Option<&Path>) ->
         lower.strip_prefix("map_").unwrap_or(&lower).to_string()
     });
     let ns = crate::namespace_for(&addon_id)?;
+    let local_ids = local_map_ids(&chosen, &addon_id)?;
+    let output_parent = opts.out.parent().context("map output has no parent")?;
+    std::fs::create_dir_all(output_parent)?;
+    std::fs::create_dir(&opts.out)?;
     let mut maps = Vec::new();
     let mut audio_scenes = Vec::new();
     let mut files = 0;
@@ -308,8 +558,10 @@ pub(crate) fn import_with_installed(opts: &Options, installed: Option<&Path>) ->
                 }
             )
         })?;
-        let mut bundle: Value =
-            serde_json::from_slice(&std::fs::read(bundle_dir.join("bundle.json"))?)?;
+        let mut bundle: Value = serde_json::from_slice(&bri_files::read_file_bounded(
+            &bundle_dir.join("bundle.json"),
+            64 << 20,
+        )?)?;
         let entry = bundle["maps"][0].clone();
         let old = entry["id"]
             .as_str()
@@ -319,16 +571,12 @@ pub(crate) fn import_with_installed(opts: &Options, installed: Option<&Path>) ->
             .as_str()
             .context("the bundle names no scene")?
             .to_string();
-        let id = if chosen.len() == 1 {
-            addon_id.clone()
-        } else {
-            let stem = mission.rsplit('/').next().unwrap_or(mission);
-            let stem = stem.rsplit_once('.').map_or(stem, |(stem, _)| stem);
-            crate::namespace_for(stem)?
-        };
+        let id = local_ids[k].clone();
         let map_id = format!("{ns}:map/{id}");
+        let scene_source =
+            bri_package::path::inside(&bundle_dir, &scene_file).map_err(anyhow::Error::msg)?;
         let mut scene: Value =
-            serde_json::from_slice(&std::fs::read(bundle_dir.join(&scene_file))?)?;
+            serde_json::from_slice(&bri_files::read_file_bounded(&scene_source, 64 << 20)?)?;
         let name = match (&opts.name, chosen.len()) {
             (Some(name), 1) => name.clone(),
             _ => entry["name"]
@@ -353,15 +601,18 @@ pub(crate) fn import_with_installed(opts: &Options, installed: Option<&Path>) ->
         } else {
             format!("map/{id}")
         };
-        let dir = opts.out.join(&folder);
-        std::fs::create_dir_all(&dir)?;
+        let dir = bri_package::path::inside(&opts.out, &folder).map_err(anyhow::Error::msg)?;
+        std::fs::create_dir_all(dir.parent().context("map directory parent")?)?;
+        std::fs::create_dir(&dir)?;
         for entry in std::fs::read_dir(&bundle_dir)? {
             let entry = entry?;
             let file = entry.file_name();
             if file == "bundle.json" || file == *scene_file.as_str() {
                 continue;
             }
-            std::fs::copy(entry.path(), dir.join(&file))?;
+            let name = file.to_str().context("invalid generated bundle member")?;
+            let destination = bri_package::path::inside(&dir, name).map_err(anyhow::Error::msg)?;
+            copy_exclusive(&entry.path(), &destination, u64::MAX)?;
             files += 1;
         }
         files += foliage(&root, mission, &map_id, &scene, &dir)?;
@@ -370,8 +621,13 @@ pub(crate) fn import_with_installed(opts: &Options, installed: Option<&Path>) ->
             bundle["maps"][0]["preview"] = serde_json::to_value(image)?;
             files += 1;
         }
-        std::fs::write(dir.join(&scene_file), serde_json::to_vec_pretty(&scene)?)?;
-        std::fs::write(dir.join("bundle.json"), serde_json::to_vec_pretty(&bundle)?)?;
+        let scene_destination =
+            bri_package::path::inside(&dir, &scene_file).map_err(anyhow::Error::msg)?;
+        bri_files::create_new(&scene_destination, &serde_json::to_vec_pretty(&scene)?)?;
+        bri_files::create_new(
+            &dir.join("bundle.json"),
+            &serde_json::to_vec_pretty(&bundle)?,
+        )?;
         files += 2;
         audio_scenes.push((map_id.clone(), mission.clone(), scene));
         maps.push((map_id, name, format!("{folder}/bundle.json")));
@@ -393,6 +649,7 @@ pub(crate) fn import_with_installed(opts: &Options, installed: Option<&Path>) ->
         &opts.version,
         &audio_scenes,
         &mut provides,
+        Some(&sources),
     )?;
     files += audio.files;
     let manifest = json!({
@@ -409,9 +666,9 @@ pub(crate) fn import_with_installed(opts: &Options, installed: Option<&Path>) ->
         "companions": audio.rules.iter().map(|r|r.id.clone()).collect::<Vec<_>>(),
         "provides": provides,
     });
-    std::fs::write(
-        opts.out.join("package.json"),
-        serde_json::to_vec_pretty(&manifest)?,
+    bri_files::create_new(
+        &opts.out.join("package.json"),
+        &serde_json::to_vec_pretty(&manifest)?,
     )?;
     if !audio.covered.is_empty() {
         let check = bri_package_runtime::check::check(
@@ -479,7 +736,7 @@ fn preview(root: &Path, mission: &str, output: &Path) -> Option<bri_content::env
             reader.decode()?;
             let sha256 = format!("{:x}", Sha256::digest(&bytes));
             let file = format!("{sha256}.preview.{extension}");
-            std::fs::write(output.join(&file), bytes)?;
+            bri_files::create_new(&output.join(&file), &bytes)?;
             Ok(Some(bri_content::environment::Image {
                 file,
                 source: source.clone(),
@@ -499,6 +756,16 @@ fn preview(root: &Path, mission: &str, output: &Path) -> Option<bri_content::env
         }
     }
     None
+}
+
+fn node_transform(value: &Value) -> Result<[f32; 16]> {
+    let transform: [f32; 16] = serde_json::from_value(value.clone())
+        .context("node transform requires exactly 16 numbers")?;
+    ensure!(
+        transform.iter().all(|value| value.is_finite()),
+        "nonfinite node transform"
+    );
+    Ok(transform)
 }
 
 /// The map's grass and foliage replicators as a foliage pack beside its
@@ -551,13 +818,11 @@ fn foliage(root: &Path, mission: &str, map_id: &str, scene: &Value, dir: &Path) 
             .nth(*nth)
             .map_or(0, |(k, _)| k + 1);
         *nth += 1;
-        let transform = node["transform"]
-            .as_array()
-            .context("a node without a transform")?;
+        let transform = node_transform(&node["transform"])?;
         pack.definitions.push(Definition::from_replicator(
             map_id,
             index,
-            [12, 13, 14].map(|k| transform.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32),
+            [12, 13, 14].map(|k| transform[k]),
             &properties,
             texture,
             Evidence {
@@ -574,7 +839,10 @@ fn foliage(root: &Path, mission: &str, map_id: &str, scene: &Value, dir: &Path) 
     }
     pack.validate()?;
     pack.images(dir)?;
-    std::fs::write(dir.join("foliage.json"), serde_json::to_vec_pretty(&pack)?)?;
+    bri_files::create_new(
+        &dir.join("foliage.json"),
+        &serde_json::to_vec_pretty(&pack)?,
+    )?;
     Ok(1)
 }
 
@@ -661,13 +929,8 @@ fn emitters(root: &Path, stem: &str, ns: &str, scene: &Value, dir: &Path) -> Res
                 }
             }
         }
-        let transform = node["transform"]
-            .as_array()
-            .context("a node without a transform")?
-            .iter()
-            .map(|v| v.as_f64().unwrap_or(0.0) as f32)
-            .collect::<Vec<_>>();
-        let matrix = glam::Mat4::from_cols_slice(&transform);
+        let transform = node_transform(&node["transform"])?;
+        let matrix = glam::Mat4::from_cols_array(&transform);
         let (_, rotation, position) = matrix.to_scale_rotation_translation();
         out.sources.push(MapEmitter {
             node: index,
@@ -684,9 +947,9 @@ fn emitters(root: &Path, stem: &str, ns: &str, scene: &Value, dir: &Path) -> Res
         return Ok(0);
     }
     out.validate()?;
-    std::fs::write(
-        dir.join("map_effects.json"),
-        serde_json::to_vec_pretty(&out)?,
+    bri_files::create_new(
+        &dir.join("map_effects.json"),
+        &serde_json::to_vec_pretty(&out)?,
     )?;
     Ok(1)
 }
@@ -694,45 +957,19 @@ fn emitters(root: &Path, stem: &str, ns: &str, scene: &Value, dir: &Path) -> Res
 /// The Add-On's `.cs` scripts (folder or zip, as it was staged), sorted by
 /// path, as (`Add-Ons/<stem>/path`, text).
 fn scripts(root: &Path, stem: &str) -> Result<Vec<(String, String)>> {
-    let mut out = vec![];
-    let is_script = |name: &str| name.to_ascii_lowercase().ends_with(".cs");
     let folder = root.join("Add-Ons").join(stem);
     let zip = root.join("Add-Ons").join(format!("{stem}.zip"));
-    if folder.is_dir() {
-        let mut stack = vec![folder.clone()];
-        while let Some(d) = stack.pop() {
-            for entry in std::fs::read_dir(&d)? {
-                let path = entry?.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if is_script(&path.to_string_lossy()) {
-                    let relative = path
-                        .strip_prefix(&folder)?
-                        .to_string_lossy()
-                        .replace('\\', "/");
-                    let bytes = std::fs::read(&path)?;
-                    let text = decode_utf8_or_windows_1252(&bytes).into_owned();
-                    out.push((format!("Add-Ons/{stem}/{relative}"), text));
-                }
-            }
-        }
-    } else if zip.is_file() {
-        let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip)?)?;
-        for k in 0..archive.len() {
-            let mut entry = archive.by_index(k)?;
-            let name = entry.name().replace('\\', "/");
-            if entry.is_file() && is_script(&name) && entry.size() < 4 << 20 {
-                let mut bytes = vec![];
-                std::io::Read::read_to_end(&mut entry, &mut bytes)?;
-                out.push((
-                    format!("Add-Ons/{stem}/{name}"),
-                    decode_utf8_or_windows_1252(&bytes).into_owned(),
-                ));
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
+    let input = if folder.is_dir() { folder } else { zip };
+    let members = selected_members(&input, &["cs"], 4 << 20)?;
+    Ok(members
+        .into_iter()
+        .map(|(name, bytes)| {
+            (
+                format!("Add-Ons/{stem}/{name}"),
+                decode_utf8_or_windows_1252(&bytes).into_owned(),
+            )
+        })
+        .collect())
 }
 
 #[cfg(test)]
@@ -776,6 +1013,48 @@ new SimGroup(MissionGroup) {\r\n\
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         effects.validate().unwrap();
         effects
+    }
+
+    #[test]
+    fn malformed_native_transform_does_not_panic_or_move_to_origin() {
+        assert!(node_transform(&json!([1, 2, 3])).is_err());
+        assert!(node_transform(&json!(vec![1e100; 16])).is_err());
+        assert_eq!(node_transform(&json!(vec![0.0; 16])).unwrap(), [0.0; 16]);
+    }
+
+    #[test]
+    fn staging_collision_never_overwrites_original_hard_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        let staged = dir.path().join("stage");
+        std::fs::write(&a, b"original A").unwrap();
+        std::fs::write(&b, b"replacement B").unwrap();
+        stage_file(&a, &staged, 32, true).unwrap();
+        assert!(stage_file(&b, &staged, 32, true).is_err());
+        assert_eq!(std::fs::read(&a).unwrap(), b"original A");
+        assert_eq!(std::fs::read(&staged).unwrap(), b"original A");
+    }
+
+    #[test]
+    fn borrowed_aliases_use_one_actual_source_and_nested_missions() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("Map_Test");
+        std::fs::create_dir_all(input.join("nested")).unwrap();
+        std::fs::write(
+            input.join("nested/test.mis"),
+            b"Add-Ons/Map_Other/foo ~/map_other/bar",
+        )
+        .unwrap();
+        assert_eq!(borrowed(&input, "Map_Test").unwrap(), ["Map_Other"]);
+        let actual = dir.path().join("Map_OTHER.zip");
+        std::fs::write(&actual, b"archive").unwrap();
+        assert_eq!(
+            find_borrowed(dir.path(), "map_other").unwrap(),
+            Some((actual, true))
+        );
+        assert!(selected_members(&input, &["mis"], 4).is_err());
+        assert!(local_map_ids(&["a/test.mis".into(), "b/Test.mis".into()], "map").is_err());
     }
 
     #[test]

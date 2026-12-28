@@ -112,6 +112,15 @@ pub fn lines() -> Vec<Line> {
     with(|log| log.lines().cloned().collect())
 }
 
+/// Read generation and contents together; unchanged readers neither copy nor
+/// observe a revision from a different snapshot.
+pub fn snapshot_if_changed(previous: Option<u64>) -> Option<(u64, Vec<Line>)> {
+    with(|log| {
+        let revision = log.revision();
+        (previous != Some(revision)).then(|| (revision, log.lines().cloned().collect()))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

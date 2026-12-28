@@ -66,7 +66,7 @@ async fn main() -> Result<()> {
         loop {
             tokio::time::sleep(Duration::from_secs(300)).await;
             println!(
-                "Relays active {}, forwarded {} MiB, dropped {} over budget",
+                "Relays active {}, forwarded {} MiB, dropped {} datagrams",
                 stats.active.load(Ordering::Relaxed),
                 stats.forwarded_bytes.load(Ordering::Relaxed) >> 20,
                 stats.dropped.load(Ordering::Relaxed),

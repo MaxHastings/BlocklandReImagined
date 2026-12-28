@@ -1,0 +1,66 @@
+diff --git a/crates/sim/tests/authoritative_animation_completion.rs b/crates/sim/tests/authoritative_animation_completion.rs
+--- a/crates/sim/tests/authoritative_animation_completion.rs
++++ b/crates/sim/tests/authoritative_animation_completion.rs
+@@ -24,6 +24,11 @@ fn cmd_body(p) {
+     require(play_thread(p, 2, "body_cycle"));
+ }
+ fn cmd_other(p) { set_archetype(p, "clockbody:archetype/other"); }
++fn cmd_body_cue_fail(p) {
++    set_archetype(p, "clockbody:archetype/human");
++    play_thread(p, 2, "body_cycle");
++    require(play_thread(p, 2, "body_cycle"));
++}
+ fn cmd_births(p) { respawn(p); respawn(p); }
+ // Proposed host-only callback. Current Behaviour has no hook declaration or
+ // dispatcher for it; merely writing this function cannot authorize completion.
+@@ -110,7 +110,7 @@ fn fixture() -> Result<(tempfile::TempDir, Session, u64, usize, usize)> {
+     std::fs::write(
+         rules.join("behaviour.json"),
+         json!({
+-        "schema_version":1,"script":"main.rhai","commands":[{"name":"body"},{"name":"other"},{"name":"births"}],
++        "schema_version":1,"script":"main.rhai","commands":[{"name":"body"},{"name":"other"},{"name":"body_cue_fail"},{"name":"births"}],
+             "state":{"player":{
+                 "busy":{"default":false,"visible":"server","persist":false},
+                 "results":{"default":0,"visible":"server","persist":false}}}
+@@ -260,6 +260,42 @@ fn image_start(session: &mut Session, owner: u64, sequence: u64) -> Result<Cue>
+ }
+
++#[test]
++fn required_composition_late_cue_failure_reproducer() -> Result<()> {
++    let (_root, mut session, owner, _, _) = fixture()?;
++    let other = session.join("Second".into(), Vec3::new(10., 0.05, 10.), true)?;
++    // Spend 63 of the 64 package cues without approaching either caller's
++    // command-rate limit. One cue remains for the optional operation below.
++    for sequence in 1..=32 {
++        package_command(&mut session, owner, sequence, "body")?;
++    }
++    for sequence in 1..=31 {
++        package_command(&mut session, other, sequence, "body")?;
++    }
++    package_command(&mut session, owner, 33, "other")?;
++
++    let _ = session.take_cues();
++    let _ = session.take_animation_records();
++    let _ = session.take_private_notices();
++    let before_snapshot = serde_json::to_value(session.snapshot())?;
++    let before_package = session.package_state();
++    let before_revision = session.package_state_revision();
++    let before_animation = session.animation_view();
++
++    // The optional play_thread spends the last cue. The required check saw one
++    // available cue during preflight, but its perform now fails afterwards.
++    let error = package_command(&mut session, owner, 34, "body_cue_fail").unwrap_err();
++    assert!(error.to_string().contains("prints and sounds"), "{error:#}");
++    assert_eq!(serde_json::to_value(session.snapshot())?, before_snapshot);
++    assert_eq!(session.package_state(), before_package);
++    assert_eq!(session.package_state_revision(), before_revision);
++    assert_eq!(session.animation_view(), before_animation);
++    assert!(session.take_cues().is_empty());
++    assert!(session.take_animation_records().is_empty());
++    assert!(session.take_private_notices().is_empty());
++    Ok(())
++}
++
+ #[test]
+ fn actual_body_producer_runs_but_authored_endpoint_does_not_finish_package_busy() -> Result<()> {
+     let (_root, mut session, owner, _, _) = fixture()?;

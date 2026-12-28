@@ -138,6 +138,9 @@ impl App {
         self.clear_gameplay();
     }
     pub(super) fn clear_gameplay(&mut self) {
+        // Unsubmitted thumbnails must not depict the next session. Already
+        // submitted readbacks still belong to the saved scene.
+        self.files.save_picture = None;
         // The streamed feeds belong to this session's music; the next one
         // streams whatever its own rules ask.
         for fetching in self.net.stream_fetch.values() {
@@ -159,6 +162,7 @@ impl App {
         self.foliage.clear();
         self.weather.clear();
         self.audio.clear();
+        self.addons.panel_textures.clear();
         self.fx.effects.clear();
         self.fx.weapon_frame_observation = None;
         self.fx.weapon_effects.reset(0);
@@ -179,7 +183,6 @@ impl App {
         self.fx.weapon_animation_drops = 0;
         self.fx.weapon_animation_cursor = 0;
         self.fx.weapon_cue_drops = 0;
-        self.fx.casings_told = 0;
         self.fx.brick_debris.clear();
         self.fx.debris_models.clear();
         self.fx.fade_models.clear();
@@ -403,7 +406,7 @@ impl App {
         );
         // v20's Tutorial is a single-player walkthrough (the main menu's
         // Tutorial button): one spawn and a script per player, no guests.
-        let mode = if map.contains("map_tutorial") {
+        let mode = if bri_sim::tutorial::is_map(&map) {
             ServerMode::SinglePlayer
         } else {
             mode
@@ -411,7 +414,7 @@ impl App {
         let admin = bri_admin::Secret::new(admin)?;
         let super_admin = bri_admin::Secret::new(super_admin)?;
         ensure!((1..=64).contains(&max_players), "Invalid player limit");
-        let host_palette = if map.contains("map_tutorial") {
+        let host_palette = if bri_sim::tutorial::is_map(&map) {
             None
         } else {
             crate::colorsets::selected(
@@ -489,7 +492,7 @@ impl App {
             .content
             .maps
             .iter()
-            .filter(|m| !m.id.contains("map_tutorial"))
+            .filter(|m| !bri_sim::tutorial::is_map(&m.id))
             .map(|m| bri_sim::session::MapListing {
                 id: m.id.clone(),
                 name: m.name.clone(),
@@ -503,10 +506,6 @@ impl App {
             bri_sim::session::shape_mount_points(&self.avatar.avatar_assets.rig.shape);
         // Shots leave the muzzle each image draws at in the hand.
         let body_grips = bri_sim::session::shape_grips(&self.avatar.avatar_assets.rig, &[]);
-        let package_body_grips = bri_net::content_identity::package_body_grips(
-            &self.content.paths.root,
-            &self.content.paths.packages,
-        );
         let image_barrels = self.world_items.assets().image_barrels();
         let mut catalog = self.build.tool_ui.server_catalog();
         // Start Game's Music Files: the loops this game's music bricks offer.
@@ -844,7 +843,6 @@ impl App {
                     avatar_catalog,
                     body_mounts,
                     body_grips,
-                    package_body_grips,
                     image_barrels,
                     vehicle_pack,
                     bot_kinds,

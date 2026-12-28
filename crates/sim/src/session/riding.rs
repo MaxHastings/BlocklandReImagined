@@ -243,7 +243,7 @@ impl Session {
             );
             let feet = Vec3::from(peer.player.state().feet);
             for (&mount, other) in &self.peers {
-                if mount == rider || !other.combat.alive || self.riding.is_riding(mount) {
+                if mount == rider || !other.combat.alive || self.seated(mount) {
                     continue;
                 }
                 let state = other.player.state();
@@ -256,7 +256,9 @@ impl Session {
                 if !touching || feet.y <= state.feet[1] + MOUNT_ABOVE {
                     continue;
                 }
-                if !self.may_ride_player(rider, mount) {
+                if !self.may_ride_player(rider, mount)
+                    || self.check_mount_structure(mount, rider).is_err()
+                {
                     continue;
                 }
                 boarding.push((rider, mount, kind.mount_points.len()));
@@ -264,6 +266,11 @@ impl Session {
             }
         }
         for (rider, mount, seats) in boarding {
+            // Earlier contacts in this batch can change who is already
+            // seated or carrying a rider. Never create nested ownership.
+            if self.check_mount_structure(mount, rider).is_err() {
+                continue;
+            }
             let Some(seat) = (0..seats as u8).find(|s| !self.riding.taken(mount, *s)) else {
                 continue;
             };
@@ -271,6 +278,9 @@ impl Session {
         }
     }
     fn seat_rider(&mut self, rider: OwnerId, mount: OwnerId, seat: u8) {
+        // Seated bodies no longer belong to a physics grip, regardless of
+        // whether a contact or a rule initiated the seat.
+        self.release_holds_on(rider);
         let tick = self.simulation.state().tick;
         let Some(peer) = self.peers.get_mut(&rider) else {
             return;
@@ -449,6 +459,22 @@ impl Session {
         self.riding.scripted.remove(&rider);
         self.riding.locked.remove(&rider);
     }
+    /// Both natural boarding and rule seating use the same flat seat
+    /// ownership graph. Rule-specific trust and rideability stay separate.
+    fn check_mount_structure(&self, mount: OwnerId, rider: OwnerId) -> Result<()> {
+        ensure!(mount != rider, "A player cannot mount themselves");
+        let alive = |o: OwnerId| self.peers.get(&o).is_some_and(|p| p.combat.alive);
+        ensure!(alive(mount) && alive(rider), "Only living players mount");
+        ensure!(
+            !self.seated(rider) && !self.seated(mount),
+            "The rider or the mount is already seated"
+        );
+        ensure!(
+            !self.riding.seats.values().any(|(m, _)| *m == rider),
+            "The rider carries riders of their own"
+        );
+        Ok(())
+    }
     /// `%mount.mountObject(%rider, %node)` from a rule: `rider` (a player
     /// or bot) sits on `mount`'s mount point `node`, carried with it, not
     /// solid, and drawn on that node as it animates. The body need not be
@@ -461,17 +487,7 @@ impl Session {
         node: u8,
         can_dismount: bool,
     ) -> Result<()> {
-        ensure!(mount != rider, "A player cannot mount themselves");
-        let alive = |o: OwnerId| self.peers.get(&o).is_some_and(|p| p.combat.alive);
-        ensure!(alive(mount) && alive(rider), "Only living players mount");
-        ensure!(
-            !self.seated(rider) && !self.seated(mount),
-            "The rider or the mount is already seated"
-        );
-        ensure!(
-            self.riding.riders_of(rider).is_empty(),
-            "The rider carries riders of their own"
-        );
+        self.check_mount_structure(mount, rider)?;
         let kind = self
             .archetypes
             .resolve(self.peers[&mount].player.state().archetype);
@@ -483,8 +499,6 @@ impl Session {
             !self.riding.taken(mount, node),
             "Mount point {node} is taken"
         );
-        // A carried rider is no one's physics grip any more.
-        self.release_holds_on(rider);
         self.riding.scripted.insert(rider);
         if !can_dismount {
             self.riding.locked.insert(rider);
@@ -519,7 +533,10 @@ impl Session {
         self.vehicles
             .note_dismount(rider, self.simulation.state().tick);
         if let Some(peer) = self.peers.get_mut(&rider) {
-            peer.player.push(velocity);
+            // Seat following already copied the mount's velocity. Inherit
+            // its current velocity, rather than adding it a second time.
+            let grounded = peer.player.state().grounded && velocity.y <= 0.0;
+            peer.player.set_motion(velocity, grounded);
             peer.player
                 .set_solid(&mut self.simulation.physics, peer.combat.alive);
             peer.discard_inputs();
@@ -592,4 +609,87 @@ fn exit_clear(queries: &QueryPipeline, start: Vec3, offset: Vec3, body: [f32; 2]
                 },
             )
             .is_none()
+}
+
+#[cfg(test)]
+mod momentum_tests {
+    use super::*;
+    #[test]
+    fn unmounting_a_moving_player_inherits_motion_once() -> Result<()> {
+        let mut s = Session::new(crate::simulation::Simulation::new(
+            bri_world::World::new("Riders".into(), "fixture".into(), vec![[1.; 4]]),
+            crate::definitions::Definitions::default(),
+            vec![ColliderBuilder::cuboid(100., 0.5, 100.).translation(Vector::Y * -0.5)],
+        )?);
+        s.set_body_mount_points(
+            "v20.shape.m",
+            vec![crate::archetype::MountPoint {
+                node: "mount0".into(),
+                position: [0., 1.4, 0.],
+                pose: "root".into(),
+            }],
+        )?;
+        let mount = s.join("Carrier".into(), Vec3::new(0., 0.05, 0.), true)?;
+        let rider = s.join("Rider".into(), Vec3::new(5., 0.05, 0.), false)?;
+        s.mount_player(mount, rider, 0, false)?;
+        let moving = Vec3::new(9., 2., -4.);
+        s.peers.get_mut(&mount).unwrap().player.push(moving);
+        s.follow_player_mounts();
+        let before = Vec3::from(s.peers[&mount].player.state().velocity);
+        assert!(before.length() > 1.);
+        assert_eq!(Vec3::from(s.peers[&rider].player.state().velocity), before);
+        s.unmount_player(rider)?;
+        assert!(s.ride(rider).is_none());
+        assert_eq!(Vec3::from(s.peers[&rider].player.state().velocity), before);
+        Ok(())
+    }
+    #[test]
+    fn natural_boarding_cannot_create_nested_seat_ownership() -> Result<()> {
+        let mut s = Session::new(crate::simulation::Simulation::new(
+            bri_world::World::new("Riders".into(), "fixture".into(), vec![[1.; 4]]),
+            crate::definitions::Definitions::default(),
+            vec![ColliderBuilder::cuboid(100., 0.5, 100.).translation(Vector::Y * -0.5)],
+        )?);
+        let mut body = s.archetypes.resolve(Default::default()).clone();
+        body.id = "test:archetype/rideable_stack".into();
+        body.rideable = true;
+        body.can_ride = true;
+        body.mount_points = vec![crate::archetype::MountPoint {
+            node: "mount0".into(),
+            position: [0., 1.4, 0.],
+            pose: "root".into(),
+        }];
+        let height = body.movement.stand_height;
+        let kind = s.archetypes.add(body)?;
+        // Top gets the first participant id, so two valid contacts are
+        // discovered before either seat is installed.
+        let top = s.join("Top".into(), Vec3::new(0., 0.05, 0.), true)?;
+        let middle = s.join("Middle".into(), Vec3::new(5., 0.05, 0.), false)?;
+        let bottom = s.join("Bottom".into(), Vec3::new(10., 0.05, 0.), false)?;
+        for (who, y) in [
+            (top, 2. * (height - 0.02)),
+            (middle, height - 0.02),
+            (bottom, 0.05),
+        ] {
+            s.set_player_archetype(who, kind)?;
+            s.peers.get_mut(&who).unwrap().player.place(
+                &mut s.simulation.physics,
+                Vec3::new(0., y, 0.),
+                0.,
+                Vec3::ZERO,
+            );
+        }
+        s.player_mount_contacts();
+        assert_eq!(s.ride(top).map(|r| r.mount), Some(middle));
+        assert!(
+            s.ride(middle).is_none(),
+            "a mount cannot board another mount"
+        );
+        assert!(s.ride(bottom).is_none());
+        // The next tick must not re-admit the middle, either.
+        s.player_mount_contacts();
+        assert_eq!(s.ride(top).map(|r| r.mount), Some(middle));
+        assert!(s.ride(middle).is_none());
+        Ok(())
+    }
 }

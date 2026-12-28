@@ -492,9 +492,9 @@ impl Session {
         let eye = me.player.eye();
         let state = them.player.state();
         let feet = Vec3::from(state.feet);
-        let height = crate::water::body_height(state, them.player.tuning()) * state.scale;
+        let height = crate::water::body_height(state, them.player.tuning());
         let point = Vec3::new(feet.x, eye.y.clamp(feet.y, feet.y + height), feet.z);
-        let width = them.player.tuning().width * state.scale * 0.5;
+        let width = them.player.tuning().width * 0.5;
         if point.distance(eye) <= melee.reach + width {
             Some(BiteContact {
                 vehicle: None,

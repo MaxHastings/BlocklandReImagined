@@ -655,8 +655,11 @@ impl Session {
             false,
             self.next_owner,
         )?;
-        self.item_spawners
-            .validate_append(self.simulation.state(), plan.bricks().values())?;
+        self.item_spawners.validate_append(
+            self.simulation.state(),
+            &self.simulation.definitions,
+            plan.bricks().values(),
+        )?;
         let ids = self.simulation.load_build(&actor, plan)?;
         self.dirty.extend(ids);
         self.tutorial_mut().part2 = part2;

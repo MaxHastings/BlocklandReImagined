@@ -69,14 +69,27 @@ impl Identity {
             dir.join("rendezvous-cert.der"),
             dir.join("rendezvous-key.der"),
         );
-        match (std::fs::read(&cert), std::fs::read(&key)) {
+        const IDENTITY_LIMIT: u64 = 64 * 1024;
+        match (
+            bri_files::read_file_bounded(&cert, IDENTITY_LIMIT),
+            bri_files::read_file_bounded(&key, IDENTITY_LIMIT),
+        ) {
             (Ok(der), Ok(key)) => Ok(Self { der, key }),
-            (Err(_), Err(_)) => {
+            (Err(a), Err(b))
+                if a.kind() == std::io::ErrorKind::NotFound
+                    && b.kind() == std::io::ErrorKind::NotFound =>
+            {
                 let identity = Self::generate()?;
                 std::fs::create_dir_all(dir)?;
-                std::fs::write(&key, &identity.key)?;
-                std::fs::write(&cert, &identity.der)?;
+                bri_files::create_new_private(&key, &identity.key)?;
+                bri_files::create_new(&cert, &identity.der)?;
                 Ok(identity)
+            }
+            (Err(error), _) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(error).context("Reading rendezvous certificate")
+            }
+            (_, Err(error)) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(error).context("Reading rendezvous key")
             }
             _ => bail!(
                 "Only one of {} and {} exists; restore both",
@@ -100,6 +113,29 @@ struct State {
     hosts: HashMap<String, HostEntry>,
     hosts_by_ip: HashMap<IpAddr, usize>,
     joins: HashMap<IpAddr, (Instant, u32)>,
+}
+
+impl State {
+    /// A bounded table of current lookup windows, not a cumulative IP log.
+    fn admit_join(&mut self, ip: IpAddr, now: Instant, max_ips: usize, per_minute: u32) -> bool {
+        const WINDOW: Duration = Duration::from_secs(60);
+        if !self.joins.contains_key(&ip) && self.joins.len() >= max_ips {
+            self.joins
+                .retain(|_, (at, _)| now.duration_since(*at) < WINDOW);
+            if self.joins.len() >= max_ips {
+                return false;
+            }
+        }
+        let attempts = self.joins.entry(ip).or_insert((now, 0));
+        if now.duration_since(attempts.0) >= WINDOW {
+            *attempts = (now, 0);
+        }
+        if attempts.1 >= per_minute {
+            return false;
+        }
+        attempts.1 += 1;
+        true
+    }
 }
 
 pub struct Service {
@@ -267,7 +303,7 @@ async fn stream(
                 loop {
                     tokio::select! {
                         event = events.recv() => match event {
-                            Some(event) => proto::write(&mut send, &event).await?,
+                            Some(event) => tokio::time::timeout(Duration::from_secs(10), proto::write(&mut send, &event)).await??,
                             None => break,
                         },
                         // The host finishing or dropping the stream ends the code.
@@ -303,18 +339,12 @@ async fn stream(
             }
             let found = {
                 let mut state = state.lock().unwrap();
-                let now = Instant::now();
-                if state.joins.len() > 100_000 {
-                    state
-                        .joins
-                        .retain(|_, (at, _)| now.duration_since(*at) < Duration::from_secs(60));
-                }
-                let attempts = state.joins.entry(observed.ip()).or_insert((now, 0));
-                if now.duration_since(attempts.0) > Duration::from_secs(60) {
-                    *attempts = (now, 0);
-                }
-                attempts.1 += 1;
-                if attempts.1 > config.joins_per_minute {
+                if !state.admit_join(
+                    observed.ip(),
+                    Instant::now(),
+                    100_000,
+                    config.joins_per_minute,
+                ) {
                     Err("Too many join attempts. Wait a minute and try again.")
                 } else {
                     let code = proto::parse_code(&code).unwrap_or_default();
@@ -346,28 +376,38 @@ async fn stream(
                 .public_ip
                 .or_else(|| connection.local_ip())
                 .unwrap_or(config.listen.ip());
-            let relay = if config.relay
-                && stats.active.load(std::sync::atomic::Ordering::Relaxed) < config.max_relays
-            {
-                relay::open(
+            // Reserve the notification slot before opening any relay.
+            // A host not draining its queue must not pin joining tasks.
+            let notify = match notify.try_reserve() {
+                Ok(slot) => slot,
+                Err(_) => {
+                    proto::write(
+                        &mut send,
+                        &refuse("The host is busy; try joining again shortly."),
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            };
+            let relay = if config.relay {
+                relay::open_limited(
                     config.listen.ip(),
                     host_observed.ip(),
                     observed.ip(),
                     config.relay_limits,
                     stats.clone(),
+                    config.max_relays,
                 )
                 .await
                 .ok()
             } else {
                 None
             };
-            let _ = notify
-                .send(Answer::Joiner {
-                    observed,
-                    locals,
-                    relay: relay.map(|(host_port, _)| SocketAddr::new(public_ip, host_port)),
-                })
-                .await;
+            notify.send(Answer::Joiner {
+                observed,
+                locals,
+                relay: relay.map(|(host_port, _)| SocketAddr::new(public_ip, host_port)),
+            });
             let mut candidates = vec![host_observed];
             candidates.extend(host_locals);
             proto::write(
@@ -385,5 +425,43 @@ async fn stream(
             let _ = tokio::time::timeout(Duration::from_secs(2), send.stopped()).await;
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    #[test]
+    fn current_lookup_windows_do_not_grow_beyond_capacity() {
+        let mut state = State::default();
+        let t = Instant::now();
+        let a = "127.0.0.1".parse().unwrap();
+        let b = "127.0.0.2".parse().unwrap();
+        assert!(state.admit_join(a, t, 1, 1));
+        assert!(!state.admit_join(a, t, 1, 1));
+        assert!(!state.admit_join(b, t, 1, 1));
+        assert_eq!(state.joins.len(), 1);
+        assert!(state.admit_join(b, t + Duration::from_secs(60), 1, 1));
+        assert_eq!(state.joins.len(), 1);
+    }
+    #[test]
+    fn unreadable_identity_does_not_generate_or_replace_pinned_files() {
+        let dir = std::env::temp_dir().join(format!("bri-rendezvous-audit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cert = dir.join("rendezvous-cert.der");
+        let key = dir.join("rendezvous-key.der");
+        std::fs::create_dir_all(&cert).unwrap();
+        std::fs::create_dir_all(&key).unwrap();
+        assert!(Identity::load_or_create(&dir).is_err());
+        assert!(cert.is_dir() && key.is_dir());
+        std::fs::remove_dir(&cert).unwrap();
+        std::fs::remove_dir(&key).unwrap();
+        let first = Identity::load_or_create(&dir).unwrap();
+        let second = Identity::load_or_create(&dir).unwrap();
+        assert_eq!(first.der, second.der);
+        assert_eq!(first.key, second.key);
+        std::fs::remove_file(cert).unwrap();
+        std::fs::remove_file(key).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 }

@@ -187,3 +187,35 @@ fn a_prop_that_breaks_to_shots_breaks_when_one_lands_on_it() {
     }
     assert!(feet(&s).y < 0.5, "{}", feet(&s));
 }
+
+#[test]
+fn repeated_contacts_cannot_extend_a_broken_shapes_collision() {
+    let mut s = pane(false, false, true);
+    let top = Vec3::new(0.0, 10.1, 0.0);
+    s.shoot_breakable(top, Vec3::Y);
+    assert_eq!(s.broken_shapes().into_iter().collect::<Vec<_>>(), [7]);
+    assert_eq!(s.simulation().map_collider_at(top, Vec3::Y), Some(1));
+    for _ in 0..11 {
+        s.step().unwrap();
+        s.shoot_breakable(top, Vec3::Y);
+    }
+    // The first contact's 100ms hide is due now, regardless of the
+    // subsequent contacts. No invisible collider may remain.
+    s.step().unwrap();
+    assert_eq!(s.simulation().map_collider_at(top, Vec3::Y), None);
+    let cues = s.take_cues();
+    assert_eq!(
+        cues.iter()
+            .filter(|c| matches!(&c.kind,
+        CueKind::WeaponEffect { definition, .. } if definition == "glassExplosion"))
+            .count(),
+        1
+    );
+    assert!(
+        cues.iter()
+            .filter(|c| matches!(&c.kind,
+        CueKind::WeaponSound { profile } if profile == "glassExplosionSound"))
+            .count()
+            > 1
+    );
+}

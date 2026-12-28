@@ -29,8 +29,9 @@ impl PreparedFoliage {
         if !own.is_file() {
             return Self::load(root, map, building, waters);
         }
-        let mut prepared = Self::load(map_root, map, building, waters)?;
+        let start = Instant::now();
         let pack = FoliagePack::load(&own)?;
+        let mut prepared = Self::from_pack(&pack, map, building, waters, start)?;
         let images = pack.images(map_root)?;
         prepared.own = Some((pack, images));
         Ok(prepared)
@@ -38,10 +39,19 @@ impl PreparedFoliage {
     pub fn load(root: &Path, map: &str, building: &Building, waters: &[Water]) -> Result<Self> {
         let start = Instant::now();
         let pack = FoliagePack::load(root.join("foliage.json"))?;
+        Self::from_pack(&pack, map, building, waters, start)
+    }
+    fn from_pack(
+        pack: &FoliagePack,
+        map: &str,
+        building: &Building,
+        waters: &[Water],
+        start: Instant,
+    ) -> Result<Self> {
         let mut prepared = Self::default();
         let mut total_queries = 0;
-        for definition in pack.definitions.into_iter().filter(|d| d.scene == map) {
-            let mut builder = PlacementBuilder::new(definition)?;
+        for definition in pack.definitions.iter().filter(|d| d.scene == map) {
+            let mut builder = PlacementBuilder::new(definition.clone())?;
             while !builder.stats().completed {
                 let mut error = None;
                 let previous = builder.stats().queries;
@@ -146,6 +156,7 @@ impl ClientFoliage {
     }
     pub fn clear(&mut self) {
         self.prepared = PreparedFoliage::default();
+        self.own = None;
         self.renderer = None;
         self.seconds = 0.;
         self.stats = RenderStats::default();
@@ -344,6 +355,26 @@ mod tests {
     crate::testing::synthetic_and_content!(
         Field: actual_client_collision_places_original_foliage_on_allowed_surfaces
     );
+    #[test]
+    fn clearing_a_map_releases_its_own_foliage_images_and_fields() -> Result<()> {
+        let fx = Field::synthetic()?;
+        let mut foliage = ClientFoliage::load(&fx.pack)?;
+        let prepared = PreparedFoliage::load_for_map(
+            &fx.pack,
+            &fx.pack,
+            &fx.map_id,
+            &fx.building,
+            &fx.waters,
+        )?;
+        foliage.set_map(prepared);
+        assert!(foliage.own.is_some());
+        assert!(!foliage.prepared.fields.is_empty());
+        foliage.clear();
+        assert!(foliage.own.is_none());
+        assert!(foliage.prepared.fields.is_empty());
+        Ok(())
+    }
+
     fn actual_client_collision_places_original_foliage_on_allowed_surfaces(
         fx: &Field,
     ) -> Result<()> {

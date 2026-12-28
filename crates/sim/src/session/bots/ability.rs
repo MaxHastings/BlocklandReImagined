@@ -226,12 +226,9 @@ const TOUCH: f32 = 0.15;
 
 /// A player's body box, grown by [`TOUCH`].
 fn body_box(p: &Peer) -> (Vec3, Vec3) {
-    let state = p.player.state();
-    let feet = Vec3::from(state.feet);
-    let half = p.player.tuning().width * state.scale * 0.5 + TOUCH;
-    let height = crate::water::body_height(state, p.player.tuning()) * state.scale;
+    let (lo, hi) = p.player.world_bounds();
     (
-        feet - Vec3::new(half, TOUCH, half),
-        feet + Vec3::new(half, height + TOUCH, half),
+        Vec3::from(lo) - Vec3::splat(TOUCH),
+        Vec3::from(hi) + Vec3::splat(TOUCH),
     )
 }

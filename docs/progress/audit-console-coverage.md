@@ -1,0 +1,19 @@
+# Console and diagnostic ownership review (PR #531)
+
+Read every production body of `crates/console/src/{lib,clamp,fallback,log,names,registry}.rs` including tests (original 26/108/241/135/179/856 lines), `crates/client/src/console.rs` whole and `crates/ui/src/screens/console.rs` 1-844 (complete body); relevant UI test fixtures `crates/ui/tests/console.rs`; actual host menu `screens/menus.rs:718-744`. The separate UI helper 505-600 and pending-response path 713-760 were subsequently read too. No claim of whole UI review. Names character ranges, compatibility skeleton and clamp's debug-failure/release fallback are explicit policy; no reason to rewrite them from this inspection. No actual secrets viewed.
+
+## Source-proven contradictions
+
+- Console redacts known connect/adminlogin arguments, but direct raw `$Pref::Server::AdminPassword` or super-admin assignment/query uses generic Registry::assign; both echoed input and output contain the literal and history retains it. Separate UI `prefs` command prints every raw value directly, bypassing even cvar display. Host menu consumes these exact password preference keys. Add store-owned secret metadata, shared visible-value accessor and input redaction; cover raw names/aliases and mixed case, help/cvars/prefs and accidental slash route. Keep original config value and legitimate admin auth.
+- CommandInfo passed across registry ownership does not carry secret metadata: today forwarded stats/version/where aren't secret, but public forwarding loses the contract. Keep one secret metadata field in CommandInfo; forward it, preserve original typed args, retain only redacted pending labels and avoid echoing arbitrary error text for private forwarded commands. Do not claim existing diagnostics were secret.
+- Console splits statements and comma arguments with different quote escape rules; forward serialization fails literal quote and quoted backslash round trip. Shared delimiter scanner preserves borrowed spans and escape state; quote re-escapes both characters. Keep actual legacy command syntax, no new eval.
+- Fallback owner TLS push/pop skips pop on a caught panic, so later reports can attribute to wrong Add-On. Scope drop makes ownership restore on unwind. The bounded report count and names remain justified.
+- Log refresh reads revision and lines under two different locks. One snapshot-if-changed makes generation and lines consistent and avoids redundant lock/copy. Existing log count and line sanitization unchanged; no timing claim.
+
+## Prepared scratch validation
+
+Source frozen for coordinated build. Exact scratch files in local temp workspace (registry/fallback/log, UI/Core+client Store, UI console integration tests). Standalone std-only `rustc --edition=2024 --test` with complete original console module siblings plus candidate files: **19/19 passed** twice including synthetic secret field, first-occurrence quoting and panic-scope fixtures. UI app/real console integration **not yet compiled**. No shipping source edits in this lane until coordinator permits next window.
+
+## Exact integrated console validation
+
+After the approved edit window, applied the six-file scratch candidate unchanged. Locked Cargo console library **19/19**, real UI console routing/entry/history suite **10/10**, client console **2/2**; all zero failures. The UI regression actually submits synthetic host-password assignments, reads and filtered prefs listings, and an accidental slash command, verifies the pref's intended value remains in settings but not console lines or history, and confirms no generic chat request is sent. Existing connection secret handling, options settings, host forwarding, history/completion and admin request tests still pass. Initial UI compile saw the coordinator's concurrent stale package-health variable; reran after their correction. No real passwords inspected or printed. Scope is console diagnostics, not every possible log or settings security boundary.

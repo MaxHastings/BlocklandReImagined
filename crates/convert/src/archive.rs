@@ -7,6 +7,8 @@ use std::{
     process::{Command, Stdio},
 };
 const MAX: u64 = 16 * 1024 * 1024;
+const MAX_MEMBERS: usize = 4096;
+const MAX_TOTAL: u64 = 256 * 1024 * 1024;
 
 pub fn is_rar(path: &Path) -> Result<bool> {
     let mut signature = [0_u8; 8];
@@ -22,19 +24,12 @@ fn run(args: &[&OsStr]) -> Result<Vec<u8>> {
         .stderr(Stdio::null())
         .spawn()
         .context("RAR requires 7z on PATH or BRI_7Z pointing to its executable")?;
-    let mut data = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .context("No archive output pipe")?
-        .take(MAX + 1)
-        .read_to_end(&mut data);
-    if read.is_err() || data.len() as u64 > MAX {
+    let read = bri_files::read_bounded(child.stdout.take().context("No archive output pipe")?, MAX);
+    if read.is_err() {
         let _ = child.kill();
         let _ = child.wait();
-        read?;
-        anyhow::bail!("Archive output exceeds {MAX} bytes");
     }
+    let data = read.context("Reading bounded archive output")?;
     let status = child.wait()?;
     ensure!(
         status.success(),
@@ -53,6 +48,7 @@ pub fn rar_assets(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     ])?;
     let text = std::str::from_utf8(&listing)?.replace("\r\n", "\n");
     let mut entries = Vec::new();
+    let mut total = 0u64;
     for block in text.split("\n\n") {
         let values: std::collections::BTreeMap<_, _> = block
             .lines()
@@ -77,6 +73,9 @@ pub fn rar_assets(path: &Path) -> Result<Vec<(String, Vec<u8>)>> {
             .context("RAR member lacks size")?
             .parse()?;
         ensure!(size <= MAX, "RAR asset {name} exceeds size limit");
+        ensure!(entries.len() < MAX_MEMBERS, "RAR member budget exceeded");
+        total = total.checked_add(size).context("RAR byte count overflow")?;
+        ensure!(total <= MAX_TOTAL, "RAR aggregate byte budget exceeded");
         let data = run(&[
             OsStr::new("e"),
             OsStr::new("-so"),

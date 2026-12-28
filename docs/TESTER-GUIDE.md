@@ -152,7 +152,7 @@ always use the state folder's `logs`. The crash prompt shows the actual folder.
 | `session-<time>.log` | everything the game printed during that run |
 | `crash-<time>.txt` | what went wrong, with the end of the session log |
 | `crash-<time>.dmp` | a Windows memory snapshot, after a hard crash only |
-| `client-<time>.stderr.log`, `.stdout.log` | what the Windows/Linux launcher caught, useful if the game never opened (in the release folder's `logs`) |
+| `client-<time>.stderr.log`, `.stdout.log` | what the Windows/Linux launcher caught, useful if the game never opened (in the release folder's `logs`, or per-user state `logs` if read-only) |
 
 Please send:
 

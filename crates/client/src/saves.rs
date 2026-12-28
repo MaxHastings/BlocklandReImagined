@@ -2,12 +2,11 @@
 //! save of the same name shadows the template without modifying native content.
 use anyhow::{Context, Result, ensure};
 use bri_ui::api::{RequestId, SaveFileInfo, UiAction};
-use bri_world::build::{MAX_BUILD_BYTES, SavedBuild};
+use bri_world::build::SavedBuild;
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -183,27 +182,10 @@ impl Store {
     /// full, bricks and all, on every open, after every save and on every
     /// load. A save from before the split header is still read whole.
     pub fn read_header(entry: &Entry) -> Result<(bri_world::World, u64)> {
-        let mut file = Self::open(entry)?;
-        let magic = bri_world::build::MAGIC;
-        let mut start = vec![0; magic.len() + 4];
-        let filled = read_up_to(&mut file, &mut start)?;
-        if filled == start.len() && start.starts_with(magic) {
-            let length = u32::from_le_bytes(start[magic.len()..].try_into()?) as u64;
-            ensure!(length <= MAX_BUILD_BYTES, "Truncated native build");
-            (&mut file).take(length).read_to_end(&mut start)?;
-            return bri_world::build::decode_header(&start);
-        }
-        start.truncate(filled);
-        file.take(MAX_BUILD_BYTES + 1 - filled as u64)
-            .read_to_end(&mut start)?;
-        bri_world::build::decode_header(&start)
+        bri_world::build::read_header(Self::open(entry)?)
     }
     pub fn read(entry: &Entry) -> Result<SavedBuild> {
-        let mut bytes = vec![];
-        Self::open(entry)?
-            .take(MAX_BUILD_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        bri_world::build::decode(&bytes)
+        bri_world::build::decode(&bri_world::build::read_bytes(Self::open(entry)?)?)
     }
     fn open(entry: &Entry) -> Result<File> {
         let root = entry.root.canonicalize()?;
@@ -494,8 +476,8 @@ pub struct Request {
 }
 pub enum Outcome {
     Listed(Vec<Entry>),
-    /// A save was written to this file; the listing that now includes it.
-    Saved(PathBuf, Vec<Entry>),
+    /// A save was written to this file, its authoritative map id and the listing that now includes it.
+    Saved(PathBuf, String, Vec<Entry>),
     Loaded(Box<SavedBuild>),
 }
 type Completed = (Request, std::result::Result<Outcome, String>);
@@ -543,16 +525,13 @@ impl Jobs {
                                 overwrite,
                                 ..
                             } => {
-                                let path = store.save(
-                                    name,
-                                    description,
-                                    *request
-                                        .build
-                                        .take()
-                                        .context("Missing authoritative save snapshot")?,
-                                    *overwrite,
-                                )?;
-                                Ok(Outcome::Saved(path, store.list()?))
+                                let build = request
+                                    .build
+                                    .take()
+                                    .context("Missing authoritative save snapshot")?;
+                                let map = build.world.map_id.clone();
+                                let path = store.save(name, description, *build, *overwrite)?;
+                                Ok(Outcome::Saved(path, map, store.list()?))
                             }
                             _ => anyhow::bail!("Unsupported file operation"),
                         }
@@ -610,18 +589,6 @@ pub fn match_colors(world: &[[f32; 4]], build: &mut SavedBuild) {
             *color = *nearest;
         }
     }
-}
-
-/// Fills as much of `buffer` as the file holds; how much it filled.
-fn read_up_to(file: &mut File, buffer: &mut [u8]) -> Result<usize> {
-    let mut filled = 0;
-    while filled < buffer.len() {
-        match file.read(&mut buffer[filled..])? {
-            0 => break,
-            read => filled += read,
-        }
-    }
-    Ok(filled)
 }
 
 #[cfg(test)]
@@ -928,7 +895,7 @@ mod tests {
         File::options()
             .write(true)
             .open(&entry.path)?
-            .set_len(MAX_BUILD_BYTES + 1)?;
+            .set_len(bri_world::build::MAX_BUILD_BYTES + 1)?;
         let (header, bricks) = Store::read_header(&entry)?;
         assert_eq!((header.name.as_str(), bricks), ("Big", 0));
         // A header cut short is still caught.

@@ -25,6 +25,13 @@ pub enum Forward {
     NatPmp(crate::natpmp::Mapping),
 }
 impl Forward {
+    pub fn renew_after(&self) -> Option<Duration> {
+        match self {
+            Self::Upnp(mapping) => mapping.renew_after(),
+            Self::NatPmp(mapping) => Some(mapping.renew_after()),
+        }
+    }
+
     /// Blocking: extend the lease.
     pub fn renew(&mut self) -> anyhow::Result<()> {
         match self {
@@ -178,7 +185,7 @@ impl Report {
                 lines
             }
             Verdict::SharedAddress => vec![
-                "Friends outside your home probably cannot join: your internet provider (or a second router) shares one public address between several homes.".into(),
+                "Friends outside your home probably cannot join: your router did not report a publicly reachable address. This often means your provider or another router shares one public address.".into(),
                 "Ask your provider for a public IP address, or play together through a virtual LAN tool such as Tailscale or ZeroTier. Players on your own network can still join.".into(),
             ],
             Verdict::NeedsForward => {
@@ -329,7 +336,7 @@ mod tests {
     }
     #[test]
     fn verdicts_follow_the_evidence() {
-        let public = Some(ip("203.0.113.10"));
+        let public = Some(ip("8.8.8.8"));
         assert_eq!(verdict(true, true, public, true), Verdict::Reachable);
         assert_eq!(verdict(true, false, public, true), Verdict::Likely);
         // Forwarded by a router that did not say its outside address.

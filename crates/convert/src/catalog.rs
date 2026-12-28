@@ -22,70 +22,78 @@ impl Token {
 }
 pub(crate) fn lex(source: &str) -> Result<Vec<Token>> {
     ensure!(source.len() <= 16 * 1024 * 1024, "Script too large");
-    let chars: Vec<char> = source.chars().collect();
-    let mut i = 0;
+    // Scan borrowed UTF-8 slices instead of a second full Vec<char>.
+    let mut chars = source.char_indices().peekable();
     let mut tokens = Vec::new();
-    while i < chars.len() {
-        let c = chars[i];
+    while let Some((start, c)) = chars.next() {
         if c.is_whitespace() {
-            i += 1;
             continue;
         }
-        if c == '/' && chars.get(i + 1) == Some(&'/') {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
+        if c == '/' && chars.peek().is_some_and(|(_, c)| *c == '/') {
+            chars.next();
+            for (_, c) in chars.by_ref() {
+                if c == '\n' {
+                    break;
+                }
             }
             continue;
         }
-        if c == '/' && chars.get(i + 1) == Some(&'*') {
-            i += 2;
-            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
-                i += 1;
+        if c == '/' && chars.peek().is_some_and(|(_, c)| *c == '*') {
+            chars.next();
+            let mut closed = false;
+            while let Some((_, c)) = chars.next() {
+                if c == '*' && chars.peek().is_some_and(|(_, c)| *c == '/') {
+                    chars.next();
+                    closed = true;
+                    break;
+                }
             }
-            ensure!(i + 1 < chars.len(), "Unterminated block comment");
-            i += 2;
+            ensure!(closed, "Unterminated block comment");
             continue;
         }
         if c == '"' || c == '\'' {
             let quote = c;
-            i += 1;
-            let mut s = String::new();
-            while i < chars.len() && chars[i] != quote {
-                if chars[i] == '\\' {
-                    i += 1;
-                    let escaped = *chars.get(i).context("Truncated escape")?;
+            let mut value = String::new();
+            let mut closed = false;
+            while let Some((_, c)) = chars.next() {
+                if c == quote {
+                    closed = true;
+                    break;
+                }
+                if c == '\\' {
+                    let (_, escaped) = chars.next().context("Truncated escape")?;
                     match escaped {
-                        'n' => s.push('\n'),
-                        'r' => s.push('\r'),
-                        't' => s.push('\t'),
-                        '\\' => s.push('\\'),
-                        '"' => s.push('"'),
-                        '\'' => s.push('\''),
+                        'n' => value.push('\n'),
+                        'r' => value.push('\r'),
+                        't' => value.push('\t'),
+                        '\\' => value.push('\\'),
+                        '"' => value.push('"'),
+                        '\'' => value.push('\''),
                         other => {
-                            s.push('\\');
-                            s.push(other);
+                            value.push('\\');
+                            value.push(other);
                         }
                     }
                 } else {
-                    s.push(chars[i]);
+                    value.push(c);
                 }
-                i += 1;
             }
-            ensure!(i < chars.len(), "Unterminated string");
-            i += 1;
-            tokens.push(Token::String(s));
+            ensure!(closed, "Unterminated string");
+            tokens.push(Token::String(value));
             continue;
         }
         if c.is_alphanumeric() || "_$%~".contains(c) {
-            let start = i;
-            i += 1;
-            while i < chars.len() && (chars[i].is_alphanumeric() || "_$%~.".contains(chars[i])) {
-                i += 1;
+            let mut end = start + c.len_utf8();
+            while chars
+                .peek()
+                .is_some_and(|(_, c)| c.is_alphanumeric() || "_$%~.".contains(*c))
+            {
+                let (i, c) = chars.next().expect("peeked");
+                end = i + c.len_utf8();
             }
-            tokens.push(Token::Atom(chars[start..i].iter().collect()));
+            tokens.push(Token::Atom(source[start..end].to_owned()));
         } else {
             tokens.push(Token::Symbol(c));
-            i += 1;
         }
     }
     Ok(tokens)

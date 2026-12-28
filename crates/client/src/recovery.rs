@@ -22,23 +22,28 @@ pub struct Left {
     pub bricks: u64,
 }
 
-/// The snapshot a hosted game that ended abnormally left, if any.
-pub fn left(state_dir: &Path, saves: &crate::saves::Store) -> Option<Left> {
+fn left_file(state_dir: &Path) -> Option<(PathBuf, String)> {
     let path = path(state_dir);
     let written = std::fs::metadata(&path).ok()?.modified().ok()?;
     let seconds = written
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let (map, bricks) = std::fs::read(&path)
+    Some((path, crate::saves::modified_date(seconds)))
+}
+
+/// The snapshot a hosted game that ended abnormally left, if any.
+pub fn left(state_dir: &Path, saves: &crate::saves::Store) -> Option<Left> {
+    let (path, written) = left_file(state_dir)?;
+    let (map, bricks) = std::fs::File::open(&path)
         .ok()
-        .and_then(|bytes| bri_world::build::decode_header(&bytes).ok())
+        .and_then(|file| bri_world::build::read_header(file).ok())
         .map_or_else(
             || ("an unknown map".to_string(), 0),
             |(world, bricks)| (saves.map_name(&world.map_id), bricks),
         );
     Some(Left {
         path,
-        written: crate::saves::modified_date(seconds),
+        written,
         map,
         bricks,
     })
@@ -68,12 +73,23 @@ pub fn question(left: &Left, why: Option<&str>) -> bri_ui::api::Question {
 /// Keep the left snapshot as an ordinary save ("Recovered <date>") in its
 /// map's saves, then remove it. Returns the save's name.
 pub fn keep(state_dir: &Path, saves: &crate::saves::Store) -> Result<String> {
-    let left = left(state_dir, saves).context("There is no build to recover")?;
-    let build = bri_world::build::decode(&std::fs::read(&left.path)?)
-        .context("The recovered build is damaged")?;
+    let (path, written) = left_file(state_dir).context("There is no build to recover")?;
+    let build = {
+        let bytes = bri_world::build::read_bytes(std::fs::File::open(&path)?)?;
+        bri_world::build::decode(&bytes).context("The recovered build is damaged")?
+    };
+    keep_decoded(state_dir, saves, &written, build)
+}
+
+fn keep_decoded(
+    state_dir: &Path,
+    saves: &crate::saves::Store,
+    written: &str,
+    build: bri_world::build::SavedBuild,
+) -> Result<String> {
     let stem = format!(
         "Recovered {}",
-        left.written.trim_end_matches('Z').replace(':', ".")
+        written.trim_end_matches('Z').replace(':', ".")
     );
     let taken: Vec<String> = saves
         .list()?
@@ -112,15 +128,21 @@ pub enum Room {
 /// only). An error (the save could not be written) leaves the slot taken,
 /// and the new game then keeps no snapshot rather than lose the old one.
 pub fn make_room(state_dir: &Path, saves: &crate::saves::Store) -> Result<Room> {
-    let Some(left) = left(state_dir, saves) else {
+    let Some((path, written)) = left_file(state_dir) else {
         return Ok(Room::Free);
     };
-    if bri_world::build::decode(&std::fs::read(&left.path)?).is_err() {
-        let aside = left.path.with_file_name("hosted-world.damaged.build");
-        std::fs::rename(&left.path, &aside)?;
-        return Ok(Room::SetAside(aside));
+    let decoded = {
+        let bytes = bri_world::build::read_bytes(std::fs::File::open(&path)?)?;
+        bri_world::build::decode(&bytes)
+    };
+    match decoded {
+        Ok(build) => keep_decoded(state_dir, saves, &written, build).map(Room::Kept),
+        Err(_) => {
+            let aside = path.with_file_name("hosted-world.damaged.build");
+            std::fs::rename(&path, &aside)?;
+            Ok(Room::SetAside(aside))
+        }
     }
-    keep(state_dir, saves).map(Room::Kept)
 }
 
 /// Remove the left snapshot.
@@ -167,6 +189,14 @@ mod tests {
         // Kept again (a second crash at the same minute): its own name.
         std::fs::write(&slot, bri_world::build::encode(&build)?)?;
         assert_ne!(keep(state.path(), &saves)?, name);
+        // Starting another host keeps a valid left snapshot by the same
+        // ordinary-save path, without reopening/decoding the snapshot twice.
+        std::fs::write(&slot, bri_world::build::encode(&build)?)?;
+        let Room::Kept(saved) = make_room(state.path(), &saves)? else {
+            anyhow::bail!("valid snapshot was not kept");
+        };
+        assert_eq!(saves.load("One", &saved)?.minigame, build.minigame);
+        assert!(!slot.exists());
         std::fs::write(&slot, b"anything")?;
         discard(state.path())?;
         assert!(left(state.path(), &saves).is_none());

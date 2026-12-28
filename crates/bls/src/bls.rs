@@ -230,28 +230,38 @@ fn read_with_header(
             },
         ),
     };
-    let lines: Vec<_> = text.lines().collect();
-    ensure!(lines.iter().all(|l| l.len() <= 65536), "Oversized BLS line");
+    // Validate line size without materializing a pointer and length for
+    // every line. A 128 MiB file of newlines is not a 2 GiB index.
+    ensure!(text.lines().all(|l| l.len() <= 65536), "Oversized BLS line");
+    let mut lines = text.lines().enumerate();
     ensure!(
-        lines.first().is_some_and(|l| header(l)),
+        lines.next().is_some_and(|(_, l)| header(l)),
         "Unrecognized BLS header"
     );
     let description_count: usize = lines
-        .get(1)
+        .next()
         .context("Missing description count")?
+        .1
         .trim()
         .parse()
         .context("Unreadable description count")?;
-    ensure!(
-        description_count <= 4096 && lines.len() >= description_count + 66,
-        "Truncated BLS header/palette"
-    );
-    let mut at = 2 + description_count;
-    let palette = lines[at..at + 64]
-        .iter()
-        .map(|l| palette_color(l))
-        .collect();
-    at += 64;
+    ensure!(description_count <= 4096, "Truncated BLS header/palette");
+    let mut description = Vec::with_capacity(description_count);
+    for _ in 0..description_count {
+        description.push(
+            lines
+                .next()
+                .context("Truncated BLS header/palette")?
+                .1
+                .to_owned(),
+        );
+    }
+    let mut palette = Vec::with_capacity(64);
+    for _ in 0..64 {
+        palette.push(palette_color(
+            lines.next().context("Truncated BLS header/palette")?.1,
+        ));
+    }
     let mut names = BTreeMap::new();
     for b in &catalog.bricks {
         // v20 builds this lookup in declaration order (allGameScripts:2608).
@@ -261,16 +271,13 @@ fn read_with_header(
         }
     }
     let mut world = World::new(name.into(), map_id.into(), palette);
-    world.description = lines[2..2 + description_count]
-        .iter()
-        .map(|s| (*s).into())
-        .collect();
+    world.description = description;
     world.source_sha256 = Some(format!("{:x}", Sha256::digest(bytes)));
     world.source_encoding = Some(encoding.into());
     let palette_len = world.palette.len();
     let mut last = None;
     let mut skipped = Skipped::default();
-    for (index, line) in lines.iter().enumerate().skip(at) {
+    for (index, line) in lines {
         // `Linecount` usually follows the colorset, but is only a hint.
         if line.is_empty() || line.starts_with("Linecount") {
             continue;
@@ -289,7 +296,7 @@ fn read_with_header(
             };
             brick.source_records.push(SourceRecord {
                 line: (index + 1) as u32,
-                text: (*line).into(),
+                text: line.into(),
                 diagnostic,
             });
             continue;
@@ -299,9 +306,15 @@ fn read_with_header(
             ensure_or(!display.trim().is_empty(), "without a brick name")?;
             // Words are single-space separated: an empty print is an
             // empty word between the colour and the effects.
-            let words: Vec<_> = fields.trim_start_matches(' ').split(' ').collect();
+            let mut words = [""; 12];
+            let mut count = 0;
+            for word in fields.trim_start_matches(' ').split(' ').take(words.len()) {
+                words[count] = word;
+                count += 1;
+            }
+            let words = &words[..count];
             let mut position = [0.0; 3];
-            for (axis, word) in position.iter_mut().zip(&words) {
+            for (axis, word) in position.iter_mut().zip(words) {
                 *axis = number(word).map_err(|_| "with an unreadable position")?;
             }
             ensure_or(words.len() >= 3, "with an unreadable position")?;
@@ -352,7 +365,7 @@ fn read_with_header(
             }
             brick.source_records.push(SourceRecord {
                 line: (index + 1) as u32,
-                text: (*line).into(),
+                text: line.into(),
                 diagnostic: (!diagnostics.is_empty()).then(|| diagnostics.join("; ")),
             });
             brick
@@ -746,5 +759,23 @@ mod tests {
             assert_eq!(world.bricks.len(), 2);
             assert!(read_counting(source.as_bytes(), &stock(), "dup", "map/t").is_err());
         }
+    }
+    #[test]
+    fn streamed_lines_preserve_source_indices_and_validate_the_entire_input() {
+        let mut source = header("Blank lines", false);
+        source.push_str(
+            &"
+"
+            .repeat(4096),
+        );
+        let line = source.lines().count() + 1;
+        source += "2x2 Brick\" 0 0 0.3 0 1 0  0 0 1 1 1
++-CUSTOM keep
+";
+        let parsed = read(source.as_bytes(), &stock(), "t", "m").unwrap();
+        assert_eq!(parsed.bricks[&1].source_records[0].line, line as u32);
+        assert_eq!(parsed.bricks[&1].source_records[1].line, line as u32 + 1);
+        let oversized = source + &"x".repeat(65537);
+        assert!(read(oversized.as_bytes(), &stock(), "t", "m").is_err());
     }
 }

@@ -659,7 +659,7 @@ impl Session {
                 .min(
                     PIECES_PER_BLAST.saturating_sub(self.simulation.damage_family_part_count(root)),
                 )
-                .min(bri_world::MAX_BRICKS.saturating_sub(self.simulation.state().bricks.len()));
+                .min(bri_world::MAX_BRICKS.saturating_sub(self.simulation.state().brick_count()));
             let reach = job.reach.expect("split reach");
             let Some(plan) = fracture::split(
                 self.simulation.index_bounds(id),

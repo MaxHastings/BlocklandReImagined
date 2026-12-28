@@ -13,7 +13,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, watch};
 /// Called once after the pinned host authenticates admission, before world
 /// chunk assembly. Must not block; errors cancel and close the pending join.
 pub type VoiceReady = Arc<dyn Fn(crate::voice::VoiceLink) -> Result<()> + Send + Sync>;
@@ -26,14 +26,112 @@ impl Drop for PendingConnection {
     }
 }
 
+// Phase-specific decoders accept the existing server wire names, but
+// cannot materialize packed world graphs in a challenge or loading chat.
+#[derive(serde::Deserialize)]
+enum ChallengeReply {
+    Challenge { nonce: [u8; 32], listing: Listing },
+    Rejected(String),
+}
+#[derive(serde::Deserialize)]
+enum JoinReply {
+    Welcome {
+        owner: OwnerId,
+        administrator: bool,
+        resume: ResumeToken,
+        // Boxed so the reply enum stays small: the checkpoint is the whole
+        // world snapshot and every JoinReply value would otherwise carry it.
+        checkpoint: Box<Checkpoint>,
+    },
+    Rejected(String),
+    PackagesDiffer(Vec<bri_package::environment::Mismatch>),
+}
+#[derive(serde::Deserialize)]
+enum NearReply {
+    WorldChunk(#[serde(with = "crate::wire::bricks")] Vec<(bri_world::BrickId, bri_world::Brick)>),
+    Rejected(String),
+}
+#[derive(serde::Deserialize)]
+enum ArrivalReply {
+    Arrived {
+        owner: OwnerId,
+        name: String,
+        arrival: ResumeToken,
+        chat_cursor: u64,
+    },
+    Rejected(String),
+}
+#[derive(serde::Deserialize)]
+enum LobbyNotice {
+    Chat(String),
+    Sound(String),
+    Kill(bri_sim::session::KillLine),
+}
+impl From<LobbyNotice> for bri_sim::session::Notice {
+    fn from(notice: LobbyNotice) -> Self {
+        match notice {
+            LobbyNotice::Chat(text) => Self::Chat(text),
+            LobbyNotice::Sound(sound) => Self::Sound(sound),
+            LobbyNotice::Kill(kill) => Self::Kill(kill),
+        }
+    }
+}
+#[derive(serde::Deserialize)]
+enum LobbyReply {
+    LobbyChat(Vec<bri_sim::session::ChatLine>),
+    LobbyTalking(Vec<String>),
+    LobbyPlayers(Vec<bri_sim::session::ConnectedPlayer>),
+    Notice(LobbyNotice),
+}
+type Expanded = (Vec<u8>, OwnedSemaphorePermit);
+fn expand_in_background(
+    frame: Vec<u8>,
+    bound: usize,
+    permit: OwnedSemaphorePermit,
+) -> tokio::task::JoinHandle<Result<Expanded>> {
+    tokio::task::spawn_blocking(move || {
+        let expanded = codec::expand_server_frame(&frame, bound)?;
+        Ok((expanded, permit))
+    })
+}
+
 enum Incoming {
-    Reliable(Box<Message>),
+    Reliable(Box<Message>, OwnedSemaphorePermit),
     Pose(Pose),
     Vehicle(bri_sim::session::VehiclePose),
     VehicleView(crate::protocol::VehicleView),
     Orb(Orb),
     Closed(String),
 }
+// Bounded queued reliable state. A frame that expands beyond the regular
+// decoded-frame budget can still arrive, but holds the entire queue allowance,
+// so a stalled renderer cannot accumulate many copies of an oversized world.
+fn reliable_cost(message: &Message, raw_bytes: usize) -> u32 {
+    let bricks: u64 = match message {
+        Message::WorldChunk(chunk) => chunk.iter().map(|(_, b)| b.stored_bound()).sum(),
+        Message::Update(delta) => delta
+            .bricks
+            .values()
+            .flatten()
+            .map(|b| b.stored_bound())
+            .sum(),
+        Message::Reply {
+            result: Ok(Reply::Saved(build)),
+            ..
+        } => build
+            .world
+            .bricks
+            .values()
+            .chain(&build.world.unloaded)
+            .map(|b| b.stored_bound())
+            .sum(),
+        _ => 0,
+    };
+    (raw_bytes as u64)
+        .max(bricks)
+        .clamp(1, codec::MAX_DECODED as u64) as u32
+}
+
 #[derive(Debug)]
 pub enum ClientEvent {
     Updated {
@@ -726,7 +824,7 @@ impl Client {
             JoinError::Connection(address, "the server stopped answering the join".into())
         })??;
         progress.begin(Stage::WaitingForServer, Unit::Steps, None);
-        let welcome: Message = codec::decode(
+        let welcome: JoinReply = codec::decode(
             &tokio::time::timeout(
                 Duration::from_secs(30),
                 codec::read_frame(&mut receive, codec::MAX_FRAME),
@@ -734,17 +832,16 @@ impl Client {
             .await??,
         )?;
         let (owner, administrator, resume, checkpoint) = match welcome {
-            Message::Welcome {
+            JoinReply::Welcome {
                 owner,
                 administrator,
                 resume,
                 checkpoint,
             } => (owner, administrator, resume, checkpoint),
-            Message::Rejected(reason) => return Err(JoinError::Rejected(reason).into()),
-            Message::PackagesDiffer(differences) => {
+            JoinReply::Rejected(reason) => return Err(JoinError::Rejected(reason).into()),
+            JoinReply::PackagesDiffer(differences) => {
                 return Err(PackagesDiffer(differences).into());
             }
-            _ => anyhow::bail!("Expected welcome"),
         };
         let (voice_inbox, voice_heard) = crate::voice::inbox();
         let (voice_activity_inbox, voice_activity) = crate::voice::activity_inbox();
@@ -809,38 +906,53 @@ impl Client {
                 .ok_or_else(|| {
                     anyhow::anyhow!("Welcome keeps a world this client did not offer")
                 })?;
-            WorldAssembly::kept(checkpoint, kept.bricks)?
+            WorldAssembly::kept(*checkpoint, kept.bricks)?
         } else {
-            WorldAssembly::new(checkpoint)?
+            WorldAssembly::new(*checkpoint)?
         };
-        // Frames are read as they arrive and decoded on blocking threads,
-        // several at once, then added in order.
+        // Decompress in parallel under one raw-byte budget, then restore
+        // exactly one packed graph and admit it into the cumulative world.
         let parallel = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+        let raw_budget = Arc::new(Semaphore::new(codec::MAX_DECODED));
         let mut decoding = std::collections::VecDeque::new();
+        let mut pending_frame = None;
         let mut read = 0;
         while read < chunks || !decoding.is_empty() {
             while read < chunks && decoding.len() < parallel {
-                let frame = tokio::time::timeout(
-                    Duration::from_secs(30),
-                    codec::read_frame(&mut receive, codec::MAX_FRAME),
-                )
-                .await??;
+                let (frame, bound) = if let Some(pending) = pending_frame.take() {
+                    pending
+                } else {
+                    let frame = tokio::time::timeout(
+                        Duration::from_secs(30),
+                        codec::read_frame(&mut receive, codec::MAX_FRAME),
+                    )
+                    .await??;
+                    let bound = codec::server_frame_bound(&frame)?;
+                    (frame, bound)
+                };
+                // This task drains the queue itself; never await bytes held
+                // by those queued results. Hold one compressed frame aside.
+                let permit = match raw_budget.clone().try_acquire_many_owned(bound as u32) {
+                    Ok(permit) => permit,
+                    Err(_) => {
+                        pending_frame = Some((frame, bound));
+                        break;
+                    }
+                };
                 read += 1;
-                decoding.push_back(tokio::task::spawn_blocking(move || {
-                    codec::decode::<Message>(&frame)
-                }));
+                decoding.push_back(expand_in_background(frame, bound, permit));
             }
             let Some(decoded) = decoding.pop_front() else {
-                break;
+                anyhow::bail!("Near transfer cannot reserve decoded bytes")
             };
-            match decoded.await?? {
-                Message::WorldChunk(chunk) => {
+            let (expanded, _permit) = decoded.await??;
+            match codec::from_bytes::<NearReply>(&expanded)? {
+                NearReply::WorldChunk(chunk) => {
                     let bricks = chunk.len() as u64;
                     world.add(chunk)?;
                     progress.advance(bricks);
                 }
-                Message::Rejected(reason) => anyhow::bail!("Join rejected: {reason}"),
-                _ => anyhow::bail!("Expected world chunk"),
+                NearReply::Rejected(reason) => anyhow::bail!("Join rejected: {reason}"),
             }
         }
         let (checkpoint, rest) = world.split(read)?;
@@ -855,15 +967,25 @@ impl Client {
         // Frames decode on blocking threads, several at once, and are handed
         // on in the order they arrived.
         let (decoded_tx, mut decoded_rx) =
-            mpsc::channel::<tokio::task::JoinHandle<Result<Message>>>(parallel);
+            mpsc::channel::<tokio::task::JoinHandle<Result<Expanded>>>(parallel);
         let reader = tokio::spawn(async move {
+            // Decompression can run in parallel but the expanded bytes share
+            // a single admission budget, reserved before allocation.
+            let raw_budget = Arc::new(Semaphore::new(codec::MAX_DECODED));
             loop {
                 let (handle, failed) = match codec::read_frame(&mut receive, codec::MAX_FRAME).await
                 {
-                    Ok(frame) => (
-                        tokio::task::spawn_blocking(move || codec::decode::<Message>(&frame)),
-                        false,
-                    ),
+                    Ok(frame) => match codec::server_frame_bound(&frame) {
+                        Ok(bound) => {
+                            let Ok(permit) =
+                                raw_budget.clone().acquire_many_owned(bound as u32).await
+                            else {
+                                break;
+                            };
+                            (expand_in_background(frame, bound, permit), false)
+                        }
+                        Err(error) => (tokio::spawn(async move { Err(error) }), true),
+                    },
                     Err(error) => (tokio::spawn(async move { Err(error) }), true),
                 };
                 if decoded_tx.send(handle).await.is_err() || failed {
@@ -872,15 +994,41 @@ impl Client {
             }
         });
         let forwarder = tokio::spawn(async move {
+            let budget = Arc::new(Semaphore::new(codec::MAX_DECODED));
             while let Some(decoded) = decoded_rx.recv().await {
+                // Restore one message's packed dictionary at a time, in
+                // stream order. Decompression alone is parallel above. This
+                // bounds the one decoded object graph awaiting queue space;
+                // a slow client cannot accumulate eight expanded worlds.
                 let message = match decoded.await {
-                    Ok(message) => message,
+                    Ok(Ok((body, raw_permit))) => {
+                        let raw_bytes = body.len();
+                        match tokio::task::spawn_blocking(move || {
+                            let _permit = raw_permit;
+                            let message = codec::from_bytes::<Message>(&body)?;
+                            Ok::<_, anyhow::Error>((message, raw_bytes))
+                        })
+                        .await
+                        {
+                            Ok(message) => message,
+                            Err(error) => Err(error.into()),
+                        }
+                    }
+                    Ok(Err(error)) => Err(error),
                     Err(error) => Err(error.into()),
                 };
                 match message {
-                    Ok(message) => {
+                    Ok((message, raw_bytes)) => {
+                        let permit = match budget
+                            .clone()
+                            .acquire_many_owned(reliable_cost(&message, raw_bytes))
+                            .await
+                        {
+                            Ok(permit) => permit,
+                            Err(_) => break,
+                        };
                         if reliable_events
-                            .send(Incoming::Reliable(Box::new(message)))
+                            .send(Incoming::Reliable(Box::new(message), permit))
                             .await
                             .is_err()
                         {
@@ -1007,16 +1155,16 @@ impl Client {
                 .context("Network receiver stopped")?;
             // The joined world's distant bricks arrive before any update.
             if let Some(rest) = self.joining.as_mut()
-                && let Incoming::Reliable(message) = &incoming
+                && let Incoming::Reliable(message, _) = &incoming
                 && matches!(**message, Message::WorldChunk(_))
             {
-                let Incoming::Reliable(message) = incoming else {
+                let Incoming::Reliable(message, _permit) = incoming else {
                     unreachable!()
                 };
                 let Message::WorldChunk(chunk) = *message else {
                     unreachable!()
                 };
-                let ids = rest.add(&mut self.replica.world, chunk)?;
+                let ids = rest.add(&mut self.replica, chunk)?;
                 self.progress.advance(ids.len() as u64);
                 if rest.done() {
                     self.joining = None;
@@ -1031,7 +1179,7 @@ impl Client {
             // them; datagrams about the old or half-loaded map are dropped.
             if self.changing_map.is_some() {
                 match incoming {
-                    Incoming::Reliable(message) => match *message {
+                    Incoming::Reliable(message, _permit) => match *message {
                         Message::WorldChunk(chunk) => {
                             let Some(world) = self.changing_map.as_mut() else {
                                 unreachable!()
@@ -1059,13 +1207,13 @@ impl Client {
                     | Incoming::Vehicle(_)
                     | Incoming::VehicleView(_)
                     | Incoming::Orb(_)
-            ) || matches!(&incoming, Incoming::Reliable(m) if matches!(**m, Message::Update(_)))
+            ) || matches!(&incoming, Incoming::Reliable(m, _) if matches!(**m, Message::Update(_)))
             {
                 self.updates
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             return match incoming {
-                Incoming::Reliable(message) => match *message {
+                Incoming::Reliable(message, _permit) => match *message {
                     Message::Update(delta) => {
                         let world_changed = !delta.bricks.is_empty() || delta.palette.is_some();
                         let changed_bricks = delta.bricks.keys().copied().collect();
@@ -1349,6 +1497,63 @@ pub enum ArrivalEvent {
     /// The connection ended, with why.
     Closed(String),
 }
+// Chat/notice history has a bounded lossy queue, while the current roster
+// and typing state are snapshots. Never lose the last roster just because
+// the game is busy loading; the host only re-sends it when it changes.
+struct ArrivalInbox {
+    transient: broadcast::Receiver<ArrivalEvent>,
+    players: watch::Receiver<Option<Vec<bri_sim::session::ConnectedPlayer>>>,
+    talking: watch::Receiver<Option<Vec<String>>>,
+}
+impl ArrivalInbox {
+    fn try_next(&mut self) -> Option<ArrivalEvent> {
+        if self.players.has_changed().unwrap_or(false) {
+            return self
+                .players
+                .borrow_and_update()
+                .clone()
+                .map(ArrivalEvent::Players);
+        }
+        if self.talking.has_changed().unwrap_or(false) {
+            return self
+                .talking
+                .borrow_and_update()
+                .clone()
+                .map(ArrivalEvent::Talking);
+        }
+        loop {
+            match self.transient.try_recv() {
+                Ok(event) => return Some(event),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => return None,
+            }
+        }
+    }
+    async fn next(&mut self) -> Option<ArrivalEvent> {
+        loop {
+            if let Some(event) = self.try_next() {
+                return Some(event);
+            }
+            tokio::select! {
+                changed = self.players.changed(), if self.players.has_changed().is_ok() => {
+                    if changed.is_ok() {
+                        return self.players.borrow_and_update().clone().map(ArrivalEvent::Players);
+                    }
+                }
+                changed = self.talking.changed(), if self.talking.has_changed().is_ok() => {
+                    if changed.is_ok() {
+                        return self.talking.borrow_and_update().clone().map(ArrivalEvent::Talking);
+                    }
+                }
+                event = self.transient.recv() => match event {
+                    Ok(event) => return Some(event),
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        }
+    }
+}
 /// The connection v20 makes before its loading screen: the host accepts
 /// the player and announces them as connected while they download the
 /// server's Add-Ons and load the map, and they read and send chat
@@ -1369,7 +1574,7 @@ pub struct Arrival {
     pub listing: Listing,
     voice: crate::voice::VoiceLink,
     say: mpsc::Sender<LobbyRequest>,
-    events: mpsc::Receiver<ArrivalEvent>,
+    events: ArrivalInbox,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 impl Arrival {
@@ -1426,16 +1631,16 @@ impl Arrival {
         .map_err(|_| {
             JoinError::Connection(address, "the server stopped answering the join".into())
         })??;
-        let (owner, name, ticket, chat_cursor) = match codec::decode::<Message>(&answer)? {
-            Message::Arrived {
-                owner,
-                name,
-                arrival,
-                chat_cursor,
-            } => (owner, name, arrival, chat_cursor),
-            Message::Rejected(reason) => return Err(JoinError::Rejected(reason).into()),
-            _ => anyhow::bail!("Expected the host to accept the connection"),
-        };
+        let (owner, name, ticket, chat_cursor) =
+            match codec::decode_control::<ArrivalReply>(&answer, codec::MAX_HELLO)? {
+                ArrivalReply::Arrived {
+                    owner,
+                    name,
+                    arrival,
+                    chat_cursor,
+                } => (owner, name, arrival, chat_cursor),
+                ArrivalReply::Rejected(reason) => return Err(JoinError::Rejected(reason).into()),
+            };
         let (voice_inbox, voice_heard) = crate::voice::inbox();
         let (activity_inbox, voice_activity) = crate::voice::activity_inbox();
         let voice =
@@ -1446,26 +1651,40 @@ impl Arrival {
                 crate::voice::receive_downstream(&bytes, &voice_inbox, &activity_inbox);
             }
         });
-        let (events_tx, events) = mpsc::channel(64);
-        let closed = events_tx.clone();
+        let (events_tx, transient) = broadcast::channel(64);
+        let (players_tx, players) = watch::channel(None);
+        let (talking_tx, talking) = watch::channel(None);
+        let events = ArrivalInbox {
+            transient,
+            players,
+            talking,
+        };
         let reader_connection = connection.clone();
         let reader = tokio::spawn(async move {
             loop {
                 let message = match codec::read_frame(&mut receive, codec::MAX_FRAME).await {
-                    Ok(frame) => codec::decode::<Message>(&frame),
+                    Ok(frame) => {
+                        codec::decode_control::<LobbyReply>(&frame, codec::PLAYER_MAX_REQUEST)
+                    }
                     Err(error) => Err(error),
                 };
                 let event = match message {
-                    Ok(Message::LobbyChat(lines)) if lines.len() <= 100 => {
+                    Ok(LobbyReply::LobbyChat(lines)) if lines.len() <= 100 => {
                         ArrivalEvent::Chat(lines)
                     }
-                    Ok(Message::LobbyTalking(names)) => ArrivalEvent::Talking(names),
-                    Ok(Message::LobbyPlayers(players))
+                    Ok(LobbyReply::LobbyTalking(names))
+                        if names.len() <= bri_sim::session::MAX_PARTICIPANTS =>
+                    {
+                        talking_tx.send_replace(Some(names));
+                        continue;
+                    }
+                    Ok(LobbyReply::LobbyPlayers(players))
                         if players.len() <= bri_sim::session::MAX_PARTICIPANTS =>
                     {
-                        ArrivalEvent::Players(players)
+                        players_tx.send_replace(Some(players));
+                        continue;
                     }
-                    Ok(Message::Notice(notice)) => ArrivalEvent::Notice(notice),
+                    Ok(LobbyReply::Notice(notice)) => ArrivalEvent::Notice(notice.into()),
                     Ok(_) => continue,
                     Err(error) => {
                         let reason = match reader_connection.close_reason() {
@@ -1475,13 +1694,13 @@ impl Arrival {
                             Some(reason) => reason.to_string(),
                             None => error.to_string(),
                         };
-                        let _ = closed.send(ArrivalEvent::Closed(reason)).await;
+                        let _ = events_tx.send(ArrivalEvent::Closed(reason));
                         break;
                     }
                 };
                 // A player not reading (the game is busy loading) loses
                 // the oldest lines, never the connection.
-                let _ = events_tx.try_send(event);
+                let _ = events_tx.send(event);
             }
         });
         let (say, mut said) = mpsc::channel::<LobbyRequest>(16);
@@ -1528,11 +1747,11 @@ impl Arrival {
     }
     /// What the host sent that has not been taken yet.
     pub fn try_next(&mut self) -> Option<ArrivalEvent> {
-        self.events.try_recv().ok()
+        self.events.try_next()
     }
     /// The next thing the host sends; `None` once the connection is gone.
     pub async fn next(&mut self) -> Option<ArrivalEvent> {
-        self.events.recv().await
+        self.events.next().await
     }
     /// Leave: the host tells everyone the player left, unless the game
     /// join already spawned them.
@@ -1620,10 +1839,10 @@ async fn begin(
     .map_err(|_| {
         JoinError::Connection(address, "the server stopped answering the join".into())
     })??;
-    let (nonce, listing) = match codec::decode::<Message>(&frame)? {
-        Message::Challenge { nonce, listing } => (nonce, listing),
-        Message::Rejected(reason) => return Err(JoinError::Rejected(reason).into()),
-        _ => anyhow::bail!("Expected identity challenge"),
+    let (nonce, listing) = match codec::decode_control::<ChallengeReply>(&frame, codec::MAX_HELLO)?
+    {
+        ChallengeReply::Challenge { nonce, listing } => (nonce, listing),
+        ChallengeReply::Rejected(reason) => return Err(JoinError::Rejected(reason).into()),
     };
     listing.validate()?;
     Ok(Opened {
@@ -1781,3 +2000,90 @@ pub const CONNECTION_LOST: &str = "Lost the connection to the server";
 #[cfg(test)]
 #[path = "client/control_tests.rs"]
 mod control_tests;
+
+#[cfg(test)]
+mod reliable_budget_tests {
+    use super::*;
+    #[test]
+    fn phase_decoders_accept_actual_wire_names_and_refuse_packed_worlds_in_lobby() {
+        let challenge = Message::Challenge {
+            nonce: [1; 32],
+            listing: Listing {
+                name: "server".into(),
+                map: "Slate".into(),
+                players: 1,
+                max_players: 8,
+            },
+        };
+        let frame = codec::encode(&challenge).unwrap();
+        assert!(
+            matches!(codec::decode_control::<ChallengeReply>(&frame, codec::MAX_HELLO).unwrap(), ChallengeReply::Challenge { nonce, .. } if nonce == [1; 32])
+        );
+        let chat = Message::Notice(bri_sim::session::Notice::Chat("hello".into()));
+        let frame = codec::encode(&chat).unwrap();
+        assert!(
+            matches!(codec::decode_control::<LobbyReply>(&frame, codec::PLAYER_MAX_REQUEST).unwrap(), LobbyReply::Notice(LobbyNotice::Chat(text)) if text == "hello")
+        );
+        let brick = bri_world::Brick::new(
+            bri_world::ContentRef::Resolved("v20.brick.test".into()),
+            [0.; 3],
+            1,
+        );
+        let frame = codec::encode(&Message::WorldChunk(vec![(1, brick)])).unwrap();
+        assert!(codec::decode_control::<LobbyReply>(&frame, codec::PLAYER_MAX_REQUEST).is_err());
+        assert!(codec::decode_control::<ChallengeReply>(&frame, codec::MAX_HELLO).is_err());
+        assert!(
+            matches!(codec::decode::<NearReply>(&frame).unwrap(), NearReply::WorldChunk(chunk) if chunk.len() == 1)
+        );
+        let huge = codec::encode(&Message::Rejected("a".repeat(codec::MAX_HELLO + 1))).unwrap();
+        assert!(codec::decode_control::<ChallengeReply>(&huge, codec::MAX_HELLO).is_err());
+    }
+
+    #[tokio::test]
+    async fn loading_inbox_keeps_latest_snapshots_when_transient_history_overflows() {
+        let (tx, transient) = broadcast::channel(2);
+        let (players_tx, players) = watch::channel(None);
+        let (talking_tx, talking) = watch::channel(None);
+        let mut inbox = ArrivalInbox {
+            transient,
+            players,
+            talking,
+        };
+        players_tx.send_replace(Some(Vec::new()));
+        talking_tx.send_replace(Some(vec!["old".into()]));
+        talking_tx.send_replace(Some(vec!["current".into()]));
+        for i in 0..5 {
+            tx.send(ArrivalEvent::Closed(i.to_string())).unwrap();
+        }
+        assert!(matches!(inbox.try_next(), Some(ArrivalEvent::Players(rows)) if rows.is_empty()));
+        assert!(
+            matches!(inbox.try_next(), Some(ArrivalEvent::Talking(names)) if names == ["current"])
+        );
+        assert!(matches!(inbox.next().await, Some(ArrivalEvent::Closed(reason)) if reason == "3"));
+        assert!(matches!(inbox.next().await, Some(ArrivalEvent::Closed(reason)) if reason == "4"));
+        drop((tx, players_tx, talking_tx));
+        assert!(inbox.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn queued_bricks_charge_expanded_content_and_release_with_message() {
+        let brick = bri_world::Brick::new(
+            bri_world::ContentRef::Resolved("a".repeat(512)),
+            [0.0; 3],
+            1,
+        );
+        let message = Message::WorldChunk(vec![(1, brick.clone()), (2, brick)]);
+        let cost = reliable_cost(&message, 40);
+        assert!(cost > 1000);
+        let budget = Arc::new(Semaphore::new(cost as usize));
+        let permit = budget.clone().acquire_many_owned(cost).await.unwrap();
+        let incoming = Incoming::Reliable(Box::new(message), permit);
+        assert!(budget.clone().try_acquire_owned().is_err());
+        drop(incoming);
+        assert!(budget.try_acquire_owned().is_ok());
+        assert_eq!(
+            reliable_cost(&Message::Rejected("no".into()), codec::MAX_DECODED + 1),
+            codec::MAX_DECODED as u32
+        );
+    }
+}

@@ -95,11 +95,46 @@ pub struct ItemSpawners {
     contacts: ContactIndex,
 }
 impl ItemSpawners {
+    /// Only a placeable, non-bot-hole brick with an available item creates a
+    /// static source. A saved reference can remain without reserving a slot.
+    fn static_bounds(
+        &self,
+        item: Option<&ContentRef>,
+        definition: Option<&crate::definitions::Definition>,
+    ) -> Option<&ItemBounds> {
+        let Some(ContentRef::Resolved(item)) = item else {
+            return None;
+        };
+        definition.filter(|d| d.bot.is_none())?;
+        self.bounds.get(item)
+    }
+    fn has_static_source(
+        &self,
+        brick: &Brick,
+        definitions: &crate::definitions::Definitions,
+    ) -> bool {
+        self.static_bounds(brick.item_spawn.item.as_ref(), definitions.get(brick).ok())
+            .is_some()
+    }
     pub fn validate_edit(
         &self,
         world: &bri_world::World,
+        definitions: &crate::definitions::Definitions,
         id: BrickId,
         edit: &bri_world::authority::Edit,
+    ) -> Result<()> {
+        self.validate_edit_with_pending(world, definitions, id, edit, 0)
+    }
+
+    /// Validate an edit while earlier accepted edits in the same batch are
+    /// still only pending. A negative delta represents a removed static source.
+    pub fn validate_edit_with_pending(
+        &self,
+        world: &bri_world::World,
+        definitions: &crate::definitions::Definitions,
+        id: BrickId,
+        edit: &bri_world::authority::Edit,
+        pending_static_delta: i64,
     ) -> Result<()> {
         if self.bounds.is_empty() {
             return Ok(());
@@ -109,36 +144,57 @@ impl ItemSpawners {
             if let Some(ContentRef::Resolved(item)) = &properties.item_spawn.item {
                 // A brick keeps an item this server leaves out (see
                 // `reconcile`), so a wrench Send that leaves it alone passes.
-                let kept = world
-                    .bricks
-                    .get(&id)
-                    .is_some_and(|b| b.item_spawn.item == properties.item_spawn.item);
+                let brick = world.bricks.get(&id).context("Missing static item brick")?;
+                let kept = brick.item_spawn.item == properties.item_spawn.item;
                 ensure!(
                     kept || self.bounds.contains_key(item),
                     "Missing authored item bounds: {item}"
                 );
-                let others = world
-                    .bricks
-                    .iter()
-                    .filter(|(other, brick)| {
-                        **other != id
-                            && matches!(brick.item_spawn.item, Some(ContentRef::Resolved(_)))
-                    })
-                    .count();
-                ensure!(others < MAX_STATIC_ITEMS, "Static item capacity exceeded");
+                if self
+                    .static_bounds(
+                        properties.item_spawn.item.as_ref(),
+                        definitions.get(brick).ok(),
+                    )
+                    .is_some()
+                {
+                    let others = world
+                        .bricks
+                        .iter()
+                        .filter(|(other, brick)| {
+                            **other != id && self.has_static_source(brick, definitions)
+                        })
+                        .count() as i64
+                        + pending_static_delta;
+                    ensure!(
+                        others < MAX_STATIC_ITEMS as i64,
+                        "Static item capacity exceeded"
+                    );
+                }
             }
         }
         Ok(())
     }
+
+    /// Static-source change caused by one accepted edit, for batch admission.
+    pub fn static_source_delta(
+        &self,
+        before: &Brick,
+        after: &Brick,
+        definitions: &crate::definitions::Definitions,
+    ) -> i64 {
+        self.has_static_source(after, definitions) as i64
+            - self.has_static_source(before, definitions) as i64
+    }
     pub fn validate_append<'a>(
         &self,
         world: &bri_world::World,
+        definitions: &crate::definitions::Definitions,
         bricks: impl IntoIterator<Item = &'a Brick>,
     ) -> Result<()> {
         if self.bounds.is_empty() {
             return Ok(());
         }
-        let spawns = |b: &Brick| matches!(&b.item_spawn.item, Some(ContentRef::Resolved(item)) if self.bounds.contains_key(item));
+        let spawns = |b: &Brick| self.has_static_source(b, definitions);
         let mut count = world.bricks.values().filter(|b| spawns(b)).count();
         // An item this server doesn't have (its Add-On is off) is left out
         // when the brick is placed, as `reconcile` does; the save still loads.
@@ -185,18 +241,18 @@ impl ItemSpawners {
         };
         // A saved item whose Add-On is off on this server spawns nothing; the
         // brick keeps naming it, so it comes back when the Add-On does.
-        let Some(&bounds) = self.bounds.get(item) else {
-            self.remove(id);
-            return Ok(());
-        };
-        let definition = definitions.get(brick)?;
-        // V21 hides a hole brick's item (`fxDTSBrick::setItem` on an
-        // `isBotHole` brick): the item is the bot's to carry, so a
-        // catalog `bot` brick never spawns a static copy of it.
-        if definition.bot.is_some() {
+        // V21's bot-hole item belongs to the bot, never a static copy.
+        // Apply the same eligibility as edit and load capacity checks.
+        if !self.bounds.contains_key(item) {
             self.remove(id);
             return Ok(());
         }
+        let definition = definitions.get(brick)?;
+        let Some(&bounds) = self.static_bounds(brick.item_spawn.item.as_ref(), Some(definition))
+        else {
+            self.remove(id);
+            return Ok(());
+        };
         let position = placement(brick, &definition.mesh, bounds)?;
         ensure!(
             self.items.contains_key(&id) || self.items.len() < MAX_STATIC_ITEMS,

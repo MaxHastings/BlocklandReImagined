@@ -41,10 +41,10 @@ impl BrickFields {
             serde_json::to_vec(&value)?.len() <= MAX_FIELD_BYTES,
             "a brick value is at most {MAX_FIELD_BYTES} bytes"
         );
-        let fields = self.by_brick.entry(brick).or_default();
-        if !fields.contains_key(&key) {
+        let fields = self.by_brick.get(&brick);
+        if fields.is_none_or(|fields| !fields.contains_key(&key)) {
             ensure!(
-                fields.len() < MAX_FIELDS_PER_BRICK,
+                fields.is_none_or(|fields| fields.len() < MAX_FIELDS_PER_BRICK),
                 "a brick carries at most {MAX_FIELDS_PER_BRICK} values"
             );
             ensure!(
@@ -53,7 +53,7 @@ impl BrickFields {
             );
             self.count += 1;
         }
-        fields.insert(key, value);
+        self.by_brick.entry(brick).or_default().insert(key, value);
         Ok(())
     }
     /// A brick is gone: so are its values.
@@ -133,5 +133,27 @@ mod tests {
         fields.forget(1);
         assert_eq!(fields.count, 0);
         assert_eq!(fields.get(1, "a:locked"), None);
+    }
+    #[test]
+    fn global_cap_rejections_do_not_create_empty_brick_maps() {
+        let mut fields = BrickFields::default();
+        for id in 0..(MAX_FIELDS / MAX_FIELDS_PER_BRICK) as u64 {
+            for k in 0..MAX_FIELDS_PER_BRICK {
+                fields.set(id, format!("a:{k}"), Some(1.into())).unwrap();
+            }
+        }
+        assert_eq!(fields.count, MAX_FIELDS);
+        let maps = fields.by_brick.len();
+        for id in 10_000..10_032 {
+            assert!(fields.set(id, "a:one".into(), Some(1.into())).is_err());
+            assert!(!fields.by_brick.contains_key(&id));
+        }
+        assert_eq!(fields.by_brick.len(), maps);
+        assert_eq!(fields.count, MAX_FIELDS);
+        fields.set(0, "a:0".into(), Some(2.into())).unwrap();
+        assert_eq!(fields.get(0, "a:0"), Some(&2.into()));
+        fields.set(0, "a:0".into(), None).unwrap();
+        fields.set(10_000, "a:one".into(), Some(1.into())).unwrap();
+        assert_eq!(fields.count, MAX_FIELDS);
     }
 }

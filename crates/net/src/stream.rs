@@ -472,9 +472,14 @@ impl WeaponStream {
         let coasted: BTreeMap<u64, &Projectile> =
             self.sent.projectiles.iter().map(|p| (p.id, p)).collect();
         for p in &current.projectiles {
-            if coasted
-                .get(&p.id)
-                .is_none_or(|sent| !projectile_same(sent, p))
+            // The regular stream's coasted pose is not authoritative for a
+            // newly joined client, whose checkpoint came from another tick.
+            // One bounded resync when players join avoids silently retaining a
+            // different trajectory until the projectile is removed.
+            if !joined.is_empty()
+                || coasted
+                    .get(&p.id)
+                    .is_none_or(|sent| !projectile_same(sent, p))
             {
                 delta.projectiles.push(p.clone());
             }
@@ -1269,6 +1274,11 @@ mod tests {
         let (_, long) = merge_movement(batch(40, 1), batch(80, 41));
         assert_eq!(long.len(), MAX_MOVEMENT_BATCH);
         assert_eq!(long.last(), Some(&input(0.08)));
+        let (_, input_tail) = merge_movement(
+            (u64::MAX - 1, vec![input(0.1)]),
+            (u64::MAX, vec![input(0.2)]),
+        );
+        assert_eq!(input_tail, [input(0.1), input(0.2)]);
     }
 
     #[test]
@@ -1325,6 +1335,33 @@ mod tests {
         next.apply(&mut joiner).unwrap();
         assert_eq!(client, host);
         assert_eq!(joiner, host);
+        // A scale-only change is public state, not a pose-only packet.
+        let mut larger = zombie(3, 9.5);
+        larger.scale = 2.0;
+        let delta = EntityDelta::between(&mut host, vec![larger.clone()]).unwrap();
+        assert!(delta.moved.is_empty());
+        assert_eq!(delta.changed, [larger]);
+        delta.apply(&mut client).unwrap();
+        assert_eq!(client, host);
+    }
+
+    #[test]
+    fn a_joiner_receives_a_correction_even_when_the_regular_stream_matches() {
+        let mut stream = WeaponStream::default();
+        let exact = rocket(1, glam::Vec3::ZERO);
+        let current = WeaponView {
+            projectiles: vec![exact.clone()],
+            ..Default::default()
+        };
+        stream.reset(current.clone(), 0, BTreeMap::new());
+        let mut joiner = current.clone();
+        joiner.projectiles[0].position.x += 1.0;
+        stream.joined(&joiner);
+        let delta = stream.delta(&current, 0).expect("join correction");
+        assert_eq!(delta.projectiles, vec![exact]);
+        delta.apply(&mut joiner).unwrap();
+        assert_eq!(joiner, current);
+        assert!(stream.delta(&current, 0).is_none());
     }
 
     #[test]

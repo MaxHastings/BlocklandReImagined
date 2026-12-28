@@ -145,7 +145,12 @@ impl Session {
             );
         }
         if !self.breakables.hidden.contains(&index) {
-            self.breakables.hiding.insert(index, tick + HIDE_TICKS);
+            // Each repeat may play sound, but cannot postpone the first
+            // scheduled collision removal after the shape has broken.
+            self.breakables
+                .hiding
+                .entry(index)
+                .or_insert(tick + HIDE_TICKS);
         }
     }
     /// `setHidden(1)`: the shape stops colliding.

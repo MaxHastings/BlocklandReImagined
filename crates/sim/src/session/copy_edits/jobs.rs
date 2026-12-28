@@ -2,10 +2,11 @@
 //! copy jobs, a slice each tick. Cutting and painting all or none first
 //! check every brick, then change them; a brick that went meanwhile is
 //! passed over, and one whose trust went is left as it is.
+use super::super::quotas::QuotaDelta;
 use super::*;
 use crate::session::copy_jobs::{CopyWork, Ending, Progress};
 use crate::simulation::{spend, work};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// A player changing the bricks a copy took, with the trust they had.
 struct Editor {
@@ -425,6 +426,8 @@ impl CopyWork for WrenchWork {
         let tick = s.simulation.state().tick;
         let mut changed = Vec::new();
         let mut stocked = Vec::new();
+        let mut quota_deltas = BTreeMap::<OwnerId, QuotaDelta>::new();
+        let mut static_delta = 0i64;
         while let Some(&id) = self.ids.get(self.next) {
             if !spend(budget, work::EDIT * 2) {
                 break;
@@ -442,7 +445,8 @@ impl CopyWork for WrenchWork {
             let mut next = self.fill.apply(brick);
             // The server's light, emitter and item limits, as the wrench.
             let mut properties = wrench_properties(&next);
-            s.quota_wrench(brick, &mut properties);
+            let delta = quota_deltas.get(&brick.owner).copied().unwrap_or_default();
+            s.quota_wrench_with_delta(brick, &mut properties, delta);
             if properties.light.is_none() && brick.light.is_none() {
                 next.light = None;
             }
@@ -458,7 +462,13 @@ impl CopyWork for WrenchWork {
             let edit = Edit::Properties(wrench_properties(&next));
             if s.tool_catalog.validate_edit(brick, &edit).is_err()
                 || s.item_spawners
-                    .validate_edit(s.simulation.state(), id, &edit)
+                    .validate_edit_with_pending(
+                        s.simulation.state(),
+                        &s.simulation.definitions,
+                        id,
+                        &edit,
+                        static_delta,
+                    )
                     .is_err()
             {
                 self.refused += 1;
@@ -467,6 +477,15 @@ impl CopyWork for WrenchWork {
             if next == *brick {
                 continue;
             }
+            // Only accepted edits affect later admission in this batch. The
+            // world itself remains unchanged until replace_many below.
+            quota_deltas
+                .entry(brick.owner)
+                .or_default()
+                .record(brick, &next);
+            static_delta +=
+                s.item_spawners
+                    .static_source_delta(brick, &next, &s.simulation.definitions);
             if next.item_spawn.item.is_some() && next.item_spawn != brick.item_spawn {
                 stocked.push(id);
             }

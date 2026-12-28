@@ -353,7 +353,7 @@ impl Sandbox {
             camera_frame,
             stopped: None,
             gpu_strikes: 0,
-            init_log: Vec::new(),
+            pending_frame: true,
             _ticker: self.ticker.clone(),
         };
         if let Ok(init) = addon
@@ -363,8 +363,8 @@ impl Sandbox {
             init.call(&mut addon.store, ())
                 .map_err(|e| stopped(&mut addon.store, e))?;
         }
-        // What start and init logged arrives with the first frame.
-        addon.init_log = std::mem::take(&mut addon.store.data_mut().frame.log);
+        // Start/init output remains pending for the first ordinary frame.
+        // This includes physics commands whose handles are already live.
         Ok(addon)
     }
 }
@@ -588,6 +588,7 @@ impl Shot {
         let fine = eye.is_finite()
             && eye.abs().max_element() <= 1.0e6
             && forward.is_finite()
+            && forward.length().is_finite()
             && forward.length() > 0.001
             && roll.is_finite()
             && roll.abs() <= std::f32::consts::TAU
@@ -744,7 +745,9 @@ pub struct AddOn {
     camera_frame: Option<TypedFunc<(f32, f32), ()>>,
     stopped: Option<Stopped>,
     gpu_strikes: u32,
-    init_log: Vec<String>,
+    /// Start/init and pre-render camera output must be delivered once by
+    /// the ordinary frame, under the same output budgets.
+    pending_frame: bool,
     _ticker: Arc<Ticker>,
 }
 
@@ -757,10 +760,9 @@ impl AddOn {
         let budgets = self.store.data().budgets.clone();
         {
             let state = self.store.data_mut();
-            state.frame = Frame {
-                log: std::mem::take(&mut self.init_log),
-                ..Frame::default()
-            };
+            if !self.pending_frame {
+                state.frame = Frame::default();
+            }
             state.focused = input.focused;
             state.controls = input.controls;
             let (eye, forward) = (input.eye, input.forward);
@@ -790,6 +792,7 @@ impl AddOn {
                 return Err(self.stop(reason));
             }
         }
+        self.pending_frame = false;
         Ok(&self.store.data().frame)
     }
 
@@ -828,6 +831,10 @@ impl AddOn {
         let budgets = self.store.data().budgets.clone();
         {
             let state = self.store.data_mut();
+            if !self.pending_frame {
+                state.frame = Frame::default();
+                self.pending_frame = true;
+            }
             state.shot = None;
             state.camera = [eye[0], eye[1], eye[2], forward[0], forward[1], forward[2]];
         }
@@ -839,9 +846,8 @@ impl AddOn {
             let reason = stopped(&mut self.store, e);
             return Err(self.stop(reason));
         }
-        // Lines it logged arrive with the next frame.
-        let log = std::mem::take(&mut self.store.data_mut().frame.log);
-        self.init_log.extend(log);
+        // All queued output belongs to the pending ordinary frame, not
+        // just the log. Never discard a live body creation/removal.
         Ok(self.store.data_mut().shot.take())
     }
 
@@ -1136,8 +1142,10 @@ fn link(linker: &mut Linker<HostState>, declared: &BTreeSet<Capability>) -> wasm
     linker.func_wrap(m, "log", |mut caller: Host<'_>, ptr: i32, len: i32| {
         let line = text(&mut caller, ptr, len, 1024)?;
         let state = caller.data_mut();
-        if state.frame.log_bytes + line.len() <= state.budgets.log_bytes_per_frame {
-            state.frame.log_bytes += line.len();
+        // Even a blank line occupies a queued record; it must spend budget.
+        let bytes = line.len().max(1);
+        if state.frame.log_bytes + bytes <= state.budgets.log_bytes_per_frame {
+            state.frame.log_bytes += bytes;
             state.frame.log.push(line);
         }
         Ok(())
@@ -2023,7 +2031,18 @@ fn link_pose(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
             let limit = caller.data().budgets.poses_per_frame;
             let poses = &mut caller.data_mut().frame.poses;
             match poses.iter().position(|p| p.player == player) {
-                Some(i) => poses[i].nodes.extend(nodes),
+                Some(i) if poses[i].nodes.len() + nodes.len() <= bodies::MAX_NODES => {
+                    poses[i].nodes.extend(nodes);
+                }
+                Some(_) => {
+                    return Err(over(
+                        &mut caller,
+                        format!(
+                            "more than {} node records for one player a frame",
+                            bodies::MAX_NODES
+                        ),
+                    ));
+                }
                 None if poses.len() < limit => poses.push(PlayerPose { player, nodes }),
                 None => {
                     return Err(over(

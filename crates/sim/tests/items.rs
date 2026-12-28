@@ -342,19 +342,40 @@ fn item_catalog_and_capacity_are_preflighted_before_world_mutation() {
         ..Default::default()
     };
     let edit = bri_world::authority::Edit::Properties(properties.clone());
-    assert!(spawners.validate_edit(&world, 1, &edit).is_ok());
-    assert!(spawners.validate_edit(&world, 5000, &edit).is_err());
-    assert!(spawners.validate_append(&world, [&brick()]).is_err());
+    assert!(
+        spawners
+            .validate_edit(&world, &definitions(), 1, &edit)
+            .is_ok()
+    );
+    assert!(
+        spawners
+            .validate_edit(&world, &definitions(), 5000, &edit)
+            .is_err()
+    );
+    assert!(
+        spawners
+            .validate_append(&world, &definitions(), [&brick()])
+            .is_err()
+    );
     let mut unknown = properties;
     unknown.item_spawn.item = Some(ContentRef::Resolved("v20.weapon.missing".into()));
     assert!(
         spawners
-            .validate_edit(&world, 1, &bri_world::authority::Edit::Properties(unknown))
+            .validate_edit(
+                &world,
+                &definitions(),
+                1,
+                &bri_world::authority::Edit::Properties(unknown)
+            )
             .is_err()
     );
     let mut empty = brick();
     empty.item_spawn.item = None;
-    assert!(spawners.validate_append(&world, [&empty]).is_ok());
+    assert!(
+        spawners
+            .validate_append(&world, &definitions(), [&empty])
+            .is_ok()
+    );
     assert_eq!(world.bricks.len(), bri_sim::item_spawners::MAX_STATIC_ITEMS);
 }
 #[test]
@@ -457,7 +478,11 @@ fn a_saved_item_whose_add_on_is_off_is_left_out_and_the_world_still_loads() {
     assert_eq!(items[0].brick, 1);
 
     let spawners = ItemSpawners::new(bounds());
-    assert!(spawners.validate_append(&world, [&off]).is_ok());
+    assert!(
+        spawners
+            .validate_append(&world, &definitions(), [&off])
+            .is_ok()
+    );
     // A wrench Send that leaves the brick's item alone passes; choosing an
     // item this server doesn't have does not.
     let properties = bri_world::authority::WrenchProperties {
@@ -468,6 +493,83 @@ fn a_saved_item_whose_add_on_is_off_is_left_out_and_the_world_still_loads() {
         ..Default::default()
     };
     let edit = bri_world::authority::Edit::Properties(properties);
-    assert!(spawners.validate_edit(&world, 2, &edit).is_ok());
-    assert!(spawners.validate_edit(&world, 1, &edit).is_err());
+    assert!(
+        spawners
+            .validate_edit(&world, &definitions(), 2, &edit)
+            .is_ok()
+    );
+    assert!(
+        spawners
+            .validate_edit(&world, &definitions(), 1, &edit)
+            .is_err()
+    );
+}
+
+#[test]
+fn only_actual_static_sources_reserve_item_capacity() {
+    use bri_sim::item_spawners::MAX_STATIC_ITEMS;
+    let mut defs = definitions();
+    let mut bot_def = defs.entries["plate"].clone();
+    bot_def.bot = Some("test:bot/guard".into());
+    defs.entries.insert("bot-hole".into(), bot_def);
+    let mut off = brick();
+    off.item_spawn.item = Some(ContentRef::Resolved("addon.weapon.off".into()));
+    let mut bot = brick();
+    bot.definition = ContentRef::Resolved("bot-hole".into());
+    let mut missing = brick();
+    missing.definition = ContentRef::Resolved("absent-brick".into());
+    let mut blank = brick();
+    blank.item_spawn.item = None;
+    let mut world = World::new("Capacity".into(), "test".into(), vec![[1.; 4]]);
+    for id in 1..=MAX_STATIC_ITEMS as u64 {
+        world.bricks.insert(
+            id,
+            if id % 2 == 0 {
+                bot.clone()
+            } else {
+                off.clone()
+            },
+        );
+    }
+    let blank_id = MAX_STATIC_ITEMS as u64 + 1;
+    world.bricks.insert(blank_id, blank);
+    let mut spawners = ItemSpawners::new(bounds());
+    let edit = bri_world::authority::Edit::Properties(bri_world::authority::WrenchProperties {
+        item_spawn: brick().item_spawn,
+        raycast: true,
+        colliding: true,
+        visible: true,
+        ..Default::default()
+    });
+    assert!(
+        spawners
+            .validate_edit(&world, &defs, blank_id, &edit)
+            .is_ok()
+    );
+    assert!(
+        spawners
+            .validate_append(&world, &defs, [&brick(), &bot, &off, &missing])
+            .is_ok()
+    );
+    for (id, source) in world.bricks.iter() {
+        spawners.reconcile(*id, Some(source), &defs, 0).unwrap();
+    }
+    assert!(spawners.items.is_empty());
+    for id in 1..=MAX_STATIC_ITEMS as u64 {
+        world.bricks.insert(id, brick());
+    }
+    // A full static world still accepts non-spawning references and unloaded
+    // content, but neither edit nor append may introduce source 4097.
+    assert!(
+        spawners
+            .validate_append(&world, &defs, [&bot, &off, &missing])
+            .is_ok()
+    );
+    assert!(spawners.validate_append(&world, &defs, [&brick()]).is_err());
+    assert!(
+        spawners
+            .validate_edit(&world, &defs, blank_id, &edit)
+            .is_err()
+    );
+    assert!(spawners.validate_edit(&world, &defs, 1, &edit).is_ok());
 }

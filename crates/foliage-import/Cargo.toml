@@ -5,6 +5,8 @@ edition = "2024"
 rust-version = "1.93"
 publish = false
 [dependencies]
+bri-files.workspace = true
+bri-package = { path = "../package" }
 bri-foliage = { path = "../foliage" }
 anyhow.workspace = true
 serde_json.workspace = true

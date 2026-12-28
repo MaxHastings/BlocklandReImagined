@@ -361,6 +361,7 @@ dependencies = [
  "bri-content",
  "bri-convert",
  "bri-effects-render",
+ "bri-files",
  "bri-foliage",
  "bri-gltf",
  "bri-minigames",
@@ -419,6 +420,8 @@ version = "0.1.0"
 dependencies = [
  "bri-audio",
  "bri-console",
+ "bri-files",
+ "bri-package",
  "serde",
  "serde_json",
  "sha2",
@@ -537,6 +540,7 @@ dependencies = [
  "anyhow",
  "bri-console",
  "bri-content",
+ "bri-files",
  "bri-package",
  "bytemuck",
  "glam 0.33.10",
@@ -591,6 +595,7 @@ dependencies = [
  "bri-console",
  "bri-content",
  "bri-events",
+ "bri-files",
  "bri-gltf",
  "bri-world",
  "glam 0.33.10",
@@ -674,7 +679,9 @@ name = "bri-foliage-import"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bri-files",
  "bri-foliage",
+ "bri-package",
  "serde_json",
  "sha2",
  "zip",
@@ -686,7 +693,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bri-content",
+ "bri-files",
  "bri-fx-runtime",
+ "bri-package",
  "regex",
  "serde_json",
  "zip",
@@ -718,6 +727,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bri-content",
+ "bri-files",
  "glam 0.33.10",
  "image",
  "serde",
@@ -822,6 +832,7 @@ dependencies = [
  "bri-audio",
  "bri-console",
  "bri-content",
+ "bri-files",
  "bri-gltf",
  "bri-package",
  "bri-weapons",
@@ -878,6 +889,7 @@ name = "bri-rendezvous"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bri-files",
  "getrandom 0.4.3",
  "quinn",
  "rcgen",
@@ -980,6 +992,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bri-console",
+ "bri-files",
+ "bri-package",
  "bri-ui",
  "image",
  "serde",
@@ -1012,7 +1026,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bri-content",
+ "bri-files",
  "bri-gltf",
+ "bri-package",
  "bri-vehicles",
  "glam 0.33.10",
  "regex",
@@ -1043,7 +1059,9 @@ dependencies = [
  "anyhow",
  "bri-console",
  "bri-convert",
+ "bri-files",
  "bri-gltf",
+ "bri-package",
  "bri-weapons",
  "regex",
  "serde_json",
@@ -1074,6 +1092,9 @@ name = "bri-weather-import"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bri-content",
+ "bri-files",
+ "bri-package",
  "bri-weather",
  "image",
  "regex",

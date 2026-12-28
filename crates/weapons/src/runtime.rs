@@ -1591,7 +1591,7 @@ impl WeaponsWorld {
                     "Explosion budget for this tick"
                 );
                 // Explicit explosions already run at the next weapon phase.
-                let p = self.projectiles.remove(&id).unwrap();
+                let p = self.take_projectile(id).unwrap();
                 self.explosions.push(p);
                 self.events.push(Event::Removed { projectile: id });
                 Ok(true)
@@ -1702,9 +1702,16 @@ impl WeaponsWorld {
             self.fuses.insert(projectile, fuse);
         }
     }
+    /// Remove the projectile from flight and retire its flight-only fuse.
+    /// Queued explosions keep their other attribution until the phase runs.
+    fn take_projectile(&mut self, id: u64) -> Option<Projectile> {
+        let projectile = self.projectiles.remove(&id)?;
+        self.fuses.remove(&id);
+        Some(projectile)
+    }
     /// Remove one live projectile without exploding it (`killObjects`).
     pub fn remove_projectile(&mut self, projectile: u64) -> bool {
-        let removed = self.projectiles.remove(&projectile).is_some();
+        let removed = self.take_projectile(projectile).is_some();
         if removed {
             self.events.push(Event::Removed { projectile });
         }
@@ -1722,8 +1729,7 @@ impl WeaponsWorld {
             .map(|p| p.id)
             .collect();
         for projectile in removed {
-            self.projectiles.remove(&projectile);
-            self.events.push(Event::Removed { projectile });
+            self.remove_projectile(projectile);
         }
     }
     pub fn set_frame(&mut self, id: ActorId, frame: Frame) -> Result<()> {
@@ -3099,11 +3105,9 @@ impl WeaponsWorld {
             self.tick + DROP_LIFETIME_TICKS
         }
     }
-    /// Room for one more drop: the budget is full of items that stay until
-    /// taken, so the one that has lain longest goes.
-    fn make_room_for_drop(&mut self) -> Result<()> {
+    fn oldest_lingering_drop(&self) -> Result<Option<u64>> {
         if self.drops.len() < MAX_DROPS {
-            return Ok(());
+            return Ok(None);
         }
         let oldest = self
             .drops
@@ -3112,42 +3116,75 @@ impl WeaponsWorld {
             .map(|d| d.id)
             .min()
             .context("Drop budget")?;
+        Ok(Some(oldest))
+    }
+    /// Room for one more drop: the budget is full of items that stay until
+    /// taken, so the one that has lain longest goes.
+    fn make_room_for_drop(&mut self) -> Result<()> {
+        let oldest = self.oldest_lingering_drop()?;
+        self.make_room_for_drop_planned(oldest)
+    }
+    fn make_room_for_drop_planned(&mut self, oldest: Option<u64>) -> Result<()> {
+        let Some(oldest) = oldest else {
+            return Ok(());
+        };
         self.drops.remove(&oldest);
         self.events.push(Event::DropRemoved { drop: oldest });
         Ok(())
     }
     pub fn drop_item(&mut self, id: ActorId, slot: usize) -> Result<u64> {
         ensure!(self.events.len() < 8192, "Command event budget");
-        self.make_room_for_drop()?;
-        let a = self.actors.get(&id).context("Unknown actor")?;
-        let item = a
-            .inventory
-            .get(slot)
-            .and_then(Option::as_ref)
-            .context("Empty slot")?
-            .clone();
-        ensure!(
-            self.pack
+        let (item, pos, vel, scale, rotation, paint, selected) = {
+            let a = self.actors.get(&id).context("Unknown actor")?;
+            let item = a
+                .inventory
+                .get(slot)
+                .and_then(Option::as_ref)
+                .context("Empty slot")?
+                .clone();
+            ensure!(
+                self.pack
+                    .items
+                    .get(&item)
+                    .map_or_else(|| CORE_TOOLS.contains(&item.as_str()), |item| item.can_drop,),
+                "Item cannot drop"
+            );
+            // v20 ServerCmdDropTool: feet + 1.5*zScale + eyeVector; no
+            // inherited player velocity, throw speed20*zScale, pop after10s.
+            let pos =
+                a.frame.position + Vec3::Y * (1.5 * a.frame.scale) + a.frame.direction.normalize();
+            let vel = a.frame.direction.normalize() * (20.0 * a.frame.scale);
+            let scale = a.frame.scale;
+            let rotation = Quat::from_rotation_y(-a.frame.body_yaw);
+            let paint = self
+                .pack
                 .items
                 .get(&item)
-                .map_or_else(|| CORE_TOOLS.contains(&item.as_str()), |item| item.can_drop,),
-            "Item cannot drop"
-        );
-        // v20 ServerCmdDropTool: feet + 1.5*zScale + eyeVector; no
-        // inherited player velocity, throw speed20*zScale, pop after10s.
-        let pos =
-            a.frame.position + Vec3::Y * (1.5 * a.frame.scale) + a.frame.direction.normalize();
-        let vel = a.frame.direction.normalize() * (20.0 * a.frame.scale);
-        let scale = a.frame.scale;
-        let rotation = Quat::from_rotation_y(-a.frame.body_yaw);
-        let paint = self
-            .pack
-            .items
-            .get(&item)
-            .and_then(|i| self.pack.images.get(&i.image))
-            .filter(|i| i.paint_tint)
-            .map(|_| a.spray);
-        if a.selected == Some(slot) {
+                .and_then(|i| self.pack.images.get(&i.image))
+                .filter(|i| i.paint_tint)
+                .map(|_| a.spray);
+            (
+                item,
+                pos,
+                vel,
+                scale,
+                rotation,
+                paint,
+                a.selected == Some(slot),
+            )
+        };
+        // Validate first, then preflight only the fallible selected equip
+        // admission after the planned eviction. Other events may cross the
+        // threshold just as they do in the existing runtime sequence.
+        let oldest = self.oldest_lingering_drop()?;
+        if selected && oldest.is_some() {
+            ensure!(
+                self.command_event_budget_remaining() > 1,
+                "Command event budget"
+            );
+        }
+        self.make_room_for_drop_planned(oldest)?;
+        if selected {
             self.equip(id, None)?;
         }
         let a = self.actors.get_mut(&id).unwrap();
@@ -3209,7 +3246,6 @@ impl WeaponsWorld {
             "Drop lifetime out of range"
         );
         ensure!(self.events.len() < 8192, "Command event budget");
-        self.make_room_for_drop()?;
         ensure!(self.contains_item(item), "Unknown item");
         ensure!(
             position.is_finite()
@@ -3218,6 +3254,8 @@ impl WeaponsWorld {
                 && velocity.length() <= 200.0,
             "Invalid drop input"
         );
+        let oldest = self.oldest_lingering_drop()?;
+        self.make_room_for_drop_planned(oldest)?;
         let drop = self.next_id;
         self.next_id += 1;
         self.drops.insert(
@@ -3312,12 +3350,50 @@ impl WeaponsWorld {
         }
         removed
     }
+    /// Check the same event admission used by take_item. Non-held item
+    /// transfers don't enqueue image events, so a reserved batch can reuse it.
+    pub fn check_command_event_budget(&self) -> Result<()> {
+        ensure!(self.events.len() < 8192, "Command event budget");
+        Ok(())
+    }
+    /// Event slots remaining before the next command admission. This is a
+    /// read-only view used to reserve a batch's actual emissions.
+    pub fn command_event_budget_remaining(&self) -> usize {
+        8192usize.saturating_sub(self.events.len())
+    }
+    /// Events a selected take of `slot` would emit, without changing the
+    /// actor or queue. Unselected takes emit no image events.
+    pub fn selected_take_event_count(&self, id: ActorId, slot: usize) -> usize {
+        let Some(a) = self.actors.get(&id) else {
+            return 0;
+        };
+        if a.selected != Some(slot) {
+            return 0;
+        }
+        let mut count = usize::from(a.images[..HAND_SLOTS].iter().any(Option::is_some));
+        count += a.images[..HAND_SLOTS]
+            .iter()
+            .filter(|image| image.is_some())
+            .count();
+        // `equip(None)` unmounts both hands before `rekeep_left` runs. Any
+        // valid kept-left image is mounted again, regardless of its previous
+        // slot. Hand 1 does not load a magazine and emits no Ammo event.
+        if let Some(kept) = &a.kept_left
+            && let Some(image) = self.pack.images.get(&kept.image)
+        {
+            if image.sport.as_ref().and_then(|sport| sport.keys) == Some(SportKeys::Pass) {
+                count += 1;
+            }
+            count += 1; // Mounted, hand 1
+        }
+        count
+    }
     /// Take one `item` out of an actor's tools (`%obj.tool[%slot] = 0`):
     /// the selected slot if it holds one, else the first that does. A held
     /// item is put away first. The slot it came from, or `None` when they
     /// carry none.
     pub fn take_item(&mut self, id: ActorId, item: &str) -> Result<Option<usize>> {
-        ensure!(self.events.len() < 8192, "Command event budget");
+        self.check_command_event_budget()?;
         let a = self.actors.get(&id).context("Unknown actor")?;
         let holds = |slot: usize| a.inventory.get(slot).and_then(Option::as_deref) == Some(item);
         let Some(slot) = a
@@ -3559,12 +3635,9 @@ impl WeaponsWorld {
             if self.projectile_step(&mut p, q) {
                 self.projectiles.insert(id, p);
             } else {
+                self.fuses.remove(&id);
                 self.events.push(Event::Removed { projectile: id });
             }
-        }
-        if !self.fuses.is_empty() {
-            let live = &self.projectiles;
-            self.fuses.retain(|id, _| live.contains_key(id));
         }
         if !self.homed.is_empty() {
             let live = &self.projectiles;

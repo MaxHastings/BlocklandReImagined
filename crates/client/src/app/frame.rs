@@ -39,9 +39,8 @@ impl App {
             .as_ref()
             .and_then(|a| a.view.as_ref())
             .map_or(1.0, |v| v.time_scale);
-        if scale != self.audio_time_scale {
+        if scale != self.audio_time_scale && self.audio.set_time_scale(scale) {
             self.audio_time_scale = scale;
-            self.audio.set_time_scale(scale);
         }
         let game_elapsed = elapsed.mul_f32(scale);
         self.avatar.animation_time += game_elapsed.as_secs_f64().min(0.25);
@@ -52,11 +51,14 @@ impl App {
         self.end_session_on_fault(polled);
         // The server's settings decide some weapon fields: play the pack
         // they make, and the authored one outside a game.
-        let values = self.net.attempt.as_ref().and_then(|a| a.view.as_ref());
-        let values = values
-            .map(|v| v.weapon_settings.clone())
-            .unwrap_or_default();
-        match self.content.weapons.apply_settings(&values) {
+        let empty = BTreeMap::new();
+        let values = self
+            .net
+            .attempt
+            .as_ref()
+            .and_then(|a| a.view.as_ref())
+            .map_or(&empty, |v| &v.weapon_settings);
+        match self.content.weapons.apply_settings(values) {
             Ok(false) => {}
             // Items a setting shows or hides: the lists offer what the
             // server does.
@@ -910,6 +912,9 @@ impl App {
                 }
                 self.audio.sync_image_loops(&loops);
                 let mut engines = BTreeMap::new();
+                self.audio
+                    .engine_rpms
+                    .retain(|id, _| view.vehicles.contains_key(id));
                 let dt = game_elapsed.as_secs_f32();
                 for (id, info) in &view.vehicles {
                     let (Some(d), Some(frame)) = (
@@ -2140,31 +2145,6 @@ impl App {
                     }
                 } else {
                     model_shells.push(cue);
-                }
-            }
-            // The first casings thrown say where they start against where
-            // their owner stands, so a casing thrown far from its gun shows.
-            for cue in &model_shells {
-                if self.fx.casings_told >= 8 {
-                    break;
-                }
-                if let bri_sim::presentation::CueKind::WeaponShell { actor, image, hand } =
-                    &cue.kind
-                {
-                    self.fx.casings_told += 1;
-                    let owner = presented.get(actor).map(|p| Vec3::from(p.feet));
-                    match eject(*actor, image, *hand) {
-                        Some(at) => {
-                            let start = at.w_axis.truncate();
-                            eprintln!(
-                                "Casing thrown for actor {actor} ({image}): eject node at {start:?}, owner's feet {owner:?}, {:?} apart",
-                                owner.map(|feet| feet.distance(start))
-                            );
-                        }
-                        None => eprintln!(
-                            "Casing thrown for actor {actor} ({image}): no eject or muzzle node to start from yet"
-                        ),
-                    }
                 }
             }
             let queued = self.fx.weapon_shells.cues(&model_shells, eject, |actor| {

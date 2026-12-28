@@ -1239,6 +1239,47 @@ fn a_predicting_client_follows_each_switch_with_one_correction() {
     assert_eq!(g.s.archetypes().resolve(host.archetype).id, STANDARD);
 }
 
+#[test]
+fn live_tuning_preserves_the_players_health_share() {
+    let mut g = Game::new();
+    let ann = g.join("Ann");
+    let host = g.s.join("Host".into(), SPAWN, true).unwrap();
+    g.steps(5);
+    g.slash_body(ann, RUNNER);
+    let index = g.s.archetypes().find(RUNNER).unwrap();
+    let old = g.s.archetypes().resolve(index).max_health;
+    assert!((g.health(ann) - old).abs() < 1e-3);
+    g.s.tune_archetype(host, RUNNER, &[("max_health".into(), old * 2.0)])
+        .unwrap();
+    assert!((g.health(ann) - old * 2.0).abs() < 1e-3);
+    let hurt = g.class_brick(ann, [7.5, 0.1, 0.25], RUNNER);
+    g.s.edit_brick(
+        ann,
+        hurt,
+        Edit::Events(vec![EventRow {
+            conditions: vec![],
+            preserved: None,
+            enabled: true,
+            input: "onActivate".into(),
+            delay_ms: 0,
+            target: EventTarget::Slot(bri_events::Slot::Player),
+            output: "addHealth".into(),
+            params: vec![EventValue::Int(-20)],
+        }]),
+    )
+    .unwrap();
+    g.steps(400);
+    g.click(hurt, ann);
+    let damaged = g.health(ann);
+    assert!((damaged - (old * 2.0 - 20.0)).abs() < 1e-3);
+    g.s.tune_archetype(host, RUNNER, &[("max_health".into(), old)])
+        .unwrap();
+    assert!((g.health(ann) - damaged * 0.5).abs() < 1e-3);
+    g.s.tune_archetype(host, RUNNER, &[("max_health".into(), old * 2.0)])
+        .unwrap();
+    assert!((g.health(ann) - damaged).abs() < 1e-3);
+}
+
 /// The host tunes an Add-On body while the game runs: the table changes in
 /// place (players of the body carry on with the new numbers), a client's
 /// copy takes the tuned body, a bad change changes nothing, and only the

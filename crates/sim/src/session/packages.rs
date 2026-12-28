@@ -148,18 +148,43 @@ pub struct NamespaceView {
 }
 impl PackageStateView {
     pub fn validate(&self) -> Result<()> {
-        ensure!(self.packages.len() <= 256, "Too many package namespaces");
-        for ns in self.packages.values() {
+        use bri_package_runtime::content::{MAX_STATE_KEYS, state_key_valid};
+        ensure!(
+            self.packages.len() <= bri_package::packages::MAX_PACKAGES,
+            "Too many package namespaces"
+        );
+        for (package, ns) in &self.packages {
             ensure!(
-                ns.players.len() <= MAX_PARTICIPANTS && ns.global.len() <= 256,
+                bri_package::id::namespace_problem(package).is_none(),
+                "Invalid package namespace"
+            );
+            ensure!(
+                ns.players.len() <= MAX_PARTICIPANTS && ns.global.len() <= MAX_STATE_KEYS,
                 "Oversized package state"
             );
-            for v in ns
-                .global
-                .values()
-                .chain(ns.players.values().flat_map(|m| m.values()))
-            {
-                bri_package_runtime::state::check_value(v)?;
+            // Every visible key came from the one behaviour schema. Different
+            // players may see different subsets, but their union and the
+            // global keys fit that schema together. Restored legacy states
+            // may exceed admission's current per-map byte growth quota.
+            let mut player_keys = BTreeSet::new();
+            for (key, value) in &ns.global {
+                ensure!(state_key_valid(key), "Invalid package state key");
+                state::check_value(value)?;
+            }
+            for values in ns.players.values() {
+                ensure!(
+                    values.len() <= MAX_STATE_KEYS,
+                    "Oversized package player state"
+                );
+                for (key, value) in values {
+                    ensure!(state_key_valid(key), "Invalid package state key");
+                    player_keys.insert(key);
+                    ensure!(
+                        ns.global.len() + player_keys.len() <= MAX_STATE_KEYS,
+                        "Oversized package state schema"
+                    );
+                    state::check_value(value)?;
+                }
             }
         }
         Ok(())
@@ -215,12 +240,20 @@ pub struct WorldSave {
 }
 pub const PACKAGE_SAVE_SCHEMA: u32 = 1;
 impl PackageSave {
+    /// A host must never write or allocate a save its own reader rejects.
+    pub const MAX_BYTES: u64 = 256 * 1024 * 1024;
+
     pub fn encode(&self) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec(self)?)
+        let bytes = serde_json::to_vec(self)?;
+        ensure!(
+            bytes.len() as u64 <= Self::MAX_BYTES,
+            "Package save is too large"
+        );
+        Ok(bytes)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         ensure!(
-            bytes.len() <= 256 * 1024 * 1024,
+            bytes.len() as u64 <= Self::MAX_BYTES,
             "Package save is too large"
         );
         let save: Self = serde_json::from_slice(bytes).context("Package save is damaged")?;
@@ -235,17 +268,9 @@ impl PackageSave {
             }),
             "Oversized world edits"
         );
-        // Saved values meet the same limits as values a script can commit.
-        for ns in save.store.namespaces.values() {
-            for value in ns
-                .global
-                .values()
-                .chain(ns.players.values().flat_map(|m| m.values()))
-            {
-                bri_package_runtime::state::check_value(value)
-                    .map_err(|e| anyhow::anyhow!("Package save is damaged: {e}"))?;
-            }
-        }
+        save.store
+            .validate_limits()
+            .context("Package save is damaged")?;
         Ok(save)
     }
 }
@@ -298,7 +323,7 @@ impl GeneratedWorld {
     }
     fn in_bounds(&self, chunk: (i64, i64)) -> bool {
         let r = i64::from(self.def.radius_chunks);
-        chunk.0.abs() < r && chunk.1.abs() < r
+        chunk.0 > -r && chunk.0 < r && chunk.1 > -r && chunk.1 < r
     }
     fn center(&self, v: [i64; 3]) -> [f32; 3] {
         let s = self.def.voxel_size;
@@ -943,6 +968,7 @@ impl Session {
         }
         self.archetypes = archetypes;
         self.fill_body_mount_points()?;
+        self.body_poses.refresh_definitions(&self.archetypes)?;
         self.check_bot_bodies()?;
         let mut mg_catalog = self.minigames.catalog().clone();
         for (id, behaviour) in catalog.behaviours() {
@@ -1231,7 +1257,7 @@ impl Session {
                 });
             }
             ensure!(
-                self.simulation.state().bricks.len() + bricks.len() <= MAX_BRICKS,
+                self.simulation.state().can_append_bricks(bricks.len()),
                 "The generated world reached the brick limit"
             );
             if bricks.is_empty() {
@@ -1714,6 +1740,7 @@ impl Session {
         let (result, took, input) =
             self.call_package(package, function, args, budget, caller, aim, entity)?;
         let host = self.packages.as_mut().expect("checked above");
+        let _charge = host.runtime.preserve_operation_charge();
         match host.script_time.get_mut(package) {
             Some(total) => *total += took,
             None => {
@@ -1795,30 +1822,18 @@ impl Session {
             note(host, d.clone());
             return Err(d);
         }
-        // Operations the script marked `require` are checked before the
-        // call takes effect: a shop that charges for an item it cannot hand
-        // out charges nobody. What a check cannot see is caught below.
+        // Validate the whole prefix through its last required operation.
+        // Independent checks on the same snapshot cannot reserve a shared slot.
         let tick = self.simulation.state().tick;
-        for part in &parts {
-            let cx = perform::OpCall {
-                package: &part.package,
-                caller,
-                tick,
-            };
-            for (index, op) in part.ops.iter().enumerate() {
-                if part.required.contains(&index)
-                    && let Err(error) = perform::check(self, op, cx)
-                {
-                    let d = required_failed(&part.package, function, op, &error);
-                    note(self.packages.as_mut().expect("installed"), d.clone());
-                    return Err(d);
-                }
-            }
+        if let Err(d) = check_required_prefix(self, &parts, function, caller, tick) {
+            note(self.packages.as_mut().expect("installed"), d.clone());
+            return Err(d);
         }
         let host = self.packages.as_mut().expect("installed");
-        let bytes_before = host.state_bytes;
         host.state_bytes = total;
         let mut changed = Vec::new();
+        let mut entity_writes = Vec::new();
+        let has_required = parts.iter().any(|p| !p.required.is_empty());
         for part in &mut parts {
             let namespace = host.store.namespace_mut(&part.package);
             if *namespace != part.state {
@@ -1829,28 +1844,23 @@ impl Session {
                 if let Some(e) = host.entities.get_mut(&id)
                     && e.package == part.package
                 {
-                    e.vars = vars;
+                    if has_required {
+                        let prior = std::mem::replace(&mut e.vars, vars.clone());
+                        entity_writes.push((id, part.package.clone(), prior, vars));
+                    } else {
+                        e.vars = vars;
+                    }
                 }
             }
-            for event in std::mem::take(&mut part.events) {
-                let name = event.name.clone();
-                if !host.addon_events.send(&part.package, event) {
-                    note(
-                        host,
-                        Diagnostic::warning(
-                            "event.dropped",
-                            format!("event `{name}` was dropped: too many events are waiting"),
-                        )
-                        .at(part.package.clone()),
-                    );
-                }
-            }
+        }
+        if !has_required {
+            publish_part_events(host, &mut parts);
         }
         if !changed.is_empty() {
             self.package_revision += 1;
         }
         let mut refused = None;
-        for part in &mut parts {
+        'perform: for part in &mut parts {
             let cx = perform::OpCall {
                 package: &part.package,
                 caller,
@@ -1862,6 +1872,7 @@ impl Session {
                     let host = self.packages.as_mut().expect("installed");
                     if part.required.contains(&index) && refused.is_none() {
                         refused = Some((part.package.clone(), name, format!("{error:#}")));
+                        break 'perform;
                     } else {
                         let line = format!("{}: {name} refused: {error:#}", part.package);
                         if host.refusals_printed.len() < 256
@@ -1879,6 +1890,8 @@ impl Session {
             }
         }
         let Some((owner, name, error)) = refused else {
+            let host = self.packages.as_mut().expect("installed");
+            publish_part_events(host, &mut parts);
             return Ok(returned);
         };
         // A required operation failed where its check could not see it
@@ -1895,8 +1908,18 @@ impl Session {
             for part in parts.iter().filter(|p| changed.contains(&p.package)) {
                 *host.store.namespace_mut(&part.package) = part.input.clone();
             }
-            host.state_bytes = bytes_before;
+            // Reentrant callbacks may have grown other packages. Undo only
+            // the growth belonging to this transaction.
+            host.state_bytes = host.state_bytes.saturating_add_signed(-growth);
             self.package_revision += 1;
+        }
+        for (id, package, before, written) in entity_writes {
+            if let Some(entity) = host.entities.get_mut(&id)
+                && entity.package == package
+                && entity.vars == written
+            {
+                entity.vars = before;
+            }
         }
         let d = Diagnostic::error(
             "op.required",
@@ -2045,6 +2068,17 @@ impl Session {
                 Ok(())
             }
         }
+    }
+    /// Check a print or sound admission without spending its share.
+    fn check_cue(&self, package: &str) -> Result<()> {
+        let tick = self.simulation.state().tick;
+        let host = self.packages.as_ref().context("No packages are enabled")?;
+        let origin = package.to_string();
+        ensure!(
+            host.shares.cues.peek(&origin, tick) >= 1,
+            "Dropped: more than {PACKAGE_CUES} prints and sounds a second"
+        );
+        Ok(())
     }
     /// One print or sound from `package`, within its share.
     fn take_cue(&mut self, package: &str) -> Result<()> {
@@ -2350,7 +2384,7 @@ impl Session {
         );
         self.package_check_edit_share(package, "used")?;
         ensure!(
-            self.simulation.state().bricks.len() < bri_world::MAX_BRICKS,
+            self.simulation.state().can_append_bricks(1),
             "Brick limit reached"
         );
         ensure!(
@@ -2409,6 +2443,9 @@ impl Session {
     }
     /// Whether a voxel could go at `position` now (`can_place_voxel`).
     pub(super) fn voxel_fits(&self, position: [i64; 3]) -> bool {
+        if !ops::voxel_position_valid(position) {
+            return false;
+        }
         let Some(world) = self.packages.as_ref().and_then(|h| h.world.as_ref()) else {
             return false;
         };
@@ -4628,6 +4665,166 @@ struct Part {
     entity_vars: script::EntityVars,
     output: Vec<String>,
     events: Vec<script::Emitted>,
+}
+
+fn publish_part_events(host: &mut PackageHost, parts: &mut [Part]) {
+    for part in parts {
+        for event in std::mem::take(&mut part.events) {
+            let name = event.name.clone();
+            if !host.addon_events.send(&part.package, event) {
+                note(
+                    host,
+                    Diagnostic::warning(
+                        "event.dropped",
+                        format!("event `{name}` was dropped: too many events are waiting"),
+                    )
+                    .at(part.package.clone()),
+                );
+            }
+        }
+    }
+}
+
+/// The prefix through the last required op is atomic only for inventory
+/// operations that can reserve their exact destinations and event emissions,
+/// including selected takes. Equipped grants and arbitrary world mutation
+/// cannot be rolled back (especially with callbacks).
+fn check_required_prefix(
+    session: &Session,
+    parts: &[Part],
+    function: &str,
+    caller: Option<OwnerId>,
+    tick: u64,
+) -> Result<(), Diagnostic> {
+    if !parts.iter().any(|part| !part.required.is_empty()) {
+        return Ok(());
+    }
+    let mut prefix = Vec::new();
+    let mut last_required = None;
+    for part in parts {
+        for (index, op) in part.ops.iter().enumerate() {
+            prefix.push((part, op));
+            if part.required.contains(&index) {
+                last_required = Some(prefix.len());
+            }
+        }
+    }
+    let Some(len) = last_required else {
+        return Ok(());
+    };
+    prefix.truncate(len);
+    if len == 1 {
+        let (part, op) = prefix[0];
+        return perform::check(
+            session,
+            op,
+            perform::OpCall {
+                package: &part.package,
+                caller,
+                tick,
+            },
+        )
+        .map_err(|e| required_failed(&part.package, function, op, &e));
+    }
+    // Keep the reservation-backed inventory planner for inventory prefixes.
+    // Other prefixes retain the established independent required checks; this
+    // restores legitimate sequential compositions without weakening those
+    // inventory safeguards. Late non-inventory effects still need a general
+    // transaction boundary. The late-cue reproducer is retained as separate
+    // progress evidence, not as an active passing test.
+    let inventory_prefix = prefix
+        .iter()
+        .any(|(_, op)| matches!(op, Op::GiveItem(_) | Op::TakeItem(_)));
+    if !inventory_prefix {
+        let mut remaining = len;
+        'prefix: for part in parts {
+            for (index, op) in part.ops.iter().enumerate() {
+                if remaining == 0 {
+                    break 'prefix;
+                }
+                remaining -= 1;
+                if part.required.contains(&index) {
+                    perform::check(
+                        session,
+                        op,
+                        perform::OpCall {
+                            package: &part.package,
+                            caller,
+                            tick,
+                        },
+                    )
+                    .map_err(|e| required_failed(&part.package, function, op, &e))?;
+                }
+            }
+        }
+        return Ok(());
+    }
+    let mut planned = BTreeMap::<OwnerId, (Vec<Option<String>>, Option<usize>)>::new();
+    let mut event_budget = session.weapons.command_event_budget_remaining();
+    for (part, op) in prefix {
+        let result: anyhow::Result<()> = (|| {
+            let (player, item, give) = match op {
+                Op::GiveItem(give) if !give.equip => (give.player, &give.item, true),
+                Op::TakeItem(take) => (take.player, &take.item, false),
+                _ => anyhow::bail!(
+                    "Multiple operations before the last require must be non-equipping inventory transfers"
+                ),
+            };
+            ensure!(session.peers.contains_key(&player), "No such player");
+            if let std::collections::btree_map::Entry::Vacant(slot) = planned.entry(player) {
+                let actor = session
+                    .weapons
+                    .actor(bri_weapons::ActorId(player))
+                    .context("Unknown connection")?;
+                slot.insert((actor.inventory.clone(), actor.selected));
+            }
+            let (slots, selected) = planned.get_mut(&player).expect("inserted");
+            if give {
+                ensure!(
+                    session.weapons.contains_item(item),
+                    "`{item}` is not an item of this server"
+                );
+                if !slots
+                    .iter()
+                    .any(|held| held.as_deref() == Some(item.as_str()))
+                {
+                    let slot = slots
+                        .iter_mut()
+                        .find(|held| held.is_none())
+                        .context("The player's tools are full")?;
+                    *slot = Some(item.clone());
+                }
+            } else {
+                let held = |s: usize| {
+                    slots
+                        .get(s)
+                        .is_some_and(|v| v.as_deref() == Some(item.as_str()))
+                };
+                let slot = selected
+                    .filter(|s| held(*s))
+                    .or_else(|| (0..slots.len()).find(|s| held(*s)))
+                    .with_context(|| format!("The player does not carry `{item}`"))?;
+                // Admission is cumulative: an earlier selected unmount may
+                // consume the slots needed by a later required take. The
+                // runtime's exact event count is reserved before any perform.
+                ensure!(event_budget > 0, "Command event budget");
+                if *selected == Some(slot) {
+                    event_budget = event_budget.saturating_sub(
+                        session
+                            .weapons
+                            .selected_take_event_count(bri_weapons::ActorId(player), slot),
+                    );
+                    *selected = None;
+                }
+                slots[slot] = None;
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            return Err(required_failed(&part.package, function, op, &e));
+        }
+    }
+    Ok(())
 }
 
 /// Check one part of a call as its own package's: only declared keys

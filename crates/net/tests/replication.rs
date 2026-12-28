@@ -693,13 +693,13 @@ fn a_joiner_gets_the_bricks_around_it_first_and_the_rest_while_it_plays() {
             == near_count,
         "every nearby brick is in before play"
     );
-    let mut replica = partial.world.clone();
+    let mut replica = Replica::new(partial).unwrap();
     for chunk in &chunks[early..] {
         assert!(!rest.done());
         rest.add(&mut replica, chunk.clone()).unwrap();
     }
     assert!(rest.done());
-    assert_eq!(replica.bricks, public_bricks(&bricks));
+    assert_eq!(replica.world.bricks, public_bricks(&bricks));
     // Nothing more may arrive, and a repeat is refused.
     assert!(rest.add(&mut replica, chunks[0].clone()).is_err());
     // Without a focus, the whole world arrives before play.
@@ -1062,6 +1062,55 @@ fn world_shapes_replicate_by_set_and_are_checked() {
 }
 
 #[test]
+fn world_shapes_admit_the_final_set_atomically_even_for_a_full_replacement() {
+    use bri_package_runtime::ops::WorldShape;
+    let limit = bri_sim::session::MAX_SHAPE_SETS;
+    let shape = WorldShape {
+        min: [0., 0., 0.],
+        max: [1., 1., 1.],
+        color: [0, 0, 0, 89],
+        inside: [0, 0, 0, 153],
+        sides: None,
+        label: "Box".into(),
+    };
+    let mut start = checkpoint();
+    start.world_shapes = (0..limit)
+        .map(|n| (format!("old/{n}"), vec![shape.clone()]))
+        .collect();
+    let mut replica = Replica::new(start).unwrap();
+    let mut delta = contact_geometry_delta(vec![]);
+    delta
+        .world_shapes
+        .insert("too-many".into(), vec![shape.clone()]);
+    assert!(replica.update(delta.clone()).is_err());
+    assert_eq!(replica.cursor, 0);
+    assert!(
+        replica.world.bricks.is_empty(),
+        "rejected delta must not plant the unrelated brick"
+    );
+    assert_eq!(replica.world_shapes.len(), limit);
+    assert!(!replica.world_shapes.contains_key("too-many"));
+
+    delta.world_shapes = (0..limit)
+        .flat_map(|n| {
+            [
+                (format!("old/{n}"), Vec::new()),
+                (format!("new/{n}"), vec![shape.clone()]),
+            ]
+        })
+        .collect();
+    replica.update(delta).unwrap();
+    assert_eq!(replica.world_shapes.len(), limit);
+    assert!(
+        replica
+            .world_shapes
+            .keys()
+            .all(|key| key.starts_with("new/"))
+    );
+    assert!(replica.world.bricks.contains_key(&1));
+}
+
+#[test]
 fn environment_replicates_whole_and_is_checked() {
     use bri_content::atmosphere::{DayCycle, Settings};
     let set = Settings {
@@ -1197,6 +1246,24 @@ fn malformed_passage_frames_are_rejected_after_codec_decode_in_both_pose_streams
         };
         assert!(replica.vehicle_pose(decoded).is_err());
         assert!(replica.vehicle_poses.is_empty(), "refusal is atomic");
+        let mut unknown = bad_vehicle.clone();
+        unknown.passage_frame = Default::default();
+        replica.vehicle_pose(unknown.clone()).unwrap();
+        let mut inconsistent = unknown.clone();
+        inconsistent.wheel_contact = vec![true; 17];
+        assert!(replica.vehicle_pose(inconsistent).is_err());
+        unknown.wheel_suspension = vec![0.0];
+        unknown.wheel_rotation = vec![0.0];
+        unknown.wheel_contact = vec![true];
+        assert!(replica.vehicle_pose(unknown.clone()).is_err());
+        // Compact spectator updates deliberately omit tire solver state.
+        replica
+            .vehicle_view(bri_net::protocol::VehicleView::of(&unknown))
+            .unwrap();
+        assert!(
+            replica.vehicle_poses.is_empty(),
+            "late/unknown poses cannot recreate vehicles"
+        );
         let mut cp = checkpoint();
         cp.vehicle_poses.push(bad_vehicle);
         let encoded = codec::encode(&cp).unwrap();
@@ -1556,4 +1623,151 @@ fn voice_mute_set_travels_checkpoint_and_delta() {
         decoded.voice_muted,
         Some(std::collections::BTreeSet::from([7, 9]))
     );
+}
+
+#[test]
+fn partial_kept_world_chunk_is_atomic_and_never_replays_a_replacement() {
+    let brick = Brick::new(ContentRef::Resolved("plate".into()), [0.0; 3], 0);
+    let mut replaced = brick.clone();
+    replaced.name = Some("new".into());
+    let mut bad_brick = brick.clone();
+    bad_brick.position[0] = f32::INFINITY;
+    let mut head = checkpoint();
+    head.kept = Some(KeptChanges::default());
+    head.world_bricks = 3;
+    head.world_chunks = 2;
+    head.world_near_chunks = 1;
+    let mut assembly =
+        WorldAssembly::kept(head, [(1_u64, brick.clone())].into_iter().collect()).unwrap();
+    // The first valid replacement must not commit if a later brick is invalid.
+    assert!(
+        assembly
+            .add(vec![(1, replaced.clone()), (2, bad_brick.clone())])
+            .is_err()
+    );
+    assert!(
+        assembly
+            .add(vec![(1, replaced.clone()), (1, brick.clone())])
+            .is_err()
+    );
+    assembly
+        .add(vec![(1, replaced.clone()), (2, brick.clone())])
+        .unwrap();
+    let (partial, mut rest) = assembly.split(1).unwrap();
+    let mut replica = Replica::new(partial).unwrap();
+    assert_eq!(replica.world.bricks[&1], replaced);
+    let before = replica.world_stored_bytes();
+    assert_eq!(before, replaced.stored_bound() + brick.stored_bound());
+    // A previously delivered replacement is a duplicate, even across the
+    // near/distant handoff. Failed input cannot consume the last chunk.
+    assert!(rest.add(&mut replica, vec![(1, brick.clone())]).is_err());
+    assert!(rest.add(&mut replica, vec![(3, bad_brick)]).is_err());
+    assert!(!rest.done());
+    assert_eq!(replica.world_stored_bytes(), before);
+    assert_eq!(replica.world.bricks[&1], replaced);
+    rest.add(&mut replica, vec![(3, brick.clone())]).unwrap();
+    assert!(rest.done());
+    assert_eq!(replica.world_stored_bytes(), before + brick.stored_bound());
+}
+
+#[test]
+fn streamed_world_checks_declared_chunk_count_and_palette_before_mutating() {
+    let brick = Brick::new(ContentRef::Resolved("plate".into()), [0.0; 3], 0);
+    let mut bad = brick.clone();
+    bad.position[0] = f32::NAN;
+    let mut head = checkpoint();
+    head.world_bricks = 3;
+    head.world_chunks = 2;
+    head.world_near_chunks = 1;
+    let mut invalid = head.clone();
+    invalid.world.palette.clear();
+    assert!(WorldAssembly::new(invalid).is_err());
+    let mut assembly = WorldAssembly::new(head).unwrap();
+    assert!(assembly.add(vec![(1, brick.clone()), (2, bad)]).is_err());
+    assert!(
+        assembly
+            .add(vec![
+                (1, brick.clone()),
+                (2, brick.clone()),
+                (3, brick.clone())
+            ])
+            .is_err()
+    );
+    assembly
+        .add(vec![(1, brick.clone()), (2, brick.clone())])
+        .unwrap();
+    assembly.add(vec![(3, brick)]).unwrap();
+    assert_eq!(assembly.finish().unwrap().world.bricks.len(), 3);
+}
+
+#[test]
+fn repeated_live_updates_charge_replacements_and_release_removals() {
+    let mut replica = Replica::new(checkpoint()).unwrap();
+    let brick = Brick::new(ContentRef::Resolved("plate".into()), [0.0; 3], 0);
+    let mut larger = brick.clone();
+    larger.name = Some("larger".into());
+    let delta = |base, bricks| Delta {
+        vitals: Default::default(),
+        minigames: None,
+        vehicles: None,
+        time_scale: None,
+        voice_muted: None,
+        broken_shapes: None,
+        targets: None,
+        map_lights: None,
+        map_movers: None,
+        environment: None,
+        weapon_settings: None,
+        archetypes: None,
+        entities: None,
+        world_shapes: Default::default(),
+        weapons: None,
+        tools: Default::default(),
+        base,
+        cursor: base + 1,
+        tick: base + 11,
+        bricks,
+        names: None,
+        loading: None,
+        avatars: Default::default(),
+        palette: None,
+        chat: vec![],
+        cues: vec![],
+        dropped_cues: 0,
+    };
+    replica
+        .update(delta(
+            0,
+            [(1, Some(brick.clone())), (2, Some(brick.clone()))].into(),
+        ))
+        .unwrap();
+    assert_eq!(replica.world_stored_bytes(), 2 * brick.stored_bound());
+    replica
+        .update(delta(1, [(1, Some(larger.clone())), (2, None)].into()))
+        .unwrap();
+    assert_eq!(replica.world_stored_bytes(), larger.stored_bound());
+    // An invalid later change must not apply the valid removal or advance accounting.
+    assert!(
+        replica
+            .update(delta(
+                2,
+                [
+                    (1, None),
+                    (
+                        2,
+                        Some({
+                            let mut bad = brick.clone();
+                            bad.position[0] = f32::INFINITY;
+                            bad
+                        })
+                    )
+                ]
+                .into()
+            ))
+            .is_err()
+    );
+    assert_eq!(replica.world_stored_bytes(), larger.stored_bound());
+    assert_eq!(replica.cursor, 2);
+    replica.update(delta(2, [(1, None)].into())).unwrap();
+    assert_eq!(replica.world_stored_bytes(), 0);
 }

@@ -14,12 +14,16 @@ use std::{path::PathBuf, time::Duration};
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// Asks for the match to be recorded.
 const RECORD_FLAG: &str = "--record";
-#[tokio::main]
-async fn main() -> Result<()> {
-    bri_net::allocator::tune();
-    // Watched from the start: a stop asked for while loading still saves.
-    let mut shutdown = dedicated::Shutdown::watch()?;
-    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+struct Arguments {
+    content_root: PathBuf,
+    start: std::ffi::OsString,
+    state_dir: PathBuf,
+    bind: std::net::SocketAddr,
+    seconds: Option<u64>,
+    record: bool,
+}
+
+fn parse_arguments(mut args: Vec<std::ffi::OsString>) -> Result<Arguments> {
     let given = args.len();
     args.retain(|a| a != RECORD_FLAG);
     let record = args.len() < given;
@@ -34,41 +38,6 @@ async fn main() -> Result<()> {
          --record writes the match to <state-dir>/recordings (the newest ten are kept) for bri-replay to check.
          The content root's packages.json lists the packages to load (the base game's list and the default Add-Ons when absent)."
     );
-    let content_root = PathBuf::from(&args[0]);
-    // A release's content has its default Add-Ons; a source checkout's is
-    // left as it is unless BRI_INSTALL_DEFAULT_ADD_ONS=1 asks.
-    if let Some(done) = bri_package::defaults::install_when_asked(&content_root)?
-        && !done.is_empty()
-    {
-        println!("Installed the default Add-Ons {}.", done.ids().join(", "));
-    }
-    let state_dir = PathBuf::from(&args[2]);
-    std::fs::create_dir_all(&state_dir)?;
-    // The last run did not stop cleanly: what it kept is that run's world.
-    if let Some(world) = dedicated::adopt_recovery(&state_dir)? {
-        println!(
-            "The server did not stop cleanly last time; the world it kept is {} (`resume` continues from it).",
-            world.display()
-        );
-    }
-    let start = args[1].to_string_lossy();
-    let world_path = if start == "resume" {
-        let newest = bri_world::persistence::newest_world(&state_dir)
-            .with_context(|| format!("Reading {}", state_dir.display()))?
-            .with_context(|| format!("No saved world to resume in {}", state_dir.display()))?;
-        println!("Resuming {}", newest.display());
-        Some(newest)
-    } else if start.ends_with(".json") {
-        Some(PathBuf::from(&args[1]))
-    } else {
-        None
-    };
-    // Session log and crash reports beside the server binary (or in its state).
-    if let Err(error) =
-        bri_crash::install("bri-server", &bri_crash::default_directories(&state_dir))
-    {
-        eprintln!("Crash capture unavailable: {error}");
-    }
     let bind = args[3]
         .to_str()
         .context("Invalid listen address")?
@@ -80,6 +49,64 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    Ok(Arguments {
+        content_root: PathBuf::from(&args[0]),
+        start: args[1].clone(),
+        state_dir: PathBuf::from(&args[2]),
+        bind,
+        seconds,
+        record,
+    })
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    bri_net::allocator::tune();
+    // Reject an invalid command before touching the content or adopting
+    // recovery data. Watch signals before beginning any startup I/O.
+    let Arguments {
+        content_root,
+        start,
+        state_dir,
+        bind,
+        seconds,
+        record,
+    } = parse_arguments(std::env::args_os().skip(1).collect())?;
+    let mut shutdown = dedicated::Shutdown::watch()?;
+    // A release's content has its default Add-Ons; a source checkout's is
+    // left as it is unless BRI_INSTALL_DEFAULT_ADD_ONS=1 asks.
+    if let Some(done) = bri_package::defaults::install_when_asked(&content_root)?
+        && !done.is_empty()
+    {
+        println!("Installed the default Add-Ons {}.", done.ids().join(", "));
+    }
+    std::fs::create_dir_all(&state_dir)?;
+    // The last run did not stop cleanly: what it kept is that run's world.
+    if let Some(world) = dedicated::adopt_recovery(&state_dir)? {
+        println!(
+            "The server did not stop cleanly last time; the world it kept is {} (`resume` continues from it).",
+            world.display()
+        );
+    }
+    let start_path = PathBuf::from(start);
+    let start = start_path.to_string_lossy();
+    let world_path = if start == "resume" {
+        let newest = bri_world::persistence::newest_world(&state_dir)
+            .with_context(|| format!("Reading {}", state_dir.display()))?
+            .with_context(|| format!("No saved world to resume in {}", state_dir.display()))?;
+        println!("Resuming {}", newest.display());
+        Some(newest)
+    } else if start.ends_with(".json") {
+        Some(start_path.clone())
+    } else {
+        None
+    };
+    // Session log and crash reports beside the server binary (or in its state).
+    if let Err(error) =
+        bri_crash::install("bri-server", &bri_crash::default_directories(&state_dir))
+    {
+        eprintln!("Crash capture unavailable: {error}");
+    }
     let (world, minigame) = match &world_path {
         Some(path) => {
             let build = bri_world::persistence::load_startup(path)?;
@@ -177,7 +204,8 @@ async fn main() -> Result<()> {
     {
         eprintln!("Not listed on the LAN: {error:#}");
     }
-    server.keep_recovery(server::Recovery::new(dedicated::recovery_path(&state_dir)))?;
+    server
+        .keep_recovery_until_saved(server::Recovery::new(dedicated::recovery_path(&state_dir)))?;
     std::fs::write(state_dir.join("server-cert.der"), &server.certificate)?;
     std::fs::write(
         state_dir.join("host.json"),
@@ -203,25 +231,29 @@ async fn main() -> Result<()> {
             }
         });
     }
-    if let Some(seconds) = seconds {
-        tokio::time::sleep(Duration::from_secs(seconds)).await;
-    } else {
-        // A host that stopped by itself (it kept failing) is saved too.
-        let ended = async {
-            while !server.is_finished() {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        };
-        tokio::select! {
-            why = shutdown.requested() => println!("Stopping ({why}); saving the world."),
-            () = ended => println!("The server stopped by itself; saving the world."),
+    // A timed host still responds to shutdown and self-stop. The optional
+    // deadline is one more reason to finish, not a competing lifecycle.
+    let ended = async {
+        while !server.is_finished() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
+    };
+    let deadline = async {
+        if let Some(seconds) = seconds {
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::select! {
+        why = shutdown.requested() => println!("Stopping ({why}); saving the world."),
+        () = ended => println!("The server stopped by itself; saving the world."),
+        () = deadline => println!("Run duration elapsed; saving the world."),
     }
     // The final world is saved however the host ended, before any error.
     let report = server.finish().await?;
-    let save = dedicated::save_stopped(&state_dir, &report);
+    let save = dedicated::save_stopped(&state_dir, &report)?;
     dedicated::shutdown_saved();
-    let save = save?;
     // The saved world supersedes the recovery snapshot a failure kept.
     let _ = std::fs::remove_file(dedicated::recovery_path(&state_dir));
     std::fs::write(
@@ -239,4 +271,33 @@ async fn main() -> Result<()> {
         anyhow::bail!("The server stopped by itself: {failure}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn args(bind: &str, seconds: &str) -> Vec<OsString> {
+        ["content", "resume", "state", bind, seconds]
+            .into_iter()
+            .map(OsString::from)
+            .collect()
+    }
+
+    #[test]
+    fn invalid_commands_are_rejected_before_startup() {
+        assert!(parse_arguments(args("not-an-address", "5")).is_err());
+        for duration in ["0", "86401", "bad"] {
+            assert!(parse_arguments(args("127.0.0.1:28000", duration)).is_err());
+        }
+        assert!(parse_arguments(Vec::new()).is_err());
+        let mut valid = args("127.0.0.1:0", "1");
+        valid.push("--record".into());
+        let parsed = parse_arguments(valid).unwrap();
+        assert_eq!(parsed.seconds, Some(1));
+        assert_eq!(parsed.bind.port(), 0);
+        assert!(parsed.record);
+        assert_eq!(parsed.state_dir, PathBuf::from("state"));
+    }
 }

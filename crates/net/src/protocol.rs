@@ -87,9 +87,9 @@ pub fn merge_movement(
     newer: (u64, Vec<MoveInput>),
 ) -> (u64, Vec<MoveInput>) {
     let ((old_newest, old), (newest, new)) = (older, newer);
-    let old_first = (old_newest + 1).saturating_sub(old.len() as u64);
-    let new_first = (newest + 1).saturating_sub(new.len() as u64);
-    if newest <= old_newest || new_first > old_newest + 1 {
+    let old_first = old_newest.saturating_sub(old.len().saturating_sub(1) as u64);
+    let new_first = newest.saturating_sub(new.len().saturating_sub(1) as u64);
+    if newest <= old_newest || new_first > old_newest.saturating_add(1) {
         return (newest, new);
     }
     let keep = (new_first.saturating_sub(old_first) as usize).min(old.len());
@@ -743,18 +743,95 @@ pub struct PublicWorld {
     pub palette: Vec<[f32; 4]>,
     pub bricks: bri_world::Bricks,
 }
-pub fn public_brick(brick: &Brick) -> Brick {
-    let mut brick = brick.clone();
-    brick.source_records.clear();
-    brick
+/// Validate and charge a complete public world once, at join or map change.
+pub(crate) fn initial_world_storage(world: &PublicWorld) -> anyhow::Result<u64> {
+    anyhow::ensure!(
+        !world.palette.is_empty()
+            && world.palette.len() <= 256
+            && world
+                .palette
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+            && world.bricks.len() <= bri_world::MAX_BRICKS,
+        "Invalid world bounds"
+    );
+    changed_world_storage(
+        0,
+        world.palette.len(),
+        world
+            .bricks
+            .iter()
+            .map(|(id, brick)| (*id, None, Some(brick))),
+    )
 }
-/// [`Brick::stored_bound`] of [`public_brick`], without the copy.
-fn public_size(brick: &Brick) -> u64 {
-    if brick.source_records.is_empty() {
-        brick.stored_bound()
-    } else {
-        public_brick(brick).stored_bound()
+
+/// One resulting-world admission calculation for transfer chunks and live updates.
+/// Each entry carries its known previous and proposed brick; the caller has
+/// established unique IDs. Never mutate a world until its entire batch passes.
+pub(crate) fn changed_world_storage<'a>(
+    stored: u64,
+    palette_len: usize,
+    changes: impl IntoIterator<Item = (BrickId, Option<&'a Brick>, Option<&'a Brick>)>,
+) -> anyhow::Result<u64> {
+    let mut removed = 0u64;
+    let mut added = 0u64;
+    for (id, previous, next) in changes {
+        anyhow::ensure!(id > 0, "Invalid brick identity");
+        if let Some(previous) = previous {
+            removed = removed.saturating_add(previous.stored_bound());
+        }
+        if let Some(next) = next {
+            next.validate(palette_len)?;
+            added = added.saturating_add(next.stored_bound());
+        }
     }
+    let result = stored
+        .checked_sub(removed)
+        .and_then(|n| n.checked_add(added))
+        .ok_or_else(|| anyhow::anyhow!("Invalid world storage accounting"))?;
+    anyhow::ensure!(
+        result <= bri_world::MAX_STORED_BYTES,
+        "Replica world storage budget exceeded"
+    );
+    Ok(result)
+}
+
+fn chunk_storage(
+    world: &PublicWorld,
+    stored: u64,
+    chunk: &[(BrickId, Brick)],
+    kept: bool,
+    received_ids: &BTreeSet<BrickId>,
+) -> anyhow::Result<u64> {
+    let mut ids = BTreeSet::new();
+    let mut added = 0;
+    for (id, _) in chunk {
+        anyhow::ensure!(
+            ids.insert(*id) && !received_ids.contains(id),
+            "Duplicate brick in world transfer"
+        );
+        if world.bricks.contains_key(id) {
+            anyhow::ensure!(kept, "Duplicate brick in world transfer");
+        } else {
+            added += 1;
+        }
+    }
+    anyhow::ensure!(
+        world.bricks.len() + added <= bri_world::MAX_BRICKS,
+        "Invalid world transfer"
+    );
+    changed_world_storage(
+        stored,
+        world.palette.len(),
+        chunk
+            .iter()
+            .map(|(id, brick)| (*id, world.bricks.get(id), Some(brick))),
+    )
+}
+
+pub fn public_brick(brick: &Brick) -> Brick {
+    brick.public_clone()
 }
 /// The replicated view of a world's bricks: an O(1) snapshot of the
 /// persistent map, copying only the bricks that carry private source records.
@@ -977,10 +1054,7 @@ impl WorldTransfer {
     /// the head and the bricks around the receiver go out while the rest
     /// of a large world is still encoding.
     pub fn encode_each(mut self, mut emit: impl FnMut(Vec<u8>)) -> anyhow::Result<()> {
-        let mut order: Vec<(BrickId, &Brick)> =
-            self.bricks.iter().map(|(id, b)| (*id, b)).collect();
-        let mut near = order.len();
-        if let Some(focus) = self.focus {
+        let (order, near): (Vec<(BrickId, &Brick)>, usize) = if let Some(focus) = self.focus {
             // Nearest neighbourhood first, each neighbourhood's bricks in id
             // order: builds stay together, so chunks compress as well as in
             // plain id order.
@@ -992,22 +1066,30 @@ impl WorldTransfer {
             };
             // (distance ring, neighbourhood key)
             type Cell = (u32, [i32; 3]);
-            let mut keyed: Vec<(Cell, BrickId, &Brick)> =
-                order.iter().map(|(id, b)| (cell(b), *id, *b)).collect();
+            let mut keyed: Vec<(Cell, BrickId, &Brick)> = self
+                .bricks
+                .iter()
+                .map(|(id, b)| (cell(b), *id, b))
+                .collect();
             keyed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
             // Every neighbourhood reaching within NEAR_RADIUS.
             let rings = (NEAR_RADIUS / NEAR_CELL) as u32 + 1;
-            near = keyed
+            let near = keyed
                 .partition_point(|(key, _, _)| key.0 <= rings)
                 .min(NEAR_MOST);
-            order = keyed.into_iter().map(|(_, id, b)| (id, b)).collect();
-        }
+            (keyed.into_iter().map(|(_, id, b)| (id, b)).collect(), near)
+        } else {
+            (
+                self.bricks.iter().map(|(id, b)| (*id, b)).collect(),
+                self.bricks.len(),
+            )
+        };
         // Chunk sizes first, so the head can say how many chunks follow.
         let mut sizes = Vec::new();
         let (mut count, mut bytes) = (0, 0);
         let mut near_chunks = 0;
         for (i, (_, brick)) in order.iter().enumerate() {
-            let size = public_size(brick);
+            let size = brick.public_stored_bound();
             if count > 0 && (count == WORLD_CHUNK || bytes + size > WORLD_CHUNK_BYTES) {
                 sizes.push(count);
                 (count, bytes) = (0, 0);
@@ -1075,6 +1157,9 @@ pub struct WorldAssembly {
     checkpoint: Checkpoint,
     /// Bricks the chunks have brought so far.
     received: u64,
+    chunks: u64,
+    stored: u64,
+    received_ids: BTreeSet<BrickId>,
     /// A resume over a kept world: a chunk may replace a kept brick.
     kept: bool,
 }
@@ -1085,9 +1170,13 @@ impl WorldAssembly {
             "Invalid world transfer"
         );
         Self::check(&checkpoint)?;
+        let stored = initial_world_storage(&checkpoint.world)?;
         Ok(Self {
             checkpoint,
             received: 0,
+            chunks: 0,
+            stored,
+            received_ids: BTreeSet::new(),
             kept: false,
         })
     }
@@ -1111,9 +1200,13 @@ impl WorldAssembly {
             world.remove(id);
         }
         checkpoint.world.bricks = world;
+        let stored = initial_world_storage(&checkpoint.world)?;
         Ok(Self {
             checkpoint,
             received: 0,
+            chunks: 0,
+            stored,
+            received_ids: BTreeSet::new(),
             kept: true,
         })
     }
@@ -1128,25 +1221,28 @@ impl WorldAssembly {
         Ok(())
     }
     pub fn complete(&self) -> bool {
-        self.received == self.checkpoint.world_bricks
+        self.received == self.checkpoint.world_bricks && self.chunks == self.checkpoint.world_chunks
     }
     pub fn add(&mut self, chunk: Vec<(BrickId, Brick)>) -> anyhow::Result<()> {
         let remaining = self.checkpoint.world_bricks - self.received;
-        anyhow::ensure!(
-            !chunk.is_empty() && chunk.len() <= WORLD_CHUNK && chunk.len() as u64 <= remaining,
-            "Invalid world chunk"
-        );
+        let chunks = self.checkpoint.world_chunks - self.chunks;
+        check_chunk_count(chunks, remaining, chunk.len())?;
+        let stored = chunk_storage(
+            &self.checkpoint.world,
+            self.stored,
+            &chunk,
+            self.kept,
+            &self.received_ids,
+        )?;
         self.received += chunk.len() as u64;
+        self.chunks += 1;
+        self.stored = stored;
         for (id, brick) in chunk {
-            anyhow::ensure!(
-                self.checkpoint.world.bricks.insert(id, brick).is_none() || self.kept,
-                "Duplicate brick in world transfer"
-            );
+            if self.kept {
+                self.received_ids.insert(id);
+            }
+            self.checkpoint.world.bricks.insert(id, brick);
         }
-        anyhow::ensure!(
-            self.checkpoint.world.bricks.len() <= bri_world::MAX_BRICKS,
-            "Invalid world transfer"
-        );
         Ok(())
     }
     pub fn finish(self) -> anyhow::Result<Checkpoint> {
@@ -1156,6 +1252,7 @@ impl WorldAssembly {
     /// The checkpoint with the bricks so far, after `chunks` chunks, and
     /// what is still to come.
     pub fn split(self, chunks: u64) -> anyhow::Result<(Checkpoint, WorldRest)> {
+        anyhow::ensure!(chunks == self.chunks, "Invalid world transfer");
         let checkpoint = self.checkpoint;
         let rest = WorldRest {
             bricks: checkpoint.world_bricks - self.received,
@@ -1164,6 +1261,7 @@ impl WorldAssembly {
                 .checked_sub(chunks)
                 .ok_or_else(|| anyhow::anyhow!("Invalid world transfer"))?,
             kept: self.kept,
+            received_ids: self.received_ids,
         };
         anyhow::ensure!(
             (rest.bricks > 0) == (rest.chunks > 0) && rest.chunks <= rest.bricks,
@@ -1179,6 +1277,7 @@ pub struct WorldRest {
     bricks: u64,
     chunks: u64,
     kept: bool,
+    received_ids: BTreeSet<BrickId>,
 }
 impl WorldRest {
     pub fn done(&self) -> bool {
@@ -1187,36 +1286,44 @@ impl WorldRest {
     /// Add the next chunk to `world`, returning its brick ids.
     pub fn add(
         &mut self,
-        world: &mut PublicWorld,
+        replica: &mut crate::replica::Replica,
         chunk: Vec<(BrickId, Brick)>,
     ) -> anyhow::Result<Vec<BrickId>> {
-        let last = self.chunks == 1;
-        anyhow::ensure!(
-            self.chunks > 0
-                && !chunk.is_empty()
-                && chunk.len() <= WORLD_CHUNK
-                && chunk.len() as u64 <= self.bricks
-                && (!last || chunk.len() as u64 == self.bricks),
-            "Invalid world chunk"
-        );
+        check_chunk_count(self.chunks, self.bricks, chunk.len())?;
+        let stored = chunk_storage(
+            &replica.world,
+            replica.world_storage,
+            &chunk,
+            self.kept,
+            &self.received_ids,
+        )?;
         let mut ids = Vec::with_capacity(chunk.len());
         for (id, brick) in chunk {
-            anyhow::ensure!(id > 0, "Invalid brick identity");
-            brick.validate(world.palette.len())?;
-            anyhow::ensure!(
-                world.bricks.insert(id, brick).is_none() || self.kept,
-                "Duplicate brick in world transfer"
-            );
+            if self.kept {
+                self.received_ids.insert(id);
+            }
+            replica.world.bricks.insert(id, brick);
             ids.push(id);
         }
-        anyhow::ensure!(
-            world.bricks.len() <= bri_world::MAX_BRICKS,
-            "Invalid world transfer"
-        );
+        replica.world_storage = stored;
         self.bricks -= ids.len() as u64;
         self.chunks -= 1;
         Ok(ids)
     }
+}
+fn check_chunk_count(chunks: u64, bricks: u64, count: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        chunks > 0 && count > 0 && count <= WORLD_CHUNK && count as u64 <= bricks,
+        "Invalid world chunk"
+    );
+    let remaining = bricks - count as u64;
+    anyhow::ensure!(
+        (remaining > 0) == (chunks > 1)
+            && remaining >= chunks - 1
+            && remaining <= (chunks - 1).saturating_mul(WORLD_CHUNK as u64),
+        "Invalid world chunk count"
+    );
+    Ok(())
 }
 pub fn poses(session: &Session) -> Vec<Pose> {
     session
@@ -1454,7 +1561,10 @@ impl EntityDelta {
             }
             if olds().all(|old| {
                 old.is_some_and(|old| {
-                    old.kind == e.kind && old.model == e.model && old.label == e.label
+                    old.kind == e.kind
+                        && old.model == e.model
+                        && old.label == e.label
+                        && old.scale == e.scale
                 })
             }) {
                 delta.moved.push((*id, e.position, e.yaw));
@@ -1621,6 +1731,31 @@ pub enum Message {
 }
 
 #[cfg(test)]
+mod public_projection_tests {
+    use super::*;
+    #[test]
+    fn public_projection_and_bound_equal_clone_then_clear() {
+        let mut brick = Brick::new(
+            bri_world::ContentRef::Resolved("test:brick/a".into()),
+            [1.0, 2.0, 3.0],
+            1,
+        );
+        brick.source_records.push(bri_world::SourceRecord {
+            line: 1,
+            text: "private\nsource".into(),
+            diagnostic: Some("quoted".into()),
+        });
+        brick.color = 3;
+        brick.name = Some("a named brick".into());
+        let mut expected = brick.clone();
+        expected.source_records.clear();
+        assert_eq!(public_brick(&brick), expected);
+        assert_eq!(brick.public_stored_bound(), expected.stored_bound());
+        assert!(brick.stored_bound() > brick.public_stored_bound());
+        assert_eq!(brick.source_records.len(), 1);
+    }
+}
+#[cfg(test)]
 mod driver_input_tests {
     use super::*;
 
@@ -1725,5 +1860,25 @@ mod driver_input_tests {
             damage: None,
         }
         .into_pose()
+    }
+}
+
+#[cfg(test)]
+mod world_storage_tests {
+    use super::*;
+    #[test]
+    fn transaction_charge_checks_result_not_transient_order() {
+        let brick = Brick::new(bri_world::ContentRef::Resolved("plate".into()), [0.0; 3], 0);
+        let limit = bri_world::MAX_STORED_BYTES;
+        assert!(changed_world_storage(limit, 1, [(1, None, Some(&brick))]).is_err());
+        assert_eq!(
+            changed_world_storage(limit, 1, [(1, None, Some(&brick)), (2, Some(&brick), None)])
+                .unwrap(),
+            limit
+        );
+        assert_eq!(
+            changed_world_storage(limit, 1, [(1, Some(&brick), None)]).unwrap(),
+            limit - brick.stored_bound()
+        );
     }
 }

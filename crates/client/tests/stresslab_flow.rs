@@ -386,7 +386,7 @@ fn stress_lab_hosts_shows_the_miner_hud_mines_and_meets_a_creeper(f: &ContentRoo
     drop(app);
     let saved = state
         .join("packages")
-        .join("stresslab-world-world-strata.save.json");
+        .join("stresslab-world%3Aworld%2Fstrata.save.json");
     ensure!(
         saved.is_file(),
         "the host saved the package world to {}",

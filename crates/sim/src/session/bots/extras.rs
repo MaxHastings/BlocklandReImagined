@@ -452,7 +452,7 @@ impl Session {
         let swimming = kind.moves == Moves::Swim
             && self
                 .simulation
-                .liquid_at(state.feet, tuning.stand_height * state.scale)
+                .liquid_at(state.feet, crate::water::body_height(&state, &tuning))
                 .is_some();
         let on_foot = !self.seated(bot) && !swimming;
         let goal = brain.goal.map(|g| g.point(brain.home));
@@ -462,8 +462,11 @@ impl Session {
         // of any other dodge, stand or extra. Safety checks the way out as
         // it does any walk.
         if on_foot
-            && let Some(away) =
-                self.bot_blast_escape(bot, feet, &crate::nav::Body::of(&tuning, state.scale))
+            && let Some(away) = self.bot_blast_escape(
+                bot,
+                feet,
+                &crate::nav::Body::of_effective(&tuning, state.scale),
+            )
         {
             extra.direction = Some(away);
             return Ok(extra);

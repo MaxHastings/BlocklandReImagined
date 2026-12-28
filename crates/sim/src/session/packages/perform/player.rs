@@ -76,6 +76,16 @@ impl Perform for ops::Teleport {
     }
 }
 impl Perform for ops::SetArchetype {
+    fn check(&self, session: &Session, _cx: OpCall<'_>) -> Result<()> {
+        ensure!(session.peers.contains_key(&self.player), "No such player");
+        if !self.archetype.is_empty() {
+            session
+                .archetypes
+                .find(&self.archetype)
+                .with_context(|| format!("No archetype {}", self.archetype))?;
+        }
+        Ok(())
+    }
     fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
         let ops::SetArchetype { player, archetype } = self;
         ensure!(session.peers.contains_key(&player), "No such player");
@@ -259,6 +269,9 @@ impl Perform for ops::GiveItem {
                 .get(&self.player)
                 .map_or("The player", |p| p.name.as_str())
         );
+        if self.equip {
+            session.weapons.check_command_event_budget()?;
+        }
         Ok(())
     }
     fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
@@ -321,6 +334,7 @@ impl Perform for ops::DropItem {
 }
 impl Perform for ops::PlaceItem {
     fn check(&self, session: &Session, cx: OpCall<'_>) -> Result<()> {
+        session.check_pin_mover(self.mover.as_deref())?;
         session.package_check_drop_item(cx.package, &self.item, self.data.as_ref())
     }
     fn perform(self, session: &mut Session, cx: OpCall<'_>) -> Result<()> {
@@ -333,6 +347,8 @@ impl Perform for ops::PlaceItem {
             data,
             seconds,
         } = self;
+        // A refusal must not leave an unpinned, published drop behind.
+        session.check_pin_mover(mover.as_deref())?;
         let drop = session.package_drop_item(
             package,
             &item,

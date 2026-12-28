@@ -82,7 +82,7 @@ impl WeaponsWorld {
         let Some(image) = self.mount_ball(id, &image) else {
             return Ok(false);
         };
-        let p = self.projectiles.remove(&projectile).unwrap();
+        let p = self.take_projectile(projectile).unwrap();
         let d = self.pack.projectiles[&p.definition].clone();
         self.football_catch(&p, &d, id);
         self.events.push(Event::Removed { projectile });
@@ -373,10 +373,6 @@ impl WeaponsWorld {
     }
     /// Source Player::dropBall for death/tool/brick/spray switching. Call before retiring actor.
     pub fn drop_ball(&mut self, id: ActorId) -> Result<Option<u64>> {
-        ensure!(
-            self.events.len() < 8192 && self.projectiles.len() < MAX_PROJECTILES,
-            "Projectile/event budget"
-        );
         let a = self.actors.get(&id).context("Unknown actor")?;
         let Some(e) = a.images[0].as_ref() else {
             return Ok(None);
@@ -400,6 +396,10 @@ impl WeaponsWorld {
             } else {
                 Vec3::ZERO
             };
+        ensure!(
+            self.events.len() < 8192 && self.projectiles.len() < MAX_PROJECTILES,
+            "Projectile/event budget"
+        );
         let p = self.spawn(&projectile, id, position, velocity, a.frame.scale)?;
         let mut a = self.actors.remove(&id).unwrap();
         if let Some(slot) = a.selected {

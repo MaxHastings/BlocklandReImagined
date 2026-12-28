@@ -109,7 +109,12 @@ fn stored(brick: &Brick) -> u64 {
 impl Authority {
     pub fn new(world: World) -> Result<Self> {
         world.validate()?;
-        let stored = world.bricks.values().map(stored).sum();
+        let stored = world
+            .bricks
+            .values()
+            .chain(&world.unloaded)
+            .map(stored)
+            .sum();
         Ok(Self { world, stored })
     }
     /// The world's bricks by [`Brick::stored_bound`], against
@@ -120,7 +125,11 @@ impl Authority {
     /// Admit a change from `before` to `after` stored bytes. Growth must fit
     /// the budget; shrinking is always allowed, even in a world loaded over it.
     fn charge(&self, before: u64, after: u64) -> Result<u64> {
-        let total = self.stored - before + after;
+        let total = self
+            .stored
+            .checked_sub(before)
+            .and_then(|n| n.checked_add(after))
+            .context("World storage accounting overflow")?;
         ensure!(
             after <= before || total <= MAX_STORED_BYTES,
             "World storage budget reached ({} of {} MB); remove bricks or events first",
@@ -156,14 +165,32 @@ impl Authority {
             "The colorset changed while loading"
         );
         ensure!(
-            self.world.bricks.len() + self.world.unloaded.len() + bricks.len() <= MAX_BRICKS,
+            self.world.can_append_bricks(bricks.len()),
             "Loaded build exceeds world brick limit"
         );
         for brick in &bricks {
             brick.validate(palette.len())?;
         }
+        if bricks.is_empty() && palette == self.world.palette.as_slice() {
+            return Ok(());
+        }
+        ensure!(
+            palette
+                .iter()
+                .flatten()
+                .all(|v| v.is_finite() && (0.0..=1.0).contains(v)),
+            "Invalid world palette"
+        );
+        let total = self.charge(0, bricks.iter().map(stored).sum())?;
+        let revision = self
+            .world
+            .revision
+            .checked_add(1)
+            .context("Revision exhausted")?;
         self.world.palette = palette.to_vec();
         self.world.unloaded.extend(bricks);
+        self.world.revision = revision;
+        self.stored = total;
         Ok(())
     }
     /// Commit only a plan validated against the same world revision. Physics
@@ -194,6 +221,10 @@ impl Authority {
                 }),
             "Loaded owners conflict with this world's owners"
         );
+        ensure!(
+            self.world.can_append_bricks(plan.bricks.len()),
+            "Loaded build exceeds world brick limit"
+        );
         let total = self.charge(0, plan.bricks.values().map(stored).sum())?;
         let ids = plan.bricks.keys().copied().collect();
         self.world.owners.extend(plan.owners);
@@ -217,10 +248,7 @@ impl Authority {
             actor.owner != 0 || actor.administrator,
             "No authenticated builder"
         );
-        ensure!(
-            self.world.bricks.len() < MAX_BRICKS,
-            "World brick limit reached"
-        );
+        ensure!(self.world.can_append_bricks(1), "World brick limit reached");
         ensure!(
             matches!(brick.definition, ContentRef::Resolved(_)),
             "Cannot plant unresolved brick content"
@@ -248,10 +276,7 @@ impl Authority {
     /// checking it still fits where it stood.
     pub fn restore(&mut self, actor: &Actor, brick: Brick) -> Result<BrickId> {
         ensure!(actor.administrator, "Only the engine restores bricks");
-        ensure!(
-            self.world.bricks.len() < MAX_BRICKS,
-            "World brick limit reached"
-        );
+        ensure!(self.world.can_append_bricks(1), "World brick limit reached");
         ensure!(
             matches!(brick.definition, ContentRef::Resolved(_)),
             "Cannot restore unresolved brick content"
@@ -283,8 +308,9 @@ impl Authority {
         );
         Ok(())
     }
-    /// Trust an edit needs: the wrench's basic settings need build trust,
+    /// Trust an edit needs: the wrench's basic settings need build trust;
     /// rendering, collision, raycasting, events and paint need full trust.
+    /// The BRI-specific vehicle team assignment also remains Full-only.
     fn edit_level(old: &Brick, edit: &Edit) -> u8 {
         match edit {
             Edit::Name(_) => trust::BUILD,
@@ -292,7 +318,8 @@ impl Authority {
                 if p.raycast == old.raycast
                     && p.colliding == old.colliding
                     && p.rule_region == old.rule_region()
-                    && p.visible == old.visible =>
+                    && p.visible == old.visible
+                    && p.vehicle_team == old.vehicle.as_ref().and_then(|vehicle| vehicle.team) =>
             {
                 trust::BUILD
             }
@@ -531,6 +558,57 @@ mod tests {
     }
 
     #[test]
+    fn unloaded_bricks_share_storage_and_advance_world_revision_atomically() {
+        let mut authority = Authority::new(fixture()).unwrap();
+        let initial = authority.state().clone();
+        let brick = initial.bricks[&1].clone();
+        let palette = initial.palette.clone();
+        let base = authority.stored_bytes();
+        authority
+            .keep_unloaded(&palette, vec![brick.clone()])
+            .unwrap();
+        assert_eq!(authority.state().brick_count(), initial.brick_count() + 1);
+        assert_eq!(authority.state().revision, initial.revision + 1);
+        assert_eq!(authority.stored_bytes(), base + stored(&brick));
+        assert_eq!(
+            Authority::new(authority.state().clone())
+                .unwrap()
+                .stored_bytes(),
+            authority.stored_bytes()
+        );
+        let engine = Actor {
+            administrator: true,
+            ..Default::default()
+        };
+        let room = MAX_BRICKS - authority.state().brick_count();
+        assert!(authority.state().can_append_bricks(room));
+        assert!(!authority.state().can_append_bricks(room + 1));
+        assert!(!authority.state().can_append_bricks(usize::MAX));
+        let plan =
+            crate::build::LoadPlan::batch(authority.state(), &palette, vec![brick.clone()], 10)
+                .unwrap();
+        authority.load_build(&engine, plan).unwrap();
+        authority.restore(&engine, brick.clone()).unwrap();
+        assert_eq!(authority.stored_bytes(), base + 3 * stored(&brick));
+        assert_eq!(authority.state().revision, initial.revision + 3);
+        let before = authority.state().clone();
+        authority.keep_unloaded(&palette, vec![]).unwrap();
+        assert_eq!(authority.state(), &before);
+        authority.stored = MAX_STORED_BYTES;
+        assert!(
+            authority
+                .keep_unloaded(&palette, vec![brick.clone()])
+                .is_err()
+        );
+        assert!(authority.restore(&engine, brick.clone()).is_err());
+        let plan =
+            crate::build::LoadPlan::batch(authority.state(), &palette, vec![brick], 10).unwrap();
+        assert!(authority.load_build(&engine, plan).is_err());
+        assert_eq!(authority.state(), &before);
+        assert_eq!(authority.stored_bytes(), MAX_STORED_BYTES);
+    }
+
+    #[test]
     fn event_rows_round_trip_and_are_bounded() {
         let mut world = fixture();
         world.bricks.get_mut(&1).unwrap().events = (0..MAX_EVENTS_PER_BRICK)
@@ -674,6 +752,112 @@ mod tests {
             .edit(&actor(trust::FULL), 1, Edit::Properties(p))
             .unwrap();
         assert_eq!(server.state().bricks[&1].rule_region, None);
+    }
+
+    #[test]
+    fn reference_property_changes_require_full_only_for_protected_fields() {
+        let mut server = Authority::new(fixture()).unwrap();
+        let actor = |level| Actor {
+            owner: 99,
+            administrator: false,
+            trust: Trust::Levels(std::sync::Arc::new([(7, level)].into())),
+        };
+        let base = WrenchProperties {
+            raycast: true,
+            colliding: true,
+            visible: true,
+            ..Default::default()
+        };
+        let ordinary = WrenchProperties {
+            name: Some("door".into()),
+            light: Some("light/test".into()),
+            emitter: Some("emitter/test".into()),
+            emitter_direction: 2,
+            item_spawn: ItemSpawn {
+                item: Some(ContentRef::Resolved("item/test".into())),
+                position: 2,
+                direction: 2,
+                respawn_ms: 1000,
+                restore: ItemRestore::default(),
+            },
+            sound: Some("sound/test".into()),
+            vehicle: Some("vehicle/test".into()),
+            recolor_vehicle: true,
+            ..base.clone()
+        };
+        server
+            .edit(&actor(trust::BUILD), 1, Edit::Properties(ordinary.clone()))
+            .unwrap();
+        let brick = server.state().bricks[&1].clone();
+        assert_eq!(brick.name.as_deref(), Some("door"));
+        assert!(brick.light.is_some());
+        assert!(brick.emitter.is_some());
+        assert!(brick.item_spawn.item.is_some());
+        assert!(brick.sound.is_some());
+        assert!(brick.vehicle.is_some());
+        assert!(brick.vehicle.as_ref().unwrap().recolor);
+        // An unchanged Send is also Build-authorized.
+        server
+            .edit(&actor(trust::BUILD), 1, Edit::Properties(ordinary.clone()))
+            .unwrap();
+
+        let protected = vec![
+            (
+                "raycast",
+                WrenchProperties {
+                    raycast: false,
+                    ..ordinary.clone()
+                },
+            ),
+            (
+                "colliding",
+                WrenchProperties {
+                    colliding: false,
+                    ..ordinary.clone()
+                },
+            ),
+            (
+                "rule region",
+                WrenchProperties {
+                    rule_region: Some([8.0; 3]),
+                    ..ordinary.clone()
+                },
+            ),
+            (
+                "visible",
+                WrenchProperties {
+                    visible: false,
+                    ..ordinary.clone()
+                },
+            ),
+            (
+                "vehicle team",
+                WrenchProperties {
+                    vehicle_team: Some(1),
+                    ..ordinary.clone()
+                },
+            ),
+        ];
+        for (name, properties) in protected {
+            let frozen = server.state().clone();
+            assert!(
+                server
+                    .edit(
+                        &actor(trust::BUILD),
+                        1,
+                        Edit::Properties(properties.clone())
+                    )
+                    .is_err(),
+                "{name} must need full trust"
+            );
+            assert_eq!(server.state(), &frozen, "{name} must not apply");
+            server
+                .edit(&actor(trust::FULL), 1, Edit::Properties(properties))
+                .unwrap();
+            server
+                .edit(&actor(trust::FULL), 1, Edit::Properties(ordinary.clone()))
+                .unwrap();
+        }
     }
 
     /// One colour rule: a brick's paint and every event `Color` parameter

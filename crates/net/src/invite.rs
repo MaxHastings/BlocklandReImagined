@@ -107,7 +107,7 @@ impl JoinTarget {
                     tokio::net::lookup_host((host.as_str(), *port))
                         .await
                         .ok()
-                        .and_then(|mut found| found.find(|a| a.is_ipv4()).or_else(|| found.next()))
+                        .and_then(preferred_address)
                         .with_context(|| {
                             format!("Could not find a server called {host}. Check the address for typos.")
                         })?
@@ -119,6 +119,12 @@ impl JoinTarget {
             ),
         }
     }
+}
+
+/// Prefer IPv4 (the usual hosted game address), without consuming and
+/// losing all IPv6 results when a hostname has no IPv4 record.
+fn preferred_address(found: impl Iterator<Item = SocketAddr>) -> Option<SocketAddr> {
+    found.min_by_key(SocketAddr::is_ipv6)
 }
 
 impl std::fmt::Display for JoinTarget {
@@ -198,6 +204,15 @@ mod tests {
         }
     }
     #[test]
+    fn ipv6_only_hostnames_keep_their_resolved_address() {
+        let v6: SocketAddr = "[2001:db8::1]:28000".parse().unwrap();
+        let v4: SocketAddr = "8.8.8.8:28000".parse().unwrap();
+        assert_eq!(preferred_address([v6].into_iter()), Some(v6));
+        assert_eq!(preferred_address([v6, v4].into_iter()), Some(v4));
+        assert_eq!(preferred_address(std::iter::empty()), None);
+    }
+
+    #[test]
     fn addresses_accept_ips_and_host_names_with_or_without_port() {
         let parsed = |text| JoinTarget::parse(text).unwrap();
         assert_eq!(
@@ -222,10 +237,9 @@ mod tests {
             direct("k7q4mz", 28000),
             "codes need their dash"
         );
-        let address_code =
-            crate::address_code::encode("203.0.113.10:28001".parse().unwrap()).unwrap();
+        let address_code = crate::address_code::encode("8.8.8.8:28001".parse().unwrap()).unwrap();
         let typed = address_code.to_lowercase();
-        assert_eq!(parsed(&typed), direct("203.0.113.10", 28001));
+        assert_eq!(parsed(&typed), direct("8.8.8.8", 28001));
         assert_eq!(
             parsed("[2001:db8::1]:28005").address(),
             "[2001:db8::1]:28005"

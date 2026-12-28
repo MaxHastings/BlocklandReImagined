@@ -1556,6 +1556,15 @@ impl Player {
             embedded_for: 0.0,
         })
     }
+    /// Validate an actor mount before its caller inserts physics handles.
+    pub fn validate_adoption(feet: Vec3, yaw: f32, tuning: &PlayerTuning) -> Result<()> {
+        tuning.validate()?;
+        ensure!(
+            feet.is_finite() && feet.abs().max_element() <= MAX_FEET && yaw.is_finite(),
+            "Invalid mount pose"
+        );
+        Ok(())
+    }
     /// Drive a player-type mount (horse, rowboat, cannon, turret) with the
     /// motor. Its kinematic body sits at the feet, turned to `yaw`, with its
     /// box collider raised by half its height.
@@ -1566,11 +1575,7 @@ impl Player {
         yaw: f32,
         tuning: PlayerTuning,
     ) -> Result<Self> {
-        tuning.validate()?;
-        ensure!(
-            feet.is_finite() && feet.abs().max_element() <= 1_000_000.0 && yaw.is_finite(),
-            "Invalid mount pose"
-        );
+        Self::validate_adoption(feet, yaw, &tuning)?;
         Ok(Self {
             state: PlayerState {
                 owner: 1,
@@ -2006,19 +2011,19 @@ impl Player {
             (yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         state.pitch = 0.0;
         state.grounded = false;
-        state.crouched = false;
+        state.crouched = state.posture.prone;
         state.jetting = false;
         state.jump.jet_flight = false;
         state.jump.jump_flight = false;
         state.tether = None;
-        self.restore(physics, state, self.tuning.clone())?;
+        self.restore(physics, state, self.base.clone())?;
         // A relocation is a jump, not travel: the body is there at once.
         // Left as the next kinematic pose, the step would sweep the body
         // from where it was at the jump's speed (a respawn across the map
         // is thousands of units a second), and the contact solver would
         // hand that speed to whatever it was touching: a corpse lying on a
         // parked jeep threw the jeep off the map as it respawned.
-        let pose = self.body_pose(feet, false);
+        let pose = self.body_pose(feet, self.state.crouched);
         physics.bodies[self.body].set_position(pose, true);
         self.relocations += 1;
         self.support_tag = None;
@@ -2047,7 +2052,13 @@ impl Player {
         self.state.yaw =
             (yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         self.state.grounded = true;
-        self.state.crouched = false;
+        // A seat releases ordinary crouch, but not a rule's prone posture.
+        // Keep the actual collider in step with the authoritative flag.
+        let crouched = self.state.posture.prone;
+        if self.state.crouched != crouched {
+            self.state.crouched = crouched;
+            physics.colliders[self.collider].set_shape(self.tuning.shape(crouched));
+        }
         self.state.jetting = false;
         self.state.jump.jet_flight = false;
         self.state.jump.jump_flight = false;
@@ -3362,5 +3373,66 @@ mod action_look_tests {
                 .is_err()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+    /// A rider who crouched before mounting stands into the seat's box:
+    /// the collider follows the crouch flag everywhere else (`restore`, the
+    /// crouch toggle), so `place` must resize it too.
+    #[test]
+    fn a_crouched_rider_stands_into_a_standing_collider() {
+        let mut physics = PhysicsWorld::new();
+        let mut player =
+            Player::spawn(&mut physics, 1, Vec3::ZERO, PlayerTuning::default()).unwrap();
+        // Crouch as the motor does: the flag and the collider move together.
+        player.state.crouched = true;
+        physics.colliders[player.collider].set_shape(player.tuning.shape(true));
+        let crouched_half = physics.colliders[player.collider]
+            .shape()
+            .as_cuboid()
+            .unwrap()
+            .half_extents
+            .y;
+        assert_eq!(crouched_half, player.tuning.crouch_height * 0.5);
+        player.place(&mut physics, Vec3::ZERO, 0.0, Vec3::ZERO);
+        assert!(!player.state.crouched);
+        let standing_half = physics.colliders[player.collider]
+            .shape()
+            .as_cuboid()
+            .unwrap()
+            .half_extents
+            .y;
+        assert_eq!(standing_half, player.tuning.stand_height * 0.5);
+    }
+    /// A rule's prone rider keeps the prone collider in a seat: the seat
+    /// releases ordinary crouch only, never the prone posture.
+    #[test]
+    fn a_prone_rider_keeps_the_prone_collider_in_a_seat() {
+        let mut physics = PhysicsWorld::new();
+        let tuning = PlayerTuning {
+            prone: Some(Prone {
+                height: 0.5,
+                eye: 0.4,
+                seconds: 0.0,
+                forward: 1.0,
+                backward: 0.5,
+                sideways: 0.5,
+            }),
+            ..Default::default()
+        };
+        let mut player = Player::spawn(&mut physics, 1, Vec3::ZERO, tuning).unwrap();
+        assert!(player.set_prone(&mut physics, true));
+        player.place(&mut physics, Vec3::ZERO, 0.0, Vec3::ZERO);
+        assert!(player.state.crouched, "the seat holds the prone posture");
+        let half = physics.colliders[player.collider]
+            .shape()
+            .as_cuboid()
+            .unwrap()
+            .half_extents
+            .y;
+        assert_eq!(half, 0.25, "the seat must hold the prone box, not stand up");
     }
 }

@@ -134,6 +134,12 @@ pub fn scaffold(
         .iter()
         .map(|c| c.canonicalize())
         .collect::<std::io::Result<Vec<_>>>()?;
+    let sources: Vec<&Path> = std::iter::once(input.as_path())
+        .chain(reference.as_deref())
+        .chain(core.iter().map(PathBuf::as_path))
+        .collect();
+    let dir = bri_package::path::fresh_destination(dir, &sources).map_err(anyhow::Error::msg)?;
+    let dir = dir.as_path();
     let src = source::read(&input)?;
     let imported = dir.join("imported");
     let report = import_with(
@@ -154,7 +160,9 @@ pub fn scaffold(
         let member = src.member(f);
         let lower = member.to_ascii_lowercase();
         if lower.ends_with(".cs") || lower.ends_with(".txt") {
-            write(&dir.join("original").join(member), &f.bytes)?;
+            let path = bri_package::path::inside(&dir.join("original"), member)
+                .map_err(anyhow::Error::msg)?;
+            write(&path, &f.bytes)?;
         }
     }
 

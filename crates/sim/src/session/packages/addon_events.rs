@@ -6,23 +6,36 @@ use super::*;
 /// Most events waiting for the next tick; more are dropped and the sender
 /// is told, so a runaway sender cannot grow the queue.
 const MAX_PENDING: usize = 1024;
-/// Most events delivered in one tick. An event a listener sends while
+/// Most callbacks delivered in one tick. An event a listener sends while
 /// hearing one waits for the next tick, so a chain of events moves one hop
 /// a tick and never loops within one.
 const MAX_A_TICK: usize = 256;
 
 #[derive(Default)]
 pub(super) struct AddOnEvents {
-    pending: VecDeque<(String, script::Emitted)>,
+    pending: VecDeque<Pending>,
+    /// Events temporarily detached for dispatch still occupy queue slots.
+    in_flight: usize,
+}
+struct Pending {
+    from: String,
+    event: script::Emitted,
+    /// Initialized once per event; each recipient is removed as it is
+    /// delivered, so deferred work never replays an already heard event.
+    recipients: Option<Vec<String>>,
 }
 impl AddOnEvents {
     /// Queue `event` from `package` for the next tick. False when the queue
     /// is full and it was dropped.
     pub(super) fn send(&mut self, package: &str, event: script::Emitted) -> bool {
-        if self.pending.len() >= MAX_PENDING {
+        if self.pending.len() + self.in_flight >= MAX_PENDING {
             return false;
         }
-        self.pending.push_back((package.to_owned(), event));
+        self.pending.push_back(Pending {
+            from: package.to_owned(),
+            event,
+            recipients: None,
+        });
         true
     }
 }
@@ -44,26 +57,53 @@ impl Session {
         if host.addon_events.pending.is_empty() {
             return;
         }
+        let tick = self.simulation.state().tick;
         let take = host.addon_events.pending.len().min(MAX_A_TICK);
-        let due: Vec<(String, script::Emitted)> = host.addon_events.pending.drain(..take).collect();
+        let mut due: VecDeque<Pending> = host.addon_events.pending.drain(..take).collect();
+        host.addon_events.in_flight += due.len();
         let listeners: Vec<(String, Vec<String>)> = host
             .catalog
             .behaviours()
             .filter(|(_, b)| !b.listens.is_empty())
             .map(|(id, b)| (id.clone(), b.listens.clone()))
             .collect();
-        for (from, event) in due {
-            let data = rhai_value(&event.data);
-            for (package, listens) in &listeners {
-                if !listens.iter().any(|l| hears(l, &from, &event.name)) {
+        let mut blocked = BTreeSet::new();
+        let mut delivered = 0;
+        let mut deferred = VecDeque::new();
+        while let Some(mut pending) = due.pop_front() {
+            let recipients = pending.recipients.take().unwrap_or_else(|| {
+                listeners
+                    .iter()
+                    .filter(|(_, listens)| {
+                        listens
+                            .iter()
+                            .any(|l| hears(l, &pending.from, &pending.event.name))
+                    })
+                    .map(|(package, _)| package.clone())
+                    .collect()
+            });
+            let data = rhai_value(&pending.event.data);
+            let mut remaining = Vec::new();
+            for package in recipients {
+                let Some(host) = self.packages.as_mut() else {
+                    return;
+                };
+                if delivered >= MAX_A_TICK
+                    || blocked.contains(&package)
+                    || host.shares.work.available(&package, tick) <= 0
+                {
+                    // Do not let a later event overtake this one for the
+                    // same listener. Other listeners can still make progress.
+                    blocked.insert(package.clone());
+                    remaining.push(package);
                     continue;
                 }
                 let _ = self.run_package(
-                    package,
+                    &package,
                     "on_addon_event",
                     vec![
-                        Dynamic::from(from.clone()),
-                        Dynamic::from(event.name.clone()),
+                        Dynamic::from(pending.from.clone()),
+                        Dynamic::from(pending.event.name.clone()),
                         data.clone(),
                     ],
                     Budget::Command,
@@ -71,8 +111,28 @@ impl Session {
                     None,
                     None,
                 );
-                self.charge_work(package);
+                self.charge_work(&package);
+                delivered += 1;
             }
+            if remaining.is_empty() {
+                if let Some(host) = self.packages.as_mut() {
+                    host.addon_events.in_flight -= 1;
+                }
+            } else {
+                pending.recipients = Some(remaining);
+                deferred.push_back(pending);
+            }
+            if delivered >= MAX_A_TICK {
+                deferred.append(&mut due);
+                break;
+            }
+        }
+        if let Some(host) = self.packages.as_mut() {
+            host.addon_events.in_flight -= deferred.len();
+            // Deferred original events stay ahead of any emitted by this
+            // tick's callbacks. No callback-created event is delivered now.
+            deferred.append(&mut host.addon_events.pending);
+            host.addon_events.pending = deferred;
         }
     }
 }

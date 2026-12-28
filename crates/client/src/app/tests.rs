@@ -2409,7 +2409,38 @@ fn a_save_picture_is_drawn_in_a_submission_of_its_own() -> anyhow::Result<()> {
         std::thread::sleep(Duration::from_millis(10));
     }
     let picture = state.path().join("Picture.jpg");
-    app.files.save_picture = Some(picture.clone());
+    let session = app.ui.session_request().context("No live session")?;
+    let map = app
+        .network_view()
+        .context("No live world")?
+        .world
+        .map_id
+        .clone();
+    // A late picture from another session or map must not reach the GPU
+    // capture/write queue even though this frame draws a perfectly good world.
+    for (wrong_session, wrong_map) in [
+        (session.wrapping_add(1), map.clone()),
+        (session, "another/map".into()),
+    ] {
+        let stale = state.path().join("WrongPicture.jpg");
+        app.files.save_picture = Some(saves::PendingSavePicture {
+            path: stale.clone(),
+            session: wrong_session,
+            map: wrong_map,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        ensure!(record(&mut app, &mut encoder)?, "the frame drew no game");
+        gpu.queue.submit([encoder.finish()]);
+        ensure!(
+            app.files.save_picture.is_none() && !app.files.save_shots.busy() && !stale.exists(),
+            "a stale picture was captured"
+        );
+    }
+    app.files.save_picture = Some(saves::PendingSavePicture {
+        path: picture.clone(),
+        session,
+        map,
+    });
     let mut held = gpu.device.create_command_encoder(&Default::default());
     ensure!(record(&mut app, &mut held)?, "the frame drew no game");
     ensure!(

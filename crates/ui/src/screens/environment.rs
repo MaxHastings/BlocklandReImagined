@@ -790,8 +790,9 @@ pub struct ColorPicker {
     view: View,
     field: Option<ColorField>,
     before: [f32; 4],
-    /// The rows as they were when the picker opened, for Cancel.
+    /// The selected row's original setting, for Cancel.
     saved: Option<Settings>,
+    edited: bool,
     color: [f32; 4],
     hsv: bool,
 }
@@ -842,6 +843,7 @@ impl ColorPicker {
             field,
             before: color,
             saved: core.environment.draft.clone(),
+            edited: false,
             color,
             hsv: false,
         };
@@ -924,7 +926,11 @@ impl ColorPicker {
     /// Close without keeping the colour: the rows (and, once they have
     /// settled, the host) go back to what they were.
     fn cancel(&mut self, core: &mut Core) {
-        core.environment.restore_draft(self.saved.take());
+        if self.edited
+            && let Some(field) = self.field
+        {
+            core.environment.restore_color(field, self.saved.as_ref());
+        }
         core.environment.picking = None;
         core.pop(ScreenId::AdminColorPicker);
     }
@@ -955,10 +961,14 @@ impl Screen for ColorPicker {
             return;
         }
         if ev.kind == EventKind::Changed {
+            let before = self.color;
             self.read();
             self.show();
             // Live: the Environment window sends it once the sliders settle.
-            if let Some(f) = self.field {
+            if self.color != before
+                && let Some(f) = self.field
+            {
+                self.edited = true;
                 core.environment.set_color(f, self.color);
             }
             return;

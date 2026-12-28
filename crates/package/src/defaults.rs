@@ -191,21 +191,27 @@ pub fn installed_with_companions(root: &Path, addon: &DefaultAddOn) -> Vec<Packa
 /// manifest names `id`, whether that Add-On is the package's own or only
 /// holds it beside it.
 fn installed_folder(root: &Path, id: &str) -> Option<(String, PathBuf)> {
-    let flat = root.join(IMPORT_DIR).join(id);
+    let root = root.canonicalize().ok()?;
+    let flat = crate::path::inside(&root, &format!("{IMPORT_DIR}/{id}")).ok()?;
     if read_info(&flat.join(MANIFEST_FILE)).is_some_and(|info| info.id == id) {
         return Some((format!("{IMPORT_DIR}/{id}"), flat));
     }
     let addons = root.join(IMPORT_DIR);
     for folder in std::fs::read_dir(addons).ok()?.flatten() {
         let path = folder.path();
-        let Ok(bytes) = std::fs::read(path.join(ADDON_FILE)) else {
+        let Ok(layout_path) = crate::path::inside(&path, ADDON_FILE) else {
+            continue;
+        };
+        let Ok(bytes) = bri_files::read_file_bounded(&layout_path, 4096) else {
             continue;
         };
         let Ok(layout) = Layout::parse(&bytes) else {
             continue;
         };
         for entry in std::iter::once(&layout.content).chain(layout.server.iter()) {
-            let dir = path.join(entry);
+            let Ok(dir) = crate::path::inside(&path, entry) else {
+                continue;
+            };
             if read_info(&dir.join(MANIFEST_FILE)).is_some_and(|info| info.id == id) {
                 return Some((
                     format!(
@@ -326,38 +332,42 @@ pub fn install_from_checkout(content_root: &Path) -> Result<Option<Installed>> {
 /// listed one's entry follows the installed copy's version. A default the
 /// player turned off stays off.
 pub fn install(root: &Path, packages: &Path) -> Result<Installed> {
+    let root = root
+        .canonicalize()
+        .with_context(|| format!("Missing content root {}", root.display()))?;
+    let packages = packages.canonicalize()?;
     ensure!(root.is_dir(), "Missing content root {}", root.display());
     let mut out = Installed::default();
     for addon in list() {
         let Some(path) = &addon.path else {
             continue;
         };
-        let source = packages.join(path);
+        let source = crate::path::inside(&packages, path).map_err(anyhow::Error::msg)?;
         ensure!(
             source.join(MANIFEST_FILE).is_file() || source.join(ADDON_FILE).is_file(),
             "The default Add-On `{}` is missing from {}",
             addon.id,
             source.display()
         );
-        let target = root.join(addon.dir());
+        let target = crate::path::inside(&root, &addon.dir()).map_err(anyhow::Error::msg)?;
         if !same_tree(&source, &target)? {
             replace_tree(&source, &target, &addon.id)?;
             out.copied.push(addon.id.clone());
         }
     }
-    out.listed = update_lists(root)?;
+    out.listed = update_lists(&root)?;
     Ok(out)
 }
 
 fn update_lists(root: &Path) -> Result<Vec<String>> {
-    let enabled_path = root.join(PACKAGES_FILE);
-    if !enabled_path.exists() {
+    let enabled_path = crate::path::inside(root, PACKAGES_FILE).map_err(anyhow::Error::msg)?;
+    if !enabled_path.try_exists()? {
         // The base game's list and the installed defaults already.
         return Ok(vec![]);
     }
     let mut enabled = PackageSet::load(&enabled_path)?;
-    let disabled_path = root.join(DISABLED_FILE);
-    let mut disabled = if disabled_path.exists() {
+    let disabled_path = crate::path::inside(root, DISABLED_FILE).map_err(anyhow::Error::msg)?;
+    let mut disabled = if disabled_path.try_exists()? {
         PackageSet::load(&disabled_path)?
     } else {
         PackageSet {
@@ -405,16 +415,27 @@ fn update_lists(root: &Path) -> Result<Vec<String>> {
             }
         }
     }
-    // The disabled list first, as the library writes them: a failure
-    // between the two leaves a package listed twice, never lost.
-    if off {
-        disabled.validate().into_result()?;
-        write_atomic(&disabled_path, &disabled)?;
+    if !off && !on {
+        return Ok(changed);
     }
-    if on {
-        enabled.validate().into_result()?;
-        write_atomic(&enabled_path, &enabled)?;
+    disabled.validate().into_result()?;
+    enabled.validate().into_result()?;
+    let snapshot = crate::library::capture_lists(root)?;
+    let result = (|| -> Result<()> {
+        if off {
+            write_atomic(&disabled_path, &disabled)?;
+        }
+        if on {
+            write_atomic(&enabled_path, &enabled)?;
+        }
+        Ok(())
+    })();
+    if result.is_err()
+        && let Err(error) = crate::library::restore_lists(root, &snapshot)
+    {
+        eprintln!("Could not restore default Add-On lists: {error:#}");
     }
+    result?;
     Ok(changed)
 }
 
@@ -443,78 +464,128 @@ fn same_tree(source: &Path, copy: &Path) -> Result<bool> {
         return Ok(false);
     }
     for file in &files {
-        if std::fs::read(source.join(file))? != std::fs::read(copy.join(file))? {
+        if !same_file(&source.join(file), &copy.join(file))? {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-/// Every file under `dir`, relative to it, sorted. Links are refused.
-fn tree(dir: &Path) -> Result<Vec<PathBuf>> {
-    fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-        for entry in std::fs::read_dir(dir).with_context(|| format!("Reading {}", dir.display()))? {
-            let entry = entry?;
-            let path = entry.path();
-            let kind = std::fs::symlink_metadata(&path)?.file_type();
-            if kind.is_dir() {
-                walk(root, &path, out)?;
-            } else if kind.is_file() {
-                out.push(path.strip_prefix(root)?.to_path_buf());
-            } else {
-                bail!("{} is not a plain file or folder", path.display());
-            }
-        }
-        Ok(())
+/// Compare actual streams, not whole large files retained in memory.
+fn same_file(a: &Path, b: &Path) -> Result<bool> {
+    use std::io::BufRead;
+    let a = std::fs::File::open(a)?;
+    let b = std::fs::File::open(b)?;
+    if a.metadata()?.len() != b.metadata()?.len() {
+        return Ok(false);
     }
-    let mut out = Vec::new();
-    walk(dir, dir, &mut out)?;
-    out.sort();
-    Ok(out)
+    let mut a = std::io::BufReader::new(a);
+    let mut b = std::io::BufReader::new(b);
+    loop {
+        let left = a.fill_buf()?;
+        let right = b.fill_buf()?;
+        let n = left.len().min(right.len());
+        if n == 0 {
+            return Ok(left.len() == right.len());
+        }
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+        a.consume(n);
+        b.consume(n);
+    }
 }
 
-/// Replace `target` with a copy of `source`. The copy is made beside it
-/// under a hidden name (the library never lists those) and swapped in, so
-/// `target` is never half copied.
+fn tree(dir: &Path) -> Result<Vec<PathBuf>> {
+    Ok(
+        crate::environment::package_files(dir, crate::environment::FileScope::Seal)?
+            .into_iter()
+            .map(|(relative, _, _)| PathBuf::from(relative))
+            .collect(),
+    )
+}
+
+/// The old tree is owned by this transaction until publishing or rollback
+/// succeeds. A failed rollback must never delete the sole prior copy.
+fn swap_tree(
+    fresh: &Path,
+    target: &Path,
+    old: &Path,
+    move_tree: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let had_target = match std::fs::symlink_metadata(target) {
+        Ok(meta) => {
+            ensure!(
+                meta.is_dir() && !bri_files::is_link(&meta),
+                "Invalid default Add-On target"
+            );
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if had_target {
+        move_tree(target, old)?;
+    }
+    if let Err(error) = move_tree(fresh, target) {
+        if had_target && let Err(rollback) = move_tree(old, target) {
+            bail!(
+                "Installing failed ({error}); rollback failed ({rollback}), previous copy remains at {}",
+                old.display()
+            );
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 fn replace_tree(source: &Path, target: &Path, id: &str) -> Result<()> {
+    let target =
+        crate::path::protected_destination(target, &[source]).map_err(anyhow::Error::msg)?;
     let parent = target.parent().context("An Add-On folder has no parent")?;
-    std::fs::create_dir_all(parent).with_context(|| format!("Creating {}", parent.display()))?;
-    let pid = std::process::id();
-    let fresh = parent.join(format!(".{id}.installing-{pid}"));
-    let old = parent.join(format!(".{id}.replaced-{pid}"));
-    for leftover in [&fresh, &old] {
-        let _ = std::fs::remove_dir_all(leftover);
-    }
+    std::fs::create_dir_all(parent)?;
     let files = tree(source)?;
-    for file in &files {
-        let to = fresh.join(file);
-        if let Some(dir) = to.parent() {
-            std::fs::create_dir_all(dir)?;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let transaction = loop {
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = parent.join(format!(".{id}.installing-{}-{n}", std::process::id()));
+        match std::fs::create_dir(&path) {
+            Ok(()) => break path,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
         }
-        std::fs::copy(source.join(file), &to)
-            .with_context(|| format!("Copying {}", source.join(file).display()))?;
-    }
-    let had_target = std::fs::symlink_metadata(target).is_ok();
-    let swapped = (|| -> std::io::Result<()> {
-        if had_target {
-            rename(target, &old)?;
-        }
-        if let Err(error) = rename(&fresh, target) {
-            if had_target {
-                let _ = rename(&old, target);
+    };
+    let fresh = transaction.join("new");
+    let old = transaction.join("old");
+    let copied = (|| -> Result<()> {
+        std::fs::create_dir(&fresh)?;
+        let mut total = 0u64;
+        for file in &files {
+            let to = fresh.join(file);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)?;
             }
-            return Err(error);
+            let mut output = std::fs::File::options()
+                .create_new(true)
+                .write(true)
+                .open(&to)?;
+            total += bri_files::copy_bounded(
+                std::fs::File::open(source.join(file))?,
+                &mut output,
+                crate::sync::MAX_PACKAGE_BYTES - total,
+            )?;
         }
         Ok(())
     })();
-    let _ = std::fs::remove_dir_all(&fresh);
-    let _ = std::fs::remove_dir_all(&old);
-    match swapped {
-        Ok(()) => Ok(()),
-        // Another copy of the game installed the same files meanwhile.
-        Err(_) if same_tree(source, target)? => Ok(()),
-        Err(error) => Err(error).with_context(|| format!("Installing {}", target.display())),
+    if let Err(error) = copied {
+        let _ = std::fs::remove_dir_all(&transaction);
+        return Err(error);
     }
+    let result = swap_tree(&fresh, &target, &old, rename);
+    if result.is_ok() || !old.exists() {
+        let _ = std::fs::remove_dir_all(&transaction);
+    }
+    result.with_context(|| format!("Installing {}", target.display()))
 }
 
 /// A rename, retried briefly: on Windows a virus scanner or indexer can
@@ -620,6 +691,31 @@ mod tests {
     /// pull, a shovel's dig) never runs. The same in a root with no list, one
     /// whose list predates the rules, and not at all once the player turned
     /// the original off.
+    #[test]
+    fn failed_publish_and_rollback_keep_previous_installation() {
+        let root = scratch("failed-rollback");
+        let target = root.join("target");
+        let fresh = root.join("fresh");
+        let old = root.join("old");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&fresh).unwrap();
+        std::fs::write(target.join("sentinel"), b"previous").unwrap();
+        let result = swap_tree(&fresh, &target, &old, |from, to| {
+            if from == target {
+                std::fs::rename(from, to)
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "fixture",
+                ))
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(old.join("sentinel")).unwrap(), b"previous");
+        assert!(!target.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn an_original_starts_with_its_host_rules() {
         let root = scratch("rules");

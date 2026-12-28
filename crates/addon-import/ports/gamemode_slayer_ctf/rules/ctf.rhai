@@ -222,6 +222,14 @@ fn send_home(b) {
     this[`${b.id}`] = #{ state: "home", since: tick(), epoch: epoch };
 }
 
+// The last live carrier transform, retained for a leave event delivered after
+// the player object is gone. The field names match PlayerView for drop_flag_view.
+fn transform(me) {
+    #{ ex: me.ex, ey: me.ey, ez: me.ez,
+       lx: me.lx, ly: me.ly, lz: me.lz,
+       vx: me.vx, vy: me.vy, vz: me.vz }
+}
+
 // Remove the dropped flag that belongs to brick `brick`, if it lies around.
 fn remove_dropped(brick) {
     for d in drops() {
@@ -258,6 +266,21 @@ fn on_tick() {
             // `serverCmdSetWrenchData`, packaged: the wrench does not take
             // a standing flag off its stand.
             flags.send_home(b);
+        } else if f.state == "carried" {
+            let me = player(f.carrier);
+            if me != () {
+                f.last = transform(me);
+                flags[key] = f;
+            } else if "last" in f && f.last != () {
+                // The leave event arrived too late to read the player. Use
+                // the last live transform rather than losing the flag or
+                // teleporting it home.
+                flags = drop_flag_view(f.carrier, b.id, f.last, false);
+            } else {
+                // Only legacy carried entries without a transform need this
+                // recovery path.
+                flags.send_home(b);
+            }
         } else if (f.state == "dropped" || f.state == "waiting") && tick() >= f.respawn_at {
             // `Slayer_CTF::flagRespawnTick`.
             tell_game(g, `${magenta()}The ${flag_name(g, b)} ${magenta()}flag was respawned.`);
@@ -369,7 +392,6 @@ fn on_death(victim, killer) {
 // `Player::dropFlag`: the flag leaves the carrier's eye along their look,
 // or goes straight home when dropped flags do not wait.
 fn drop_flag(p) {
-    // Gone before this was heard (a bot taken back): no state to read.
     if player(p) == () {
         return;
     }
@@ -377,22 +399,29 @@ fn drop_flag(p) {
     if brick_id == () {
         return;
     }
-    set_player(p, "carrying", ());
-    let me = player(p);
-    if me != () && me.alive {
-        mount_image(p, (), flag_slot());
+    drop_flag_view(p, brick_id, player(p), true);
+}
+
+// Drop with an explicit transform. `present` is false only for the saved
+// last-known transform of a carrier who has already disappeared.
+fn drop_flag_view(p, brick_id, me, present) {
+    if present {
+        set_player(p, "carrying", ());
+        if me.alive {
+            mount_image(p, (), flag_slot());
+        }
     }
     let b = brick(brick_id);
     let flags = flags();
     if b == () || b.game == () {
         flags.remove(`${brick_id}`);
         set("flags", flags);
-        return;
+        return flags;
     }
     let g = minigame(b.game);
     let prefs = game_state(b.game).prefs;
     let respawn = prefs.flagdroppedrespawntime;
-    if respawn <= 0 || me == () {
+    if respawn <= 0 {
         flags.send_home(b);
     } else {
         // Out in front of the eye, unless a brick is in the way.
@@ -413,11 +442,12 @@ fn drop_flag(p) {
         flags[`${b.id}`] = #{ state: "dropped", since: tick(), epoch: flag_of(flags, b.id).epoch, respawn_at: tick() + respawn * 120 };
     }
     set("flags", flags);
-    // `Slayer_CTF::onFlagDrop`.
-    if me != () {
+    if present {
+        // `Slayer_CTF::onFlagDrop`.
         tell_game(g, `${c3()}${me.name} ${magenta()}dropped the ${flag_name(g, b)} ${c5()}flag.`);
+        fire_brick_input(b.id, "onFlagDropped", p);
     }
-    fire_brick_input(b.id, "onFlagDropped", p);
+    return flags;
 }
 
 // The `DropFlag` wrench output (`Player::dropFlag`): the player the row
@@ -515,7 +545,7 @@ fn take_flag(s, b, flags, dropped) {
     // (`Player::mountImage` and `unMountImage`, packaged).
     mount_image(p, flag_image(), flag_slot(), #{ paint: b.color, keep: true });
     set_player(p, "carrying", b.id);
-    flags[`${b.id}`] = #{ state: "carried", since: tick(), epoch: flag_of(flags, b.id).epoch, carrier: p };
+    flags[`${b.id}`] = #{ state: "carried", since: tick(), epoch: flag_of(flags, b.id).epoch, carrier: p, last: transform(s.me) };
     set("flags", flags);
     tell_game(s.game, `${c3()}${s.me.name} ${magenta()}picked up the ${flag_name(s.game, b)} ${c5()}flag.`);
     if game_state(s.game.id).prefs.manualflagdrop != 0 {

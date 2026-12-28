@@ -991,6 +991,17 @@ impl Peer {
         }
         self.inputs.clear();
     }
+    /// Roll the one-second command window: every counter starts over. One
+    /// rule for every command path, so no branch can roll the window and
+    /// strand the counters it does not reset.
+    fn roll_window(&mut self, tick: u64) {
+        self.window_tick = tick;
+        self.actions = 0;
+        self.chats = 0;
+        self.plants = 0;
+        self.saves = 0;
+        self.ghost_reports = 0;
+    }
     /// A connection's player as it first arrives in a world: a new body and
     /// everything else at its start. Joins, resumes and map changes build
     /// on it, so state a field adds starts over unless one of them keeps it.
@@ -1608,7 +1619,7 @@ impl Session {
         if !taken(wanted) {
             return wanted.to_string();
         }
-        (2..=65u32)
+        (2..=MAX_PARTICIPANTS)
             .map(|n| {
                 let suffix = format!(" {n}");
                 let mut base = wanted.to_string();
@@ -2200,6 +2211,7 @@ impl Session {
     }
     pub fn disconnect(&mut self, owner: OwnerId) -> Result<()> {
         self.voice_muted.remove(&owner);
+        self.forget_map_teleporter_owner(owner);
         // Left while still loading: they had nothing in the world to undo.
         if self.arrivals.contains_key(&owner) {
             self.announce(owner, "has left the game.", "ClientDropSound");
@@ -2254,6 +2266,21 @@ impl Session {
         self.trust_disconnect(owner);
         self.set_steering_prefs(owner, DEFAULT_STEERING.0, DEFAULT_STEERING.1);
         Ok(())
+    }
+    /// Retire a disconnected owner's resume-only state after transport
+    /// has discarded their last resume ticket. Durable identity still
+    /// grants its world ownership on a new authenticated join.
+    pub fn forget_resume(&mut self, owner: OwnerId) {
+        if self.peers.contains_key(&owner) || self.arrivals.contains_key(&owner) {
+            return;
+        }
+        if let Some((_, _, _, principal)) = self.departed.remove(&owner) {
+            // An anonymous connection with no ticket cannot ever reuse
+            // this owner. A verified principal may join under it again.
+            if principal.is_none() {
+                self.last_membership.remove(&owner);
+            }
+        }
     }
     /// Call only after the transport authenticates its server-issued resume token.
     pub fn resume(&mut self, owner: OwnerId, spawn: Vec3) -> Result<()> {
@@ -2611,6 +2638,15 @@ impl Session {
             position,
         );
     }
+    /// Check delayed-animation capacity without inserting a timer.
+    fn check_thread_schedule(&self, owner: OwnerId) -> Result<()> {
+        let peer = self.peers.get(&owner).context("No such player")?;
+        ensure!(
+            peer.thread_timers.len() < MAX_THREAD_TIMERS,
+            "Dropped: {MAX_THREAD_TIMERS} animations already wait on this player"
+        );
+        Ok(())
+    }
     /// `%player.schedule(ms, "playThread", thread, sequence)`: plays at
     /// `due`, after any schedule already due by then.
     fn schedule_thread(
@@ -2720,9 +2756,7 @@ impl Session {
                 ensure!(sequence > peer.last_sequence, "Stale/replayed command");
                 peer.last_sequence = sequence;
                 if tick - peer.window_tick >= 120 {
-                    peer.window_tick = tick;
-                    peer.actions = 0;
-                    peer.chats = 0;
+                    peer.roll_window(tick);
                 }
                 peer.actions = peer.actions.saturating_add(1);
                 ensure!(peer.actions <= 60, "Action command rate exceeded");
@@ -2739,12 +2773,7 @@ impl Session {
             ensure!(sequence > peer.last_sequence, "Stale/replayed command");
             peer.last_sequence = sequence;
             if tick - peer.window_tick >= 120 {
-                peer.window_tick = tick;
-                peer.actions = 0;
-                peer.chats = 0;
-                peer.plants = 0;
-                peer.saves = 0;
-                peer.ghost_reports = 0;
+                peer.roll_window(tick);
             }
             if matches!(command, Command::GhostBrick(_) | Command::CopyPose(_)) {
                 peer.ghost_reports = peer.ghost_reports.saturating_add(1);
@@ -4004,3 +4033,93 @@ mod input_drain_tests {
 pub use voice::{
     VoiceContext, VoiceConversation, VoiceEffects, VoicePlayback, VoiceRoute, VoiceSelection,
 };
+
+#[cfg(test)]
+mod participant_name_tests {
+    use super::*;
+
+    #[test]
+    fn names_remain_unique_at_full_participant_capacity() {
+        let simulation = Simulation::new(
+            World::new("names".into(), "fixture".into(), vec![[1.0; 4]]),
+            crate::definitions::Definitions::default(),
+            vec![],
+        )
+        .unwrap();
+        let mut s = Session::new(simulation);
+        let wanted = "A".repeat(MAX_PLAYER_NAME);
+        for n in 0..MAX_PARTICIPANTS {
+            // Active and loading participants share one name vocabulary.
+            if n == 0 {
+                s.join(wanted.clone(), Vec3::ZERO, true).unwrap();
+            } else {
+                let name = if n % 2 == 0 {
+                    wanted.clone()
+                } else {
+                    wanted.to_ascii_lowercase()
+                };
+                s.arrive(name, &Clan::default(), false, None).unwrap();
+            }
+        }
+        let names = s.connected_players();
+        assert_eq!(names.len(), MAX_PARTICIPANTS);
+        let distinct: BTreeSet<_> = names.iter().map(|p| p.name.to_ascii_lowercase()).collect();
+        assert_eq!(distinct.len(), MAX_PARTICIPANTS);
+        assert!(
+            names
+                .iter()
+                .all(|p| p.name.chars().count() <= MAX_PLAYER_NAME)
+        );
+    }
+}
+
+#[cfg(test)]
+mod recorder_start_tests {
+    use super::*;
+    use std::io::{Error, Write};
+    struct Broken {
+        fail_write: bool,
+    }
+    impl Write for Broken {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.fail_write {
+                Err(Error::other("write failure"))
+            } else {
+                Ok(bytes.len())
+            }
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(Error::other("flush failure"))
+        }
+    }
+    #[test]
+    fn failed_recorder_start_does_not_install_a_live_tape() {
+        let simulation = Simulation::new(
+            World::new("record".into(), "fixture".into(), vec![[1.0; 4]]),
+            crate::definitions::Definitions::default(),
+            vec![],
+        )
+        .unwrap();
+        let mut session = Session::new(simulation);
+        for fail_write in [true, false] {
+            assert!(
+                crate::replay::Recorder::start(
+                    &mut session,
+                    crate::replay::Secrets::default(),
+                    Box::new(Broken { fail_write })
+                )
+                .is_err()
+            );
+            assert!(session.tape.is_none());
+            session.step().unwrap();
+        }
+        let mut recorder = crate::replay::Recorder::start(
+            &mut session,
+            crate::replay::Secrets::default(),
+            Box::new(std::io::sink()),
+        )
+        .unwrap();
+        assert!(session.tape.is_some());
+        recorder.finish();
+    }
+}

@@ -10,15 +10,19 @@ fn numbers<const N: usize>(value: Option<&String>, default: [f32; N]) -> Result<
     let Some(s) = value else {
         return Ok(default);
     };
-    let v = s
-        .split_whitespace()
-        .map(str::parse::<f32>)
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut words = s.split_whitespace();
+    let mut values = [0.0; N];
+    for value in &mut values {
+        *value = words
+            .next()
+            .context("Invalid mission transform")?
+            .parse::<f32>()?;
+    }
     ensure!(
-        v.len() == N && v.iter().all(|x| x.is_finite()),
+        words.next().is_none() && values.iter().all(|x| x.is_finite()),
         "Invalid mission transform"
     );
-    Ok(v.try_into().unwrap())
+    Ok(values)
 }
 fn transform(p: &BTreeMap<String, String>) -> Result<[f32; 16]> {
     let t = numbers(p.get("position"), [0.0; 3])?;
@@ -35,15 +39,25 @@ fn transform(p: &BTreeMap<String, String>) -> Result<[f32; 16]> {
         // `Quat::from_axis_angle` with the portable `libm` sine: the platform
         // C runtime's can differ in the last bit between machines.
         let half = -a[3].to_radians() * 0.5;
-        let v = axis.normalize() * libm::sinf(half);
+        ensure!(
+            axis.length_squared().is_finite(),
+            "Invalid mission rotation axis"
+        );
+        let normal = axis.normalize();
+        ensure!(
+            normal.is_finite() && normal.length_squared() > 0.5,
+            "Invalid mission rotation axis"
+        );
+        let v = normal * libm::sinf(half);
         Quat::from_xyzw(v.x, v.y, v.z, libm::cosf(half))
     };
-    Ok(Mat4::from_scale_rotation_translation(
+    let matrix = Mat4::from_scale_rotation_translation(
         Vec3::new(s[0], s[2], s[1]),
         rotation,
         Vec3::new(t[0], t[2], -t[1]),
-    )
-    .to_cols_array())
+    );
+    ensure!(matrix.is_finite(), "Non-finite mission transform");
+    Ok(matrix.to_cols_array())
 }
 /// Resolve an authored mission path without searching other packages.
 /// Older missions retain core `~/data/...` paths as well as `~/Map_...`.
@@ -90,6 +104,8 @@ pub(crate) fn asset_path(source: &str, path: &str) -> Result<String> {
 pub(crate) fn reference(source: &str, path: &str) -> Result<String> {
     Ok(format!("v20/{}", asset_path(source, path)?.to_lowercase()))
 }
+/// Shared total size of authored and converted scene-node lists.
+pub(crate) const MAX_NODES: usize = 100_000;
 struct Parser {
     tokens: Vec<Token>,
     at: usize,
@@ -97,13 +113,9 @@ struct Parser {
 }
 impl Parser {
     fn take(&mut self) -> Result<Token> {
-        let t = self
-            .tokens
-            .get(self.at)
-            .context("Truncated mission")?
-            .clone();
+        let t = self.tokens.get_mut(self.at).context("Truncated mission")?;
         self.at += 1;
-        Ok(t)
+        Ok(std::mem::replace(t, Token::Symbol('\0')))
     }
     fn expect(&mut self, c: char) -> Result<()> {
         ensure!(
@@ -114,7 +126,7 @@ impl Parser {
     }
     fn object(&mut self, parent: Option<usize>, source: &str, depth: usize) -> Result<()> {
         ensure!(
-            depth <= 64 && self.nodes.len() < 100_000,
+            depth <= 64 && self.nodes.len() < MAX_NODES,
             "Mission hierarchy too large"
         );
         ensure!(
@@ -211,6 +223,10 @@ impl Parser {
         } else {
             transform(&properties)?
         };
+        ensure!(
+            matrix.iter().all(|v| v.is_finite()),
+            "Non-finite mission placement"
+        );
         properties.insert("source_class".into(), class);
         let node = &mut self.nodes[index];
         node.kind = kind;
@@ -263,6 +279,10 @@ fn exported_objects(text: &str) -> Result<(&str, Vec<PendingScript>)> {
             }
             _ => {}
         }
+        ensure!(
+            markers.len() <= 2,
+            "Missing, reversed or duplicate mission export delimiters"
+        );
         offset += text_line.len();
     }
     if markers.is_empty() {
@@ -378,5 +398,29 @@ mod tests {
             "v20/base/data/skies/shared/resource.dml"
         );
         assert!(reference("Add-Ons/Map_Test/test.mis", "~/data/../../escape.dif").is_err());
+    }
+    #[test]
+    fn extreme_finite_authored_transform_is_not_silently_invalid() {
+        assert!(
+            read(
+                r#"new StaticShape(t) { rotation="3e38 3e38 0 90"; };"#,
+                "Map/Test.mis"
+            )
+            .is_err()
+        );
+        assert!(
+            read(
+                r#"new TerrainBlock(t) { terrainFile="./t.ter"; squareSize="3e38"; };"#,
+                "Map/Test.mis"
+            )
+            .is_err()
+        );
+        assert!(
+            read(
+                r#"new SimGroup(t) { position="1 2 3 4"; };"#,
+                "Map/Test.mis"
+            )
+            .is_err()
+        );
     }
 }

@@ -6,16 +6,13 @@
 
 It does, in this order, and stops at the first failure with what failed:
 
-  1. Refresh content for the release commit: the main checkout checks out the
-     branch's head (detached), `tools/bootstrap.py` rebuilds only the packs
-     whose importer inputs changed, then `tools/ci_content.py upload` when a
-     pack changed — the content carries the release's Add-Ons too, so it is
-     the one thing uploads. The gate then tests the content that ships.
-  2. Run `tools/gate.py` on the release commit first. A failed gate or a
-     check-only run never starts GitHub builds.
-  3. Push that exact commit to main (the push hook reuses the gate's pass),
-     tag it and push the tag. The single release workflow builds, verifies
-     and publishes all three packages.
+  1. Check out the exact release commit in the main checkout and refresh
+     its generated content with tools/bootstrap.py.
+  2. Run tools/gate.py on the release commit and generated content. A
+     failed gate or a check-only run never uploads or starts GitHub builds.
+  3. Upload the validated private content, then atomically push that
+     exact commit to main and the release tag. The tag workflow builds,
+     verifies and publishes all three packages.
   4. Put the main checkout back on main, wait for the tag's release run and
      print the release link. A failed build leaves the tag but no release.
 
@@ -75,26 +72,15 @@ def preflight(version, branch, checkout):
     return sha
 
 
-def refresh_content(sha, checkout, force_upload, *, upload=True):
-    content = checkout / 'content'
-    # The Add-Ons ship from the content, so an Add-On added, replaced or
-    # removed under addons/ is a content change the upload must see.
-    before = gate.content_fingerprint(content, include_addons=True)
-    run('git', 'checkout', '-q', '--detach', sha, cwd=checkout)
+def refresh_content(checkout):
     run(sys.executable, checkout / 'tools' / 'bootstrap.py', cwd=checkout)
-    packs_changed = gate.content_fingerprint(content, include_addons=True) != before
-    if not upload:
-        say('check only: generated content stays local')
-    elif packs_changed or force_upload:
-        run(sys.executable, checkout / 'tools' / 'ci_content.py', 'upload', cwd=checkout)
-    else:
-        say('no content pack changed; the uploaded content stays')
 
 
 def publish(version, sha, checkout):
-    run('git', 'push', 'origin', f'{sha}:refs/heads/main', cwd=checkout)
-    run('git', 'tag', version, sha, cwd=checkout)
-    run('git', 'push', 'origin', f'refs/tags/{version}', cwd=checkout)
+    # Either both refs move or neither does. A lightweight tag can be
+    # created directly from the pinned commit without a temporary local tag.
+    run('git', 'push', '--atomic', 'origin', f'{sha}:refs/heads/main',
+        f'{sha}:refs/tags/{version}', cwd=checkout)
 
 
 def watch_publish(version, sha, checkout):
@@ -118,13 +104,15 @@ def main():
     parser.add_argument('--check-only', action='store_true',
                         help='refresh content and run the local gate, but do not build on GitHub, tag or publish')
     parser.add_argument('--skip-refresh', action='store_true',
-                        help='leave content/ and the uploads as they are (they already match this commit)')
-    parser.add_argument('--upload', action='store_true', help='upload the content even if unchanged')
+                        help='leave content/ and the uploaded snapshot as they are (already verified to match this commit)')
+    parser.add_argument('--upload', action='store_true', help='upload the validated content even with --skip-refresh')
     args = parser.parse_args()
     if len(args.version) > 64 or not VERSION.fullmatch(args.version):
         parser.error('use a version tag like v0.5.2 or a date tag like 2026-12-19-a1')
     checkout = gate.main_checkout()
     phases = []
+    original_ref = None
+    refreshed = False
 
     def phase(name, action):
         started = time.time()
@@ -136,8 +124,15 @@ def main():
     try:
         sha = phase('preflight', lambda: preflight(args.version, args.branch, checkout))
         say(f'releasing {args.version} from origin/{args.branch} at {sha[:9]}')
+        # Even with --skip-refresh, the gate and upload helpers must be
+        # the code from the exact candidate, not the operator's old branch.
+        original_ref = output('git', 'rev-parse', '--abbrev-ref', 'HEAD', cwd=checkout)
+        if original_ref == 'HEAD':
+            original_ref = output('git', 'rev-parse', 'HEAD', cwd=checkout)
+        refreshed = True
+        phase('checkout', lambda: run('git', 'checkout', '-q', '--detach', sha, cwd=checkout))
         if not args.skip_refresh:
-            phase('content refresh', lambda: refresh_content(sha, checkout, args.upload, upload=not args.check_only))
+            phase('content refresh', lambda: refresh_content(checkout))
         passed = phase('gate', lambda: subprocess.run([sys.executable, checkout / 'tools' / 'gate.py', '--full', sha],
                                                       cwd=checkout).returncode == 0)
         if not passed:
@@ -145,6 +140,13 @@ def main():
         if args.check_only:
             say('check only: local gate passed; no hosted build, tag or publication')
             return
+        if not args.skip_refresh or args.upload:
+            # Local before/after stamps cannot prove the currently uploaded
+            # asset is identical (a previous check-only may have generated
+            # it without publishing). Upload the validated content; use
+            # --skip-refresh only for a deliberately verified existing asset.
+            phase('content upload', lambda: run(sys.executable, checkout / 'tools' / 'ci_content.py',
+                                                'upload', cwd=checkout))
         phase('push main and tag', lambda: publish(args.version, sha, checkout))
         phase('back to main', lambda: (run('git', 'checkout', '-q', 'main', cwd=checkout),
                                        run('git', 'merge', '-q', '--ff-only', 'origin/main', cwd=checkout)))
@@ -152,11 +154,14 @@ def main():
         say('release: ' + output('gh', 'release', 'view', args.version, '--json', 'url', '-q', '.url', cwd=checkout))
     except (ReleaseError, gate.GateError) as error:
         say(f'STOPPED: {error}')
-        if output('git', 'rev-parse', '--abbrev-ref', 'HEAD', cwd=checkout) == 'HEAD':
+        if not args.check_only and output('git', 'rev-parse', '--abbrev-ref', 'HEAD', cwd=checkout) == 'HEAD':
             say(f'{checkout} is left on the release commit with its refreshed content; '
                 'rerun this command after the fix, or `git checkout main` there.')
         sys.exit(1)
     finally:
+        if args.check_only and refreshed and original_ref is not None:
+            run('git', 'checkout', '-q', original_ref, cwd=checkout)
+            say('check only: restored checkout; generated content remains local')
         for name, seconds in phases:
             print(f'  {name:<22} {seconds / 60:5.1f} min')
         print(f'  {"total":<22} {(time.time() - STARTED) / 60:5.1f} min')

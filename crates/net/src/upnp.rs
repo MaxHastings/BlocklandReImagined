@@ -64,6 +64,10 @@ impl PortMapping {
         }
         .with_context(|| format!("The router refused to forward UDP port {port}"))
     }
+    pub fn renew_after(&self) -> Option<Duration> {
+        (self.lease != 0).then_some(RENEW_EVERY)
+    }
+
     /// Blocking: extend the lease before it runs out.
     pub fn renew(&mut self) -> Result<()> {
         if self.lease == 0 {
@@ -113,10 +117,22 @@ pub fn is_public(ip: IpAddr) -> bool {
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || a == 0
+                || a >= 240
+                || (a == 198 && (18..20).contains(&b))
                 // 100.64.0.0/10 carrier-grade NAT (also Tailscale).
                 || (a == 100 && (64..128).contains(&b)))
         }
-        IpAddr::V6(v6) => !(v6.is_loopback() || v6.is_unspecified()),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public(IpAddr::V4(v4));
+            }
+            // Ordinary global unicast, excluding the documentation prefix.
+            let [first, second, ..] = v6.segments();
+            first & 0xe000 == 0x2000 && !(first == 0x2001 && second == 0x0db8)
+        }
     }
 }
 
@@ -143,10 +159,18 @@ mod tests {
             "172.20.0.1",
             "100.72.1.2",
             "0.0.0.0",
+            "203.0.113.10",
+            "224.0.0.1",
+            "198.18.1.2",
+            "fc00::1",
+            "fe80::1",
+            "ff02::1",
+            "2001:db8::1",
+            "::ffff:192.168.1.1",
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["203.0.113.10", "8.8.8.8", "100.128.0.1"] {
+        for ip in ["8.8.8.8", "100.128.0.1", "2606:4700:4700::1111"] {
             assert!(is_public(ip.parse().unwrap()), "{ip}");
         }
     }

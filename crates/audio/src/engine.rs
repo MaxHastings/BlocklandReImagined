@@ -136,7 +136,7 @@ struct LiveState {
     /// Waiting for a rewind the engine asked for (music re-enabled): the
     /// voice holds silence until the pump's generation bumps, so the track
     /// truly starts over.
-    adopting: bool,
+    adopting: Option<u64>,
     /// Interleaved frames drained from the ring; the cursor indexes these.
     buf: Vec<f32>,
     ended: bool,
@@ -848,8 +848,7 @@ impl Engine {
                     // The pump is shared: ask it to reopen the track from
                     // byte zero and hold silence until the restart lands,
                     // so the track truly starts over like a re-decoded one.
-                    live.adopting = true;
-                    live.pump.request_rewind();
+                    live.adopting = Some(live.pump.request_rewind());
                 }
             } else {
                 let v = &mut self.voices[i];
@@ -976,7 +975,7 @@ impl Engine {
             ClipData::Live(l) => Some(LiveState {
                 pump: l.pump.clone(),
                 seq: l.pump.ring().seq(),
-                adopting: false,
+                adopting: None,
                 buf: Vec::with_capacity(8192),
                 ended: false,
             }),
@@ -1277,15 +1276,25 @@ fn live_frame(
     if seq != live.seq {
         // The track restarted from the top: drop what was drained.
         live.seq = seq;
-        live.adopting = false;
         live.buf.clear();
         live.ended = false;
         *pos = 0.0;
     }
-    if live.adopting {
-        // A rewind is on its way; hold silence until it lands.
-        *starved = true;
-        return Ok(None);
+    if let Some(target) = live.adopting {
+        if seq >= target {
+            live.adopting = None;
+        } else {
+            // Only this request (or a newer one) can release the hold.
+            // A terminal pump cannot acknowledge another generation.
+            match live.pump.state() {
+                crate::live::RingStatus::Failed(_) => return Err(()),
+                crate::live::RingStatus::Stopped => return Ok(None),
+                crate::live::RingStatus::Running | crate::live::RingStatus::Finished => {
+                    *starved = true;
+                    return Ok(None);
+                }
+            }
+        }
     }
     let need = *pos as usize + 2;
     while live.buf.len() / ch < need && !live.ended {

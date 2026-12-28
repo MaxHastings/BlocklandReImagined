@@ -6,7 +6,7 @@
 //! this off.
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr},
     time::Duration,
 };
 use tokio::net::UdpSocket;
@@ -57,36 +57,38 @@ fn parse(packet: &[u8], id: &[u8; 12]) -> Result<Ipv4Addr> {
         u16::from_be_bytes([packet[0], packet[1]]) == BINDING_SUCCESS,
         "not a binding success"
     );
+    ensure!(
+        packet[4..8] == MAGIC.to_be_bytes(),
+        "wrong STUN magic cookie"
+    );
     ensure!(packet[8..20] == id[..], "reply to another request");
-    let end = 20 + usize::from(u16::from_be_bytes([packet[2], packet[3]]));
-    ensure!(end <= packet.len(), "truncated STUN reply");
+    let length = usize::from(u16::from_be_bytes([packet[2], packet[3]]));
+    let end = 20 + length;
+    ensure!(
+        length.is_multiple_of(4) && end == packet.len(),
+        "invalid STUN reply length"
+    );
     let mut at = 20;
     let mut plain = None;
-    while at + 4 <= end {
+    let mut xor = None;
+    while at < end {
+        ensure!(at + 4 <= end, "truncated STUN attribute");
         let kind = u16::from_be_bytes([packet[at], packet[at + 1]]);
         let length = usize::from(u16::from_be_bytes([packet[at + 2], packet[at + 3]]));
-        let value = packet
-            .get(at + 4..at + 4 + length)
-            .context("truncated attribute")?;
-        if value.len() >= 8 && value[1] == 1 {
+        let next = at + 4 + length.div_ceil(4) * 4;
+        ensure!(next <= end, "truncated STUN attribute");
+        let value = &packet[at + 4..at + 4 + length];
+        if value.len() == 8 && value[0] == 0 && value[1] == 1 {
             let raw = [value[4], value[5], value[6], value[7]];
             match kind {
-                XOR_MAPPED_ADDRESS => {
-                    return Ok(Ipv4Addr::from(u32::from_be_bytes(raw) ^ MAGIC));
-                }
+                XOR_MAPPED_ADDRESS => xor = Some(Ipv4Addr::from(u32::from_be_bytes(raw) ^ MAGIC)),
                 MAPPED_ADDRESS => plain = Some(Ipv4Addr::from(raw)),
                 _ => {}
             }
         }
-        at += 4 + length.div_ceil(4) * 4;
+        at = next;
     }
-    plain
-        .map(IpAddr::V4)
-        .and_then(|ip| match ip {
-            IpAddr::V4(v4) => Some(v4),
-            IpAddr::V6(_) => None,
-        })
-        .context("the STUN reply names no address")
+    xor.or(plain).context("the STUN reply names no address")
 }
 
 #[cfg(test)]
@@ -124,6 +126,22 @@ mod tests {
         assert!(parse(&reply(&[8; 12], XOR_MAPPED_ADDRESS, ip, true), &id).is_err());
         assert!(parse(&[0; 8], &id).is_err());
     }
+    #[test]
+    fn a_stun_address_must_belong_to_the_declared_binding_reply() {
+        let id = [7; 12];
+        let ip = Ipv4Addr::new(203, 0, 113, 10);
+        let valid = reply(&id, XOR_MAPPED_ADDRESS, ip, true);
+        let mut wrong_cookie = valid.clone();
+        wrong_cookie[4] ^= 1;
+        assert!(parse(&wrong_cookie, &id).is_err());
+        let mut short_declaration = valid.clone();
+        short_declaration[2..4].copy_from_slice(&4u16.to_be_bytes());
+        assert!(parse(&short_declaration, &id).is_err());
+        let mut past_end = valid.clone();
+        past_end[22..24].copy_from_slice(&16u16.to_be_bytes());
+        assert!(parse(&past_end, &id).is_err());
+    }
+
     #[tokio::test]
     async fn a_stun_server_on_loopback_is_asked_and_answers() -> Result<()> {
         let server = UdpSocket::bind("127.0.0.1:0").await?;

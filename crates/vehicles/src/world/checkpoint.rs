@@ -381,6 +381,11 @@ impl VehiclesWorld {
                 "invalid saved scale"
             );
             valid_transform(&s.transform)?;
+            let definition = &self.catalog[&s.definition];
+            if definition.is_actor() {
+                let (feet, yaw) = super::feet_and_yaw(&s.transform);
+                Player::validate_adoption(feet, yaw, &super::actor_tuning(definition, s.scale))?;
+            }
             ensure!(
                 s.respawn_ticks.is_none_or(|n| n <= 120 * 86400),
                 "invalid saved respawn duration"
@@ -427,6 +432,9 @@ impl VehiclesWorld {
                         && a.tick.phase < 96,
                     "invalid saved mount state"
                 );
+                // The same validation restore() will use, before any body
+                // is replaced; a malformed tether/pass group is not a panic.
+                a.check_bounds()?;
             }
             ensure!(
                 v.seats.len() == d.seats.len() && v.controls.len() == d.seats.len(),

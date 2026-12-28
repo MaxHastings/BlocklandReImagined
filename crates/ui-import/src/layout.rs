@@ -30,14 +30,20 @@ pub fn image_id(reference: &str, dot_dir: &str) -> Option<String> {
 
 /// Parse "r g b [a]" in 0..255 ints or 0..1 floats.
 pub fn color(v: &str) -> Option<Rgba> {
-    let parts: Vec<f32> = v
-        .split_whitespace()
-        .map(|w| w.parse().ok())
-        .collect::<Option<_>>()?;
-    if parts.len() < 3 {
+    let mut parts = [0.0f32; 4];
+    let mut count = 0;
+    for word in v.split_whitespace() {
+        let value = word.parse::<f32>().ok()?;
+        if count == parts.len() || !value.is_finite() {
+            return None;
+        }
+        parts[count] = value;
+        count += 1;
+    }
+    if count < 3 {
         return None;
     }
-    let float = v.contains('.') && parts.iter().all(|x| *x <= 1.0);
+    let float = v.contains('.') && parts[..count].iter().all(|x| *x <= 1.0);
     let conv = |x: f32| {
         let y = if float { x * 255.0 } else { x };
         y.round().clamped(0.0, 255.0) as u8
@@ -46,18 +52,59 @@ pub fn color(v: &str) -> Option<Rgba> {
         conv(parts[0]),
         conv(parts[1]),
         conv(parts[2]),
-        parts.get(3).map_or(255, |a| conv(*a)),
+        if count == 4 { conv(parts[3]) } else { 255 },
     ])
 }
 
-fn pair(v: Option<&Value>, default: [i32; 2]) -> [i32; 2] {
+fn parse_pair(text: &str) -> Option<[i32; 2]> {
+    let mut words = text.split_whitespace();
+    let mut pair = [0; 2];
+    for value in &mut pair {
+        let number = words.next()?.parse::<f32>().ok()?;
+        if !number.is_finite()
+            || (number as f64) < i32::MIN as f64
+            || (number as f64) > i32::MAX as f64
+        {
+            return None;
+        }
+        *value = number as i32;
+    }
+    if words.next().is_some() {
+        return None;
+    }
+    Some(pair)
+}
+
+fn pair(
+    v: Option<&Value>,
+    default: [i32; 2],
+    field: &str,
+    label: &str,
+    warnings: &mut Vec<String>,
+) -> [i32; 2] {
     let Some(v) = v else { return default };
-    let n: Vec<i32> = v
-        .as_text()
-        .split_whitespace()
-        .filter_map(|w| w.parse::<f32>().ok().map(|f| f as i32))
-        .collect();
-    if n.len() >= 2 { [n[0], n[1]] } else { default }
+    parse_pair(v.as_text()).unwrap_or_else(|| {
+        warnings.push(format!(
+            "{label}: invalid {field}; expected two finite numeric components"
+        ));
+        default
+    })
+}
+
+fn checked_color(
+    v: Option<&Value>,
+    field: &str,
+    label: &str,
+    warnings: &mut Vec<String>,
+) -> Option<Rgba> {
+    let v = v?;
+    let result = color(v.as_text());
+    if result.is_none() {
+        warnings.push(format!(
+            "{label}: invalid {field}; expected three or four finite color components"
+        ));
+    }
+    result
 }
 
 fn truthy(v: Option<&Value>) -> Option<bool> {
@@ -110,7 +157,20 @@ pub fn styles(
                 .find_map(|p| keys.iter().find_map(|k| p.fields.get(*k)))
         };
         let text = |k: &str| get(k).map(|v| v.as_text().to_string());
-        let col = |k: &str| text(k).and_then(|v| color(&v));
+        let label = format!("profile {name}");
+        let text_offset = pair(get("textOffset"), [0, 0], "textOffset", &label, warnings);
+        let font_colors = (0..10)
+            .map(|i| {
+                let key = format!("fontColors[{i}]");
+                let value = match i {
+                    4 => get_any([&key, "fontColorLink"]),
+                    5 => get_any([&key, "fontColorLinkHL"]),
+                    _ => get(&key),
+                };
+                checked_color(value, &key, &label, warnings)
+            })
+            .collect();
+        let mut col = |k: &str| checked_color(get(k), k, &label, warnings);
         let font = match (
             text("fontType"),
             text("fontSize").and_then(|s| s.parse::<f32>().ok()),
@@ -133,17 +193,7 @@ pub fn styles(
             font_color_hl: col("fontColorHL"),
             font_color_na: col("fontColorNA"),
             font_color_sel: col("fontColorSEL"),
-            font_colors: (0..10)
-                .map(|i| {
-                    let key = format!("fontColors[{i}]");
-                    match i {
-                        4 => get_any([&key, "fontColorLink"]),
-                        5 => get_any([&key, "fontColorLinkHL"]),
-                        _ => get(&key),
-                    }
-                    .and_then(|v| color(v.as_text()))
-                })
-                .collect(),
+            font_colors,
             fill_color: col("fillColor"),
             fill_color_hl: col("fillColorHL"),
             fill_color_na: col("fillColorNA"),
@@ -157,7 +207,7 @@ pub fn styles(
             has_bitmap_array: truthy(get("hasBitmapArray")).unwrap_or(false),
             justify: just,
             justify_macos: just_mac,
-            text_offset: pair(get("textOffset"), [0, 0]),
+            text_offset,
             font_outline: if truthy(get("doFontOutline")).unwrap_or(false) {
                 col("fontOutlineColor").or(Some([0, 0, 0, 255]))
             } else {
@@ -236,13 +286,14 @@ pub fn control(o: &Object, images: &dyn Fn(&str) -> bool, warnings: &mut Vec<Str
     } else {
         "color"
     };
+    let label = format!("layout line {}: {}", o.line, o.class);
     Control {
         class: o.class.clone(),
         name: o.name.clone(),
         source_line: o.line,
-        position: pair(f.get("position"), [0, 0]),
-        extent: pair(f.get("extent"), [8, 2]),
-        min_extent: pair(f.get("minExtent"), [8, 2]),
+        position: pair(f.get("position"), [0, 0], "position", &label, warnings),
+        extent: pair(f.get("extent"), [8, 2], "extent", &label, warnings),
+        min_extent: pair(f.get("minExtent"), [8, 2], "minExtent", &label, warnings),
         h_sizing,
         v_sizing,
         style: t("profile").unwrap_or_else(|| "GuiDefaultProfile".into()),
@@ -254,7 +305,7 @@ pub fn control(o: &Object, images: &dyn Fn(&str) -> bool, warnings: &mut Vec<Str
         close_command: t("closeCommand").filter(|s| !s.is_empty()),
         accelerator: t("accelerator").filter(|s| !s.is_empty()),
         variable: t("variable").filter(|s| !s.is_empty()),
-        color: t(color_field).and_then(|c| color(&c)),
+        color: checked_color(f.get(color_field), color_field, &label, warnings),
         group: t("groupNum").and_then(|g| g.parse().ok()),
         button_type: t("buttonType"),
         fields: f
@@ -274,6 +325,28 @@ pub fn control(o: &Object, images: &dyn Fn(&str) -> bool, warnings: &mut Vec<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_coordinates_do_not_shift_components_or_turn_nonfinite_into_zero() {
+        assert_eq!(parse_pair("12.9 -3.2"), Some([12, -3]));
+        for malformed in ["12 junk 34", "NaN 4", "inf 4", "1e30 5", "3", "3 4 5"] {
+            assert_eq!(parse_pair(malformed), None, "{malformed}");
+        }
+        for malformed in ["NaN 0 255", "255 0 inf", "1 2 3 4 5", "1 2"] {
+            assert_eq!(color(malformed), None, "{malformed}");
+        }
+        let objects = crate::torque::parse_objects(
+            "new GuiControl(Root) {\nextent = \"12 junk 34\";\ncolor = \"NaN 0 255\";\n};",
+        )
+        .unwrap();
+        let mut warnings = Vec::new();
+        let control = control(&objects[0], &|_| true, &mut warnings);
+        assert_eq!(control.extent, [8, 2]);
+        assert_eq!(control.color, None);
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings.iter().any(|w| w.contains("invalid extent")));
+        assert!(warnings.iter().any(|w| w.contains("invalid color")));
+    }
 
     #[test]
     fn ids_and_colors() {
@@ -313,6 +386,7 @@ new GuiControlProfile(ServerListProfile : GuiTextProfile)
 };
 "#;
         let profiles: BTreeMap<String, Object> = crate::torque::parse_objects(text)
+            .unwrap()
             .into_iter()
             .map(|o| (o.name.clone().unwrap(), o))
             .collect();

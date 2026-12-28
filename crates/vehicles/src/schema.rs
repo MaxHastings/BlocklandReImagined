@@ -2073,6 +2073,14 @@ impl Pack {
                 d.seats.len() <= 32 && d.wheels.len() <= 16,
                 "too many seats/wheels"
             );
+            // Ski vehicles are a player's state and the wreck check indexes
+            // the first seat every tick: a seatless definition would panic
+            // the host instead of being refused here.
+            ensure!(
+                d.family != Family::Skis || !d.seats.is_empty(),
+                "{}: ski vehicles need at least one seat",
+                d.id
+            );
             ensure!(
                 !d.collision_hulls.is_empty() && d.collision_hulls.len() <= 32,
                 "missing/excessive collision geometry"
@@ -2724,6 +2732,20 @@ mod tests {
         assert!(
             pack.validate().is_err(),
             "one gun cannot be independently driven by two seats"
+        );
+    }
+
+    /// The ski wreck check indexes the first seat every tick: a seatless
+    /// ski definition is refused at load instead of panicking the host.
+    #[test]
+    fn a_seatless_ski_definition_is_refused_at_load() {
+        let mut pack = crate::testing::pack();
+        let d = pack.definitions.first_mut().unwrap();
+        d.family = Family::Skis;
+        d.seats.clear();
+        assert!(
+            pack.validate().is_err(),
+            "ski vehicles need a seat the wreck check can index"
         );
     }
 

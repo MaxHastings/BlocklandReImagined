@@ -40,6 +40,9 @@ impl Store for App {
     fn keys(&self) -> Vec<String> {
         self.ui.core.keys()
     }
+    fn secret_key(key: &str) -> bool {
+        <bri_ui::ui::Core as Store>::secret_key(key)
+    }
 }
 
 pub fn registry() -> Registry<App> {

@@ -18,6 +18,16 @@ pub(super) struct VolumeWatch {
 }
 
 impl Session {
+    /// Forget which volumes each player was inside. The remembered indexes
+    /// belong to the map whose volume list is being replaced: without this,
+    /// a `set_volumes` on a live session would compare one map's membership
+    /// against the next map's indexes and tell the rules false enter/leave.
+    pub(in crate::session) fn forget_volume_membership(&mut self) {
+        if let Some(host) = self.packages.as_mut() {
+            host.volume_watch.inside.clear();
+        }
+    }
+
     /// Tell `on_volume` hooks who entered or left a volume since the last
     /// tick. A dead or departed player leaves every volume they were in.
     pub(in crate::session) fn deliver_volume_changes(&mut self) {
@@ -34,7 +44,7 @@ impl Session {
                 continue;
             }
             let state = peer.player.state();
-            let height = crate::water::body_height(state, peer.player.tuning()) * state.scale;
+            let height = crate::water::body_height(state, peer.player.tuning());
             let centre = [state.feet[0], state.feet[1] + height * 0.5, state.feet[2]];
             let held: BTreeSet<usize> = self
                 .map_volumes

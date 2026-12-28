@@ -335,3 +335,44 @@ fn a_new_copy_that_cannot_go_in_leaves_the_old_one() {
     assert!(!root.join(&staged).exists());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn changed_identity_with_failed_move_restores_old_conversion_and_exact_lists() {
+    let root = temp("changed-id-rollback");
+    hole_and_zombie(&root);
+    let old = std::fs::read(root.join("addons/bot_hole/package.json")).unwrap();
+    let enabled = std::fs::read(root.join("packages.json")).unwrap();
+    let disabled = std::fs::read(root.join("packages-disabled.json")).unwrap();
+    let mut library = Library::scan(&root).unwrap();
+    let staged = library.staging_dir("Bot_Hole").unwrap();
+    package(
+        &root,
+        &staged,
+        json!({
+            "schema_version":1, "id":"replacement_hole", "version":"1.0.0", "provides":[]
+        }),
+    );
+    // The optional companion must be a directory, so the whole move fails
+    // after old selection and files were staged for replacement.
+    std::fs::write(root.join(format!("{staged}-rules")), "not a directory").unwrap();
+    assert!(
+        library
+            .install_staged("Bot_Hole", &staged, Some("bot_hole"))
+            .is_err()
+    );
+    assert_eq!(
+        std::fs::read(root.join("addons/bot_hole/package.json")).unwrap(),
+        old
+    );
+    assert!(root.join("addons/bot_hole-rules/package.json").is_file());
+    assert_eq!(std::fs::read(root.join("packages.json")).unwrap(), enabled);
+    assert_eq!(
+        std::fs::read(root.join("packages-disabled.json")).unwrap(),
+        disabled
+    );
+    for id in ["bot_hole", "bot_hole-rules", "bot_zombie"] {
+        assert!(library.get(id).is_some_and(|e| e.enabled));
+    }
+    assert!(library.get("replacement_hole").is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}

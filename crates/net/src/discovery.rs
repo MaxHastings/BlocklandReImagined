@@ -63,10 +63,17 @@ impl Beacon {
             self.name.len() <= 128
                 && self.map.len() <= 256
                 && self.content_id.len() <= 128
-                && self.players <= 64
-                && self.max_players <= 64
-                && !self.name.chars().any(char::is_control),
+                && self.port != 0
+                && (1..=64).contains(&self.max_players)
+                && self.players <= self.max_players
+                && !self.name.chars().any(char::is_control)
+                && !self.map.chars().any(char::is_control)
+                && !self.content_id.chars().any(char::is_control),
             "Invalid host listing"
+        );
+        ensure!(
+            !self.certificate_der()?.is_empty(),
+            "Missing advertised certificate"
         );
         Ok(())
     }
@@ -125,10 +132,13 @@ pub async fn query(targets: &[SocketAddr], wait: Duration) -> Result<Vec<(Socket
     }
     let mut found: Vec<(SocketAddr, Beacon)> = Vec::new();
     let deadline = tokio::time::Instant::now() + wait;
-    let mut buffer = vec![0u8; MAX_REPLY];
+    let mut buffer = vec![0u8; MAX_REPLY + 1];
     while let Ok(Ok((len, from))) =
         tokio::time::timeout_at(deadline, socket.recv_from(&mut buffer)).await
     {
+        if len > MAX_REPLY {
+            continue;
+        }
         let Ok(beacon) = serde_json::from_slice::<Beacon>(&buffer[..len]) else {
             continue;
         };
@@ -172,6 +182,43 @@ mod tests {
             assert!(beacon.certificate_der().is_err(), "{hostile:?}");
         }
     }
+    #[test]
+    fn discovery_rejects_unjoinable_listing_fields() {
+        let valid = Beacon {
+            version: crate::protocol::VERSION,
+            name: "Host".into(),
+            port: 28000,
+            players: 1,
+            max_players: 8,
+            map: "Slate".into(),
+            content_id: "id".into(),
+            certificate: hex(&[1, 2, 3]),
+        };
+        assert!(valid.validate().is_ok());
+        for invalid in [
+            Beacon {
+                port: 0,
+                ..valid.clone()
+            },
+            Beacon {
+                players: 9,
+                ..valid.clone()
+            },
+            Beacon {
+                certificate: String::new(),
+                ..valid.clone()
+            },
+            Beacon {
+                map: "Bad
+map"
+                .into(),
+                ..valid.clone()
+            },
+        ] {
+            assert!(invalid.validate().is_err());
+        }
+    }
+
     #[test]
     fn replies_never_amplify_queries_more_than_threefold() {
         assert!(is_query(&query_packet()));

@@ -3,7 +3,7 @@
 //! script is ever executed.
 use bri_console::Clamp;
 
-use crate::torque::{functions, unescape};
+use crate::torque::{brace_delta, functions, unescape};
 use anyhow::{Context, Result, bail};
 use bri_ui::schema::{
     BindAtom, ColorDivision, DefaultBind, Device, EventTables, InputEventDef, OutputEventDef,
@@ -40,7 +40,7 @@ fn quoted_args(line: &str) -> Vec<String> {
 
 fn words_f32(s: &str) -> Option<Vec<f32>> {
     s.split_whitespace()
-        .map(|w| w.parse::<f32>().ok())
+        .map(|w| w.parse::<f32>().ok().filter(|v| v.is_finite()))
         .collect()
 }
 
@@ -148,7 +148,7 @@ pub fn top_level_assignments(script: &str) -> BTreeMap<String, String> {
             };
             out.insert(k.trim().to_string(), v);
         }
-        depth += t.matches('{').count() as i32 - t.matches('}').count() as i32;
+        depth += brace_delta(t);
     }
     out
 }
@@ -239,7 +239,7 @@ fn parse_bind(line: &str) -> Option<(String, Device, String, String)> {
     let map = t[..dot].trim().to_string();
     let open = t.find('(')?;
     let inner = t[open + 1..].trim_end_matches(';').trim_end_matches(')');
-    let is_cmd = t[dot..open].starts_with(".bindCmd");
+    let is_cmd = t.get(dot..open)?.starts_with(".bindCmd");
     let parts: Vec<String> = split_args(inner);
     if parts.len() < 3 {
         return None;
@@ -414,6 +414,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn malformed_literal_boundaries_do_not_panic_or_drop_following_preferences() {
+        assert!(parse_bind("wrapper().bind(keyboard, \"w\", moveforward);").is_none());
+        let prefs =
+            top_level_assignments("$Pref::Name = \"{\";\n// } ignored\n$Pref::Other = \"true\";\n");
+        assert_eq!(prefs["$Pref::Name"], "{");
+        assert_eq!(prefs["$Pref::Other"], "true");
+        assert!(call_args("registerOutputEvent(\"Brick\", \"Broken\", \"arg\"").is_empty());
+        assert!(words_f32("1 NaN 0 1").is_none());
+    }
+
+    #[test]
     fn colorset_follows_script_int_float_rule() {
         let src = "function setSprayCanColors()\n{\n\t%file.writeLine(\"0.900 0.000 0.000 1.000\");\n\t%file.writeLine(\"100 50 0 255\");\n\t%file.writeLine(\"DIV:Standard\");\n\t%file.writeLine(\"\");\n\t%file.writeLine(\"255 255 255 64\");\n\t%file.writeLine(\"DIV:Bold\");\n}\n";
         let c = brick_colorset(src).unwrap();
@@ -542,7 +553,10 @@ pub fn call_args(line: &str) -> Vec<String> {
             _ => cur.push(ch),
         }
     }
-    if raw_end && !cur.trim().is_empty() {
+    if !raw_end {
+        return Vec::new();
+    }
+    if !cur.trim().is_empty() {
         args.push(cur);
     }
     args.iter().map(|a| eval_string_expr(a.trim())).collect()

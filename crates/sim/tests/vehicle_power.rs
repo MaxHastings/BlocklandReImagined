@@ -36,8 +36,13 @@ impl Drop for Root {
 }
 
 /// The power-toggle Add-On: one command that flips a vehicle's engine
-/// through the physics operation, exactly as a V21 minigame would.
-fn power_catalog() -> Arc<Catalog> {
+/// through the physics operation, exactly as a V21 minigame would. `hook`
+/// appends an `on_tick` rule (tick interval 1) for tests that need a
+/// caller-less invocation; with a hook the package also declares an `armed`
+/// gate and a `fired` counter in its state, plus the `arm` command that
+/// opens the gate, so a test can prove the hook ran before its refusal
+/// matters.
+fn power_catalog(hook: Option<&str>) -> Arc<Catalog> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let root = Root(std::env::temp_dir().join(format!(
         "bri-vehicle-power-{}-{}",
@@ -56,17 +61,28 @@ fn power_catalog() -> Arc<Catalog> {
         ]
     });
     std::fs::write(dir.join("package.json"), manifest.to_string()).unwrap();
-    let behaviour = json!({
+    let mut behaviour = json!({
         "schema_version": 1,
         "script": "main.rhai",
         "commands": [{ "name": "power", "args": ["int", "bool"] }]
     });
+    if hook.is_some() {
+        behaviour["tick_interval"] = json!(1);
+        behaviour["state"] = json!({
+            "global": { "armed": { "default": false }, "fired": { "default": 0 } }
+        });
+        behaviour["commands"] = json!([
+            { "name": "power", "args": ["int", "bool"] },
+            { "name": "arm", "args": [] }
+        ]);
+    }
     std::fs::write(dir.join("behaviour.json"), behaviour.to_string()).unwrap();
-    std::fs::write(
-        dir.join("main.rhai"),
-        "fn cmd_power(p, vehicle, on) { set_vehicle_power(vehicle, on); }\n",
-    )
-    .unwrap();
+    let mut script =
+        String::from("fn cmd_power(p, vehicle, on) { set_vehicle_power(vehicle, on); }\n");
+    if let Some(hook) = hook {
+        script.push_str(hook);
+    }
+    std::fs::write(dir.join("main.rhai"), script).unwrap();
     let set = PackageSet {
         schema_version: 1,
         packages: vec![PackageEntry {
@@ -109,7 +125,7 @@ fn session(f: &Fixture) -> anyhow::Result<(Session, u64)> {
     s.set_weapon_pack(f.weapons.clone())?;
     s.set_vehicle_pack(f.vehicles(), Vec::new())?;
     s.set_spawn_points(vec![Vec3::new(0.0, 0.05, 0.0)])?;
-    s.install_packages(power_catalog(), None)?;
+    s.install_packages(power_catalog(None), None)?;
     let owner = s.join("Driver".into(), Vec3::new(0.0, 0.05, 0.0), true)?;
     Ok((s, owner))
 }
@@ -272,4 +288,175 @@ fn a_powered_off_vehicle_takes_no_throttle_but_still_steers_and_drives_again_whe
         "the car did not drive after its engine was powered back on: \
          {after_steering:?} -> {after_power_on:?}"
     );
+}
+
+/// The control operations carry the ownership the removal and movement rules
+/// do: a stranger may not freeze or flip a vehicle that belongs to someone
+/// else, while its rider and an administrator may.
+#[test]
+fn vehicle_control_respects_ownership() {
+    let f = Fixture::synthetic();
+    let car = f.vehicle(Vehicle::Car);
+    let mut world = World::new(
+        "VehicleControl".into(),
+        "test".into(),
+        vec![[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
+    );
+    // A spawn brick owned by a player who is not in this session: the car
+    // belongs to them, not to the map.
+    let mut brick = Brick::new(
+        ContentRef::Resolved(f.vehicle_spawn_brick().into()),
+        [0.0, 0.1, -12.0],
+        5,
+    );
+    brick.vehicle = Some(Box::new(VehicleSpawn {
+        vehicle: ContentRef::Resolved(car.into()),
+        recolor: true,
+        team: None,
+    }));
+    world.bricks.insert(1, brick);
+    world.next_brick_id = 2;
+    let mut s = Session::new(Simulation::new(world, f.bricks(), vec![ground()]).unwrap());
+    s.set_weapon_pack(f.weapons.clone()).unwrap();
+    s.set_vehicle_pack(f.vehicles(), Vec::new()).unwrap();
+    s.set_spawn_points(vec![Vec3::new(0.0, 0.05, 0.0)]).unwrap();
+    s.install_packages(power_catalog(None), None).unwrap();
+    let stranger = s
+        .join("Stranger".into(), Vec3::new(0.0, 0.05, 0.0), false)
+        .unwrap();
+    let admin = s
+        .join("Admin".into(), Vec3::new(0.0, 0.05, 0.0), true)
+        .unwrap();
+    feed(&mut s, stranger, MoveInput::default(), 120);
+    let car = s.vehicle_infos()[0].id;
+    let mut sequence = 0;
+
+    // A stranger's command is refused: the car keeps its engine.
+    power(&mut s, stranger, &mut sequence, car, false);
+    assert!(
+        !s.vehicle_infos()[0].powered_off,
+        "a stranger must not control a vehicle that is not theirs"
+    );
+    // An administrator's command lands.
+    power(&mut s, admin, &mut sequence, car, false);
+    assert!(
+        s.vehicle_infos()[0].powered_off,
+        "an administrator controls any vehicle"
+    );
+
+    // The stranger walks to the car and rides it: a rider may control the
+    // vehicle they ride, engine off or not.
+    for i in 0..60 {
+        feed(
+            &mut s,
+            stranger,
+            MoveInput {
+                forward: 1.0,
+                jump: i % 3 == 0,
+                ..Default::default()
+            },
+            10,
+        );
+        if s.mounted(stranger).is_some() {
+            break;
+        }
+    }
+    assert!(
+        s.mounted(stranger).is_some(),
+        "the stranger reached the car"
+    );
+    power(&mut s, stranger, &mut sequence, car, true);
+    assert!(
+        !s.vehicle_infos()[0].powered_off,
+        "a rider controls the vehicle they ride"
+    );
+}
+
+/// A tick hook carries no caller, so the ownership gate refuses it on a
+/// vehicle the package did not spawn, build or ride: the hook's freeze of a
+/// stranger's car never lands. The `fired` counter proves the hook itself
+/// ran, so the refusal is the gate's and not an idle script.
+#[test]
+fn a_tick_hook_cannot_freeze_a_strangers_vehicle() {
+    let f = Fixture::synthetic();
+    let car = f.vehicle(Vehicle::Car);
+    let mut world = World::new(
+        "VehicleHook".into(),
+        "test".into(),
+        vec![[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]],
+    );
+    // The same absent-owner spawn brick: the car belongs to player 5, who is
+    // not in this session.
+    let mut brick = Brick::new(
+        ContentRef::Resolved(f.vehicle_spawn_brick().into()),
+        [0.0, 0.1, -12.0],
+        5,
+    );
+    brick.vehicle = Some(Box::new(VehicleSpawn {
+        vehicle: ContentRef::Resolved(car.into()),
+        recolor: true,
+        team: None,
+    }));
+    world.bricks.insert(1, brick);
+    world.next_brick_id = 2;
+    let mut s = Session::new(Simulation::new(world, f.bricks(), vec![ground()]).unwrap());
+    s.set_weapon_pack(f.weapons.clone()).unwrap();
+    s.set_vehicle_pack(f.vehicles(), Vec::new()).unwrap();
+    s.set_spawn_points(vec![Vec3::new(0.0, 0.05, 0.0)]).unwrap();
+    s.install_packages(
+        power_catalog(Some(
+            "fn cmd_arm(p) { set(\"armed\", true); }\n\
+             fn on_tick() {\n\
+                 set(\"fired\", get(\"fired\") + 1);\n\
+                 if (get(\"armed\")) { set_vehicle_power(1, false); }\n\
+             }\n",
+        )),
+        None,
+    )
+    .unwrap();
+    let stranger = s
+        .join("Stranger".into(), Vec3::new(0.0, 0.05, 0.0), false)
+        .unwrap();
+    // The car spawns as the stranger settles near its brick.
+    feed(&mut s, stranger, MoveInput::default(), 120);
+    let car = s.vehicle_infos()[0].id;
+    assert_eq!(
+        car, 1,
+        "the test pins the vehicle id the hook targets, so a missing vehicle \
+         cannot pass the test for the wrong reason"
+    );
+    assert!(
+        hook_global(&s, "fired")
+            .and_then(|n| n.as_i64())
+            .is_some_and(|n| n > 0),
+        "the on_tick hook never ran"
+    );
+    // Open the gate: the hook now attempts the freeze every tick, and the
+    // ownership gate refuses a caller-less package on a stranger's car.
+    s.command(
+        stranger,
+        1,
+        Command::Package(PackageCommand {
+            package: "power_probe".into(),
+            command: "arm".into(),
+            args: vec![],
+        }),
+    )
+    .unwrap();
+    feed(&mut s, stranger, MoveInput::default(), 30);
+    assert!(
+        !s.vehicle_infos()[0].powered_off,
+        "a caller-less hook must not freeze a vehicle that is not the \
+         package's to control"
+    );
+}
+
+/// A package global as its own rules last wrote it.
+fn hook_global(s: &Session, key: &str) -> Option<serde_json::Value> {
+    s.package_save()?
+        .store
+        .namespace("power_probe")?
+        .global
+        .get(key)
+        .cloned()
 }

@@ -922,6 +922,60 @@ mod tests {
         replay_matches(|d| d.mass_center = [0.1, 0.05, -0.4]);
     }
 
+    #[test]
+    fn malformed_vehicle_wheel_corrections_leave_the_entire_motion_unchanged() {
+        let (mut v, mut world) = driven(crate::testing::pack_with(|_| {}), crate::testing::TANK);
+        let before = v.snapshot(&world).vehicles.remove(0);
+        assert!(!before.wheel_tire.is_empty());
+        let correct = Motion {
+            passage_frame: Default::default(),
+            transform: before.transform.clone(),
+            velocity: before.velocity,
+            angular_velocity: before.angular_velocity,
+            mouse_steering: before.mouse_steering,
+            steering: before.steering,
+            steering_quiet: before.steering_quiet,
+            wheel_suspension: before.wheel_suspension.clone(),
+            wheel_rotation: before.wheel_rotation.clone(),
+            wheel_contact: before.wheel_contact.clone(),
+            wheel_tire: before.wheel_tire.clone(),
+            actor: None,
+        };
+        let baseline = serde_json::to_vec(&before).unwrap();
+        for mismatch in [false, true] {
+            let mut invalid = correct.clone();
+            invalid.transform.position[0] += 10.;
+            invalid.velocity = [3., 2., 1.];
+            invalid.angular_velocity = [1., 2., 3.];
+            invalid.mouse_steering = [0.5, 0.25];
+            invalid.steering = 0.75;
+            if mismatch {
+                invalid.wheel_contact.pop();
+            } else {
+                invalid.wheel_tire[0].spin = f32::NAN;
+            }
+            assert!(
+                v.restore_motion(&mut world, VehicleId(1), &invalid)
+                    .is_err()
+            );
+            assert_eq!(
+                serde_json::to_vec(&v.snapshot(&world).vehicles[0]).unwrap(),
+                baseline
+            );
+        }
+        let mut bootstrap = correct;
+        bootstrap.transform.position[0] += 10.;
+        bootstrap.wheel_suspension.clear();
+        bootstrap.wheel_rotation.clear();
+        bootstrap.wheel_contact.clear();
+        bootstrap.wheel_tire.clear();
+        v.restore_motion(&mut world, VehicleId(1), &bootstrap)
+            .unwrap();
+        let restored = &v.snapshot(&world).vehicles[0];
+        assert_eq!(restored.transform.position, bootstrap.transform.position);
+        assert_eq!(restored.wheel_tire, before.wheel_tire);
+    }
+
     fn replay_matches(edit: impl Fn(&mut Definition) + Copy) {
         let tank = crate::testing::TANK;
         let full_lock = crate::testing::definition(tank).max_steering;

@@ -155,10 +155,10 @@ impl Probe {
     /// there floor a step ahead. The offset and the sweep together stay
     /// within the reach.
     pub fn sweep_from(&mut self, offset: Vec3, delta: Vec3) -> Result<Option<SweepHit>, String> {
-        self.sweeps += 1;
-        if self.sweeps > MAX_SWEEPS {
+        if self.sweeps >= MAX_SWEEPS {
             return Err(format!("more than {MAX_SWEEPS} sweeps in one tick"));
         }
+        self.sweeps += 1;
         let distance = delta.length();
         let from = offset.length();
         if !distance.is_finite() || !from.is_finite() || from + distance > self.reach {
