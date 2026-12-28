@@ -526,8 +526,12 @@ mod tests {
 
     #[test]
     fn catalog_replacement_retires_images_and_clears_layout_state_even_at_same_version() {
-        let mut old = HudRegions::default();
-        old.read = Some(vec![("example".into(), "1.0.0".into())]);
+        let mut old = HudRegions {
+            read: Some(vec![("example".into(), "1.0.0".into())]),
+            uploaded: true,
+            seconds: 30.0,
+            ..Default::default()
+        };
         old.images.insert(
             KEY_BASE,
             SceneImage {
@@ -541,8 +545,6 @@ mod tests {
         old.keys
             .insert("example:asset/hud.png".into(), (KEY_BASE, [1, 1]));
         old.texts.insert("prompt".into(), "old".into());
-        old.uploaded = true;
-        old.seconds = 30.0;
         old.invalidate_catalog();
         // Even an equal next fingerprint must rebuild: the successful
         // install boundary, not its version string, invalidates ownership.
