@@ -88,6 +88,35 @@ impl DecodeBudget {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum DecodeError {
+    Message(String),
+    Budget { needed: u64, budget: u64 },
+}
+
+impl DecodeError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Message(message) => message,
+            Self::Budget { budget, .. } => {
+                format!("decoded audio exceeds {budget} byte budget")
+            }
+        }
+    }
+}
+
+impl From<String> for DecodeError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for DecodeError {
+    fn from(message: &str) -> Self {
+        Self::Message(message.to_string())
+    }
+}
+
 pub(crate) struct Opened {
     format: Box<dyn FormatReader + 'static>,
     decoder: Box<dyn AudioDecoder>,
@@ -203,6 +232,14 @@ pub fn decode_all(
     extension: Option<&str>,
     budget: DecodeBudget,
 ) -> Result<(PcmClip, DecodeReport), String> {
+    decode_all_typed(bytes, extension, budget).map_err(DecodeError::into_message)
+}
+
+pub(crate) fn decode_all_typed(
+    bytes: &[u8],
+    extension: Option<&str>,
+    budget: DecodeBudget,
+) -> Result<(PcmClip, DecodeReport), DecodeError> {
     let data: Arc<[u8]> = Arc::from(bytes);
     let Opened {
         mut format,
@@ -229,7 +266,7 @@ pub fn decode_all(
             Ok(Some(p)) => p,
             Ok(None) => break,
             Err(SymError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
-            Err(e) => return Err(format!("container read failed: {e}")),
+            Err(e) => return Err(format!("container read failed: {e}").into()),
         };
         if packet.track_id != track_id {
             continue;
@@ -242,7 +279,9 @@ pub fn decode_all(
                 match spec {
                     None => spec = Some(this),
                     Some(prev) if prev != this => {
-                        return Err(format!("format changed mid-stream {prev:?} -> {this:?}"));
+                        return Err(
+                            format!("format changed mid-stream {prev:?} -> {this:?}").into()
+                        );
                     }
                     _ => {}
                 }
@@ -254,7 +293,10 @@ pub fn decode_all(
                 if let Some(max) = budget.max_decoded_bytes
                     && next > max / 4
                 {
-                    return Err(format!("decoded audio exceeds {max} byte budget"));
+                    return Err(DecodeError::Budget {
+                        needed: u64::try_from(next.saturating_mul(4)).unwrap_or(u64::MAX),
+                        budget: u64::try_from(max).unwrap_or(u64::MAX),
+                    });
                 }
                 if let Some(seconds) = budget.max_duration_seconds {
                     let rate = s.rate() as f64;
@@ -263,7 +305,7 @@ pub fn decode_all(
                         return Err("empty audio format".into());
                     }
                     if next as f64 / (rate * channels) > seconds {
-                        return Err(format!("decoded audio exceeds {seconds} second budget"));
+                        return Err(format!("decoded audio exceeds {seconds} second budget").into());
                     }
                 }
                 // Grow the output only after the complete packet fits the
@@ -279,7 +321,7 @@ pub fn decode_all(
                 }
             }
             Err(SymError::DecodeError(_)) => report.corrupt_packets += 1,
-            Err(e) => return Err(format!("decode failed: {e}")),
+            Err(e) => return Err(format!("decode failed: {e}").into()),
         }
     }
     let (sample_rate, channels) = spec.ok_or_else(|| "no decodable audio".to_string())?;
