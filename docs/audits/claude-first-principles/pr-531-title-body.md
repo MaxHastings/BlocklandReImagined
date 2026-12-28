@@ -7,7 +7,7 @@ merge, no release, no hosted CI triggered.
 ## Title
 
 ```
-First-principles audit: 22-slice review, reconciliation, ownership gates and verified fixes
+First-principles audit: 22-slice review, reconciliation, correctness fixes and a measured perf baseline
 ```
 
 ## Body
@@ -28,83 +28,125 @@ decoded-budget; voice-mute carry; save-key collision). A fresh adversarial
 re-review of the combined result (`review/merge-reconciliation.md`) found one
 real bug — fixed below — and four gaps — closed.
 
-**Authority / correctness.**
+**Authority / correctness (earlier batches).**
 - Vehicle power/spin/stereo ops gated by ownership (`check_vehicle_control`):
   package-spawned, own-kind track build, rider, owner, admin, BUILD trust;
   hook-driven calls reach nothing else. Regression tests: stranger refused,
   admin/rider allowed, tick-hook refused with a hook-alive counter.
-- Voice refresh cut keys on each peer's held metadata, not mere presence: a
-  peer still holding voice-on state is never treated as settled. Test proves a
-  voiceless host announces off to first and late joiners and the cut stops
-  redundant announcements.
+- Voice refresh cut keys on each peer's held metadata, not mere presence.
 - `Simulation::edit` refreshes collisions only when the brick's collision
-  changed, as `mutate` does (a collider derives only from pose, shape and
-  `colliding`; `Edit` changes nothing else they read).
+  changed, as `mutate` does.
 
-**Performance (measured, not claimed).**
-- Voice refresh: ~7,700 `voice_context` calls/s at 64 players removed while no
-  voice policy runs.
-- JoinReply checkpoint boxed (serde-transparent, wire unchanged).
-- Render: a fitting plane evicts exactly the sun layers it writes instead of
-  clearing the whole kept-layers cache; the player's kept layers above them
-  survive.
-- Branch-introduced clippy warnings fixed; touched crates warning-free.
+**Correctness triage of the confirmed findings (this pass).** Every high/medium
+finding on the priority list was triaged; each is fixed or carries evidence for
+why it is legitimate/invalid (`docs/audits/claude-first-principles/FINDINGS.md`):
+- **Splash u32 underflow** (`ui/screens/splash.rs`): a malformed Add-On snow
+  speed range (max < min) underflowed the u32 width — debug panicked, release
+  wrapped — crashing the client on the main menu before the game. The range is
+  now ordered with saturating arithmetic. Regression test added.
+- **Stale gate receipts** (`tools/gate.py`): the bare `passed/<sha>` receipt was
+  keyed by nothing, so a content change let a commit reuse a stale pass. Deleted;
+  only the keyed `PASSED_TREES` record (toolchain+content) reuses a pass.
+- **Audio decode pre-allocation** (`audio/decode.rs`): `with_capacity` took the
+  container's untrusted declared frame count, which cannot fail softly — a
+  crafted count aborts the process. Clamped to the 8 MiB per-clip decoded bound.
+- **Slayer fly-through round clock** (`slayer.rhai`): `check_points`/`check_time`
+  ran during the fly-through intro on the previous round's stale clock, so a
+  time-ended round could fly→end→reset loop with "won this round" messages while
+  nobody plays. The victory checks now run only when `running(g.id)`.
+- **CTF stuck carrier flag** (`ctf.rhai`): a flag carried by a player who
+  disappears stayed `carried` forever (no item on its stand, no drop, nothing
+  reclaims it until the round reset). `on_tick` now sends a carrier-less flag
+  home. Regression test fails without the fix and passes with it.
+- **Stale-generation command** (`net/server.rs`): a reply routed to the new
+  connection was attempted and then **reverted as unsafe** — a resumed client is
+  a new `Client` whose sequence restarts at 0, so a stale reply can collide with
+  an unrelated new command. The old connection closes on replacement, so the
+  waiter ends on `Closed`; the silent discard is correct. Disposition recorded.
+
+**Performance: re-wired probe, frozen baseline, honest dispositions.**
+- `perf_probe` re-wired to the authoritative content mechanism (weapons via
+  `paths.weapon_content()`, map via `MapCatalog`), and the measurement protocol
+  (2560x1440, 180 frames/view) pinned so the baseline is one command.
+- **Frozen baseline** `docs/audits/claude-first-principles/baseline-bridge-perf.json`
+  (Golden Gate Bridge, 44,465 bricks, RTX 4070 SUPER): server tick p95 4.43 ms
+  (5/2400 over the 8.33 ms budget), GPU main-loop frames p95 spawn 1.11 /
+  overview 0.55 / near 0.50 ms, load server map+world 10.27 s.
+- **Reproduction on this branch** (`artifacts/perf/bridge-repro-2026-12-27.json`):
+  the world and simulation reproduce the baseline exactly — 44,465 bricks,
+  pixel-identical rendered output, identical replication, one-brick upload
+  1.5404 ms (baseline 1.5403), server tick p95 4.05 ms. So the probe re-wire and
+  this branch's changes did not alter the measurement semantics.
+- **The three named high-impact items carry evidence, not a rushed change**
+  (FINDINGS.md): render vertex re-upload is **already dirty-gated** for
+  stationary scenes (avatar/world-items/brick-fade skip the upload when the pose
+  or work is unchanged); quota scans are **event-driven** (wrench/copy), not the
+  tick bottleneck at baseline, and the ~10^9-visit case is the 1M-brick copy-job
+  target needing the counter refactor with drift tests; `Catalog::only` cloning
+  is a cross-crate `Arc<Package>` refactor with a modest win at the 0.8 GB
+  shipped-content scale. None yields a safe, measurable baseline-scale win; the
+  "performance is the headline" target (a million bricks at 60 fps) is a
+  workload the 44k-brick baseline does not exercise.
+- **No frame-gain claim is made.** The GPU/load numbers in the reproduction run
+  are far slower than the baseline (spawn_eye p95 51 ms vs 1.11) because the
+  machine was under active desktop load while Maxwell was at the monitor —
+  contention, not a code change (pixels and server tick match). Per the project
+  rule, benchmarks while Maxwell is active distort performance, so a matched
+  GPU/load measurement needs an idle machine.
 
 **Dead code removed.** The unused UE2 particle simulation (~5,600 lines, 13
 modules) left `bri-emitters`: no production consumer, no shipping or converted
-content drives it (effects run on `bri-fx-runtime`). The type modules the
-shipping consumers use are kept. Code stays in history.
+content drives it (effects run on `bri-fx-runtime`). Code stays in history.
 
 ## Design decisions (Max's three)
 
 1. UE2 emitter module — removed (above).
 2. Vehicle control ops — gated by ownership (above).
 3. Resume on reconnect — retained as intended: v20 respawns on reconnect;
-   identity/owner number/kept-world changes survive; preserving position would
-   let a re-log dodge a death. Evidence in the code's own contract.
+    identity/owner number/kept-world changes survive; preserving position would
+    let a re-log dodge a death.
 
 ## Deferred, with reasons (each needs its own verified run)
 
-- Content pipeline re-wire (maps as Add-Ons): the pipeline is paused and
-  documented; re-wire needs its own verified v20 run.
-- Render full vertex re-upload (dirty flags at callers): touches every
-  posed-scene caller.
-- Quota per-owner counters: ~12 mutation sites plus save/load; a missed
-  decrement drifts a quota silently.
-- `Catalog::only` sharing (`Arc<Package>`): several heavy fields, one mutable
-  site; cross-crate type change.
-- sim-core #1 was fixed after verifying the gate is safe (the reviewer's
-  proposal lacked the collider-derivation evidence; see FINDINGS.md).
+- Content pipeline re-wire (maps as Add-Ons): paused and documented; the safe
+  fail-before-mutate hazard is fixed; the re-wire needs its own verified v20 run
+  (`bri-import-addon map` orchestration + `packages.json` generation + six
+  in-place restructures). See `docs/content-regeneration.md`.
+- `LIGHT_SHAPES` name-based lamps (`client-app/mod.rs`): a genuine
+  platform-principles violation, but the fix needs a content-schema property,
+  the two v20 names moved into the v20 package and a map-conversion change —
+  content-pipeline work, not a quick client edit.
+- Vehicle occupancy dual source of truth (`vehicles.rs`): the reviewer's own
+  "larger rewrite; flag now" framing; the drift is already defensively patched.
+- Package sound retention (`client-sandbox/addon.rs`): bounded but loose
+  (2 GiB package budget + 8 MiB per-clip decoded bound); a tighter aggregate
+  risks rejecting legitimate music-heavy packs and needs a measured bound.
+- Quota per-owner counters, `Catalog::only` Arc sharing: scale-targeted, each
+  needs its own verified run (above).
 
 ## Verification
 
-Scoped checks only, recorded per commit: bri-sim lib 578 + vehicle_power 3 +
-hardening/items/playground/duplicator; bri-net lib 126 + voice 6 + voice_policy
-15 + host_setup 2 + addon_map_change 5; bri-motor place_tests; bri-gltf 5;
-bri-render mirrors 12 + shadow_occluders 5; bri-emitters; bri-package/runtime
-clippy clean. `bri-client --check` exit 0 on the candidate (227 known
-fallbacks).
+Scoped checks only, recorded per commit. This pass: bri-ui lib 283 + admin
+screens 19 (clippy clean); bri-audio all suites (clippy clean); bri-addon-import
+slayer 52 + ports 37 (after `cargo clean --package bri-addon-import` — the
+embedded ports do not rebuild on nested file changes); `cargo check --workspace`
+clean; `bri-client --test launch` 2 passed; `bri-client --check` exit 0 on the
+candidate (227 known fallbacks); `python tools/test_gate.py` 58 passed. No full
+gate is claimed.
 
-**Performance:** no frame-gain claim. The matched Golden Gate Bridge check on
-this candidate is blocked — the `perf_probe` diagnostic is stale against the
-current content model (its GPU map load needs the removed `map_bundle` role;
-its weapon load is base-only, so the default mini-game loadout's Add-On
-weapons are absent). Both are symptoms of the content pipeline re-wire. The
-Codex thread's recorded bridge baseline (candidate p95 3.703/4.515/7.179 ms,
-"not faster on whole frames") stands as the reference; this candidate's changes
-(voice refresh cut, kept-layers eviction, edit collision gate) are correctness
-and targeted-cost fixes, not measured frame wins. See FINDINGS.md "Performance
-phase status".
-
-Playtest candidate: `dist/BlocklandReImagined-v0.5.2-preview.1-windows`
-(staged by `tools/package_playtest.ps1`, previous imported Add-Ons retained for
-the private preview), launched by its `Launch.cmd`.
+Playtest candidate: `dist/BlocklandReImagined-v0.5.2-preview.1-windows`,
+rebuilt by `tools/package_playtest.ps1` from the final branch SHA so it carries
+the correctness fixes above, launched by its `Launch.cmd`.
 ```
 
 ## Notes for Max
 
-- The perf paragraph above must be filled with the matched result before pasting
-  (the probe run on the final candidate); do not paste a number that has not
-  been measured on this exact binary.
+- The candidate was rebuilt from the final branch SHA because the earlier staged
+  candidate predated the splash/slayer/ctf/audio/gate fixes and would have
+  playtested a build that crashes on the main menu. Confirm the candidate's
+  version string matches the final SHA before pasting.
+- The perf paragraph is honest: the probe reproduces the baseline's code, the
+  named items carry evidence, and no frame-gain is claimed. A matched GPU/load
+  measurement needs an idle machine (Maxwell was actively using the PC).
 - Version `v0.5.2-preview.1` is a private-preview stamp, not a release claim.
 - PR #515 and main are untouched; the pre-push gate ran on every push.

@@ -19,6 +19,32 @@ is unsigned (no code-signing certificate in this environment).
 
 ## What changed in this candidate (what to watch)
 
+**Correctness fixes from the audit triage (the priority list):**
+
+- **Main menu / splash.** A malformed Add-On snow layer (its speed max below its
+  min) used to underflow and crash the client on the main menu before the game.
+  The range is now ordered, so a bad Add-On can't break the menu. Watch: the
+  splash and main menu open cleanly even with the Add-On list present.
+- **Slayer fly-through.** During the fly-through intro a time-ended round used to
+  run the victory checks on the previous round's stale clock and could
+  fly→end→reset loop with "won this round" messages while nobody plays. The
+  victory checks now wait until the round is actually running. Watch: the
+  fly-through camera plays out and the round starts cleanly; no spurious
+  "won this round" during the intro.
+- **Capture the Flag.** A flag carried by a player who disappears (removed bot,
+  or a peer dropped before the leave event drained) used to stay "carried"
+  forever — the stand empty, no drop, nothing reclaims it until the round reset.
+  It now goes back to its stand. Watch: disconnect a flag carrier (or let a bot
+  carrying a flag be removed) and the flag returns to its stand.
+- **Audio at join.** A crafted sound file with a huge declared frame count used to
+  abort the client at join; the pre-allocation is now bounded. Watch: joining a
+  host with Add-On sounds does not crash.
+- **Build gate.** A bare `passed/<sha>` receipt (keyed by nothing) could let a
+  commit reuse a stale pass; only the keyed toolchain+content record does now.
+  (Tooling; not gameplay.)
+
+**Earlier batches (no-regression checks):**
+
 - **Voice chat.** The server's voice refresh was cut so an idle host with no
   voice policy stops rebuilding per-peer state, and the cut now checks each
   peer's held state. Watch: mute/unmute, a player joining while voice is off,
