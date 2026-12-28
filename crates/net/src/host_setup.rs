@@ -182,6 +182,10 @@ fn save_file_name(save_key: &str) -> String {
     format!("{name}.save.json")
 }
 
+fn legacy_save_file_name(save_key: &str) -> String {
+    format!("{}.save.json", save_key.replace([':', '/'], "-"))
+}
+
 impl HostedAddOns {
     fn save_path(&self, save_key: &str) -> Option<PathBuf> {
         self.saves
@@ -237,6 +241,42 @@ fn read_package_save(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// Read old saves only when the canonical file is genuinely absent. The
+/// original filename could collide; never import a known ambiguous key or a
+/// package world belonging to another provider. Leave the legacy file intact
+/// and let the ordinary host save write the canonical name on shutdown.
+fn read_compatible_package_save(
+    dir: &Path,
+    save_key: &str,
+    world_provider: Option<&str>,
+    legacy_is_ambiguous: impl FnOnce(&str) -> bool,
+) -> Result<Option<Vec<u8>>> {
+    let name = save_file_name(save_key);
+    if let Some(bytes) = read_package_save(&dir.join(&name))? {
+        return Ok(Some(bytes));
+    }
+    let legacy = legacy_save_file_name(save_key);
+    if legacy == name {
+        return Ok(None);
+    }
+    let path = dir.join(&legacy);
+    let Some(bytes) = read_package_save(&path)? else {
+        return Ok(None);
+    };
+    anyhow::ensure!(
+        !legacy_is_ambiguous(&legacy),
+        "Legacy package save {} is ambiguous; keep it for manual recovery",
+        path.display()
+    );
+    let old = PackageSave::decode(&bytes)?;
+    anyhow::ensure!(
+        old.world.as_ref().map(|world| world.provider.as_str()) == world_provider,
+        "Legacy package save {} belongs to a different world; keep it for manual recovery",
+        path.display()
+    );
+    Ok(Some(bytes))
+}
+
 impl HostSetup {
     /// What runs when `map` (a base map or a package world) is played.
     pub fn hosted(&self, map: &str) -> Result<Hosted> {
@@ -261,11 +301,44 @@ impl HostSetup {
         if hosted.catalog.is_none() {
             return Ok(None);
         }
-        let path = self
-            .add_ons
+        let Some(add_ons) = &self.add_ons else {
+            return Ok(None);
+        };
+        let Some(dir) = &add_ons.saves else {
+            return Ok(None);
+        };
+        let world_provider = hosted
+            .catalog
             .as_ref()
-            .and_then(|a| a.save_path(&hosted.save_key));
-        path.map_or(Ok(None), |path| read_package_save(&path))
+            .and_then(|catalog| catalog.world())
+            .map(|(_, id, _)| id.as_str());
+        read_compatible_package_save(dir, &hosted.save_key, world_provider, |legacy| {
+            // Check the host's known map and mode choices against the former
+            // lossy filename. Avoid treating a legacy collision as one map's
+            // progress. Include the current map for dedicated hosts without a
+            // Change Map list, and fixed maps declared by modes.
+            let other = |key: &str| key != hosted.save_key && legacy_save_file_name(key) == legacy;
+            let maps = self
+                .maps
+                .iter()
+                .map(|map| map.id.as_str())
+                .chain(
+                    add_ons
+                        .server
+                        .packages
+                        .values()
+                        .flat_map(|p| p.worlds.keys().map(String::as_str)),
+                )
+                .chain(std::iter::once(hosted.map.as_str()));
+            maps.clone().any(other)
+                || add_ons.server.modes().any(|(mode, def)| {
+                    if let Some(map) = &def.map {
+                        other(&format!("{mode}-{map}"))
+                    } else {
+                        maps.clone().any(|map| other(&format!("{mode}-{map}")))
+                    }
+                })
+        })
     }
 
     /// [`Self::session`] with the Add-On state `save` (see
@@ -492,6 +565,62 @@ fn playable_with(
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[test]
+    fn legacy_package_save_restores_without_overwriting_or_cross_loading() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let key = "stresslab-world:world/strata";
+        let provider = "stresslab-world:world/strata";
+        let canonical = dir.path().join(save_file_name(key));
+        let legacy = dir.path().join(legacy_save_file_name(key));
+        let save = PackageSave {
+            schema_version: bri_sim::session::PACKAGE_SAVE_SCHEMA,
+            world: Some(bri_sim::session::WorldSave {
+                provider: provider.into(),
+                seed: 42,
+                removed: Default::default(),
+                added: Default::default(),
+            }),
+            ..Default::default()
+        };
+        let bytes = save.encode()?;
+        let read =
+            |world, ambiguous| read_compatible_package_save(dir.path(), key, world, |_| ambiguous);
+        assert_eq!(read(Some(provider), false)?, None);
+        std::fs::write(&legacy, &bytes)?;
+        assert_eq!(read(Some(provider), false)?, Some(bytes.clone()));
+        assert!(read(Some("other:world/strata"), false).is_err());
+        assert!(read(Some(provider), true).is_err());
+        assert_eq!(std::fs::read(&legacy)?, bytes);
+        assert!(!canonical.exists());
+        // Normal saves use the canonical path; an existing canonical file
+        // wins even when the old filename exists (and is never overwritten).
+        let mut newer = save;
+        newer.world.as_mut().unwrap().seed = 99;
+        let newer = newer.encode()?;
+        bri_files::replace(&canonical, &newer)?;
+        assert_eq!(read(Some(provider), true)?, Some(newer));
+        assert_eq!(std::fs::read(&legacy)?, bytes);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_non_world_save_is_restored_only_when_unambiguous() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let key = "mode:mode/one-map";
+        let bytes = PackageSave {
+            schema_version: bri_sim::session::PACKAGE_SAVE_SCHEMA,
+            ..Default::default()
+        }
+        .encode()?;
+        std::fs::write(dir.path().join(legacy_save_file_name(key)), &bytes)?;
+        assert_eq!(
+            read_compatible_package_save(dir.path(), key, None, |_| false)?,
+            Some(bytes)
+        );
+        assert!(read_compatible_package_save(dir.path(), key, None, |_| true).is_err());
+        Ok(())
+    }
 
     #[test]
     fn package_save_reads_distinguish_absence_from_invalid_existing_state() -> Result<()> {
