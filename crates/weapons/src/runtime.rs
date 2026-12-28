@@ -3105,11 +3105,9 @@ impl WeaponsWorld {
             self.tick + DROP_LIFETIME_TICKS
         }
     }
-    /// Room for one more drop: the budget is full of items that stay until
-    /// taken, so the one that has lain longest goes.
-    fn make_room_for_drop(&mut self) -> Result<()> {
+    fn oldest_lingering_drop(&self) -> Result<Option<u64>> {
         if self.drops.len() < MAX_DROPS {
-            return Ok(());
+            return Ok(None);
         }
         let oldest = self
             .drops
@@ -3118,42 +3116,75 @@ impl WeaponsWorld {
             .map(|d| d.id)
             .min()
             .context("Drop budget")?;
+        Ok(Some(oldest))
+    }
+    /// Room for one more drop: the budget is full of items that stay until
+    /// taken, so the one that has lain longest goes.
+    fn make_room_for_drop(&mut self) -> Result<()> {
+        let oldest = self.oldest_lingering_drop()?;
+        self.make_room_for_drop_planned(oldest)
+    }
+    fn make_room_for_drop_planned(&mut self, oldest: Option<u64>) -> Result<()> {
+        let Some(oldest) = oldest else {
+            return Ok(());
+        };
         self.drops.remove(&oldest);
         self.events.push(Event::DropRemoved { drop: oldest });
         Ok(())
     }
     pub fn drop_item(&mut self, id: ActorId, slot: usize) -> Result<u64> {
         ensure!(self.events.len() < 8192, "Command event budget");
-        self.make_room_for_drop()?;
-        let a = self.actors.get(&id).context("Unknown actor")?;
-        let item = a
-            .inventory
-            .get(slot)
-            .and_then(Option::as_ref)
-            .context("Empty slot")?
-            .clone();
-        ensure!(
-            self.pack
+        let (item, pos, vel, scale, rotation, paint, selected) = {
+            let a = self.actors.get(&id).context("Unknown actor")?;
+            let item = a
+                .inventory
+                .get(slot)
+                .and_then(Option::as_ref)
+                .context("Empty slot")?
+                .clone();
+            ensure!(
+                self.pack
+                    .items
+                    .get(&item)
+                    .map_or_else(|| CORE_TOOLS.contains(&item.as_str()), |item| item.can_drop,),
+                "Item cannot drop"
+            );
+            // v20 ServerCmdDropTool: feet + 1.5*zScale + eyeVector; no
+            // inherited player velocity, throw speed20*zScale, pop after10s.
+            let pos =
+                a.frame.position + Vec3::Y * (1.5 * a.frame.scale) + a.frame.direction.normalize();
+            let vel = a.frame.direction.normalize() * (20.0 * a.frame.scale);
+            let scale = a.frame.scale;
+            let rotation = Quat::from_rotation_y(-a.frame.body_yaw);
+            let paint = self
+                .pack
                 .items
                 .get(&item)
-                .map_or_else(|| CORE_TOOLS.contains(&item.as_str()), |item| item.can_drop,),
-            "Item cannot drop"
-        );
-        // v20 ServerCmdDropTool: feet + 1.5*zScale + eyeVector; no
-        // inherited player velocity, throw speed20*zScale, pop after10s.
-        let pos =
-            a.frame.position + Vec3::Y * (1.5 * a.frame.scale) + a.frame.direction.normalize();
-        let vel = a.frame.direction.normalize() * (20.0 * a.frame.scale);
-        let scale = a.frame.scale;
-        let rotation = Quat::from_rotation_y(-a.frame.body_yaw);
-        let paint = self
-            .pack
-            .items
-            .get(&item)
-            .and_then(|i| self.pack.images.get(&i.image))
-            .filter(|i| i.paint_tint)
-            .map(|_| a.spray);
-        if a.selected == Some(slot) {
+                .and_then(|i| self.pack.images.get(&i.image))
+                .filter(|i| i.paint_tint)
+                .map(|_| a.spray);
+            (
+                item,
+                pos,
+                vel,
+                scale,
+                rotation,
+                paint,
+                a.selected == Some(slot),
+            )
+        };
+        // Validate first, then preflight only the fallible selected equip
+        // admission after the planned eviction. Other events may cross the
+        // threshold just as they do in the existing runtime sequence.
+        let oldest = self.oldest_lingering_drop()?;
+        if selected && oldest.is_some() {
+            ensure!(
+                self.command_event_budget_remaining() > 1,
+                "Command event budget"
+            );
+        }
+        self.make_room_for_drop_planned(oldest)?;
+        if selected {
             self.equip(id, None)?;
         }
         let a = self.actors.get_mut(&id).unwrap();
@@ -3215,7 +3246,6 @@ impl WeaponsWorld {
             "Drop lifetime out of range"
         );
         ensure!(self.events.len() < 8192, "Command event budget");
-        self.make_room_for_drop()?;
         ensure!(self.contains_item(item), "Unknown item");
         ensure!(
             position.is_finite()
@@ -3224,6 +3254,8 @@ impl WeaponsWorld {
                 && velocity.length() <= 200.0,
             "Invalid drop input"
         );
+        let oldest = self.oldest_lingering_drop()?;
+        self.make_room_for_drop_planned(oldest)?;
         let drop = self.next_id;
         self.next_id += 1;
         self.drops.insert(
