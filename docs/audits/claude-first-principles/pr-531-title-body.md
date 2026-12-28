@@ -108,6 +108,18 @@ content drives it (effects run on `bri-fx-runtime`). Code stays in history.
 
 ## Deferred, with reasons (each needs its own verified run)
 
+- **Slayer/CTF content regeneration (blocked, documented):** the full import
+  pipeline cannot regenerate the slayer/ctf add-ons for two independent
+  reasons — (1) the decompiled v20 core (`.research/v20-dso`, 15 `.cs` files)
+  lacks `AiPlayer::useRandomTool` and the `server/core` tree the port's
+  `covers` require, and the designated v20 reference is a stripped install, so
+  the port check fails (`applied: false`); (2) the content tree uses a
+  manually-grouped co-located layout (`content/addons/misc-pack/<id>/{content,server}`
+  + `addon.json`, 2026-12-15 registry surgery) that `addon_bundle.py install`
+  does not produce (it writes a flat layout). Both are documented with evidence
+  in `docs/progress/2026-12-27-slayer-ctf-packaged-fix.md`. The packaged
+  scripts were updated surgically (proven equivalent to the fixed-template
+  render) rather than by a fresh import.
 - Content pipeline re-wire (maps as Add-Ons): paused and documented; the safe
   fail-before-mutate hazard is fixed; the re-wire needs its own verified v20 run
   (`bri-import-addon map` orchestration + `packages.json` generation + six
@@ -135,16 +147,28 @@ candidate (227 known fallbacks); `python tools/test_gate.py` 58 passed. No full
 gate is claimed.
 
 Playtest candidate: `dist/BlocklandReImagined-v0.5.2-preview.1-windows`,
-rebuilt by `tools/package_playtest.ps1` from the final branch SHA so it carries
-the correctness fixes above, launched by its `Launch.cmd`.
+re-staged by `tools/package_playtest.ps1` with the existing playtest binaries
+(code unchanged since `6d34df0e3`; executable SHA-256 `6D31FD09…DB66`). The
+packaged `server/slayer.rhai` and `server/ctf.rhai` now carry both gameplay
+fixes above: the full import pipeline cannot regenerate them (see deferred
+below), so the exact `on_tick` fix hunk from each corrected port template was
+inserted into the packaged grouped content, and the equivalence was proven by
+diff (0 `on_tick` hunks vs the fixed template; line counts match). Receipts
+keep their original import provenance and gain a derivation record. Verified:
+52 slayer tests pass; `-VerifyPackage` verified 14008 files / 71 Add-Ons /
+10 menu images; `bri-client --check` on the candidate's content passed
+("Startup validation passed: 21 maps, 1843 brick definitions"). The prior
+stale candidate is preserved as `…preview.1-windows.pre-fix`. Launched by its
+`Launch.cmd`.
 ```
 
 ## Notes for Max
 
-- The candidate was rebuilt from the final branch SHA because the earlier staged
-  candidate predated the splash/slayer/ctf/audio/gate fixes and would have
-  playtested a build that crashes on the main menu. Confirm the candidate's
-  version string matches the final SHA before pasting.
+- The candidate was re-staged after review: the packaged `server/slayer.rhai`
+  and `server/ctf.rhai` now carry both gameplay fixes (surgical update, proven
+  equivalent to the fixed-template render; the full import pipeline is blocked
+  — see deferred). Confirm the candidate's version string and the packaged
+  `server/slayer.rhai` / `server/ctf.rhai` carry the fixes before playtesting.
 - The perf paragraph is honest: the probe reproduces the baseline's code, the
   named items carry evidence, and no frame-gain is claimed. A matched GPU/load
   measurement needs an idle machine (Maxwell was actively using the PC).

@@ -2,7 +2,10 @@
 
 For Maxwell's careful human playtest. This is the gate; nothing here is merged
 or released. The candidate is the PR #531 branch build with the audit's
-verified fixes.
+verified fixes. The packaged `server/slayer.rhai` and `server/ctf.rhai` now
+carry the Slayer fly-through and CTF stuck-flag fixes below (updated
+surgically after review — the full import pipeline is blocked; see
+`docs/progress/2026-12-27-slayer-ctf-packaged-fix.md`).
 
 ## Launch
 
