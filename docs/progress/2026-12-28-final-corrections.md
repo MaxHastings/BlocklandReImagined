@@ -83,6 +83,22 @@ forces reverse nested traversal and checks deterministic Add-On path records.
   transaction with cleanup failure and require manual inspection. No full suite
   or scale benchmark was rerun for this follow-up.
 
+## Override checkout line-ending correction
+
+- Preserved the existing `.gitattributes` rules and appended LF pins for
+  `overrides/*.patch` and the exact Slayer/CTF template paths. No broad
+  renormalization or global Git config change was made.
+- `tools/test_derived_overrides.py` now uses index blobs for attributes, patches,
+  bases, and expected templates, runs both `core.autocrlf=false` and `true`, and
+  includes Git stdout/stderr in failures. `python tools/test_derived_overrides.py`:
+  **1 test, 4 subcases passed**.
+- A temporary-index `checkout-index` verification with local
+  `core.autocrlf=true` materialized only the attributes, two patches, and two
+  templates. All four payload files were LF and matched their Git blobs; both
+  actual patch applications passed byte equality. A shared-clone attempt was
+  abandoned because this worktree's existing alternates/packed refs are not
+  clone-safe; the temporary-index checkout was used instead.
+
 ## Coverage and remaining limits
 
 The ledger now reports its actual inventory: 1,054 reviewed files and 489,971
