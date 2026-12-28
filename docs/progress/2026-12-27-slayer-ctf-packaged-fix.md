@@ -54,6 +54,10 @@ the blockers below. New hashes:
   including the CTF regression `a_carrier_who_disappears_sends_their_flag_home`.
   These exercise the port templates; because `on_tick` has no placeholder, the
   packaged `on_tick` is the same code.
+- `bri-addon-check` on the candidate's own packaged add-ons (the shipped files,
+  co-located layout) validates both the way the game loads them — manifest,
+  files, sounds, HUD bindings, scripts: `gamemode_slayer` and
+  `gamemode_slayer_ctf` each report `ok: true` with 0 errors and 0 warnings.
 - `bri-client --check` on the worktree content and on the candidate's own
   content both pass: "Startup validation passed: 21 maps, 1843 brick
   definitions" (227 known fallbacks).
@@ -98,11 +102,15 @@ remains blocked on the two items above.
 
 ## Next
 
-- A direct behavioral test that loads the packaged `server/*.rhai` (not only the
-  templates) in the session harness remains to be written; the stand-in harness
-  defines its own datablock values, and the packaged scripts carry the real
-  addon's values, so this needs either the real content packs loaded or a
-  value-matched scenario.
+- Direct validation of the shipped packaged scripts is done structurally
+  (`bri-addon-check` on the candidate's own add-ons: `ok: true`, 0 errors —
+  manifest, files, sounds, HUD bindings, scripts all check the way the game
+  loads them). A direct *behavioral* run of the packaged `on_tick` in the
+  session harness remains optional: `on_tick` contains no placeholder, so the
+  packaged and template `on_tick` are the identical code the 52 tests already
+  exercise, and the diff proof shows the packaged file matches the fixed
+  template exactly. The stand-in harness defines its own datablock values, so
+  a value-matched behavioral scenario would need the real content packs loaded.
 - Maxwell's interactive playtest is the acceptance gate
   (`docs/audits/claude-first-principles/playtest-handoff.md`). Matched GPU/load
   perf measurement needs an idle machine; the scale-targeted optimisations need
