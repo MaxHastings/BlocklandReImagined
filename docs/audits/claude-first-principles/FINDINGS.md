@@ -336,7 +336,8 @@ with the exact location and the smallest correct fix. Full detail in each
   commit reuse a stale pass. Delete the bare fast path.
   — **Fixed** (`c6105ec7f`): the bare `passed/<sha>` check and write are gone;
   only the keyed `PASSED_TREES` record reuses a pass. The current gate also
-  hashes Add-On files for its input fingerprint; all 59 gate tests pass.
+  hashes Add-On files for its input fingerprint in deterministic path order;
+  all 60 gate tests pass.
 - package-runtime #4 `client-sandbox/addon.rs:192`: client sounds are capped
   per file only (~1 GiB retained per Add-On); give them the aggregate budget
   textures have. — **Deferred with evidence**: the raw bytes already share the

@@ -720,6 +720,7 @@ def content_fingerprint(content, include_addons=False):
         if include_addons:
             addons = Path(content) / "addons"
             if addons.is_dir():
+                addon_lines = []
                 for entry in sorted(os.scandir(addons), key=lambda entry: entry.name):
                     if not entry.is_dir():
                         continue
@@ -732,7 +733,11 @@ def content_fingerprint(content, include_addons=False):
                                 for block in iter(lambda: handle.read(1024 * 1024), b""):
                                     digest.update(block)
                             relative = os.path.relpath(path, content).replace(os.sep, "/")
-                            lines.append(f"{relative} {stat.st_size} {digest.hexdigest()}")
+                            addon_lines.append(f"{relative} {stat.st_size} {digest.hexdigest()}")
+                # os.walk does not promise directory or file order. Sort the
+                # complete records so nested traversal order cannot change the
+                # gate input or its reusable-pass identity.
+                lines.extend(sorted(addon_lines))
     except OSError:
         return None
     return "\n".join(lines)

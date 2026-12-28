@@ -17,7 +17,8 @@ worktree was not edited.
   budget. The separate scratch allocation was removed.
 - **Gate receipts:** Add-On files contribute relative paths and SHA-256 hashes
   to gate inputs, so Add-On-only and same-size/mtime-preserving edits invalidate
-  reused passes.
+  reused passes. Complete Add-On path records are sorted after traversal so
+  filesystem-dependent `os.walk` ordering cannot change gate inputs.
 - **Slayer/CTF:** the Slayer stale-clock regression now expires a timed round
   before a real fly-through. CTF stores the carrier transform on pickup and
   refreshes it while carried; a disappeared carrier's flag drops at the last
@@ -34,7 +35,7 @@ worktree was not edited.
 
 ## Verification
 
-- `python tools/test_gate.py`: 59 passed.
+- `python tools/test_gate.py`: 60 passed.
 - `python tools/test_derived_overrides.py`: 1 passed.
 - `cargo test -p bri-audio --test wav_headers --locked`: 3 passed.
 - `cargo test -p bri-audio --lib --locked`: 52 passed.
@@ -55,6 +56,14 @@ worktree was not edited.
   nested port templates are embedded and do not reliably trigger rebuilds.
   Rust formatting and `git diff --check` were also run; no full workspace or
   release gate was claimed.
+
+## Independent evidence and follow-up
+
+Dot independently observed the actual `24/24` advanced-duplicator test output
+and reviewed the source hunks for cumulative quota admission and audio decode
+budgets. Those observations are retained as independent review evidence for
+commit `93bfa8631`; no scale benchmark was rerun. The follow-up gate regression
+forces reverse nested traversal and checks deterministic Add-On path records.
 
 ## Coverage and remaining limits
 

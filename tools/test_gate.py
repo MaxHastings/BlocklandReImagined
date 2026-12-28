@@ -545,6 +545,27 @@ class ContentFingerprint(unittest.TestCase):
             self.assertNotEqual(gate.content_fingerprint(content, include_addons=True), first)
             self.assertEqual(gate.content_fingerprint(content), plain)
 
+    def test_addon_fingerprint_sorts_nested_path_records(self):
+        with tempfile.TemporaryDirectory() as folder:
+            content = Path(folder)
+            addon = content / "addons" / "Tool_Example"
+            (addon / "z-dir").mkdir(parents=True)
+            (addon / "a-dir").mkdir()
+            for relative in ("z.txt", "a.txt", "z-dir/z.txt", "a-dir/a.txt"):
+                (addon / relative).write_text(relative, encoding="utf-8")
+
+            real_walk = os.walk
+
+            def reverse_walk(path):
+                for folder, dirnames, files in real_walk(path):
+                    yield folder, sorted(dirnames, reverse=True), sorted(files, reverse=True)
+
+            with patch.object(gate.os, "walk", reverse_walk):
+                fingerprint = gate.content_fingerprint(content, include_addons=True)
+            records = fingerprint.splitlines()
+            self.assertEqual(len(records), 4)
+            self.assertEqual(records, sorted(records))
+
 
 class PerfBudget(unittest.TestCase):
     output = ("world=\"Collage\" map=x bricks=5\n"
