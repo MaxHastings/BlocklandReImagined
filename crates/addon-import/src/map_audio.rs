@@ -7,7 +7,7 @@ use bri_convert::effect_script::Declarations;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 /// Refresh only audio on a private copy of a verified native map import.
@@ -55,58 +55,371 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn rollback(backups: &[(std::path::PathBuf, Option<std::path::PathBuf>)]) {
-    for (destination, backup) in backups.iter().rev() {
-        if destination.exists() {
-            let _ = std::fs::remove_dir_all(destination);
-        }
-        if let Some(backup) = backup {
-            let _ = std::fs::rename(backup, destination);
+#[derive(Debug)]
+struct CommitEntry {
+    staged: PathBuf,
+    destination: PathBuf,
+    backup_root: Option<PathBuf>,
+    backup: Option<PathBuf>,
+    destination_existed: bool,
+    backup_attempted: bool,
+    original_moved: bool,
+    installed: bool,
+}
+
+impl CommitEntry {
+    fn new(pair: &(PathBuf, PathBuf)) -> Self {
+        Self {
+            staged: pair.0.clone(),
+            destination: pair.1.clone(),
+            backup_root: None,
+            backup: None,
+            destination_existed: false,
+            backup_attempted: false,
+            original_moved: false,
+            installed: false,
         }
     }
 }
 
-fn commit_directories(pairs: &[(std::path::PathBuf, std::path::PathBuf)]) -> Result<()> {
-    let mut backups = Vec::new();
-    for (_, destination) in pairs {
-        let backup = (|| -> Result<Option<std::path::PathBuf>> {
-            if !destination.exists() {
-                return Ok(None);
-            }
-            let parent = destination.parent().context("map output has no parent")?;
-            let name = destination
-                .file_name()
-                .context("map output has no name")?
-                .to_string_lossy();
-            let backup = parent.join(format!(".{name}.{}.backup", std::process::id()));
-            ensure!(
-                !backup.exists(),
-                "map audio backup already exists: {}",
-                backup.display()
-            );
-            std::fs::rename(destination, &backup)?;
-            Ok(Some(backup))
-        })();
-        match backup {
-            Ok(backup) => backups.push((destination.clone(), backup)),
-            Err(error) => {
-                rollback(&backups);
-                return Err(error);
-            }
-        }
+fn transaction_metadata(path: &Path) -> Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error)
+            .with_context(|| format!("inspecting map audio transaction path {}", path.display())),
     }
+}
+
+fn ensure_transaction_directory(path: &Path, meta: &std::fs::Metadata) -> Result<()> {
+    ensure!(
+        meta.is_dir() && !bri_files::is_link(meta),
+        "map audio transaction path must be a real directory, not a link: {}",
+        path.display()
+    );
+    Ok(())
+}
+
+fn normalized_transaction_path(path: &Path) -> Result<PathBuf> {
+    let absolute = std::path::absolute(path)
+        .with_context(|| format!("resolving map audio transaction path {}", path.display()))?;
+    if transaction_metadata(&absolute)?.is_some() {
+        return std::fs::canonicalize(&absolute).with_context(|| {
+            format!(
+                "canonicalizing map audio transaction path {}",
+                path.display()
+            )
+        });
+    }
+    let parent = absolute
+        .parent()
+        .context("map audio transaction path has no parent")?;
+    let parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let name = absolute
+        .file_name()
+        .context("map audio transaction path has no name")?;
+    Ok(parent.join(name))
+}
+
+fn validate_transaction_paths(pairs: &[(PathBuf, PathBuf)]) -> Result<()> {
+    let mut paths: Vec<PathBuf> = Vec::new();
     for (staged, destination) in pairs {
-        if let Err(error) = std::fs::rename(staged, destination) {
-            rollback(&backups);
-            return Err(anyhow::Error::new(error).context("committing staged map audio"));
+        let staged_meta = transaction_metadata(staged)?.with_context(|| {
+            format!(
+                "staged map audio directory is missing: {}",
+                staged.display()
+            )
+        })?;
+        ensure_transaction_directory(staged, &staged_meta)?;
+        if let Some(meta) = transaction_metadata(destination)? {
+            ensure_transaction_directory(destination, &meta)?;
         }
-    }
-    for (_, backup) in backups {
-        if let Some(backup) = backup {
-            let _ = std::fs::remove_dir_all(backup);
+        for path in [
+            normalized_transaction_path(staged)?,
+            normalized_transaction_path(destination)?,
+        ] {
+            for other in &paths {
+                ensure!(
+                    !path.starts_with(other) && !other.starts_with(&path),
+                    "map audio transaction paths overlap: {} and {}",
+                    path.display(),
+                    other.display()
+                );
+            }
+            paths.push(path);
         }
     }
     Ok(())
+}
+
+fn move_installed_back(
+    entry: &CommitEntry,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    let Some(meta) = transaction_metadata(&entry.destination)? else {
+        bail!(
+            "installed destination {} is missing; staged directory cannot be returned",
+            entry.destination.display()
+        );
+    };
+    ensure_transaction_directory(&entry.destination, &meta)?;
+    if transaction_metadata(&entry.staged)?.is_some() {
+        bail!(
+            "staged path {} already exists; refusing to overwrite it",
+            entry.staged.display()
+        );
+    }
+    rename(&entry.destination, &entry.staged).with_context(|| {
+        format!(
+            "returning installed directory {} to staging {}",
+            entry.destination.display(),
+            entry.staged.display()
+        )
+    })?;
+    Ok(())
+}
+
+fn restore_backup(
+    entry: &CommitEntry,
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<bool> {
+    let Some(backup) = entry.backup.as_deref() else {
+        return Ok(false);
+    };
+    let Some(meta) = transaction_metadata(backup)? else {
+        if entry.original_moved || entry.backup_attempted {
+            bail!(
+                "backup {} is missing after a backup rename was attempted; original recovery is uncertain",
+                backup.display()
+            );
+        }
+        bail!(
+            "original directory {} is missing and no backup exists",
+            entry.destination.display()
+        );
+    };
+    ensure_transaction_directory(backup, &meta)?;
+    if transaction_metadata(&entry.destination)?.is_some() {
+        bail!(
+            "destination {} is still occupied; preserving both it and backup {}",
+            entry.destination.display(),
+            backup.display()
+        );
+    }
+    rename(backup, &entry.destination).with_context(|| {
+        format!(
+            "restoring map audio backup {} to {}",
+            backup.display(),
+            entry.destination.display()
+        )
+    })?;
+    Ok(true)
+}
+
+fn cleanup_empty_backup_root(entry: &CommitEntry, failures: &mut Vec<String>) {
+    let Some(root) = entry.backup_root.as_deref() else {
+        return;
+    };
+    let backup_gone = match entry.backup.as_deref() {
+        Some(backup) => match transaction_metadata(backup) {
+            Ok(None) => true,
+            Ok(Some(_)) => false,
+            Err(error) => {
+                failures.push(format!("{error:#}"));
+                false
+            }
+        },
+        None => true,
+    };
+    if !backup_gone {
+        return;
+    }
+    match transaction_metadata(root) {
+        Ok(Some(meta)) => {
+            if let Err(error) = ensure_transaction_directory(root, &meta) {
+                failures.push(format!("{error:#}"));
+                return;
+            }
+            // Do not recursively delete a recovery directory: an unrelated
+            // file appearing here must survive and be reported instead.
+            if let Err(error) = std::fs::remove_dir(root) {
+                failures.push(format!(
+                    "could not remove empty backup directory {}: {error}",
+                    root.display()
+                ));
+            }
+        }
+        Ok(None) => {}
+        Err(error) => failures.push(format!("{error:#}")),
+    }
+}
+
+fn rollback_entries(
+    entries: &mut [CommitEntry],
+    rename: &mut dyn FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    for entry in entries.iter_mut().rev() {
+        if entry.installed {
+            match move_installed_back(entry, rename) {
+                Ok(()) => entry.installed = false,
+                Err(error) => failures.push(format!("{error:#}")),
+            }
+        }
+        if entry.backup.is_some() {
+            match restore_backup(entry, rename) {
+                Ok(restored) => {
+                    if restored {
+                        entry.original_moved = false;
+                    }
+                }
+                Err(error) => failures.push(format!("{error:#}")),
+            }
+        } else if !entry.destination_existed && !entry.original_moved && !entry.installed {
+            match transaction_metadata(&entry.destination) {
+                Ok(Some(_)) => failures.push(format!(
+                    "destination {} appeared during the transaction; leaving it untouched",
+                    entry.destination.display()
+                )),
+                Ok(None) => {}
+                Err(error) => failures.push(format!("{error:#}")),
+            }
+        }
+        cleanup_empty_backup_root(entry, &mut failures);
+    }
+    failures
+}
+
+fn cleanup_committed(entries: &[CommitEntry]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for entry in entries {
+        let (Some(root), Some(backup)) = (entry.backup_root.as_deref(), entry.backup.as_deref())
+        else {
+            continue;
+        };
+        match transaction_metadata(backup) {
+            Ok(Some(meta)) => {
+                if let Err(error) = ensure_transaction_directory(backup, &meta) {
+                    failures.push(format!("{error:#}"));
+                    continue;
+                }
+                // This is the original saved only for a fully committed
+                // transaction. Never use this recursive cleanup on rollback.
+                if let Err(error) = std::fs::remove_dir_all(backup) {
+                    failures.push(format!(
+                        "could not remove backup {} after successful commit: {error}; inspect {}",
+                        backup.display(),
+                        backup.display()
+                    ));
+                    continue;
+                }
+            }
+            Ok(None) => {
+                failures.push(format!(
+                    "backup {} is missing after successful commit",
+                    backup.display()
+                ));
+                continue;
+            }
+            Err(error) => {
+                failures.push(format!("{error:#}"));
+                continue;
+            }
+        }
+        match transaction_metadata(root) {
+            Ok(Some(meta)) => {
+                if let Err(error) = ensure_transaction_directory(root, &meta) {
+                    failures.push(format!("{error:#}"));
+                    continue;
+                }
+                if let Err(error) = std::fs::remove_dir(root) {
+                    failures.push(format!(
+                        "could not remove backup directory {} after successful commit: {error}",
+                        root.display()
+                    ));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => failures.push(format!("{error:#}")),
+        }
+    }
+    failures
+}
+
+fn with_recovery(error: anyhow::Error, failures: Vec<String>) -> anyhow::Error {
+    if failures.is_empty() {
+        error
+    } else {
+        anyhow::anyhow!(
+            "{error:#}; rollback recovery failed: {}",
+            failures.join("; ")
+        )
+    }
+}
+
+/// Commit directory pairs with in-process failure rollback. This is not a
+/// crash-atomic two-directory transaction: power loss between renames needs
+/// separate recovery and is not claimed here.
+fn commit_directories(pairs: &[(PathBuf, PathBuf)]) -> Result<()> {
+    commit_directories_with(pairs, |from, to| std::fs::rename(from, to))
+}
+
+fn commit_directories_with(
+    pairs: &[(PathBuf, PathBuf)],
+    mut rename: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+) -> Result<()> {
+    validate_transaction_paths(pairs)?;
+    let mut entries: Vec<CommitEntry> = pairs.iter().map(CommitEntry::new).collect();
+    let result = (|| -> Result<()> {
+        for entry in &mut entries {
+            let destination_meta = transaction_metadata(&entry.destination)?;
+            entry.destination_existed = destination_meta.is_some();
+            if let Some(meta) = destination_meta {
+                ensure_transaction_directory(&entry.destination, &meta)?;
+                let parent = entry
+                    .destination
+                    .parent()
+                    .context("map output has no parent")?;
+                // Persist a unique backup container. In particular, do not let
+                // TempDir::drop delete the only original after a failed rename.
+                let root = tempfile::tempdir_in(parent)?.keep();
+                let backup = root.join("original");
+                entry.backup_root = Some(root);
+                entry.backup = Some(backup.clone());
+                entry.backup_attempted = true;
+                rename(&entry.destination, &backup).with_context(|| {
+                    format!(
+                        "backing up map audio directory {} to {}",
+                        entry.destination.display(),
+                        backup.display()
+                    )
+                })?;
+                entry.original_moved = true;
+            }
+            rename(&entry.staged, &entry.destination).with_context(|| {
+                format!(
+                    "installing staged map audio directory {} at {}",
+                    entry.staged.display(),
+                    entry.destination.display()
+                )
+            })?;
+            entry.installed = true;
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let recovery = rollback_entries(&mut entries, &mut rename);
+        return Err(with_recovery(error, recovery));
+    }
+    let cleanup = cleanup_committed(&entries);
+    if cleanup.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!(
+            "map audio directories were committed, but backup cleanup failed: {}",
+            cleanup.join("; ")
+        ))
+    }
 }
 
 fn refresh_in_place(input: &Path, out: &Path) -> Result<Option<crate::ports::RulesPackage>> {
@@ -1011,7 +1324,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_refresh_is_atomic_and_retryable() {
+    fn failed_refresh_rolls_back_and_is_retryable() {
         let temp = tempfile::tempdir().unwrap();
         let input = temp.path().join("Map_Audio");
         let out = temp.path().join("native");
@@ -1117,5 +1430,154 @@ mod tests {
                 .join("map_audio_ambience_rules/package.json")
                 .is_file()
         );
+    }
+
+    #[test]
+    fn second_install_failure_restores_originals_and_staging() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let rules = root.join("rules");
+        let map = root.join("map");
+        let staged_rules = root.join("staged-rules");
+        let staged_map = root.join("staged-map");
+        for (directory, name, contents) in [
+            (&rules, "original-rules.txt", "old rules"),
+            (&map, "original-map.txt", "old map"),
+            (&staged_rules, "new-rules.txt", "new rules"),
+            (&staged_map, "new-map.txt", "new map"),
+        ] {
+            std::fs::create_dir_all(directory).unwrap();
+            std::fs::write(directory.join(name), contents).unwrap();
+        }
+        let pairs = vec![
+            (staged_rules.clone(), rules.clone()),
+            (staged_map.clone(), map.clone()),
+        ];
+        let old_rules = snapshot(&rules);
+        let old_map = snapshot(&map);
+        let new_rules = snapshot(&staged_rules);
+        let new_map = snapshot(&staged_map);
+        let mut failed_second_install = false;
+        let error = commit_directories_with(&pairs, |from, to| {
+            if from == staged_map.as_path() && !failed_second_install {
+                failed_second_install = true;
+                return Err(std::io::Error::other("injected second install failure"));
+            }
+            std::fs::rename(from, to)
+        })
+        .unwrap_err();
+
+        assert!(failed_second_install);
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("injected second install failure"),
+            "{message}"
+        );
+        assert_eq!(snapshot(&rules), old_rules, "rules were not restored");
+        assert_eq!(snapshot(&map), old_map, "map was not restored");
+        assert_eq!(
+            snapshot(&staged_rules),
+            new_rules,
+            "the first new directory was not returned to staging"
+        );
+        assert_eq!(snapshot(&staged_map), new_map);
+        let mut names: Vec<String> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "map".to_string(),
+                "rules".to_string(),
+                "staged-map".to_string(),
+                "staged-rules".to_string()
+            ],
+            "a backup or unrelated directory was left behind"
+        );
+    }
+
+    #[test]
+    fn rollback_recovery_failure_is_reported_and_backup_is_recoverable() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let destination = root.join("native");
+        let staged = root.join("staged");
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::create_dir(&staged).unwrap();
+        std::fs::write(destination.join("original.txt"), "original").unwrap();
+        std::fs::write(staged.join("new.txt"), "new").unwrap();
+        let before = snapshot(&destination);
+        let pairs = vec![(staged.clone(), destination.clone())];
+        let mut install_failed = false;
+        let mut restore_failed = false;
+        let error = commit_directories_with(&pairs, |from, to| {
+            if from == staged.as_path() && !install_failed {
+                install_failed = true;
+                return Err(std::io::Error::other("injected install failure"));
+            }
+            if to == destination.as_path() && !restore_failed {
+                restore_failed = true;
+                return Err(std::io::Error::other("injected restore failure"));
+            }
+            std::fs::rename(from, to)
+        })
+        .unwrap_err();
+
+        assert!(install_failed && restore_failed);
+        let message = format!("{error:#}");
+        assert!(message.contains("rollback recovery failed"), "{message}");
+        assert!(message.contains("restoring map audio backup"), "{message}");
+        assert!(transaction_metadata(&destination).unwrap().is_none());
+        let backups: Vec<PathBuf> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.join("original/original.txt").is_file())
+            .collect();
+        assert_eq!(backups.len(), 1, "the original backup was not preserved");
+        let backup = backups[0].join("original");
+        assert_eq!(
+            std::fs::read(backup.join("original.txt")).unwrap(),
+            b"original"
+        );
+        std::fs::rename(backup, &destination).unwrap();
+        assert_eq!(
+            snapshot(&destination),
+            before,
+            "the preserved backup did not recover"
+        );
+    }
+
+    #[test]
+    fn transaction_rejects_file_destinations_and_overlapping_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let staged = root.join("staged");
+        std::fs::create_dir(&staged).unwrap();
+        let file = root.join("not-a-directory");
+        std::fs::write(&file, "keep").unwrap();
+        let error = commit_directories_with(
+            &[(staged.clone(), file.clone())],
+            |_, _| -> std::io::Result<()> { panic!("rename must not be called") },
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("real directory"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+
+        let staged_a = root.join("staged-a");
+        let staged_b = root.join("staged-b");
+        let destination = root.join("destination");
+        let nested = destination.join("nested");
+        std::fs::create_dir(&staged_a).unwrap();
+        std::fs::create_dir(&staged_b).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        let error = commit_directories_with(
+            &[(staged_a, destination.clone()), (staged_b, nested.clone())],
+            |_, _| -> std::io::Result<()> { panic!("rename must not be called") },
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("overlap"));
+        assert!(nested.is_dir());
     }
 }

@@ -25,8 +25,9 @@ worktree was not edited.
   known transform instead of being sent home. Legacy entries without a
   transform retain the bounded home recovery path.
 - **Map audio:** refresh is staged, admission-checked, and committed as a map +
-  rules directory transaction with rollback. Failed refresh leaves the seed
-  unchanged and retryable.
+  rules directory transaction with in-process failure rollback. Failed refresh
+  leaves the seed unchanged and retryable; crash/power-loss atomicity is not
+  claimed.
 - **Reproducibility:** exact Slayer and CTF Git patches are tracked under
   `overrides/`, with a test that applies them to their pinned original revisions
   (including CTF base `03034fecfcca03cdaa04cf8b3766d6f2718e2983`) and compares
@@ -43,8 +44,7 @@ worktree was not edited.
 - `cargo test -p bri-audio-import --bin bri-audio-import --locked`: 7 passed.
 - `cargo test -p bri-sim --test advanced_duplicator --locked`: 24 passed,
   including cumulative environment/item and static-item regressions.
-- `cargo test -p bri-addon-import --lib --locked`: 89 passed, including
-  `map_audio::tests::failed_refresh_is_atomic_and_retryable`.
+- Full importer library run at `93bfa8631`, before transaction hardening: 89 passed.
 - `cargo test -p bri-addon-import --test slayer --locked`: 53 passed.
 - `cargo check -p bri-sim -p bri-addon-import -p bri-package-runtime --locked`: passed.
 - `cargo clippy -p bri-sim -p bri-audio -p bri-addon-import --lib --tests --locked -- -D warnings`: passed.
@@ -64,6 +64,24 @@ and reviewed the source hunks for cumulative quota admission and audio decode
 budgets. Those observations are retained as independent review evidence for
 commit `93bfa8631`; no scale benchmark was rerun. The follow-up gate regression
 forces reverse nested traversal and checks deterministic Add-On path records.
+
+## Map-audio transaction hardening
+
+- Backup containers are unique and persisted until explicit cleanup. Rollback
+  returns installed directories to staging before restoring originals; it does
+  not recursively delete either side. Recovery errors include the failing paths.
+- Staged and destination paths must be real, non-link directories, and
+  transaction paths must not overlap.
+- `cargo test -p bri-addon-import --lib map_audio::tests --locked`: **5 passed**,
+  including actual second-install failure/restoration, recovery-failure
+  reporting with backup recovery, unsafe path guards, and existing refresh tests.
+- `cargo check -p bri-addon-import --locked` and
+  `cargo clippy -p bri-addon-import --lib --tests --locked -- -D warnings`: passed.
+- This is in-process rollback only. Power loss between renames, external path
+  mutation, and post-commit backup cleanup failures are not automatically
+  crash-atomic/recovered. Cleanup errors are returned explicitly as a committed
+  transaction with cleanup failure and require manual inspection. No full suite
+  or scale benchmark was rerun for this follow-up.
 
 ## Coverage and remaining limits
 
