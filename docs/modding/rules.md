@@ -1463,11 +1463,16 @@ anything):
 A single required operation at the head of the operation list is checked
 against the live world. For a group through the last required operation,
 the engine can reserve ordered inventory transfers: non-equipping
-`give_item` and `take_item` from an unmounted slot. It checks the whole
-prefix against the planned slots, including any unrequired transfers in
-that prefix, so competing requests for one slot fail before anything runs.
-Other multi-operation prefixes are refused up front; put required
-operations first and separate unrelated world changes into their own calls.
+`give_item` and `take_item`, including a selected take that clears the held
+slot before a non-equipping replacement. It checks the whole prefix against
+the planned slots and cumulative command-event admission, including any
+unrequired transfers in that prefix, so competing requests for one slot or
+the remaining event capacity fail before anything runs. Other
+multi-operation prefixes, including equipped grants and deferred
+non-inventory notifications, are refused up front; put required operations
+first and separate unrelated world changes into their own calls. Arbitrary
+world mutation and callback rollback is not provided, and this is not a
+full game-world transaction.
 
 If a preflight check fails, the call takes no effect: its state changes
 are dropped, none of its operations run, and the player hears why. The

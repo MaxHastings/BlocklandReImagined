@@ -85,6 +85,33 @@ fn cmd_trade(p) {
     require(take_item(p, "kit:weapon/gun"));
     require(give_item(p, "kit:weapon/ammo", false));
 }
+fn cmd_selected_trade(p, item) {
+    add_player(p, "bits", -5);
+    require(take_item(p, "kit:weapon/gun"));
+    require(give_item(p, item, false));
+    set("sales", get("sales") + 1);
+}
+fn cmd_double_take(p, first, second) {
+    add_player(p, "bits", -5);
+    require(take_item(p, first));
+    require(take_item(p, second));
+    set("sales", get("sales") + 1);
+}
+fn cmd_mount_gun_left(p) {
+    mount_image(p, "kit:image/gun", 1);
+}
+fn cmd_keep_gun_left(p) {
+    mount_image(p, "kit:image/gun", 1, #{ keep: true });
+}
+fn cmd_fill_events(p, f, count) {
+    for i in 0..count {
+        if i % 2 == 0 {
+            mount_image(f, "kit:image/gun", 2);
+        } else {
+            mount_image(f, (), 2);
+        }
+    }
+}
 // Buying back: paid only if there was an item to take.
 fn cmd_sell(p, item) {
     add_player(p, "bits", 5);
@@ -127,6 +154,11 @@ fn behaviour() -> Value {
             command("buy", &["string"]),
             command("buy_pair", &[]),
             command("trade", &[]),
+            command("selected_trade", &["string"]),
+            command("double_take", &["string", "string"]),
+            command("mount_gun_left", &[]),
+            command("keep_gun_left", &[]),
+            command("fill_events", &["int", "int"]),
             command("sell", &["string"]),
             command("fill", &[]),
             command("bits", &[]),
@@ -792,6 +824,185 @@ fn required_inventory_operations_reserve_shared_slots_before_charging() {
     assert!(g.s.tool_inventories()[&a].slots.iter().all(Option::is_some));
     g.run(a, "trade", vec![]).unwrap();
     assert!(!g.holds(a, "kit:weapon/gun") && g.holds(a, "kit:weapon/ammo"));
+}
+
+#[test]
+fn selected_held_item_trade_and_failed_replacement_are_atomic() {
+    let mut g = Game::new();
+    let a = g.join(Vec3::new(0.0, 0.05, 0.0));
+    g.steps(2);
+    g.run(a, "give", vec![text("kit:weapon/gun")]).unwrap();
+    g.steps(2);
+    g.run(a, "selected_trade", vec![text("kit:weapon/ammo")])
+        .unwrap();
+    assert!(g.holds(a, "kit:weapon/ammo"));
+    assert!(!g.holds(a, "kit:weapon/gun"));
+    assert_eq!(g.s.tool_inventories()[&a].selected, None);
+    g.run(a, "bits", vec![]).unwrap();
+    assert_eq!(g.value("bits"), json!(5));
+    assert_eq!(g.value("sales"), json!(1));
+
+    let mut g = Game::new();
+    let a = g.join(Vec3::new(0.0, 0.05, 0.0));
+    g.steps(2);
+    g.run(a, "give", vec![text("kit:weapon/gun")]).unwrap();
+    g.steps(2);
+    let before_inventory = g.s.tool_inventories()[&a].clone();
+    let before_images = g.s.weapon_view().images.clone();
+    g.run(a, "bits", vec![]).unwrap();
+    let before_bits = g.value("bits");
+    let before_sales = g.value("sales");
+    let error = g
+        .run(a, "selected_trade", vec![text("kit:weapon/nope")])
+        .unwrap_err();
+    assert!(error.to_string().contains("op.required"), "{error:#}");
+    assert_eq!(g.s.tool_inventories()[&a], before_inventory);
+    assert_eq!(g.s.weapon_view().images, before_images);
+    g.run(a, "bits", vec![]).unwrap();
+    assert_eq!(g.value("bits"), before_bits);
+    assert_eq!(g.value("sales"), before_sales);
+
+    fn fill_events(
+        g: &mut Game,
+        caller: OwnerId,
+        filler: OwnerId,
+        owner: OwnerId,
+        slot: usize,
+        target: usize,
+    ) {
+        let initial = g.s.command_event_budget_remaining();
+        let mut count = initial
+            .checked_sub(target)
+            .expect("target exceeds initial budget");
+        while count > 0 {
+            let chunk = count.min(512);
+            let before = g.s.command_event_budget_remaining();
+            g.run(
+                caller,
+                "fill_events",
+                vec![
+                    PackageArg::Int(filler as i64),
+                    PackageArg::Int(chunk as i64),
+                ],
+            )
+            .unwrap();
+            let after = g.s.command_event_budget_remaining();
+            assert_eq!(before - after, chunk);
+            assert_eq!(g.s.tool_inventories()[&owner].selected, Some(slot));
+            if chunk % 2 == 0 {
+                assert!(
+                    !g.s.weapon_view()
+                        .images
+                        .get(&filler)
+                        .is_some_and(|images| { images.iter().any(|image| image.hand == 2) })
+                );
+            }
+            count -= chunk;
+        }
+        assert_eq!(g.s.command_event_budget_remaining(), target);
+        assert_eq!(g.s.tool_inventories()[&owner].selected, Some(slot));
+    }
+
+    let mut g = Game::new();
+    let a = g.join(Vec3::new(0.0, 0.05, 0.0));
+    g.steps(2);
+    g.run(a, "give", vec![text("kit:weapon/gun")]).unwrap();
+    g.s.give_item(a, "kit:weapon/mine").unwrap();
+    g.steps(2);
+    let filler = g.join(Vec3::new(10.0, 0.05, 10.0));
+    g.steps(2);
+    let slot = g.s.tool_inventories()[&a].selected.unwrap();
+    fill_events(&mut g, a, filler, a, slot, 2);
+    g.run(a, "mount_gun_left", vec![]).unwrap();
+    assert_eq!(g.s.command_event_budget_remaining(), 1);
+    assert_eq!(g.s.tool_inventories()[&a].selected, Some(slot));
+    let before_inventory = g.s.tool_inventories()[&a].clone();
+    let before_view = g.s.weapon_view();
+    g.run(a, "bits", vec![]).unwrap();
+    let before_bits = g.value("bits");
+    let before_sales = g.value("sales");
+    g.s.take_private_notices();
+    let error = g
+        .run(
+            a,
+            "double_take",
+            vec![text("kit:weapon/gun"), text("kit:weapon/mine")],
+        )
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("Command event budget"),
+        "{error:#}"
+    );
+    assert_eq!(g.s.tool_inventories()[&a], before_inventory);
+    assert_eq!(g.s.weapon_view(), before_view);
+    assert!(g.s.take_private_notices().is_empty());
+    g.run(a, "bits", vec![]).unwrap();
+    assert_eq!(g.value("bits"), before_bits);
+    assert_eq!(g.value("sales"), before_sales);
+    assert_eq!(g.s.command_event_budget_remaining(), 1);
+
+    let mut g = Game::new();
+    let a = g.join(Vec3::new(0.0, 0.05, 0.0));
+    g.steps(2);
+    g.run(a, "give", vec![text("kit:weapon/gun")]).unwrap();
+    g.s.give_item(a, "kit:weapon/mine").unwrap();
+    g.steps(2);
+    let filler = g.join(Vec3::new(10.0, 0.05, 10.0));
+    g.steps(2);
+    let slot = g.s.tool_inventories()[&a].selected.unwrap();
+    fill_events(&mut g, a, filler, a, slot, 2);
+    g.run(
+        a,
+        "double_take",
+        vec![text("kit:weapon/mine"), text("kit:weapon/gun")],
+    )
+    .unwrap();
+    assert!(!g.holds(a, "kit:weapon/gun") && !g.holds(a, "kit:weapon/mine"));
+    assert_eq!(g.s.tool_inventories()[&a].selected, None);
+    assert_eq!(g.s.command_event_budget_remaining(), 0);
+    g.run(a, "bits", vec![]).unwrap();
+    assert_eq!(g.value("bits"), json!(5));
+    assert_eq!(g.value("sales"), json!(1));
+}
+
+#[test]
+fn selected_take_event_count_matches_real_event_delta() {
+    fn assert_delta(g: &mut Game, owner: OwnerId, slot: usize, expected: usize) {
+        assert_eq!(g.s.tool_inventories()[&owner].selected, Some(slot));
+        assert_eq!(g.s.selected_take_event_count(owner, slot), expected);
+        let before = g.s.command_event_budget_remaining();
+        g.run(owner, "take", vec![text("kit:weapon/gun")]).unwrap();
+        let after = g.s.command_event_budget_remaining();
+        assert_eq!(before - after, expected);
+    }
+
+    let mut ordinary = Game::new();
+    let a = ordinary.join(Vec3::new(0.0, 0.05, 0.0));
+    ordinary.steps(2);
+    ordinary
+        .run(a, "give", vec![text("kit:weapon/gun")])
+        .unwrap();
+    ordinary.steps(2);
+    let slot = ordinary.s.tool_inventories()[&a].selected.unwrap();
+    assert_delta(&mut ordinary, a, slot, 2);
+
+    let mut kept = Game::new();
+    let a = kept.join(Vec3::new(0.0, 0.05, 0.0));
+    kept.steps(2);
+    kept.run(a, "give", vec![text("kit:weapon/gun")]).unwrap();
+    kept.steps(2);
+    kept.run(a, "keep_gun_left", vec![]).unwrap();
+    let slot = kept.s.tool_inventories()[&a].selected.unwrap();
+    assert_delta(&mut kept, a, slot, 4);
+
+    let mut dual = Game::new();
+    let a = dual.join(Vec3::new(0.0, 0.05, 0.0));
+    dual.steps(2);
+    dual.run(a, "give", vec![text("kit:weapon/gun")]).unwrap();
+    dual.steps(2);
+    dual.run(a, "mount_gun_left", vec![]).unwrap();
+    let slot = dual.s.tool_inventories()[&a].selected.unwrap();
+    assert_delta(&mut dual, a, slot, 3);
 }
 
 #[test]

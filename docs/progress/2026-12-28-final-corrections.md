@@ -99,6 +99,25 @@ forces reverse nested traversal and checks deterministic Add-On path records.
   abandoned because this worktree's existing alternates/packed refs are not
   clone-safe; the temporary-index checkout was used instead.
 
+## Required-prefix selected-take correction
+
+- The selected-held-item baseline failed with `A required inventory batch
+  cannot unmount the held item`. The planner now follows selected slot
+  clearing and reserves cumulative command-event admission using the
+  runtime's exact selected-take event count. Equipped grants and other
+  non-inventory prefixes remain refused; deferred notifications and arbitrary
+  world/callback rollback are not claimed solved.
+- `selected_take_event_count_matches_real_event_delta`: ordinary, kept-left,
+  and dual-hand unmount deltas passed (2, 4, and 3 events respectively).
+- `selected_held_item_trade_and_failed_replacement_are_atomic`: valid selected
+  trade, unknown later replacement, near-full double-take failure, and exactly
+  fitting double-take success passed with inventory/selection/image/drop/
+  notice/charge assertions. The existing unmounted/shared-slot control also
+  passed. Full `item_hooks`: **18/18 passed** with four build jobs.
+- Remaining limits: equipped grants, deferred non-inventory notifications,
+  and arbitrary world transaction rollback are outside this scoped correction.
+  No production package or reference was changed.
+
 ## Coverage and remaining limits
 
 The ledger now reports its actual inventory: 1,054 reviewed files and 489,971

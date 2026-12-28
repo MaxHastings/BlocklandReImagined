@@ -3324,6 +3324,38 @@ impl WeaponsWorld {
         ensure!(self.events.len() < 8192, "Command event budget");
         Ok(())
     }
+    /// Event slots remaining before the next command admission. This is a
+    /// read-only view used to reserve a batch's actual emissions.
+    pub fn command_event_budget_remaining(&self) -> usize {
+        8192usize.saturating_sub(self.events.len())
+    }
+    /// Events a selected take of `slot` would emit, without changing the
+    /// actor or queue. Unselected takes emit no image events.
+    pub fn selected_take_event_count(&self, id: ActorId, slot: usize) -> usize {
+        let Some(a) = self.actors.get(&id) else {
+            return 0;
+        };
+        if a.selected != Some(slot) {
+            return 0;
+        }
+        let mut count = usize::from(a.images[..HAND_SLOTS].iter().any(Option::is_some));
+        count += a.images[..HAND_SLOTS]
+            .iter()
+            .filter(|image| image.is_some())
+            .count();
+        // `equip(None)` unmounts both hands before `rekeep_left` runs. Any
+        // valid kept-left image is mounted again, regardless of its previous
+        // slot. Hand 1 does not load a magazine and emits no Ammo event.
+        if let Some(kept) = &a.kept_left
+            && let Some(image) = self.pack.images.get(&kept.image)
+        {
+            if image.sport.as_ref().and_then(|sport| sport.keys) == Some(SportKeys::Pass) {
+                count += 1;
+            }
+            count += 1; // Mounted, hand 1
+        }
+        count
+    }
     /// Take one `item` out of an actor's tools (`%obj.tool[%slot] = 0`):
     /// the selected slot if it holds one, else the first that does. A held
     /// item is put away first. The slot it came from, or `None` when they

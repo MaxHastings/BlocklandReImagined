@@ -4674,9 +4674,10 @@ fn publish_part_events(host: &mut PackageHost, parts: &mut [Part]) {
     }
 }
 
-/// The prefix through the last required op is atomic only for the simple
-/// inventory operations that can reserve their exact destinations. Arbitrary
-/// world mutation cannot be rolled back (especially with callbacks).
+/// The prefix through the last required op is atomic only for inventory
+/// operations that can reserve their exact destinations and event emissions,
+/// including selected takes. Equipped grants and arbitrary world mutation
+/// cannot be rolled back (especially with callbacks).
 fn check_required_prefix(
     session: &Session,
     parts: &[Part],
@@ -4715,6 +4716,7 @@ fn check_required_prefix(
         .map_err(|e| required_failed(&part.package, function, op, &e));
     }
     let mut planned = BTreeMap::<OwnerId, (Vec<Option<String>>, Option<usize>)>::new();
+    let mut event_budget = session.weapons.command_event_budget_remaining();
     for (part, op) in prefix {
         let result: anyhow::Result<()> = (|| {
             let (player, item, give) = match op {
@@ -4758,11 +4760,18 @@ fn check_required_prefix(
                     .filter(|s| held(*s))
                     .or_else(|| (0..slots.len()).find(|s| held(*s)))
                     .with_context(|| format!("The player does not carry `{item}`"))?;
-                ensure!(
-                    *selected != Some(slot),
-                    "A required inventory batch cannot unmount the held item"
-                );
-                session.weapons.check_command_event_budget()?;
+                // Admission is cumulative: an earlier selected unmount may
+                // consume the slots needed by a later required take. The
+                // runtime's exact event count is reserved before any perform.
+                ensure!(event_budget > 0, "Command event budget");
+                if *selected == Some(slot) {
+                    event_budget = event_budget.saturating_sub(
+                        session
+                            .weapons
+                            .selected_take_event_count(bri_weapons::ActorId(player), slot),
+                    );
+                    *selected = None;
+                }
                 slots[slot] = None;
             }
             Ok(())
