@@ -2069,6 +2069,17 @@ impl Session {
             }
         }
     }
+    /// Check a print or sound admission without spending its share.
+    fn check_cue(&self, package: &str) -> Result<()> {
+        let tick = self.simulation.state().tick;
+        let host = self.packages.as_ref().context("No packages are enabled")?;
+        let origin = package.to_string();
+        ensure!(
+            host.shares.cues.peek(&origin, tick) >= 1,
+            "Dropped: more than {PACKAGE_CUES} prints and sounds a second"
+        );
+        Ok(())
+    }
     /// One print or sound from `package`, within its share.
     fn take_cue(&mut self, package: &str) -> Result<()> {
         let tick = self.simulation.state().tick;
@@ -4714,6 +4725,39 @@ fn check_required_prefix(
             },
         )
         .map_err(|e| required_failed(&part.package, function, op, &e));
+    }
+    // Keep the reservation-backed inventory planner for inventory prefixes.
+    // Other prefixes retain the established independent required checks; this
+    // restores legitimate sequential compositions without weakening those
+    // inventory safeguards. Late non-inventory effects still need a general
+    // transaction boundary. The late-cue reproducer is retained as separate
+    // progress evidence, not as an active passing test.
+    let inventory_prefix = prefix
+        .iter()
+        .any(|(_, op)| matches!(op, Op::GiveItem(_) | Op::TakeItem(_)));
+    if !inventory_prefix {
+        let mut remaining = len;
+        'prefix: for part in parts {
+            for (index, op) in part.ops.iter().enumerate() {
+                if remaining == 0 {
+                    break 'prefix;
+                }
+                remaining -= 1;
+                if part.required.contains(&index) {
+                    perform::check(
+                        session,
+                        op,
+                        perform::OpCall {
+                            package: &part.package,
+                            caller,
+                            tick,
+                        },
+                    )
+                    .map_err(|e| required_failed(&part.package, function, op, &e))?;
+                }
+            }
+        }
+        return Ok(());
     }
     let mut planned = BTreeMap::<OwnerId, (Vec<Option<String>>, Option<usize>)>::new();
     let mut event_budget = session.weapons.command_event_budget_remaining();

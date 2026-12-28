@@ -76,6 +76,16 @@ impl Perform for ops::Teleport {
     }
 }
 impl Perform for ops::SetArchetype {
+    fn check(&self, session: &Session, _cx: OpCall<'_>) -> Result<()> {
+        ensure!(session.peers.contains_key(&self.player), "No such player");
+        if !self.archetype.is_empty() {
+            session
+                .archetypes
+                .find(&self.archetype)
+                .with_context(|| format!("No archetype {}", self.archetype))?;
+        }
+        Ok(())
+    }
     fn perform(self, session: &mut Session, _cx: OpCall<'_>) -> Result<()> {
         let ops::SetArchetype { player, archetype } = self;
         ensure!(session.peers.contains_key(&player), "No such player");

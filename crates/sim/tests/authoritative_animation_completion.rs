@@ -24,6 +24,11 @@ fn cmd_body(p) {
     require(play_thread(p, 2, "body_cycle"));
 }
 fn cmd_other(p) { set_archetype(p, "clockbody:archetype/other"); }
+fn cmd_body_fail(p) {
+    set_archetype(p, "clockbody:archetype/human");
+    set_player(p, "busy", true);
+    require(play_thread(999999, 2, "body_cycle"));
+}
 fn cmd_births(p) { respawn(p); respawn(p); }
 // Proposed host-only callback. Current Behaviour has no hook declaration or
 // dispatcher for it; merely writing this function cannot authorize completion.
@@ -110,7 +115,7 @@ fn fixture() -> Result<(tempfile::TempDir, Session, u64, usize, usize)> {
     std::fs::write(
         rules.join("behaviour.json"),
         json!({
-        "schema_version":1,"script":"main.rhai","commands":[{"name":"body"},{"name":"other"},{"name":"births"}],
+        "schema_version":1,"script":"main.rhai","commands":[{"name":"body"},{"name":"other"},{"name":"body_fail"},{"name":"births"}],
             "state":{"player":{
                 "busy":{"default":false,"visible":"server","persist":false},
                 "results":{"default":0,"visible":"server","persist":false}}}
@@ -257,6 +262,37 @@ fn image_start(session: &mut Session, owner: u64, sequence: u64) -> Result<Cue> 
             if *actor==owner && sequence=="item_cycle")
         })
         .context("Actual weapon state-entry producer did not emit its image animation")
+}
+
+#[test]
+fn required_composition_rejects_invalid_target_before_effects() -> Result<()> {
+    let (_root, mut session, owner, _, _) = fixture()?;
+    // This is a legal sequential composition, not an operation-type exception.
+    body_start(&mut session, owner)?;
+    package_command(&mut session, owner, 2, "other")?;
+
+    // Drain setup effects so only the forced call can escape them.
+    let _ = session.take_cues();
+    let _ = session.take_animation_records();
+    let _ = session.take_private_notices();
+    let before_snapshot = serde_json::to_value(session.snapshot())?;
+    let before_package = session.package_state();
+    let before_revision = session.package_state_revision();
+    let before_animation = session.animation_view();
+
+    let error = package_command(&mut session, owner, 3, "body_fail").unwrap_err();
+    assert!(error.to_string().contains("No such player"), "{error:#}");
+    assert_eq!(serde_json::to_value(session.snapshot())?, before_snapshot);
+    assert_eq!(session.package_state(), before_package);
+    assert_eq!(session.package_state_revision(), before_revision);
+    assert_eq!(session.animation_view(), before_animation);
+    assert!(
+        session.take_cues().is_empty(),
+        "effects escaped a failed call"
+    );
+    assert!(session.take_animation_records().is_empty());
+    assert!(session.take_private_notices().is_empty());
+    Ok(())
 }
 
 #[test]

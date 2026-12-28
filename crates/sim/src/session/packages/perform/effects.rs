@@ -131,6 +131,14 @@ impl Perform for ops::SetTeleportSound {
     }
 }
 impl Perform for ops::PlayThread {
+    fn check(&self, session: &Session, cx: OpCall<'_>) -> Result<()> {
+        ensure!(session.peers.contains_key(&self.player), "No such player");
+        session.check_cue(cx.package)?;
+        if self.after > 0.0 {
+            session.check_thread_schedule(self.player)?;
+        }
+        Ok(())
+    }
     fn perform(self, session: &mut Session, cx: OpCall<'_>) -> Result<()> {
         let OpCall { package, tick, .. } = cx;
         let ops::PlayThread {

@@ -2638,6 +2638,15 @@ impl Session {
             position,
         );
     }
+    /// Check delayed-animation capacity without inserting a timer.
+    fn check_thread_schedule(&self, owner: OwnerId) -> Result<()> {
+        let peer = self.peers.get(&owner).context("No such player")?;
+        ensure!(
+            peer.thread_timers.len() < MAX_THREAD_TIMERS,
+            "Dropped: {MAX_THREAD_TIMERS} animations already wait on this player"
+        );
+        Ok(())
+    }
     /// `%player.schedule(ms, "playThread", thread, sequence)`: plays at
     /// `due`, after any schedule already due by then.
     fn schedule_thread(
