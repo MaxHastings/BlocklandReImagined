@@ -310,9 +310,7 @@ impl Authority {
     }
     /// Trust an edit needs: the wrench's basic settings need build trust;
     /// rendering, collision, raycasting, events and paint need full trust.
-    /// So does any change to a setting that alters the world itself — light,
-    /// emitter, item spawn, sound, vehicle spawn. Build trust alone must not
-    /// turn someone else's brick into a spawner or sound source.
+    /// The BRI-specific vehicle team assignment also remains Full-only.
     fn edit_level(old: &Brick, edit: &Edit) -> u8 {
         match edit {
             Edit::Name(_) => trust::BUILD,
@@ -321,15 +319,7 @@ impl Authority {
                     && p.colliding == old.colliding
                     && p.rule_region == old.rule_region()
                     && p.visible == old.visible
-                    && light_unchanged(p.light.as_deref(), old.light.as_deref())
-                    && emitter_unchanged(
-                        p.emitter.as_deref(),
-                        p.emitter_direction,
-                        old.emitter.as_deref(),
-                    )
-                    && p.item_spawn == old.item_spawn
-                    && keeps_resolved(p.sound.as_deref(), old.sound.as_ref())
-                    && vehicle_unchanged(p, old.vehicle.as_deref()) =>
+                    && p.vehicle_team == old.vehicle.as_ref().and_then(|vehicle| vehicle.team) =>
             {
                 trust::BUILD
             }
@@ -430,47 +420,6 @@ impl Authority {
     pub fn step(&mut self) -> Result<()> {
         self.world.tick = self.world.tick.checked_add(1).context("Tick exhausted")?;
         Ok(())
-    }
-}
-
-/// Whether a wrench asset string keeps the brick's resolved reference. An
-/// unresolved reference never matches: replacing one is always a change.
-fn keeps_resolved(wrench: Option<&str>, old: Option<&ContentRef>) -> bool {
-    match (wrench, old) {
-        (None, None) => true,
-        (Some(a), Some(ContentRef::Resolved(s))) => a == s,
-        _ => false,
-    }
-}
-/// The wrench's light keeps the brick's: same resolved asset, and an
-/// already-disabled light counts as a change (the edit re-enables it).
-fn light_unchanged(wrench: Option<&str>, old: Option<&Light>) -> bool {
-    match (wrench, old) {
-        (None, None) => true,
-        (Some(_), Some(light)) if light.enabled => keeps_resolved(wrench, Some(&light.asset)),
-        _ => false,
-    }
-}
-/// The wrench's emitter keeps the brick's asset and direction. A brick with
-/// no emitter accepts a removed one; the inert no-asset shell the edit
-/// writes back is not a world change.
-fn emitter_unchanged(wrench: Option<&str>, direction: u8, old: Option<&Emitter>) -> bool {
-    match old {
-        None => wrench.is_none(),
-        Some(emitter) => {
-            keeps_resolved(wrench, emitter.asset.as_ref()) && direction == emitter.direction
-        }
-    }
-}
-/// The wrench's vehicle spawn keeps the brick's vehicle, recolor and team.
-fn vehicle_unchanged(wrench: &WrenchProperties, old: Option<&VehicleSpawn>) -> bool {
-    match old {
-        None => wrench.vehicle.is_none(),
-        Some(spawn) => {
-            keeps_resolved(wrench.vehicle.as_deref(), Some(&spawn.vehicle))
-                && wrench.recolor_vehicle == spawn.recolor
-                && wrench.vehicle_team == spawn.team
-        }
     }
 }
 
@@ -806,102 +755,108 @@ mod tests {
     }
 
     #[test]
-    fn world_affecting_property_changes_need_full_trust() {
+    fn reference_property_changes_require_full_only_for_protected_fields() {
         let mut server = Authority::new(fixture()).unwrap();
         let actor = |level| Actor {
             owner: 99,
             administrator: false,
             trust: Trust::Levels(std::sync::Arc::new([(7, level)].into())),
         };
-        // Fixture brick 1 defaults: raycast/colliding/visible true, no light,
-        // emitter, item spawn, sound or vehicle, no rule region.
         let base = WrenchProperties {
             raycast: true,
             colliding: true,
             visible: true,
             ..Default::default()
         };
-        // Detection flags unchanged: still build trust, nothing gains a world
-        // effect.
+        let ordinary = WrenchProperties {
+            name: Some("door".into()),
+            light: Some("light/test".into()),
+            emitter: Some("emitter/test".into()),
+            emitter_direction: 2,
+            item_spawn: ItemSpawn {
+                item: Some(ContentRef::Resolved("item/test".into())),
+                position: 2,
+                direction: 2,
+                respawn_ms: 1000,
+                restore: ItemRestore::default(),
+            },
+            sound: Some("sound/test".into()),
+            vehicle: Some("vehicle/test".into()),
+            recolor_vehicle: true,
+            ..base.clone()
+        };
         server
-            .edit(&actor(trust::BUILD), 1, Edit::Properties(base.clone()))
+            .edit(&actor(trust::BUILD), 1, Edit::Properties(ordinary.clone()))
             .unwrap();
         let brick = server.state().bricks[&1].clone();
-        assert_eq!(brick.item_spawn, ItemSpawn::default());
-        assert_eq!(brick.light, None);
-        assert_eq!(brick.sound, None);
-        assert_eq!(brick.vehicle, None);
-        // Each world-affecting change alone is refused at build trust and
-        // leaves the world untouched; full trust applies it, and reverting to
-        // the defaults clears the effect again.
-        let changes: Vec<(&str, WrenchProperties)> = vec![
+        assert_eq!(brick.name.as_deref(), Some("door"));
+        assert!(brick.light.is_some());
+        assert!(brick.emitter.is_some());
+        assert!(brick.item_spawn.item.is_some());
+        assert!(brick.sound.is_some());
+        assert!(brick.vehicle.is_some());
+        assert!(brick.vehicle.as_ref().unwrap().recolor);
+        // An unchanged Send is also Build-authorized.
+        server
+            .edit(&actor(trust::BUILD), 1, Edit::Properties(ordinary.clone()))
+            .unwrap();
+
+        let protected = vec![
             (
-                "item spawn",
+                "raycast",
                 WrenchProperties {
-                    raycast: true,
-                    colliding: true,
-                    visible: true,
-                    item_spawn: ItemSpawn {
-                        item: Some(ContentRef::Resolved("item/test".into())),
-                        position: 0,
-                        direction: 2,
-                        respawn_ms: 1000,
-                        restore: ItemRestore::default(),
-                    },
-                    ..Default::default()
+                    raycast: false,
+                    ..ordinary.clone()
                 },
             ),
             (
-                "vehicle spawn",
+                "colliding",
                 WrenchProperties {
-                    raycast: true,
-                    colliding: true,
-                    visible: true,
-                    vehicle: Some("vehicle/test".into()),
-                    ..Default::default()
+                    colliding: false,
+                    ..ordinary.clone()
                 },
             ),
             (
-                "light",
+                "rule region",
                 WrenchProperties {
-                    raycast: true,
-                    colliding: true,
-                    visible: true,
-                    light: Some("light/test".into()),
-                    ..Default::default()
+                    rule_region: Some([8.0; 3]),
+                    ..ordinary.clone()
                 },
             ),
             (
-                "sound",
+                "visible",
                 WrenchProperties {
-                    raycast: true,
-                    colliding: true,
-                    visible: true,
-                    sound: Some("sound/test".into()),
-                    ..Default::default()
+                    visible: false,
+                    ..ordinary.clone()
+                },
+            ),
+            (
+                "vehicle team",
+                WrenchProperties {
+                    vehicle_team: Some(1),
+                    ..ordinary.clone()
                 },
             ),
         ];
-        for (name, p) in &changes {
+        for (name, properties) in protected {
             let frozen = server.state().clone();
             assert!(
                 server
-                    .edit(&actor(trust::BUILD), 1, Edit::Properties(p.clone()))
+                    .edit(
+                        &actor(trust::BUILD),
+                        1,
+                        Edit::Properties(properties.clone())
+                    )
                     .is_err(),
                 "{name} must need full trust"
             );
             assert_eq!(server.state(), &frozen, "{name} must not apply");
             server
-                .edit(&actor(trust::FULL), 1, Edit::Properties(p.clone()))
-                .unwrap_or_else(|e| panic!("{name} failed at full trust: {e}"));
-            server
-                .edit(&actor(trust::FULL), 1, Edit::Properties(base.clone()))
+                .edit(&actor(trust::FULL), 1, Edit::Properties(properties))
                 .unwrap();
-            let reverted = &server.state().bricks[&1];
-            assert_eq!(reverted.item_spawn, ItemSpawn::default(), "{name} revert");
-            assert_eq!(reverted.light, None, "{name} revert");
-            assert_eq!(reverted.sound, None, "{name} revert");
-            assert_eq!(reverted.vehicle, None, "{name} revert");
+            server
+                .edit(&actor(trust::FULL), 1, Edit::Properties(ordinary.clone()))
+                .unwrap();
         }
     }
 

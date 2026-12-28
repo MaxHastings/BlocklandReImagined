@@ -25,7 +25,7 @@ use bri_sim::{
     },
     simulation::Simulation,
 };
-use bri_world::{Brick, BrickId, EventRow, EventTarget, EventValue, OwnerId, World};
+use bri_world::{Brick, BrickId, ContentRef, EventRow, EventTarget, EventValue, OwnerId, World};
 use glam::Vec3;
 use rapier3d::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -566,6 +566,84 @@ fn build_trust_cannot_make_full_trust_edits() {
     let renamed = g.bricks();
     g.swing(b, Some(HAMMER), SHARED_BRICK);
     assert_eq!(g.bricks(), renamed, "build trust hammered a brick");
+}
+
+#[test]
+fn build_trust_allows_reference_vehicle_edit_and_respawn() {
+    let mut g = Game::new(tooled());
+    g.s.set_vehicle_pack(bri_vehicles::testing::pack(), vec![])
+        .unwrap();
+    g.s.set_tool_catalog(bri_sim::session::ToolCatalog {
+        vehicles: [bri_vehicles::testing::CAR.to_string()].into(),
+        vehicle_bricks: ["plate".to_string()].into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let a = verified(&mut g.s, "Ann", A_SPAWN, 1);
+    let b = verified(&mut g.s, "Bob", B_SPAWN, 2);
+    g.steps(60);
+    let id = g.plant(a, SHARED_BRICK);
+    g.cmd(
+        a,
+        Command::TrustInvite {
+            target: b,
+            level: 1,
+        },
+    )
+    .unwrap();
+    g.cmd(b, Command::AcceptTrust { from: a }).unwrap();
+    assert_eq!(g.trust_seen(b, a), Some(TrustLevel::Build));
+    g.swing(b, Some(WRENCH), SHARED_BRICK)
+        .expect("build trust may wrench");
+    let mut ordinary = properties(None, true);
+    ordinary.vehicle = Some(bri_vehicles::testing::CAR.to_string());
+    g.cmd(
+        b,
+        Command::Tool(ToolAction::SetWrench {
+            brick: id,
+            properties: ordinary.clone(),
+            bot: None,
+        }),
+    )
+    .unwrap();
+    let bricks = g.bricks();
+    let configured = bricks[&id].vehicle.as_ref().unwrap();
+    assert_eq!(
+        configured.vehicle,
+        ContentRef::Resolved(bri_vehicles::testing::CAR.into())
+    );
+    let respawn = |g: &mut Game| {
+        g.swing(b, Some(WRENCH), SHARED_BRICK)
+            .expect("build trust may wrench again");
+        g.cmd(b, Command::Tool(ToolAction::RespawnVehicle { brick: id }))
+            .unwrap();
+    };
+    respawn(&mut g);
+    let first = g.s.vehicle_infos().first().expect("first respawn").id;
+    respawn(&mut g);
+    let second = g.s.vehicle_infos().first().expect("second respawn").id;
+    assert_ne!(second, first);
+    respawn(&mut g);
+    let third = g.s.vehicle_infos().first().expect("third respawn").id;
+    assert_ne!(third, second);
+
+    g.swing(b, Some(WRENCH), SHARED_BRICK)
+        .expect("build trust may wrench again");
+    let mut protected = ordinary.clone();
+    protected.visible = false;
+    let before = g.bricks();
+    assert!(
+        g.cmd(
+            b,
+            Command::Tool(ToolAction::SetWrench {
+                brick: id,
+                properties: protected,
+                bot: None,
+            }),
+        )
+        .is_err()
+    );
+    assert_eq!(g.bricks(), before);
 }
 
 /// Requests: A wrench hit on its own brick, then Tool(SetWrench) with an
